@@ -134,3 +134,28 @@ fn recursion() {
         120.0
     );
 }
+
+#[test]
+fn parse_speedometer_issues() {
+    // Issue 1: 1..toString (numeric literal property access)
+    swiftforge_js::parse("1..toString").expect("1..toString should parse");
+    
+    // Issue 2: /()??/ (regex with ??)
+    swiftforge_js::parse("/()??/").expect("/()??/ should parse");
+    
+    // Issue 3: Arrow with destructured params and comma
+    swiftforge_js::parse("([ak, av], [bk, bv]) => reduce(av, bv)").expect("arrow with destructured params and comma");
+    
+    // Issue 4: from as property/identifier
+    swiftforge_js::parse("const {from} = obj").expect("from as destructuring property");
+    swiftforge_js::parse("const from = 1").expect("from as variable name");
+    swiftforge_js::parse("obj.from").expect("from as property access");
+    
+    // Issue 5: Ternary with numeric literal (e.g., n.sensitive?.25:0 -> n.sensitive ? .25 : 0)
+    swiftforge_js::parse("n.sensitive ? .25 : 0").expect("ternary with numeric literal");
+    swiftforge_js::parse("void 0===u ? .8 : u").expect("ternary with numeric literal 2");
+    
+    // Issue 6: Arrow with destructured params (different form)
+    swiftforge_js::parse("({a, b}, c) => {}").expect("arrow with object destructured param and comma");
+}
+
