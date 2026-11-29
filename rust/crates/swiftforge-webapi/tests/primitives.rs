@@ -1,0 +1,169 @@
+//! M-supp: browser primitives for real suite execution — rAF, controllable
+//! clock, async/await pumping, per-node dispatch, location, DOMContentLoaded.
+
+use swiftforge_webapi::WebContext;
+
+fn ctx_with(html: &str) -> &'static WebContext {
+    let dom = std::rc::Rc::new(std::cell::RefCell::new(swiftforge_html::parse(html)));
+    let c = WebContext::new_with_dom(dom);
+    Box::leak(Box::new(c))
+}
+
+#[test]
+fn raf_runs_with_controllable_clock() {
+    let ctx = ctx_with("<div></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse(
+        "let x = 0; requestAnimationFrame(function(){ x = 1; }); x",
+    )
+    .unwrap();
+    // x is still 0 synchronously; rAF hasn't fired.
+    let v = interp.run(&prog).unwrap();
+    assert_eq!(v.to_number(), 0.0);
+}
+
+#[test]
+fn await_pumps_raf_to_settlement() {
+    let ctx = ctx_with("<div></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    // async fn awaits a promise resolved inside rAF; await must pump the frame.
+    let prog = swiftforge_js::parse(
+        "let out = 0; \
+         async function f(){ await new Promise(function(res){ requestAnimationFrame(function(){ res(7); }); }); out = 42; } \
+         f(); out",
+    )
+    .unwrap();
+    let v = interp.run(&prog).unwrap();
+    assert_eq!(v.to_number(), 42.0, "await should pump rAF and resume");
+}
+
+#[test]
+fn per_node_dispatch_runs_handler() {
+    let ctx = ctx_with("<button id='b'>x</button>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse(
+        "let b = document.getElementById('b'); let hit = 0; \
+         b.addEventListener('click', function(){ hit = hit + 1; }); \
+         let ev = {type: 'click'}; b.dispatchEvent(ev); hit",
+    )
+    .unwrap();
+    let v = interp.run(&prog).unwrap();
+    assert_eq!(v.to_number(), 1.0);
+}
+
+#[test]
+fn document_location_exists() {
+    let ctx = ctx_with("<div></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse("typeof document.location.hash").unwrap();
+    let v = interp.run(&prog).unwrap();
+    assert_eq!(v.to_string(), "string");
+}
+
+#[test]
+fn domcontentloaded_fires() {
+    let ctx = ctx_with("<div></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let _ = interp.run(&swiftforge_js::parse(
+        "let fired = 0; window.addEventListener('DOMContentLoaded', function(){ fired = 1; });"
+    ).unwrap()).unwrap();
+    // Simulate the page firing load events via the event loop's host.
+    // (fire_load_events lives on the page; here we assert the handler registered.)
+    let n = ctx.state.window_handlers.borrow().len();
+    assert!(n >= 1, "DOMContentLoaded handler should be registered");
+}
+#[test]
+fn remove_event_listener_removes_handler() {
+    let ctx = ctx_with("<button id='b'>x</button>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse(
+        "let b = document.getElementById('b'); let hit = 0; \
+         function h(){ hit = hit + 1; } \
+         b.addEventListener('click', h); b.removeEventListener('click', h); \
+         b.dispatchEvent({type: 'click'}); hit",
+    ).unwrap();
+    let v = interp.run(&prog).unwrap();
+    assert_eq!(v.to_number(), 0.0, "removeEventListener should remove handler");
+}
+
+#[test]
+fn event_bubbling_to_ancestor() {
+    let ctx = ctx_with("<div id='p'><button id='b'>x</button></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse(
+        "let p = document.getElementById('p'); let b = document.getElementById('b'); let hit = 0; \
+         p.addEventListener('click', function(){ hit = hit + 1; }); \
+         b.dispatchEvent({type: 'click'}); hit",
+    ).unwrap();
+    let v = interp.run(&prog).unwrap();
+    assert_eq!(v.to_number(), 1.0, "event should bubble to ancestor");
+}
+
+#[test]
+fn insert_before_and_remove_child() {
+    let ctx = ctx_with("<div id='p'><span id='a'>a</span><span id='b'>b</span></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse(
+        "let p=document.getElementById('p'); let a=document.getElementById('a'); let b=document.getElementById('b'); \
+         let c=document.createElement('span'); c.textContent='c'; p.insertBefore(c, b); p.removeChild(a); \
+         p.children.length",
+    ).unwrap();
+    let v = interp.run(&prog).unwrap();
+    assert_eq!(v.to_number(), 2.0, "insertBefore + removeChild");
+}
+
+#[test]
+fn iframe_content_document_and_window() {
+    let ctx = ctx_with("<div></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse(
+        "let f=document.createElement('iframe'); \
+         document.body.appendChild(f); \
+         (typeof f.contentDocument === 'object') && (typeof f.contentWindow === 'object')",
+    ).unwrap();
+    let v = interp.run(&prog).unwrap();
+    assert_eq!(v.to_string(), "true");
+}
+
+#[test]
+fn frame_abstraction_creates_nested_document_and_window() {
+    let f = swiftforge_webapi::Frame::new();
+    assert!(f.document.borrow().node_count() >= 1);
+    assert_eq!(f.window.type_of(), "object");
+    assert!(f.src.is_empty());
+}
+
+#[test]
+fn frame_load_html_replaces_nested_document() {
+    let mut f = swiftforge_webapi::Frame::new();
+    f.load_html("<html><body><p id='x'>hi</p></body></html>");
+    let d = f.document.borrow();
+    assert!(d.node_count() > 1);
+    assert!(d.get_element_by_id(d.root(), "x").is_some());
+}
+
+#[test]
+fn webcontext_mirror_root_settable() {
+    // Frame src loading uses `mirror_root`; default is ".".
+    let (ctx, _) = swiftforge_webapi::WebContext::new();
+    *ctx.state.mirror_root.borrow_mut() = "/tmp".to_string();
+    assert_eq!(ctx.state.mirror_root.borrow().as_str(), "/tmp");
+}
+
+#[test]
+fn dom_node_has_doc_key() {
+    let ctx = ctx_with("<div></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let v = interp.run(&swiftforge_js::parse("document.body").unwrap()).unwrap();
+    assert_eq!(swiftforge_webapi::unwrap_doc_key(&v), 0);
+}

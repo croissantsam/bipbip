@@ -1,0 +1,19 @@
+//! CSS: tokenizer, parser, selector matching and a small cascade.
+//!
+//! M1 scope: type/class/id/descendant selectors, a useful subset of properties,
+//! and specificity-based cascade. See docs/standards/css.md for the support
+//! matrix. Unsupported properties are ignored, never faked.
+
+mod cascade;
+mod parser;
+mod selector;
+mod stylesheet;
+mod tokenizer;
+mod value;
+
+pub use cascade::{cascade, cascade_with_viewport, ComputedStyle};
+pub use parser::{parse_stylesheet, parse_selector};
+pub use selector::{matches_selector, Selector};
+pub use stylesheet::{Declaration, Rule, Stylesheet};
+pub use tokenizer::tokenize;
+pub use value::Value;

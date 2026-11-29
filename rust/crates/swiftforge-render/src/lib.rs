@@ -1,0 +1,10 @@
+//! Software renderer for correctness and testability.
+//!
+//! Rasterizes a [`DisplayList`] into an RGBA pixel buffer. This is the
+//! reference backend; a Metal backend will implement the same interface for
+//! production performance. Text is drawn as filled blocks per glyph advance
+//! (deterministic, no font dependency) so output is reproducible in tests.
+
+mod software;
+
+pub use software::{render, render_without_text, collect_text_runs, Canvas, Color, TextRun};

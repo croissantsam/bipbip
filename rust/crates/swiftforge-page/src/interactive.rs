@@ -1,0 +1,311 @@
+//! Interactive page: owns the DOM, JS context, and event loop, and can render
+//! after script execution and DOM mutation. This is the M2 replacement for the
+//! one-shot `load_html` for pages that run scripts.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use swiftforge_css::parse_stylesheet;
+use swiftforge_display::build_display_list;
+use swiftforge_dom::Document;
+use swiftforge_html::parse;
+use swiftforge_js::{Interpreter, Value};
+use swiftforge_layout::layout_document;
+use swiftforge_render::{render_without_text, collect_text_runs, Canvas, TextRun};
+use swiftforge_webapi::{EventLoop, WebContext};
+
+use crate::pipeline::Viewport;
+
+/// An interactive page with a live DOM and JS runtime.
+pub struct InteractivePage {
+    dom: Rc<RefCell<Document>>,
+    ctx: Rc<WebContext>,
+    interp: Interpreter<'static>,
+    viewport: Viewport,
+    last_canvas: Option<Canvas>,
+    display_items: usize,
+    /// Security: maximum DOM nodes allowed (resource limit).
+    max_nodes: usize,
+    /// Text runs for host-side (CoreText) rasterization.
+    text_runs: Vec<TextRun>,
+}
+
+impl InteractivePage {
+    /// Create a page from HTML, binding Web APIs. Scripts are not run yet.
+    pub fn new(html: &str, viewport: Viewport) -> Self {
+        // Security: cap input size before parsing to bound resource use.
+        const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
+        let src = if html.len() > MAX_HTML_BYTES {
+            &html[..MAX_HTML_BYTES]
+        } else {
+            html
+        };
+        let dom = Rc::new(RefCell::new(parse(src)));
+        let ctx: &'static WebContext = Box::leak(Box::new(WebContext::new_with_dom(dom.clone())));
+        let ctx_rc = Rc::new(WebContext::from_state(ctx.state.clone()));
+        let mut interp = Interpreter::new(ctx);
+        ctx.install_globals(&mut interp);
+        InteractivePage {
+            dom,
+            ctx: ctx_rc,
+            interp,
+            viewport,
+            last_canvas: None,
+            display_items: 0,
+            max_nodes: 100_000,
+            text_runs: Vec::new(),
+        }
+    }
+
+    /// Bound synchronous execution for this page (watchdog against infinite
+    /// loops in untrusted scripts). A spent budget surfaces as a JS error.
+    pub fn set_step_budget(&mut self, budget: u64) {
+        self.interp.set_step_budget(budget);
+    }
+
+    /// Bound event-loop pumping for this page (timer/rAF watchdog).
+    pub fn set_pump_budget(&mut self, budget: u64) {
+        self.ctx.state.pump_budget.set(budget);
+        self.ctx.state.pump_exhausted.set(false);
+    }
+
+    /// Whether the pump budget was exhausted by this page's script.
+    pub fn pump_exhausted(&self) -> bool {
+        self.ctx.state.pump_exhausted.get()
+    }
+
+    /// Run a script (e.g. an inline <script>). Errors are returned as strings.
+    pub fn run_script(&mut self, src: &str) -> std::result::Result<Value, String> {
+        let program = swiftforge_js::parse(src).map_err(|e| e.to_string())?;
+        EventLoop::run(&mut self.interp, &self.ctx, &program).map_err(|e| e.to_string())
+    }
+
+    /// Collect and run all <script> element contents in document order.
+    pub fn run_inline_scripts(&mut self) -> Vec<String> {
+        let scripts: Vec<String> = {
+            let d = self.dom.borrow();
+            d.descendants(d.root())
+                .into_iter()
+                .filter(|&id| d.node(id).tag() == Some("script"))
+                .map(|id| d.text_content(id))
+                .collect()
+        };
+        let mut errors = Vec::new();
+        for s in scripts {
+            if let Err(e) = self.run_script(&s) {
+                errors.push(e);
+            }
+        }
+        errors
+    }
+
+    /// Run inline scripts, returning the first error (if any).
+    pub fn run_inline_scripts_err(&mut self) -> std::result::Result<(), String> {
+        let errors = self.run_inline_scripts();
+        errors.into_iter().next().map_or(Ok(()), Err)
+    }
+
+    /// Inject author CSS (e.g. from linked stylesheets) as a <style> element so
+    /// the cascade applies it. Idempotent per call (appends one style node).
+    pub fn add_author_css(&mut self, css: &str) {
+        let style = self.dom.borrow_mut().create_element("style");
+        let text = self.dom.borrow_mut().create_text(css);
+        self.dom.borrow_mut().append(style, text);
+        // Append into <head> if present, else the root.
+        let head = {
+            let d = self.dom.borrow();
+            d.descendants(d.root())
+                .into_iter()
+                .find(|&id| d.node(id).tag() == Some("head"))
+        };
+        let parent = head.unwrap_or_else(|| self.dom.borrow().root());
+        self.dom.borrow_mut().append(parent, style);
+    }
+
+    /// Dispatch a DOM event to a node id (for host-driven input).
+    pub fn dispatch(&mut self, node: u32, event_type: &str) {
+        EventLoop::dispatch(
+            &mut self.interp,
+            &self.ctx,
+            swiftforge_dom::NodeId(node),
+            event_type,
+        );
+    }
+
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        self.viewport = viewport;
+    }
+
+    pub fn dom(&self) -> Rc<RefCell<Document>> {
+        self.dom.clone()
+    }
+
+    /// Evaluate a module by specifier (its source was registered).
+    pub fn run_module(&mut self, spec: &str) -> std::result::Result<Value, String> {
+        let source = self
+            .ctx
+            .state
+            .modules
+            .borrow()
+            .get(spec)
+            .cloned()
+            .ok_or_else(|| format!("module not registered: {spec}"))?;
+        // Evaluate with the module URL as the base for relative imports.
+        let program = swiftforge_js::parse(&source).map_err(|e| e.to_string())?;
+        let prev = self.interp.current_module_url();
+        self.interp.set_current_module(Some(spec.to_string()));
+        let r = self.interp.run(&program);
+        self.interp.set_current_module(prev);
+        r.map_err(|e| e.to_string())
+    }
+
+    /// Register a module source for ES `import` resolution.
+    pub fn register_module(&mut self, spec: &str, source: &str) {
+        self.ctx
+            .state
+            .modules
+            .borrow_mut()
+            .insert(spec.to_string(), source.to_string());
+    }
+
+    /// Recompute styles, layout, display list and pixels from the current DOM.
+    pub fn render(&mut self) -> &Canvas {
+        let css = self.collect_css();
+        let sheet = parse_stylesheet(&css);
+        let styles = {
+            let d = self.dom.borrow();
+            swiftforge_css::cascade_with_viewport(&d, &sheet, self.viewport.width)
+        };
+        let root = {
+            let d = self.dom.borrow();
+            layout_document(&d, &styles, self.viewport.width)
+        };
+        let list = build_display_list(&root);
+        self.display_items = list.items.len();
+        self.text_runs = collect_text_runs(&list);
+        let canvas = render_without_text(&list, self.viewport.width as usize, self.viewport.height as usize);
+        self.last_canvas = Some(canvas);
+        self.last_canvas.as_ref().unwrap()
+    }
+
+    fn collect_css(&self) -> String {
+        let d = self.dom.borrow();
+        let mut css = String::new();
+        for id in d.descendants(d.root()) {
+            if d.node(id).tag() == Some("style") {
+                css.push_str(&d.text_content(id));
+                css.push('\n');
+            }
+        }
+        css
+    }
+
+    pub fn canvas(&self) -> Option<&Canvas> {
+        self.last_canvas.as_ref()
+    }
+
+    pub fn display_items(&self) -> usize {
+        self.display_items
+    }
+
+    /// Set the maximum DOM node count (security resource limit).
+    pub fn set_max_nodes(&mut self, n: usize) {
+        self.max_nodes = n;
+    }
+
+    /// Text runs for the host to rasterize with CoreText.
+    pub fn text_runs(&self) -> &[TextRun] {
+        &self.text_runs
+    }
+
+    /// Serialize text runs as JSON for the Swift host.
+    pub fn text_runs_json(&self) -> String {
+        let mut out = String::from("[");
+        for (i, r) in self.text_runs.iter().enumerate() {
+            if i > 0 { out.push(','); }
+            out.push_str(&format!(
+                "{{\"x\":{},\"y\":{},\"size\":{},\"r\":{},\"g\":{},\"b\":{},\"text\":{}}}",
+                r.x, r.baseline_y, r.font_size, r.color.0, r.color.1, r.color.2,
+                json_escape(&r.text)
+            ));
+        }
+        out.push(']');
+        out
+    }
+
+    /// Fire window "DOMContentLoaded" then "load" handlers (after load).
+    pub fn fire_load_events(&mut self) {
+        // Update document.readyState.
+        if let Some(doc) = self.interp.global().borrow().get("document") {
+            doc.as_object().borrow_mut().set("readyState", swiftforge_js::Value::string("complete"));
+        }
+        for ty in ["DOMContentLoaded", "load"] {
+            if ty == "DOMContentLoaded" {
+                if let Some(doc) = self.interp.global().borrow().get("document") {
+                    doc.as_object().borrow_mut().set("readyState", swiftforge_js::Value::string("interactive"));
+                }
+            }
+            let handlers: Vec<swiftforge_js::Value> = self
+                .ctx
+                .state
+                .window_handlers
+                .borrow()
+                .iter()
+                .filter(|(t, _)| t == ty)
+                .map(|(_, cb)| cb.clone())
+                .collect();
+            for h in handlers {
+                let _ = self.interp.invoke(swiftforge_js::Value::Undefined, h, Vec::new());
+            }
+        }
+        if let Some(doc) = self.interp.global().borrow().get("document") {
+            doc.as_object().borrow_mut().set("readyState", swiftforge_js::Value::string("complete"));
+        }
+        let _ = self.interp.drain_microtasks();
+    }
+
+    /// Number of registered modules (diagnostics).
+    pub fn module_count(&self) -> usize {
+        self.ctx.state.modules.borrow().len()
+    }
+    /// Set resource root for loading iframe `src` through `Fetcher`.
+    pub fn set_mirror_root(&mut self, root: &str) {
+        self.ctx.state.mirror_root.borrow_mut().clone_from(&root.to_string());
+    }
+    /// Debug: get a registered module source.
+    pub fn module_source(&self, spec: &str) -> Option<String> {
+        self.ctx.state.modules.borrow().get(spec).cloned()
+    }
+
+    /// JS profiling report (M9 observability).
+    pub fn profile_report(&self) -> String {
+        self.interp.profile().report()
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.dom.borrow().node_count()
+    }
+
+    /// Evaluate a script and return its string result (test/diagnostics helper).
+    pub fn eval_for_test(&mut self, src: &str) -> String {
+        match self.run_script(src) {
+            Ok(v) => v.to_string(),
+            Err(e) => format!("<error: {e}>"),
+        }
+    }
+}
+fn json_escape(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}

@@ -1,0 +1,534 @@
+warning: field `text` is never read
+  --> rust/crates/swiftforge-dom/src/node.rs:35:15
+   |
+35 |     Comment { text: String },
+   |     -------   ^^^^
+   |     |
+   |     field in this variant
+   |
+   = note: `NodeData` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `swiftforge-dom` (lib) generated 1 warning
+warning: variable does not need to be mutable
+   --> rust/crates/swiftforge-layout/src/tree.rs:155:13
+    |
+155 |         let mut node = self.doc.node(id);
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `font_size`
+   --> rust/crates/swiftforge-layout/src/tree.rs:241:9
+    |
+241 |         font_size: f32,
+    |         ^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_font_size`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> rust/crates/swiftforge-layout/src/tree.rs:311:13
+    |
+311 |         let mut line_start = 0.0; // not strictly needed; we track widths
+    |             ----^^^^^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: `swiftforge-layout` (lib) generated 3 warnings (run `cargo fix --lib -p swiftforge-layout` to apply 3 suggestions)
+warning: field `expires` is never read
+  --> rust/crates/swiftforge-net/src/cookies.rs:13:9
+   |
+ 7 | pub struct Cookie {
+   |            ------ field in this struct
+...
+13 |     pub expires: Option<i64>,
+   |         ^^^^^^^
+   |
+   = note: `Cookie` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `swiftforge-net` (lib) generated 1 warning
+warning: `swiftforge-net` (lib test) generated 1 warning (1 duplicate)
+warning: field `0` is never read
+  --> rust/crates/swiftforge-ffi/src/lib.rs:39:10
+   |
+39 |     Html(String),
+   |     ---- ^^^^^^
+   |     |
+   |     field in this variant
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+   |
+39 -     Html(String),
+39 +     Html(()),
+   |
+
+warning: field `0` is never read
+  --> rust/crates/swiftforge-ffi/src/lib.rs:40:9
+   |
+40 |     Url(String),
+   |     --- ^^^^^^
+   |     |
+   |     field in this variant
+   |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+   |
+40 -     Url(String),
+40 +     Url(()),
+   |
+
+warning: `swiftforge-ffi` (lib) generated 2 warnings
+warning: `swiftforge-ffi` (lib test) generated 2 warnings (2 duplicates)
+warning: `swiftforge-layout` (lib test) generated 3 warnings (3 duplicates)
+warning: `swiftforge-dom` (lib test) generated 1 warning (1 duplicate)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_bench-c9ce8c15749e916c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/swiftforge-bench.rs (target/debug/deps/swiftforge_bench-191ad26235cfa0e2)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/swiftforge-speedo.rs (target/debug/deps/swiftforge_speedo-e0343a021dce71f6)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_core-183c9166f69bc66f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/lifecycle.rs (target/debug/deps/lifecycle-5e75ee149ebc51d9)
+
+running 3 tests
+test navigate_transitions_then_unimplemented ... ok
+test viewport_update ... ok
+test create_and_destroy_page ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_css-17db6c224c75650b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/css.rs (target/debug/deps/css-4c42266e80614094)
+
+running 8 tests
+test parses_rules_and_declarations ... ok
+test malformed_rule_is_skipped ... ok
+test class_selector_and_specificity ... ok
+test inheritance_of_color ... ok
+test id_beats_class ... ok
+test descendant_selector ... ok
+test length_units_resolve ... ok
+test type_selector_matches ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/m5.rs (target/debug/deps/m5-5641111008da8f3d)
+
+running 8 tests
+test css_variable_fallback ... ok
+test css_variable_basic ... ok
+test css_variable_inherits ... ok
+test flex_column_stacks_vertically ... ok
+test media_query_min_width_applies ... ok
+test unsupported_pseudo_does_not_match ... ok
+test pseudo_first_child ... ok
+test flex_row_places_children_side_by_side ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/m8_index.rs (target/debug/deps/m8_index-2668d6bc2236a7af)
+
+running 3 tests
+test index_preserves_wildcard_and_class ... ok
+test index_preserves_tag_rules ... ok
+test index_preserves_media_filtering ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_display-362906942d7e28c3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_dom-5f373064a5e196db)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/dom.rs (target/debug/deps/dom-28ee08a5488499b2)
+
+running 6 tests
+test attributes_set_get_classes ... ok
+test build_simple_tree ... ok
+test descendants_preorder ... ok
+test root_is_document ... ok
+test get_element_by_id_and_remove ... ok
+test insert_before_orders_children ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_ffi-95c1cd738c16e9fb)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/bridge.rs (target/debug/deps/bridge-8645e2304855326e)
+
+running 5 tests
+test double_destroy_page_is_error ... ok
+test invalid_utf8_url_reports_error ... ok
+test engine_create_destroy ... ok
+test null_engine_create_returns_null ... ok
+test page_lifecycle ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/history.rs (target/debug/deps/history-b96df4ba7ad42557)
+
+running 2 tests
+test cannot_go_back_at_start ... ok
+test back_and_forward ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/interactive.rs (target/debug/deps/interactive-d18509d7ade98050)
+
+running 3 tests
+test eval_error_is_reported ... ok
+test inline_script_runs_on_load ... ok
+test click_handler_updates_dom ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/render.rs (target/debug/deps/render-30a446545bcd616f)
+
+running 4 tests
+test http_url_is_unimplemented ... ok
+test file_url_scheme_loads ... ok
+test resize_renders_new_size ... ok
+test load_file_renders_pixels ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_html-77fb143d454038de)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/html.rs (target/debug/deps/html-afb7dfeda2545289)
+
+running 8 tests
+test decodes_entities_in_text ... ok
+test comments_are_preserved ... ok
+test end_tag_mismatch_recovers ... ok
+test rawtext_script_is_text ... ok
+test nested_elements_and_attributes ... ok
+test tokenizes_basic_tags ... ok
+test void_elements_have_no_children ... ok
+test parses_implied_skeleton ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_js-b836e24aaacb3237)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/js.rs (target/debug/deps/js-7ec59345147f8637)
+
+running 10 tests
+test console_log_captured ... ok
+test arithmetic ... ok
+test arrays_and_objects ... ok
+test control_flow ... ok
+test new_object ... ok
+test recursion ... ok
+test strings_and_equality ... ok
+test functions_and_closures ... ok
+test ternary_and_logical ... ok
+test variables_and_scope ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/m4.rs (target/debug/deps/m4-d5ece3642f08408f)
+
+running 14 tests
+test async_function_returns_promise ... ok
+test arrow_functions ... ok
+test array_push_pop ... ok
+test default_export_import ... ok
+test json_stringify_object ... ok
+test await_fulfilled ... ok
+test new_promise_executor ... ok
+test object_keys_basic ... ok
+test es_module_import ... ok
+test math_builtins ... ok
+test promise_chain_order ... ok
+test template_literals ... ok
+test promise_catch ... ok
+test promise_then_runs ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/m9.rs (target/debug/deps/m9-fe188e123f745243)
+
+running 5 tests
+test object_identity_still_works ... ok
+test profiler_counts_work ... ok
+test ic_does_not_break_missing_props ... ok
+test ic_miss_then_hit ... ok
+test ic_returns_fresh_value_after_mutation ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_layout-2d8e2e705e56465e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/layout.rs (target/debug/deps/layout-aafbe2af0a4d36c9)
+
+running 8 tests
+test ids_are_stable ... ok
+test explicit_width_and_padding ... ok
+test blocks_stack_vertically ... ok
+test display_none_zero_size ... ok
+test width_fills_container ... ok
+test text_box_kind ... ok
+test margin_offsets_position ... ok
+test text_wraps_within_width ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_net-c76754733fc602db)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/net.rs (target/debug/deps/net-4b7465f08414d974)
+
+running 7 tests
+test fetch_simple ... ok
+test cache_respects_max_age ... ok
+test missing_route_errors ... ok
+test cookie_roundtrip ... ok
+test follows_redirect ... ok
+test redirect_limit_enforced ... ok
+test relative_redirect_resolves ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_page-8b0ab9c600b5a7dc)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/modules.rs (target/debug/deps/modules-9b5ca93cdfc0ef45)
+
+running 1 test
+test external_module_runs_and_imports ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/navigation.rs (target/debug/deps/navigation-974cbac07389e2f8)
+
+running 6 tests
+test non_html_is_error ... ok
+test follows_redirect_to_final_url ... ok
+test loads_html_and_renders ... ok
+test counts_images ... ok
+test loads_linked_stylesheet ... ok
+test runs_external_script ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/security.rs (target/debug/deps/security-43e079b8243d1866)
+
+running 3 tests
+test js_recursion_is_bounded ... ok
+test max_nodes_limit_is_settable ... ok
+test large_input_is_capped ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_render-78475dca42d0ccd3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/render.rs (target/debug/deps/render-3e981659e40443ac)
+
+running 4 tests
+test empty_list_renders_white ... ok
+test fill_rect_paints_pixels ... ok
+test text_run_marks_pixels ... ok
+test display_list_from_layout_has_items ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_test_support-7fee7c6d19139b16)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/compat.rs (target/debug/deps/compat-d331cb563f3178b8)
+
+running 2 tests
+test web_components_gap_is_documented ... ok
+test compatibility_matrix ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_text-a2c28ba9f105dea7)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/swiftforge_webapi-bf949aaaf61f81fc)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/primitives.rs (target/debug/deps/primitives-4955102a15cd9a33)
+
+running 7 tests
+test domcontentloaded_fires ... ok
+test document_location_exists ... ok
+test await_pumps_raf_to_settlement ... ok
+test event_bubbling_to_ancestor ... ok
+test raf_runs_with_controllable_clock ... ok
+test per_node_dispatch_runs_handler ... ok
+test remove_event_listener_removes_handler ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/webapi.rs (target/debug/deps/webapi-61298467be85900b)
+
+running 6 tests
+test classlist_add ... ok
+test click_event_triggers_handler ... ok
+test create_and_append_element ... ok
+test counter_via_closure_and_click ... ok
+test mutate_text_content_from_js ... ok
+test timers_fire_in_order ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_bench
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_css
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_display
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_dom
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_ffi
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_html
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_js
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_layout
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_net
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_page
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_render
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_test_support
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_text
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests swiftforge_webapi
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

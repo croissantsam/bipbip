@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+<head>
+  <style>
+    body { margin: 0; font-size: 16px; }
+    .panel { width: 260px; padding: 12px; background-color: #eefcf0; margin: 8px; }
+    button { display: inline; }
+    .count { color: #0a3d0a; }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <h1 id="title">Counter</h1>
+    <p class="count" id="out">Count: 0</p>
+    <button id="inc">Increment</button>
+  </div>
+  <script>
+    var n = 0;
+    var out = document.getElementById('out');
+    var btn = document.getElementById('inc');
+    btn.addEventListener('click', function () {
+      n = n + 1;
+      out.textContent = 'Count: ' + n;
+    });
+  </script>
+</body>
+</html>

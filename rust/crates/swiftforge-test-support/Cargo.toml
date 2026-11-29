@@ -1,0 +1,17 @@
+[package]
+name = "swiftforge-test-support"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+swiftforge-page = { path = "../swiftforge-page" }
+swiftforge-dom = { path = "../swiftforge-dom" }
+swiftforge-js = { path = "../swiftforge-js" }
+
+[dev-dependencies]
+swiftforge-net = { path = "../swiftforge-net", default-features = false }

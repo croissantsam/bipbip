@@ -1,0 +1,11 @@
+language = "C"
+include_guard = "SWIFTFORGE_FFI_H"
+tab_width = 4
+documentation_style = "doxy"
+usize_is_size_t = true
+
+[parse]
+parse_deps = false
+
+[fn]
+sort_by = "None"

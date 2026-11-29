@@ -1,0 +1,20 @@
+//! A self-built JavaScript engine (M2 subset).
+//!
+//! Progression: lexer -> parser -> AST -> tree-walking evaluator with a value
+//! model, environments/closures, objects, arrays, functions, control flow, and
+//! a small set of built-ins. DOM bindings live in [`dom`] and depend on the
+//! host wiring. This is not a complete ES implementation; gaps are documented
+//! in docs/standards/js.md.
+
+pub mod ast;
+pub mod error;
+pub mod lexer;
+pub mod parser;
+pub mod regex;
+pub mod runtime;
+pub mod value;
+
+pub use error::{Error, Result};
+pub use parser::parse;
+pub use runtime::{Context, Interpreter, Profile};
+pub use value::{Function, Object, PropertyKey, Value};

@@ -1,0 +1,25 @@
+[package]
+name = "swiftforge-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+url = "2"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+[features]
+default = ["ureq"]
+# Real HTTP/HTTPS transport backed by ureq + rustls. Disable for offline,
+# reproducible builds/tests that use the MockFetcher instead.
+ureq = ["dep:ureq"]
+
+[dependencies.ureq]
+version = "3"
+optional = true
+default-features = false
+features = ["rustls", "gzip"]

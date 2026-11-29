@@ -1,0 +1,316 @@
+//! Parse a stylesheet from CSS text. Aborts a rule on malformed input and
+//! continues with the next, rather than failing the whole sheet.
+
+use crate::selector::{Compound, Selector};
+use crate::stylesheet::{Declaration, Rule, Stylesheet};
+use crate::tokenizer::{tokenize, CssToken};
+use crate::value::parse_value;
+
+/// Parse CSS source into a [`Stylesheet`].
+pub fn parse_stylesheet(input: &str) -> Stylesheet {
+    let tokens = tokenize(input);
+    let mut rules = Vec::new();
+    let mut i = 0;
+    parse_rules(&tokens, &mut i, None, &mut rules);
+    Stylesheet { rules }
+}
+
+/// Parse a run of rules until EOF or a closing brace (when inside a block).
+fn parse_rules(
+    tokens: &[CssToken],
+    i: &mut usize,
+    media: Option<crate::stylesheet::MediaQuery>,
+    rules: &mut Vec<Rule>,
+) {
+    while *i < tokens.len() && tokens[*i] != CssToken::Eof {
+        // Skip leading whitespace between rules.
+        while *i < tokens.len() && tokens[*i] == CssToken::Whitespace {
+            *i += 1;
+        }
+        if *i >= tokens.len() || tokens[*i] == CssToken::Eof {
+            break;
+        }
+        // Detect @media blocks.
+        if tokens[*i] == CssToken::Delim('@') {
+            // Read the at-rule prelude up to '{'.
+            let mut prelude = String::new();
+            *i += 1;
+            while *i < tokens.len() && tokens[*i] != CssToken::Delim('{') {
+                push_token_text(&mut prelude, &tokens[*i]);
+                *i += 1;
+            }
+            if *i < tokens.len() && tokens[*i] == CssToken::Delim('{') {
+                *i += 1; // consume '{'
+                if prelude.trim().eq_ignore_ascii_case("media") || prelude.to_ascii_lowercase().starts_with("media") {
+                    let mq = parse_media_query(&prelude);
+                    parse_rules(tokens, i, Some(mq), rules);
+                } else {
+                    // Unsupported at-rule: skip its block.
+                    skip_block(tokens, i);
+                }
+                if *i < tokens.len() && tokens[*i] == CssToken::Delim('}') {
+                    *i += 1;
+                }
+            }
+            continue;
+        }
+
+        // Collect selector text up to '{'.
+        let mut selector_text = String::new();
+        while *i < tokens.len() && tokens[*i] != CssToken::Delim('{') {
+            if tokens[*i] == CssToken::Eof || tokens[*i] == CssToken::Delim('}') {
+                break;
+            }
+            push_token_text(&mut selector_text, &tokens[*i]);
+            *i += 1;
+        }
+        if *i >= tokens.len() || tokens[*i] != CssToken::Delim('{') {
+            break;
+        }
+        *i += 1; // consume '{'
+
+        let mut decl_tokens: Vec<CssToken> = Vec::new();
+        while *i < tokens.len() && tokens[*i] != CssToken::Delim('}') {
+            if tokens[*i] == CssToken::Eof {
+                break;
+            }
+            decl_tokens.push(tokens[*i].clone());
+            *i += 1;
+        }
+        if *i < tokens.len() && tokens[*i] == CssToken::Delim('}') {
+            *i += 1;
+        }
+
+        let selectors = parse_selector_list(&selector_text);
+        let declarations = parse_declarations(&decl_tokens);
+        if !selectors.is_empty() && !declarations.is_empty() {
+            rules.push(Rule {
+                selectors,
+                declarations,
+                media: media.clone(),
+            });
+        }
+    }
+}
+
+fn skip_block(tokens: &[CssToken], i: &mut usize) {
+    let mut depth = 1;
+    while *i < tokens.len() && depth > 0 {
+        match tokens[*i] {
+            CssToken::Delim('{') => depth += 1,
+            CssToken::Delim('}') => depth -= 1,
+            CssToken::Eof => break,
+            _ => {}
+        }
+        *i += 1;
+    }
+}
+
+/// Parse a media query prelude like `@media (min-width: 600px)`.
+fn parse_media_query(prelude: &str) -> crate::stylesheet::MediaQuery {
+    let mut mq = crate::stylesheet::MediaQuery {
+        min_width: None,
+        max_width: None,
+    };
+    let normalized: String = prelude
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let lower = normalized.to_ascii_lowercase();
+    if let Some(idx) = lower.find("(min-width:") {
+        let rest = &normalized[idx + "(min-width:".len()..];
+        let num = rest.split(')').next().unwrap_or(rest);
+        mq.min_width = parse_px(num);
+    }
+    if let Some(idx) = lower.find("(max-width:") {
+        let rest = &normalized[idx + "(max-width:".len()..];
+        let num = rest.split(')').next().unwrap_or(rest);
+        mq.max_width = parse_px(num);
+    }
+    mq
+}
+
+fn parse_px(s: &str) -> Option<f32> {
+    s.strip_suffix("px").unwrap_or(s).trim().parse().ok()
+}
+
+fn push_token_text(out: &mut String, token: &CssToken) {
+    match token {
+        CssToken::Ident(s) => {
+            // Don't insert a space right after a pseudo ':' or type start.
+            if !out.ends_with(' ') && !out.ends_with(':') && !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(s);
+        }
+        CssToken::Hash(s) => {
+            out.push('#');
+            out.push_str(s);
+        }
+        CssToken::Delim(c) => out.push(*c),
+        CssToken::Whitespace => out.push(' '),
+        CssToken::Number(s) | CssToken::Dimension(s) => out.push_str(s),
+        CssToken::Eof => {}
+    }
+}
+
+/// Parse a comma-separated selector list into selectors.
+fn parse_selector_list(text: &str) -> Vec<Selector> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(parse_selector)
+        .collect()
+}
+
+pub fn parse_selector(text: &str) -> Option<Selector> {
+    // Split on whitespace (descendant combinator only, for M1).
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    let mut compounds = Vec::new();
+    for part in parts {
+        compounds.push(parse_compound(part)?);
+    }
+    if compounds.is_empty() {
+        None
+    } else {
+        Some(Selector { compounds })
+    }
+}
+
+fn parse_compound(part: &str) -> Option<Compound> {
+    let mut comp = Compound::default();
+    let chars: Vec<char> = part.chars().collect();
+    let is_sep = |c: char| c == '.' || c == '#' || c == ':' || c == '[';
+    let mut i = 0;
+    // Optional leading type / universal.
+    if i < chars.len() && !is_sep(chars[i]) {
+        let start = i;
+        while i < chars.len() && !is_sep(chars[i]) {
+            i += 1;
+        }
+        let tag: String = chars[start..i].iter().collect();
+        if tag != "*" {
+            comp.tag = Some(tag.to_ascii_lowercase());
+        }
+    }
+    while i < chars.len() {
+        match chars[i] {
+            '.' => {
+                i += 1;
+                let start = i;
+                while i < chars.len() && !is_sep(chars[i]) {
+                    i += 1;
+                }
+                comp.classes.push(chars[start..i].iter().collect());
+            }
+            '#' => {
+                i += 1;
+                let start = i;
+                while i < chars.len() && !is_sep(chars[i]) {
+                    i += 1;
+                }
+                comp.id = Some(chars[start..i].iter().collect());
+            }
+            ':' => {
+                i += 1;
+                let start = i;
+                while i < chars.len() && !is_sep(chars[i]) {
+                    i += 1;
+                }
+                let pseudo: String = chars[start..i].iter().collect();
+                comp.pseudos.push(pseudo.to_ascii_lowercase());
+            }
+            '[' => {
+                i += 1;
+                let start = i;
+                while i < chars.len() && chars[i] != ']' && chars[i] != '=' {
+                    i += 1;
+                }
+                let name: String = chars[start..i].iter().collect::<String>().trim().to_string();
+                let value = if i < chars.len() && chars[i] == '=' {
+                    i += 1;
+                    let quote = if i < chars.len() && (chars[i] == '"' || chars[i] == '\'') {
+                        let q = chars[i]; i += 1; Some(q)
+                    } else { None };
+                    let vstart = i;
+                    while i < chars.len() && chars[i] != ']' && Some(chars[i]) != quote {
+                        i += 1;
+                    }
+                    let v: String = chars[vstart..i].iter().collect();
+                    if quote.is_some() && i < chars.len() { i += 1; }
+                    v
+                } else { String::new() };
+                if i < chars.len() && chars[i] == ']' { i += 1; }
+                if !name.is_empty() { comp.attrs.push((name, value)); }
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    Some(comp)
+}
+
+/// Parse declarations separated by ';'.
+fn parse_declarations(tokens: &[CssToken]) -> Vec<Declaration> {
+    let mut decls = Vec::new();
+    let mut current: Vec<CssToken> = Vec::new();
+    let flush = |current: &mut Vec<CssToken>, decls: &mut Vec<Declaration>| {
+        if let Some(d) = parse_one_declaration(current) {
+            decls.push(d);
+        }
+        current.clear();
+    };
+    for t in tokens {
+        if *t == CssToken::Delim(';') {
+            flush(&mut current, &mut decls);
+        } else {
+            current.push(t.clone());
+        }
+    }
+    flush(&mut current, &mut decls);
+    decls
+}
+
+fn parse_one_declaration(tokens: &[CssToken]) -> Option<Declaration> {
+    // name ':' value — ignore surrounding whitespace.
+    let colon = tokens.iter().position(|t| *t == CssToken::Delim(':'))?;
+    let name_tokens = &tokens[..colon];
+    let value_tokens = &tokens[colon + 1..];
+    let value_str = tokens_to_value_string(value_tokens);
+    // Custom property? name is an identifier starting with "--".
+    if let Some(CssToken::Ident(ident)) = name_tokens.iter().find(|t| matches!(t, CssToken::Ident(_))) {
+        if ident.starts_with("--") {
+            return Some(Declaration {
+                name: ident.clone(),
+                value: crate::value::Value::Raw(value_str.trim().to_string()),
+            });
+        }
+    }
+    let name = name_tokens
+        .iter()
+        .find_map(|t| match t {
+            CssToken::Ident(s) => Some(s.clone()),
+            _ => None,
+        })?;
+    let value = parse_value(&value_str)?;
+    Some(Declaration { name, value })
+}
+
+fn tokens_to_value_string(tokens: &[CssToken]) -> String {
+    let mut s = String::new();
+    for t in tokens {
+        match t {
+            CssToken::Ident(v) => s.push_str(v),
+            CssToken::Hash(v) => {
+                s.push('#');
+                s.push_str(v);
+            }
+            CssToken::Number(v) | CssToken::Dimension(v) => s.push_str(v),
+            CssToken::Delim(c) => s.push(*c),
+            CssToken::Whitespace => s.push(' '),
+            CssToken::Eof => {}
+        }
+    }
+    s.trim().to_string()
+}

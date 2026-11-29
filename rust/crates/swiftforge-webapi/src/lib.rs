@@ -1,0 +1,42 @@
+//! Web APIs: DOM bindings, events, timers, and the task/microtask queues.
+//!
+//! This layer bridges the JS runtime to the live DOM and provides the host
+//! [`Context`] implementation. It owns the event loop used by the page.
+
+mod context;
+mod dom;
+mod event;
+mod eventloop;
+mod timers;
+
+pub use context::WebContext;
+pub use dom::{bind_dom, DOMHandle, unwrap_doc_key, unwrap_node};
+pub use event::dispatch_dom_event;
+pub use eventloop::{EventLoop, Task};
+pub use timers::TimerQueue;
+
+/// A nested document frame (iframe). Each frame gets its own `Document` and
+/// `WebContext`-like window. NOTE: full per-frame `DOMNode` identity and
+/// `frame.src` resource loading through `Fetcher` are not yet wired; see
+/// `docs/performance/speedometer-run.md`.
+pub struct Frame {
+    pub document: std::rc::Rc<std::cell::RefCell<swiftforge_dom::Document>>,
+    pub window: swiftforge_js::Value,
+    pub src: String,
+}
+
+impl Frame {
+    pub fn new() -> Self {
+        Frame {
+            document: std::rc::Rc::new(std::cell::RefCell::new(swiftforge_dom::Document::new())),
+            window: swiftforge_js::Value::object(),
+            src: String::new(),
+        }
+    }
+
+    /// Load HTML into this frame's nested document (no resource fetching).
+    /// `frame.src` loading through a `Fetcher` is not yet wired.
+    pub fn load_html(&mut self, html: &str) {
+        self.document = std::rc::Rc::new(std::cell::RefCell::new(swiftforge_html::parse(html)));
+    }
+}

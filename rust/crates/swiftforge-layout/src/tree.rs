@@ -1,0 +1,421 @@
+//! Layout tree construction: DOM + computed styles -> layout boxes.
+
+use std::collections::HashMap;
+
+use swiftforge_css::{ComputedStyle, Value};
+use swiftforge_dom::{Document, NodeId, NodeKind};
+use swiftforge_text::{BuiltInShaper, Shaper};
+
+use crate::layout_box::{BoxKind, LayoutBox, LineBox, Spacing};
+
+/// Lay out `doc` with the given computed styles into a forest of layout boxes
+/// (one root block for the document). `viewport_width` is the initial containing
+/// block width.
+pub fn layout_document(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    viewport_width: f32,
+) -> LayoutBox {
+    let shaper = BuiltInShaper::default();
+    let mut builder = Builder {
+        doc,
+        styles,
+        shaper: &shaper,
+    };
+    let root = doc.root();
+
+    // The document root behaves as a block spanning the viewport.
+    let mut root_box = builder.build_box(root, viewport_width, 0.0);
+    root_box.kind = BoxKind::Block;
+    root_box.rect.x = 0.0;
+    root_box.rect.y = 0.0;
+    if root_box.rect.width <= 0.0 {
+        root_box.rect.width = viewport_width;
+    }
+    position_children(&mut root_box, 0.0, 0.0);
+    root_box
+}
+
+/// Assign absolute coordinates to a box's children given the box's content
+/// origin. Children stack vertically (block flow) with margins/padding/border.
+fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
+    if plant.kind == BoxKind::Flex {
+        position_flex(plant, content_x, content_y);
+        return;
+    }
+    let mut y = content_y;
+    for child in &mut plant.children {
+        let child_x = content_x + child.margin.left + child.padding.left + child.border.left;
+        child.rect.x = child_x;
+        child.rect.y = y + child.margin.top + child.padding.top + child.border.top;
+        let child_content_x = child.rect.x;
+        let child_content_y = child.rect.y;
+        position_children(child, child_content_x, child_content_y);
+        y += child.margin.top
+            + child.border.top
+            + child.padding.top
+            + child.rect.height
+            + child.padding.bottom
+            + child.border.bottom
+            + child.margin.bottom;
+    }
+}
+
+/// Position flex children along the main axis (row or column).
+fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
+    let column = plant.flex_column;
+    let mut offset = 0.0;
+    for child in &mut plant.children {
+        if column {
+            child.rect.x = content_x + child.margin.left + child.padding.left + child.border.left;
+            child.rect.y = content_y + offset + child.margin.top + child.padding.top + child.border.top;
+            let cx = child.rect.x;
+            let cy = child.rect.y;
+            position_children(child, cx, cy);
+            offset += child.margin.top + child.border.top + child.padding.top
+                + child.rect.height + child.padding.bottom + child.border.bottom + child.margin.bottom;
+        } else {
+            child.rect.x = content_x + offset + child.margin.left + child.padding.left + child.border.left;
+            child.rect.y = content_y + child.margin.top + child.padding.top + child.border.top;
+            let cx = child.rect.x;
+            let cy = child.rect.y;
+            position_children(child, cx, cy);
+            offset += child.margin.left + child.border.left + child.padding.left
+                + child.rect.width + child.padding.right + child.border.right + child.margin.right;
+        }
+    }
+}
+
+struct Builder<'a> {
+    doc: &'a Document,
+    styles: &'a HashMap<NodeId, ComputedStyle>,
+    shaper: &'a dyn Shaper,
+}
+
+impl<'a> Builder<'a> {
+    fn style(&self, id: NodeId) -> Option<&ComputedStyle> {
+        self.styles.get(&id)
+    }
+
+    /// Build a layout box for `id` with the given available content width.
+    /// Returns the box with its content rect positioned at (0,0) relative to
+    /// its own top-left; the parent positions it.
+    fn build_box(&mut self, id: NodeId, avail_width: f32, _y: f32) -> LayoutBox {
+        let style = self.style(id).cloned().unwrap_or_default();
+        let display = style.display().to_string();
+        let font_size = style
+            .get("font-size")
+            .map(|v| v.to_px(16.0, avail_width))
+            .unwrap_or(16.0);
+        let color = style
+            .get("color")
+            .and_then(|v| v.to_rgb())
+            .unwrap_or((0, 0, 0));
+        let background = style.get("background-color").and_then(|v| v.to_rgb());
+
+        let margin = self.spacing(&style, "margin", avail_width);
+        let padding = self.spacing(&style, "padding", avail_width);
+        let border = self.spacing(&style, "border", avail_width);
+
+        // Resolve content width.
+        let outer = avail_width;
+        let used_by_edges = margin.horizontal() + padding.horizontal() + border.horizontal();
+        let content_width = (outer - used_by_edges).max(0.0);
+        let width = style
+            .get("width")
+            .map(|v| v.to_px(font_size, outer))
+            .filter(|w| *w > 0.0)
+            .unwrap_or(content_width);
+
+        // display:none removes the box from layout entirely.
+        if display == "none" {
+            return LayoutBox {
+                node: id,
+                kind: BoxKind::Block,
+                rect: crate::geometry::Rect::new(0.0, 0.0, 0.0, 0.0),
+                margin: Spacing::all(0.0),
+                padding: Spacing::all(0.0),
+                border: Spacing::all(0.0),
+                font_size,
+                color,
+                background: None,
+                flex_column: false,
+                text: String::new(),
+                lines: Vec::new(),
+                children: Vec::new(),
+            };
+        }
+
+        let kind = if display == "block" {
+            BoxKind::Block
+        } else {
+            BoxKind::Inline
+        };
+
+        let mut node = self.doc.node(id);
+        let is_text = node.kind() == NodeKind::Text;
+
+        let mut layout = LayoutBox {
+            node: id,
+            kind,
+            rect: crate::geometry::Rect::new(0.0, 0.0, width, 0.0),
+            margin,
+            padding,
+            border,
+            font_size,
+            color,
+            background,
+            flex_column: false,
+            text: String::new(),
+            lines: Vec::new(),
+            children: Vec::new(),
+        };
+
+        if is_text {
+            layout.kind = BoxKind::Text;
+            let text = node.text().unwrap_or("").to_string();
+            layout.text = text.clone();
+            layout.lines = self.line_break(&text, font_size, width);
+            layout.rect.height = self.text_height(&layout.lines, font_size);
+            return layout;
+        }
+
+        // Flex container: lay out children in a row/column.
+        if display == "flex" || display == "inline-flex" {
+            return self.build_flex(id, &style, width, font_size, &layout);
+        }
+
+        // Element: recurse into children, building block/inline children.
+        let child_ids: Vec<NodeId> = node.children().to_vec();
+        let mut cursor_y = 0.0;
+        for child in child_ids {
+            if self.doc.node(child).kind() == NodeKind::Comment {
+                continue;
+            }
+            let child_display = self
+                .style(child)
+                .map(|s| s.display().to_string())
+                .unwrap_or_else(|| "inline".to_string());
+            // M1: treat all children as block for stacking simplicity,
+            // except text which becomes a line in the parent.
+            if child_display == "block" || self.doc.node(child).kind() == NodeKind::Element {
+                let child_box = self.build_box(child, width, cursor_y);
+                let child_outer_h = child_box.rect.height
+                    + child_box.padding.vertical()
+                    + child_box.border.vertical()
+                    + child_box.margin.vertical();
+                cursor_y += child_outer_h;
+                layout.children.push(child_box);
+            } else {
+                // Inline/text child: fold into this box as a text line.
+                let text = self.inline_text(child);
+                if !text.is_empty() {
+                    let lines = self.line_break(&text, font_size, width);
+                    let h = self.text_height(&lines, font_size);
+                    layout.text.push_str(&text);
+                    layout.lines.extend(lines);
+                    cursor_y += h;
+                }
+            }
+        }
+
+        // Explicit height overrides content height.
+        let content_h = style
+            .get("height")
+            .map(|v| v.to_px(font_size, 0.0))
+            .filter(|h| *h > 0.0)
+            .unwrap_or(cursor_y);
+        layout.rect.height = content_h;
+        let _ = node;
+        layout
+    }
+
+    /// Lay out a flex container (single line, row or column). Children are
+    /// sized to their content (or explicit width/height) and positioned along
+    /// the main axis; the container's main size is the sum of children.
+    fn build_flex(
+        &mut self,
+        id: NodeId,
+        style: &swiftforge_css::ComputedStyle,
+        width: f32,
+        font_size: f32,
+        base: &LayoutBox,
+    ) -> LayoutBox {
+        let column = style
+            .get("flex-direction")
+            .and_then(|v| match v {
+                swiftforge_css::Value::Ident(s) => Some(s == "column" || s == "column-reverse"),
+                _ => None,
+            })
+            .unwrap_or(false);
+
+        let node = self.doc.node(id);
+        let child_ids: Vec<NodeId> = node.children().to_vec();
+        let mut children = Vec::new();
+        for child in child_ids {
+            if self.doc.node(child).kind() == NodeKind::Comment {
+                continue;
+            }
+            let child_box = self.build_box(child, width, 0.0);
+            children.push(child_box);
+        }
+
+        // Measure main-axis extent.
+        let main_extent: f32 = children
+            .iter()
+            .map(|c| {
+                if column {
+                    c.rect.height + c.margin.vertical() + c.padding.vertical() + c.border.vertical()
+                } else {
+                    c.rect.width + c.margin.horizontal() + c.padding.horizontal() + c.border.horizontal()
+                }
+            })
+            .sum();
+
+        let mut layout = base.clone();
+        layout.kind = BoxKind::Flex;
+        layout.flex_column = column;
+        layout.children = children;
+        if column {
+            layout.rect.height = main_extent;
+        } else {
+            layout.rect.width = main_extent.max(width.min(main_extent));
+        }
+        layout
+    }
+
+    /// Gather inline text from a subtree (text + inline elements).
+    fn inline_text(&self, id: NodeId) -> String {
+        let mut s = String::new();
+        self.collect_inline(id, &mut s);
+        s
+    }
+
+    fn collect_inline(&self, id: NodeId, out: &mut String) {
+        match self.doc.node(id).kind() {
+            NodeKind::Text => out.push_str(self.doc.node(id).text().unwrap_or("")),
+            NodeKind::Element => {
+                for &c in self.doc.node(id).children() {
+                    self.collect_inline(c, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn line_break(&self, text: &str, font_size: f32, width: f32) -> Vec<LineBox> {
+        if text.is_empty() {
+            return vec![LineBox { y: 0.0, width: 0.0 }];
+        }
+        let mut lines = Vec::new();
+        let mut line_start = 0.0; // not strictly needed; we track widths
+        let mut current_width = 0.0;
+        let mut y = 0.0;
+        let line_height = font_size * 1.2;
+
+        // Wrap on whitespace boundaries.
+        for word in split_keep_space(text) {
+            let shaped = self.shaper.shape(&word, font_size);
+            if current_width > 0.0 && current_width + shaped.width > width {
+                lines.push(LineBox {
+                    y,
+                    width: current_width,
+                });
+                y += line_height;
+                current_width = 0.0;
+                // Trim a leading space on the new line.
+                if word.starts_with(' ') {
+                    continue;
+                }
+            }
+            current_width += shaped.width;
+        }
+        lines.push(LineBox {
+            y,
+            width: current_width,
+        });
+        let _ = line_start;
+        lines
+    }
+
+    fn text_height(&self, lines: &[LineBox], font_size: f32) -> f32 {
+        lines.len() as f32 * font_size * 1.2
+    }
+
+    fn spacing(&self, style: &ComputedStyle, name: &str, container: f32) -> Spacing {
+        let get = |side: &str| -> Option<Value> {
+            style.get(&format!("{name}-{side}")).cloned()
+        };
+        let uniform = style.get(name).cloned();
+        let pick = |side: &str| -> f32 {
+            get(side)
+                .or_else(|| uniform.clone())
+                .map(|v| v.to_px(16.0, container))
+                .unwrap_or(0.0)
+        };
+        Spacing {
+            top: pick("top"),
+            right: pick("right"),
+            bottom: pick("bottom"),
+            left: pick("left"),
+        }
+    }
+}
+
+/// Split text into words, keeping trailing spaces attached to the word.
+fn split_keep_space(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_space = false;
+    for ch in text.chars() {
+        let is_space = ch.is_whitespace();
+        if is_space && !in_space {
+            // starting a space run
+            in_space = true;
+            cur.push(ch);
+        } else if !is_space {
+            if in_space {
+                // previous run was spaces attached to prior word; keep going
+                in_space = false;
+            }
+            cur.push(ch);
+        } else {
+            cur.push(ch);
+        }
+        // Break after a word that is followed by space, or at end.
+        if !in_space && cur.ends_with(|c: char| !c.is_whitespace()) {
+            // peek handled below
+        }
+        // Simpler: break when we transition from non-space to space.
+        let _ = ch;
+    }
+    // Fallback robust split: group non-space runs with following spaces.
+    out.clear();
+    let mut word = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_whitespace() {
+            word.push(chars[i]);
+            i += 1;
+        } else {
+            while i < chars.len() && !chars[i].is_whitespace() {
+                word.push(chars[i]);
+                i += 1;
+            }
+            // attach following spaces
+            while i < chars.len() && chars[i].is_whitespace() {
+                word.push(chars[i]);
+                i += 1;
+            }
+            out.push(std::mem::take(&mut word));
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}

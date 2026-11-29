@@ -1,0 +1,21 @@
+[package]
+name = "swiftforge-webapi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+swiftforge-net = { path = "../swiftforge-net" }
+swiftforge-html = { path = "../swiftforge-html" }
+swiftforge-dom = { path = "../swiftforge-dom" }
+swiftforge-js = { path = "../swiftforge-js" }
+swiftforge-css = { path = "../swiftforge-css" }
+swiftforge-layout = { path = "../swiftforge-layout" }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+swiftforge-html = { path = "../swiftforge-html" }

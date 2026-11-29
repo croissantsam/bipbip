@@ -1,0 +1,336 @@
+//! The runtime value model.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::ast::{BinaryOp, UnaryOp};
+use crate::error::{Error, Result};
+
+/// A property key (string or number-ish; symbols are M3+).
+pub type PropertyKey = String;
+
+/// A JavaScript value.
+#[derive(Clone)]
+pub enum Value {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(Rc<str>),
+    Object(Rc<RefCell<Object>>),
+    /// A function object (native or user-defined).
+    Function(Rc<Function>),
+    /// A promise.
+    Promise(Rc<RefCell<Promise>>),
+}
+
+/// Promise state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PromiseState {
+    Pending,
+    Fulfilled,
+    Rejected,
+}
+
+/// A promise with settle state and reaction lists.
+pub struct Promise {
+    pub state: PromiseState,
+    pub value: Value,
+    /// Reactions: (on_fulfilled, on_rejected, chained_promise).
+    pub reactions: Vec<(Value, Value, Option<Value>)>,
+}
+
+impl Promise {
+    pub fn pending() -> Self {
+        Promise {
+            state: PromiseState::Pending,
+            value: Value::Undefined,
+            reactions: Vec::new(),
+        }
+    }
+}
+
+/// An object with ordered properties and an optional prototype reference.
+pub struct Object {
+    pub props: HashMap<PropertyKey, Value>,
+    /// Native "class" tag, e.g. "Array", "Object", or a DOM element tag.
+    pub class: String,
+    /// Prototype (for arrays' length, etc. handled specially).
+    pub proto: Option<Value>,
+    /// For arrays: dense elements. Holes are Undefined.
+    pub elements: Vec<Value>,
+    pub is_array: bool,
+}
+
+impl Object {
+    pub fn new(class: &str) -> Self {
+        Object {
+            props: HashMap::new(),
+            class: class.to_string(),
+            proto: None,
+            elements: Vec::new(),
+            is_array: false,
+        }
+    }
+
+    pub fn array() -> Self {
+        Object {
+            props: HashMap::new(),
+            class: "Array".to_string(),
+            proto: None,
+            elements: Vec::new(),
+            is_array: true,
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.props.get(key)
+    }
+
+    pub fn set(&mut self, key: &str, v: Value) {
+        self.props.insert(key.to_string(), v);
+    }
+}
+
+/// A function: native (Rust) or user-defined.
+pub enum Function {
+    Native(NativeFn),
+    User {
+        name: Option<String>,
+        params: Vec<String>,
+        body: std::rc::Rc<Vec<crate::ast::Stmt>>,
+        closure: crate::runtime::Env,
+        this: Option<Value>,
+        async_: bool,
+    },
+}
+
+/// A native function pointer.
+pub type NativeFn = Box<dyn Fn(&mut crate::runtime::Interpreter, Value, Vec<Value>) -> Result<Value>>;
+
+impl std::fmt::Debug for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Value::Undefined => write!(f, "undefined"),
+            Value::Null => write!(f, "null"),
+            Value::Bool(b) => write!(f, "{b}"),
+            Value::Number(n) => write!(f, "{n}"),
+            Value::String(s) => write!(f, "{s:?}"),
+            Value::Object(_) => write!(f, "[object]"),
+            Value::Function(_) => write!(f, "[function]"),
+            Value::Promise(_) => write!(f, "[promise]"),
+        }
+    }
+}
+
+impl Value {
+    pub fn string(s: impl Into<String>) -> Value {
+        Value::String(Rc::from(s.into()))
+    }
+
+    pub fn object() -> Value {
+        Value::Object(Rc::new(RefCell::new(Object::new("Object"))))
+    }
+
+    pub fn array(elements: Vec<Value>) -> Value {
+        Value::Object(Rc::new(RefCell::new(Object {
+            props: HashMap::new(),
+            class: "Array".to_string(),
+            proto: None,
+            elements,
+            is_array: true,
+        })))
+    }
+
+    pub fn is_truthy(&self) -> bool {
+        match self {
+            Value::Undefined | Value::Null => false,
+            Value::Bool(b) => *b,
+            Value::Number(n) => *n != 0.0 && !n.is_nan(),
+            Value::String(s) => !s.is_empty(),
+            _ => true,
+        }
+    }
+
+    pub fn to_number(&self) -> f64 {
+        match self {
+            Value::Undefined => f64::NAN,
+            Value::Null => 0.0,
+            Value::Bool(b) => {
+                if *b {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Value::Number(n) => *n,
+            Value::String(s) => s.trim().parse().unwrap_or(f64::NAN),
+            _ => f64::NAN,
+        }
+    }
+
+    pub fn to_string(&self) -> String {
+        match self {
+            Value::Undefined => "undefined".into(),
+            Value::Null => "null".into(),
+            Value::Bool(b) => b.to_string(),
+            Value::Number(n) => fmt_number(*n),
+            Value::String(s) => s.to_string(),
+            Value::Object(o) => {
+                let o = o.borrow();
+                if o.is_array {
+                    let parts: Vec<String> = o
+                        .elements
+                        .iter()
+                        .map(|v| match v {
+                            Value::Undefined | Value::Null => String::new(),
+                            other => other.to_string(),
+                        })
+                        .collect();
+                    parts.join(",")
+                } else {
+                    "[object Object]".into()
+                }
+            }
+            Value::Function(_) => "function".into(),
+            Value::Promise(_) => "[object Promise]".into(),
+        }
+    }
+
+    pub fn type_of(&self) -> &'static str {
+        match self {
+            Value::Undefined => "undefined",
+            Value::Null => "object",
+            Value::Bool(_) => "boolean",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Function(_) => "function",
+            Value::Object(_) => "object",
+            Value::Promise(_) => "object",
+        }
+    }
+
+    /// Strict equality (===).
+    pub fn strict_eq(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Undefined, Value::Undefined) => true,
+            (Value::Null, Value::Null) => true,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Number(a), Value::Number(b)) => a == b,
+            (Value::String(a), Value::String(b)) => a == b,
+            (Value::Object(a), Value::Object(b)) => {
+                if Rc::ptr_eq(a, b) { return true; }
+                // DOM nodes are wrapped anew by every query; identity is the
+                // underlying (docKey, nodeId), not the JS wrapper object.
+                let ia = a.borrow();
+                let ib = b.borrow();
+                match (ia.get("__nodeId"), ia.get("__docKey"), ib.get("__nodeId"), ib.get("__docKey")) {
+                    (Some(Value::Number(na)), Some(Value::Number(da)), Some(Value::Number(nb)), Some(Value::Number(db))) => na == nb && da == db,
+                    _ => false,
+                }
+            }
+            (Value::Function(a), Value::Function(b)) => Rc::ptr_eq(a, b),
+            (Value::Promise(a), Value::Promise(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    /// Loose equality (==) for the common cases.
+    pub fn loose_eq(&self, other: &Value) -> bool {
+        if self.strict_eq(other) {
+            return true;
+        }
+        match (self, other) {
+            (Value::Null, Value::Undefined) | (Value::Undefined, Value::Null) => true,
+            (Value::Number(_), Value::String(_)) => self.to_number() == other.to_number(),
+            (Value::String(_), Value::Number(_)) => self.to_number() == other.to_number(),
+            (Value::Bool(_), _) => self.to_number() == other.to_number(),
+            (_, Value::Bool(_)) => self.to_number() == other.to_number(),
+            _ => false,
+        }
+    }
+}
+
+fn fmt_number(n: f64) -> String {
+    if n.is_nan() {
+        "NaN".into()
+    } else if n.is_infinite() {
+        if n > 0.0 { "Infinity".into() } else { "-Infinity".into() }
+    } else if n == n.trunc() && n.abs() < 1e21 {
+        format!("{}", n as i64)
+    } else {
+        n.to_string()
+    }
+}
+
+/// Apply a binary operator to two values.
+pub fn apply_binary(op: BinaryOp, l: &Value, r: &Value) -> Value {
+    match op {
+        BinaryOp::Add => {
+            if matches!(l, Value::String(_)) || matches!(r, Value::String(_)) {
+                Value::string(format!("{}{}", l.to_string(), r.to_string()))
+            } else {
+                Value::Number(l.to_number() + r.to_number())
+            }
+        }
+        BinaryOp::Sub => Value::Number(l.to_number() - r.to_number()),
+        BinaryOp::Mul => Value::Number(l.to_number() * r.to_number()),
+        BinaryOp::Div => Value::Number(l.to_number() / r.to_number()),
+        BinaryOp::Mod => Value::Number(l.to_number() % r.to_number()),
+        BinaryOp::EqEq => Value::Bool(l.loose_eq(r)),
+        BinaryOp::EqEqEq => Value::Bool(l.strict_eq(r)),
+        BinaryOp::NotEq => Value::Bool(!l.loose_eq(r)),
+        BinaryOp::NotEqEq => Value::Bool(!l.strict_eq(r)),
+        BinaryOp::Lt => Value::Bool(l.to_number() < r.to_number()),
+        BinaryOp::Gt => Value::Bool(l.to_number() > r.to_number()),
+        BinaryOp::LtEq => Value::Bool(l.to_number() <= r.to_number()),
+        BinaryOp::GtEq => Value::Bool(l.to_number() >= r.to_number()),
+        BinaryOp::BitAnd => Value::Number(((l.to_number() as i64) & (r.to_number() as i64)) as f64),
+        BinaryOp::BitOr => Value::Number(((l.to_number() as i64) | (r.to_number() as i64)) as f64),
+        BinaryOp::BitXor => Value::Number(((l.to_number() as i64) ^ (r.to_number() as i64)) as f64),
+        BinaryOp::Shl => Value::Number(((l.to_number() as i32).wrapping_shl((r.to_number() as u32) & 31)) as f64),
+        BinaryOp::Shr => Value::Number(((l.to_number() as i32).wrapping_shr((r.to_number() as u32) & 31)) as f64),
+        BinaryOp::Pow => Value::Number(l.to_number().powf(r.to_number())),
+        BinaryOp::UShr => {
+            let lv = l.to_number() as u32;
+            let rv = (r.to_number() as u32) & 31;
+            Value::Number((lv >> rv) as f64)
+        }
+        BinaryOp::InstanceOf => Value::Bool(false),
+        BinaryOp::In => {
+            let key = l.to_string();
+            let has = match r {
+                Value::Object(o) => o.borrow().get(&key).is_some(),
+                _ => false,
+            };
+            Value::Bool(has)
+        }
+    }
+}
+
+/// Apply a unary operator.
+pub fn apply_unary(op: UnaryOp, v: &Value) -> Result<Value> {
+    Ok(match op {
+        UnaryOp::Neg => Value::Number(-v.to_number()),
+        UnaryOp::Plus => Value::Number(v.to_number()),
+        UnaryOp::Not => Value::Bool(!v.is_truthy()),
+        UnaryOp::BitNot => Value::Number(!(v.to_number() as i64) as f64),
+        UnaryOp::Typeof => Value::string(v.type_of()),
+        UnaryOp::Void | UnaryOp::Delete => Value::Undefined,
+    })
+}
+
+/// Convert a value used as a property key.
+pub fn to_property_key(v: &Value) -> PropertyKey {
+    match v {
+        Value::String(s) => s.to_string(),
+        Value::Number(n) => fmt_number(*n),
+        other => other.to_string(),
+    }
+}
+
+/// Helper to build a runtime error from a message.
+pub fn type_error(msg: impl Into<String>) -> Error {
+    Error::new(format!("TypeError: {}", msg.into()))
+}

@@ -1,0 +1,113 @@
+//! Layout tests: block stacking, width resolution, wrapping, margins.
+
+use std::collections::HashMap;
+
+use swiftforge_css::{cascade, parse_stylesheet};
+use swiftforge_dom::NodeId;
+use swiftforge_html::parse;
+use swiftforge_layout::{layout_document, BoxKind, LayoutBox};
+
+fn find<'a>(b: &'a LayoutBox, tag: &str, doc: &swiftforge_dom::Document) -> Option<&'a LayoutBox> {
+    if doc.node(b.node).tag() == Some(tag) {
+        return Some(b);
+    }
+    for c in &b.children {
+        if let Some(f) = find(c, tag, doc) {
+            return Some(f);
+        }
+    }
+    None
+}
+
+fn layout(html: &str, css: &str, width: f32) -> (swiftforge_dom::Document, LayoutBox) {
+    let doc = parse(html);
+    let sheet = parse_stylesheet(css);
+    let styles = cascade(&doc, &sheet);
+    let root = layout_document(&doc, &styles, width);
+    (doc, root)
+}
+
+#[test]
+fn blocks_stack_vertically() {
+    let (doc, root) = layout("<div><p>a</p><p>b</p></div>", "", 800.0);
+    let p1 = find(&root, "p", &doc).unwrap();
+    // Find both p's.
+    let div = find(&root, "div", &doc).unwrap();
+    assert_eq!(div.children.len(), 2);
+    let first = &div.children[0];
+    let second = &div.children[1];
+    assert!(second.rect.y > first.rect.y, "second block below first");
+    let _ = p1;
+}
+
+#[test]
+fn width_fills_container() {
+    let (doc, root) = layout("<div><p>x</p></div>", "", 640.0);
+    let div = find(&root, "div", &doc).unwrap();
+    assert!((div.rect.width - 640.0).abs() < 0.5);
+}
+
+#[test]
+fn explicit_width_and_padding() {
+    let (doc, root) = layout(
+        "<div><p>x</p></div>",
+        "div { width: 300px; padding: 10px; }",
+        800.0,
+    );
+    let div = find(&root, "div", &doc).unwrap();
+    assert!((div.rect.width - 300.0).abs() < 0.5);
+    assert!((div.padding.left - 10.0).abs() < 0.5);
+}
+
+#[test]
+fn text_wraps_within_width() {
+    // Many words in a narrow box should produce multiple lines.
+    let words = "alpha beta gamma delta epsilon zeta eta theta";
+    let html = format!("<p>{words}</p>");
+    let (doc, root) = layout(&html, "p { width: 100px; font-size: 16px; }", 400.0);
+    let p = find(&root, "p", &doc).unwrap();
+    // p has a text child folded into lines.
+    assert!(p.lines.len() > 1, "expected wrapping, got {} lines", p.lines.len());
+}
+
+#[test]
+fn margin_offsets_position() {
+    let (doc, root) = layout(
+        "<div><p>a</p><p>b</p></div>",
+        "p { margin: 20px; }",
+        800.0,
+    );
+    let div = find(&root, "div", &doc).unwrap();
+    let first = &div.children[0];
+    // First child's content y includes its top margin.
+    assert!((first.rect.y - 20.0).abs() < 0.5);
+}
+
+#[test]
+fn text_box_kind() {
+    let (doc, root) = layout("<p>hi</p>", "", 400.0);
+    let p = find(&root, "p", &doc).unwrap();
+    // p folds inline text into its own lines (M1 simplification).
+    assert_eq!(p.kind, BoxKind::Block);
+    assert!(!p.lines.is_empty());
+}
+
+#[test]
+fn ids_are_stable() {
+    let doc = parse("<div><span>x</span></div>");
+    let sheet = parse_stylesheet("");
+    let styles: HashMap<NodeId, swiftforge_css::ComputedStyle> = cascade(&doc, &sheet);
+    let root = layout_document(&doc, &styles, 800.0);
+    // Root node id must match the document root.
+    assert_eq!(root.node, doc.root());
+}
+#[test]
+fn display_none_zero_size() {
+    let doc = parse("<div><p style='display:none'>x</p><p>y</p></div>");
+    let sheet = parse_stylesheet("p { display: none; }");
+    let styles = cascade(&doc, &sheet);
+    let root = layout_document(&doc, &styles, 800.0);
+    let div = find(&root, "div", &doc).unwrap();
+    // First p is display:none -> zero height.
+    assert_eq!(div.children[0].rect.height, 0.0);
+}

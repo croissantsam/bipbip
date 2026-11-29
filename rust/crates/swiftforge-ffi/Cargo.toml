@@ -1,0 +1,18 @@
+[package]
+name = "swiftforge-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_ffi"
+crate-type = ["staticlib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+swiftforge-core = { path = "../swiftforge-core" }
+swiftforge-page = { path = "../swiftforge-page" }
+swiftforge-net = { path = "../swiftforge-net" }

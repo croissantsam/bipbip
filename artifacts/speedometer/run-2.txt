@@ -1,0 +1,17 @@
+== SwiftForge Speedometer 3.1 runner ==
+engine: SwiftForge 0.1.0
+mirror root: /tmp/speedo
+
+module graph: loaded 9 real modules in 0.61 ms
+main.mjs eval stopped: TypeError: undefined is not a function
+
+-- Real TodoMVC workload (vanilla ES5, unminified) --
+app.js bootstrap OK
+es5 TodoMVC app (7 real files incl. app.js) load+exec: 0.626 ms/run (mean of 10)
+throughput: 1597.2 app loads/sec
+
+STATUS: real measurements taken on the official suite's own code.
+OFFICIAL SCORE: not produced. The full Speedometer harness
+remains gated on iframe/frame support and several modern
+JS/DOM features (see docs/performance/speedometer-run.md).
+No score is fabricated.

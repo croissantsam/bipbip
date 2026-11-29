@@ -1,0 +1,191 @@
+// BrowserViewController.swift — minimal browser shell UI.
+//
+// The UI layer owns no engine logic. It forwards commands to the engine and
+// renders engine-reported state. Page content rendering arrives in M1+.
+
+import AppKit
+
+final class BrowserViewController: NSViewController {
+    private let engine: Engine
+    private var page: Page?
+
+    private let addressBar = NSTextField()
+    private let goButton = NSButton(title: "Go", target: nil, action: nil)
+    private let backButton = NSButton(title: "◀", target: nil, action: nil)
+    private let forwardButton = NSButton(title: "▶", target: nil, action: nil)
+    private let reloadButton = NSButton(title: "⟳", target: nil, action: nil)
+    private let statusLabel = NSTextField(labelWithString: "Ready")
+    private let contentView = PageSurfaceView(frame: .zero)
+
+    init(engine: Engine) {
+        self.engine = engine
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) {
+        return nil
+    }
+
+    override func loadView() {
+        view = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        buildToolbar()
+        buildContent()
+
+        page = engine.makePage()
+        loadFixture()
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        renderCurrentPage()
+    }
+
+    /// Load the bundled M2 interactive fixture, render it, and wire a click.
+    private func loadFixture() {
+        guard let page else { return }
+        if let url = Bundle.main.url(forResource: "m2-interactive", withExtension: "html") {
+            let r = page.loadFile(url.path)
+            if !r.ok {
+                statusLabel.stringValue = "Load failed: \(SFResult.lastError() ?? "?")"
+            }
+        }
+        addressBar.stringValue = "file:///fixtures/m2-interactive.html"
+        renderCurrentPage()
+        updateStatus()
+    }
+
+    /// Push engine pixels to the surface view, sized to the current viewport.
+    private func renderCurrentPage() {
+        guard let page else { return }
+        let w = max(1, UInt32(contentView.bounds.width))
+        let h = max(1, UInt32(contentView.bounds.height))
+        page.setViewport(width: w, height: h, scale: Float(NSScreen.main?.backingScaleFactor ?? 1))
+        if let pixels = page.copyPixels() {
+            contentView.present(pixels: pixels, width: page.pixelWidth, height: page.pixelHeight, textRunsJSON: page.textRunsJSON())
+        }
+    }
+
+    /// Simulate a click on the page's button (M2 demo of event dispatch).
+    @objc private func simulateClick() {
+        guard let page else { return }
+        let nodeId = page.evalNumber("document.getElementById('inc').__nodeId")
+        if nodeId > 0 {
+            page.dispatch(nodeId: UInt32(nodeId), type: "click")
+            renderCurrentPage()
+            updateStatus()
+        }
+    }
+
+    private func buildToolbar() {
+        addressBar.placeholderString = "Search or enter address"
+        addressBar.bezelStyle = .roundedBezel
+        addressBar.target = self
+        addressBar.action = #selector(goPressed)
+        addressBar.translatesAutoresizingMaskIntoConstraints = false
+
+        goButton.target = self
+        goButton.action = #selector(goPressed)
+        goButton.translatesAutoresizingMaskIntoConstraints = false
+
+        backButton.target = self
+        backButton.action = #selector(backPressed)
+        forwardButton.target = self
+        forwardButton.action = #selector(forwardPressed)
+        backButton.isEnabled = false
+        forwardButton.isEnabled = false
+        for b in [backButton, forwardButton, reloadButton] {
+            b.bezelStyle = .rounded
+            b.translatesAutoresizingMaskIntoConstraints = false
+        }
+
+        statusLabel.font = .systemFont(ofSize: 11)
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let toolbar = NSStackView(views: [backButton, forwardButton, reloadButton, addressBar, goButton])
+        toolbar.orientation = .horizontal
+        toolbar.spacing = 8
+        toolbar.translatesAutoresizingMaskIntoConstraints = false
+
+        view.addSubview(toolbar)
+        view.addSubview(statusLabel)
+
+        NSLayoutConstraint.activate([
+            toolbar.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
+            toolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            toolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+
+            reloadButton.widthAnchor.constraint(equalToConstant: 32),
+            backButton.widthAnchor.constraint(equalToConstant: 32),
+            forwardButton.widthAnchor.constraint(equalToConstant: 32),
+
+            statusLabel.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: 6),
+            statusLabel.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor),
+            statusLabel.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor),
+        ])
+    }
+
+    private func buildContent() {
+        contentView.translatesAutoresizingMaskIntoConstraints = false
+        contentView.wantsLayer = true
+        contentView.layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+        view.addSubview(contentView)
+
+        // A click anywhere dispatches a click to the page's button (M2 demo).
+        let gr = NSClickGestureRecognizer(target: self, action: #selector(contentClicked))
+        contentView.addGestureRecognizer(gr)
+
+        NSLayoutConstraint.activate([
+            contentView.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 8),
+            contentView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            contentView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+    }
+
+    @objc private func contentClicked() {
+        simulateClick()
+    }
+
+    @objc private func backPressed() {
+        guard let page else { return }
+        if page.goBack() { addressBar.stringValue = ""; renderCurrentPage(); updateStatus() }
+    }
+
+    @objc private func forwardPressed() {
+        guard let page else { return }
+        if page.goForward() { renderCurrentPage(); updateStatus() }
+    }
+
+    @objc private func goPressed() {
+        guard let page else { return }
+        let urlString = addressBar.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !urlString.isEmpty else { return }
+        let result = urlString.hasPrefix("file://")
+            ? page.loadURL(urlString)
+            : page.loadFile(urlString)
+        if !result.ok {
+            let msg = SFResult.lastError() ?? "navigation failed"
+            statusLabel.stringValue = "Cannot load yet: \(msg)"
+        }
+        renderCurrentPage()
+        updateStatus()
+    }
+
+    private func updateStatus() {
+        guard let page else {
+            statusLabel.stringValue = "No page"
+            return
+        }
+        let state = page.state()?.rawValue ?? "unknown"
+        let count = engine.pageCount()
+        statusLabel.stringValue = "State: \(state)  ·  Nodes: \(page.nodeCount)  ·  Items: \(page.displayItems)  ·  Pages: \(count)  ·  M10"
+        backButton.isEnabled = page.canGoBack()
+        forwardButton.isEnabled = page.canGoForward()
+    }
+}

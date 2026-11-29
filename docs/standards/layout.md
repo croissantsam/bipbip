@@ -1,0 +1,24 @@
+# Layout support matrix (M1)
+
+"Supported" means there is a test in `swiftforge-layout/tests/layout.rs`.
+
+| Feature | Status | Notes |
+|---|---|---|
+| Block flow (vertical stacking) | ✅ | |
+| Inline text within a block | ✅ | Folded into parent lines (M1 simplification) |
+| Width resolution | ✅ | `width` or fill containing block |
+| Height (content) | ✅ | Sum of children; explicit `height` override |
+| Margin / padding / border | ✅ | Content-box; affects position & size |
+| Text wrapping | ✅ | Word-boundary wrap via built-in shaper |
+| Absolute positioning of children | ✅ | Single pass after build |
+| Flexbox (row/column, single line) | ✅ | content-sized children |
+| `display: none` | ✅ | removed from flow (zero size) |
+
+## Not supported
+
+Flex wrap/grow/shrink/alignment, grid, floats, inline-block, inline formatting across element
+boundaries, tables, sticky/fixed/absolute positioning, transforms, writing
+modes, bidi, intrinsic sizing (min/max-content), margin collapsing.
+
+These are staged for later milestones. Layout produces a tree of `LayoutBox`
+referencing DOM `NodeId`s; a distinct layout tree is used (not the DOM).

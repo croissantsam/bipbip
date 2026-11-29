@@ -1,0 +1,267 @@
+//! AST node definitions.
+
+/// A program: a list of statements.
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub body: Vec<Stmt>,
+}
+
+/// Statements.
+#[derive(Debug, Clone)]
+pub enum Stmt {
+    Expr(Expr),
+    /// let/const/var declaration with a single binding (M2 subset).
+    VarDecl {
+        name: String,
+        init: Option<Expr>,
+    },
+    Return(Option<Expr>),
+    If {
+        test: Expr,
+        consequent: Box<Stmt>,
+        alternate: Option<Box<Stmt>>,
+    },
+    While {
+        test: Expr,
+        body: Box<Stmt>,
+    },
+    /// `switch (expr) { case e: ...; default: ... }`. `None` is `default`.
+    Switch {
+        discriminant: Expr,
+        cases: Vec<(Option<Expr>, Vec<Stmt>)>,
+    },
+    DoWhile {
+        body: Box<Stmt>,
+        test: Expr,
+    },
+    ForOf {
+        var: String,
+        iterable: Expr,
+        body: Box<Stmt>,
+    },
+    ForIn {
+        var: String,
+        object: Expr,
+        body: Box<Stmt>,
+    },
+    Block(Vec<Stmt>),
+    /// A group of statements inserted by parser desugaring (multi-declarator
+    /// `var`, classic `for`) that must NOT introduce a new lexical scope.
+    NoScopeBlock(Vec<Stmt>),
+    FunctionDecl {
+        name: String,
+        params: Vec<String>,
+        body: Vec<Stmt>,
+        async_: bool,
+    },
+    Throw(Expr),
+    Break,
+    Continue,
+    Try {
+        try_block: Vec<Stmt>,
+        catch_param: Option<String>,
+        catch_block: Option<Vec<Stmt>>,
+        finally_block: Option<Vec<Stmt>>,
+    },
+    Empty,
+    /// `import ... from 'spec'` — M4 subset: named + default + namespace.
+    Import {
+        spec: String,
+        bindings: ImportBindings,
+    },
+    /// `export ...` — M4 subset.
+    Export(ExportKind),
+}
+
+/// Import binding forms.
+#[derive(Debug, Clone)]
+pub enum ImportBindings {
+    /// `import 'spec'` (side-effect only).
+    None,
+    /// `import defaultName from 'spec'`.
+    Default(String),
+    /// `import { a, b as c } from 'spec'`.
+    Named(Vec<(String, String)>),
+    /// `import * as ns from 'spec'`.
+    Namespace(String),
+}
+
+/// Export forms.
+#[derive(Debug, Clone)]
+pub enum ExportKind {
+    /// `export function f(){}` / `export let x = ...`.
+    Decl(Box<Stmt>),
+    /// `export { a, b as c }`.
+    Named(Vec<(String, String)>),
+    /// `export default <expr>`.
+    Default(Expr),
+}
+
+/// Expressions.
+#[derive(Debug, Clone)]
+pub enum Expr {
+    Number(f64),
+    String(String),
+    Bool(bool),
+    Null,
+    Undefined,
+    Ident(String),
+    This,
+    Array(Vec<Option<Expr>>),
+    Object(Vec<(String, Expr)>),
+    Function {
+        name: Option<String>,
+        params: Vec<String>,
+        body: Vec<Stmt>,
+        async_: bool,
+    },
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
+    Update {
+        op: UpdateOp,
+        prefix: bool,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinaryOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Logical {
+        op: LogicalOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    /// The comma operator: evaluate left, return right.
+    Comma(Box<Expr>, Box<Expr>),
+    Assign {
+        op: AssignOp,
+        target: Box<Expr>,
+        value: Box<Expr>,
+    },
+    Conditional {
+        test: Box<Expr>,
+        consequent: Box<Expr>,
+        alternate: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+        line: u32,
+    },
+    /// `fn?.()` — call only when the callee is not null/undefined.
+    OptionalCall {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+        line: u32,
+    },
+    Member {
+        object: Box<Expr>,
+        property: Box<Expr>,
+        computed: bool,
+    },
+    OptionalChain {
+        object: Box<Expr>,
+        property: Box<Expr>,
+        computed: bool,
+    },
+    New {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Arrow {
+        params: Vec<String>,
+        body: Box<ArrowBody>,
+        async_: bool,
+    },
+    Await(Box<Expr>),
+    Yield(Box<Expr>),
+    Template(Vec<TemplatePart>),
+    Spread(Box<Expr>),
+}
+
+/// An arrow function body: either an expression or a block.
+#[derive(Debug, Clone)]
+pub enum ArrowBody {
+    Expr(Expr),
+    Block(Vec<Stmt>),
+}
+
+/// A template literal part: literal text or a substitution expression.
+#[derive(Debug, Clone)]
+pub enum TemplatePart {
+    Literal(String),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UnaryOp {
+    Neg,
+    Plus,
+    Not,
+    BitNot,
+    Typeof,
+    Void,
+    Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UpdateOp {
+    Inc,
+    Dec,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    EqEq,
+    EqEqEq,
+    NotEq,
+    NotEqEq,
+    Lt,
+    Gt,
+    LtEq,
+    GtEq,
+    BitAnd,
+    BitOr,
+    BitXor,
+    UShr,
+    Shl,
+    Shr,
+    Pow,
+    In,
+    InstanceOf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LogicalOp {
+    And,
+    Or,
+    Coalesce,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AssignOp {
+    Assign,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Xor,
+    BitOr,
+    BitAnd,
+    Shl,
+    Shr,
+    UShr,
+    Pow,
+    Coalesce,
+    Or,
+    And,
+}

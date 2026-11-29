@@ -1,0 +1,88 @@
+//! Layout boxes and their geometry.
+
+use swiftforge_dom::NodeId;
+
+use crate::geometry::Rect;
+
+/// The kind of a layout box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoxKind {
+    /// A block-level box (div, p, etc.).
+    Block,
+    /// An inline box (span, etc.).
+    Inline,
+    /// A run of text within an inline box.
+    Text,
+    /// A flex container (row or column).
+    Flex,
+}
+
+/// A layout box. Distinct from the DOM node; references it by id.
+#[derive(Debug, Clone)]
+pub struct LayoutBox {
+    pub node: NodeId,
+    pub kind: BoxKind,
+    /// Content-box rectangle in absolute coordinates.
+    pub rect: Rect,
+    /// Resolved margins/padding/border widths (content-box model).
+    pub margin: Spacing,
+    pub padding: Spacing,
+    pub border: Spacing,
+    pub font_size: f32,
+    pub color: (u8, u8, u8),
+    pub background: Option<(u8, u8, u8)>,
+    /// For flex containers: true = column direction.
+    pub flex_column: bool,
+    /// Text content for text boxes (already line-broken if wrapped).
+    pub text: String,
+    /// Line boxes: (y_offset_from_rect_top, width) for text boxes.
+    pub lines: Vec<LineBox>,
+    pub children: Vec<LayoutBox>,
+}
+
+/// A single line of text within a text box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineBox {
+    pub y: f32,
+    pub width: f32,
+}
+
+/// Edge spacing (top/right/bottom/left) in pixels.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Spacing {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+impl Spacing {
+    pub fn all(v: f32) -> Self {
+        Spacing {
+            top: v,
+            right: v,
+            bottom: v,
+            left: v,
+        }
+    }
+
+    pub fn horizontal(&self) -> f32 {
+        self.left + self.right
+    }
+
+    pub fn vertical(&self) -> f32 {
+        self.top + self.bottom
+    }
+}
+
+impl LayoutBox {
+    /// The border-box rectangle (content rect expanded by padding + border).
+    pub fn border_rect(&self) -> Rect {
+        Rect {
+            x: self.rect.x - self.padding.left - self.border.left,
+            y: self.rect.y - self.padding.top - self.border.top,
+            width: self.rect.width + self.padding.horizontal() + self.border.horizontal(),
+            height: self.rect.height + self.padding.vertical() + self.border.vertical(),
+        }
+    }
+}
