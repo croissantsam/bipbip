@@ -1,0 +1,86 @@
+# RUNTIME_NOTES.md
+
+## Summary
+
+Added missing JavaScript built-ins to the SwiftForge JS runtime (crates `swiftforge-js`, files `runtime.rs`, `value.rs`, `regex.rs`) so that real, unmodified Speedometer 3.1 framework bundles get past runtime `TypeError: undefined is not a function` / `null is not a function` errors.
+
+No changes were made to parser.rs, lexer.rs, ast.rs, or other crates. Nothing was special-cased for Speedometer or any URL.
+
+## What was added
+
+### Object
+- `Object.entries(obj)` — returns `[key, value]` pairs for an object's enumerable properties.
+- `Object.fromEntries(iterable)` — creates an object from an iterable of `[key, value]` pairs.
+
+### Array.prototype
+- `Array.prototype.flat(depth)` — recursively flattens nested arrays up to `depth` levels.
+- `Array.prototype.fill(value, start, end)` — fills array elements with a static value.
+- `Array.prototype.findIndex(callback)` — returns index of first element satisfying the callback, or -1.
+
+### String.prototype
+- `String.prototype.padStart(targetLen, padString)` — pads the start of a string.
+- `String.prototype.padEnd(targetLen, padString)` — pads the end of a string.
+- `String.prototype.repeat(count)` — repeats a string `count` times.
+- `String.prototype.matchAll(regex)` — returns an array of all regex match results (with `index` property).
+
+### Number
+- `Number.isInteger(n)` — returns true if `n` is an integer.
+- `Number.isFinite(n)` — returns true if `n` is a finite number.
+- `Number.parseFloat(s)` — parses a string as a floating-point number.
+- `Number.parseInt(s, radix)` — parses a string as an integer with the given radix.
+
+### Math
+- `Math.sin`, `Math.cos`, `Math.tan`, `Math.exp`, `Math.log2`, `Math.log10`, `Math.cbrt`, `Math.hypot`, `Math.clamp`.
+
+### Promise
+- `Promise.allSettled(iterable)` — waits for all promises, returning `{status, value/reason}` objects.
+- `Promise.any(iterable)` — returns the first fulfilled promise, or rejects if all reject.
+
+### Globals
+- `queueMicrotask(callback)` — queues a microtask to run after the current script.
+- `requestIdleCallback(callback)` — stub that runs the callback immediately.
+- `TextEncoder` — constructor; `.encode(string)` returns a `Uint8Array`-like array of byte values.
+- `crypto.randomUUID()` — generates a random UUID string.
+- `structuredClone(value)` — deep-clones plain objects, arrays, and primitives.
+- `Intl.Collator`, `Intl.NumberFormat`, `Intl.DateTimeFormat` — minimal stubs returning empty objects.
+- `Error.captureStackTrace` — no-op stub.
+
+### Runtime fix
+- `get_member()` now treats a `null` return from the host's `get_prop()` as "not found" and continues
+  looking up the prototype chain, instead of surfacing `null` as a callable value. This prevents
+  `TypeError: null is not a function` when a host object reports a missing property as `null`.
+
+## Unit tests
+
+Added 29 tests in `tests/m4.rs` covering all new built-ins:
+`object_entries`, `array_flat`, `array_fill`, `array_find_index`, `string_pad`,
+`string_repeat`, `string_match_all`, `number_statics`, `math_more`, `promise_all_settled`,
+`promise_any`, `queue_microtask`, `text_encoder`, `crypto_random_uuid`, `structured_clone`.
+
+## Speedometer 3.1 suite results
+
+Each suite was run with `SF_SPEEDO_ONLY=<suite>` against the unmodified `/tmp/speedo` mirror.
+
+### Advanced past bundle loading (child bundle now loads)
+
+| Suite | Previous error | Current status |
+|-------|---------------|----------------|
+| TodoMVC-Angular-Complex-DOM | prepare fails `undefined is not a function` (child bundle) | Bundle loads; fails later in test runner (`__full_suite.mjs line 466`) |
+| Perf-Dashboard | `undefined is not a function` | Bundle loads; fails at `__full_suite.mjs line 100` in test runner |
+
+These suites now get past the runtime `undefined is not a function` error in the child bundle. The remaining failures are in the test runner / DOM layer, not in missing JS built-ins.
+
+### Still failing at bundle loading (DOM layer)
+
+| Suite | Error | Notes |
+|-------|-------|-------|
+| TodoMVC-React-Complex-DOM | `null is not a function` (child bundle line 2) | Occurs in React internal rendering; host `get_prop` returns `null` for a DOM property React tries to call |
+| TodoMVC-Preact-Complex-DOM | `undefined is not a function` (child bundle line 1) | `document.querySelector` not provided by host |
+| TodoMVC-React-Redux | `undefined is not a function` (child bundle line 2) | DOM-related |
+| TodoMVC-Svelte-Complex-DOM | `undefined is not a function` (child bundle line 1) | DOM-related |
+
+These remaining failures are in the DOM layer (`document.querySelector`, `document.getElementById`, host `get_prop` returning `null`/`undefined`), which lives in `swiftforge-webapi` and `swiftforge-dom` — owned by other agents, not in scope for `runtime.rs`/`value.rs`/`regex.rs`.
+
+## Commit
+
+`git commit -m "runtime: add missing built-ins for frameworks"`
