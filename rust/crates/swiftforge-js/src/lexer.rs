@@ -215,12 +215,19 @@ impl<'a> Lexer<'a> {
 
     fn lex_number(&mut self) -> Result<TokenKind> {
         let start = self.pos;
-        if self.peek() == Some('.') { self.bump(); }
+        let mut has_leading_dot = false;
+        if self.peek() == Some('.') {
+            self.bump();
+            has_leading_dot = true;
+        }
         while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
             self.bump();
         }
-        if self.peek() == Some('.') && matches!(self.peek2(), Some(c) if c.is_ascii_digit()) {
-            self.bump();
+        // Handle trailing decimal point (e.g., `1.` or `1..toString` where first `.` is decimal)
+        // Consume `.` if present (but not if we already consumed a leading dot like `.5`)
+        if !has_leading_dot && self.peek() == Some('.') {
+            self.bump(); // consume the decimal point
+            // If followed by digits, consume them too (normal float)
             while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
                 self.bump();
             }
@@ -267,7 +274,8 @@ impl<'a> Lexer<'a> {
                 | TokenKind::Comma | TokenKind::Assign | TokenKind::Colon
                 | TokenKind::Return | TokenKind::Plus | TokenKind::Minus
                 | TokenKind::Star | TokenKind::Slash | TokenKind::EqEq
-                | TokenKind::EqEqEq | TokenKind::And | TokenKind::Or
+                | TokenKind::EqEqEq | TokenKind::NotEq | TokenKind::NotEqEq
+                | TokenKind::And | TokenKind::Or
                 | TokenKind::Question | TokenKind::Arrow
                 | TokenKind::Typeof | TokenKind::Void | TokenKind::Delete
                 | TokenKind::Case | TokenKind::Throw | TokenKind::Not
@@ -431,7 +439,7 @@ impl<'a> Lexer<'a> {
                 TokenKind::Spread
             }
             '.' => TokenKind::Dot,
-            '?' if self.peek() == Some('.') => {
+            '?' if self.peek() == Some('.') && !matches!(self.peek2(), Some(c) if c.is_ascii_digit()) => {
                 self.bump();
                 TokenKind::QuestionDot
             }
