@@ -179,3 +179,166 @@ fn array_push_pop() {
     assert_eq!(eval("let a = [1]; a.push(2); a.length").to_number(), 2.0);
     assert_eq!(eval("let a = [1,2]; a.pop()").to_number(), 2.0);
 }
+
+// Object.entries
+#[test]
+fn object_entries() {
+    let v = eval("Object.entries({a: 1, b: 2}).length");
+    assert_eq!(v.to_number(), 2.0);
+    // Check entries contain expected key-value pairs (order not guaranteed due to HashMap)
+    let v = eval("Object.entries({b: 2, a: 1})");
+    if let Value::Object(o) = &v {
+        let o = o.borrow();
+        assert_eq!(o.elements.len(), 2);
+        let mut keys: Vec<String> = o.elements.iter().map(|e| {
+            if let Value::Object(pair) = e {
+                let p = pair.borrow();
+                p.elements.first().cloned().unwrap_or(Value::Undefined).to_string()
+            } else {
+                String::new()
+            }
+        }).collect();
+        keys.sort();
+        assert_eq!(keys, vec!["a".to_string(), "b".to_string()]);
+    } else {
+        panic!("expected array");
+    }
+    let v = eval("Object.entries([10, 20])[1][1]");
+    assert_eq!(v.to_number(), 20.0);
+}
+
+// Array.prototype.flat
+#[test]
+fn array_flat() {
+    assert_eq!(eval("[1, [2, [3]]].flat().length").to_number(), 3.0);
+    assert_eq!(eval("[1, [2, [3]]].flat(1)[1]").to_number(), 2.0);
+    assert_eq!(eval("[1, [2, [3]]].flat(2)[2]").to_number(), 3.0);
+}
+
+// Array.prototype.fill
+#[test]
+fn array_fill() {
+    let v = eval("let a = [1,2,3]; a.fill(0); a[1]");
+    assert_eq!(v.to_number(), 0.0);
+    let v = eval("let a = [1,2,3]; a.fill(5, 1); a[0]");
+    assert_eq!(v.to_number(), 1.0);
+    assert_eq!(eval("let a = [1,2,3]; a.fill(5, 1).length").to_number(), 3.0);
+}
+
+// Array.prototype.findIndex
+#[test]
+fn array_find_index() {
+    assert_eq!(eval("[1,2,3].findIndex(x => x > 1)").to_number(), 1.0);
+    assert_eq!(eval("[1,2,3].findIndex(x => x > 10)").to_number(), -1.0);
+}
+
+// String.prototype.padStart / padEnd
+#[test]
+fn string_pad() {
+    assert_eq!(eval("'5'.padStart(2, '0')").to_string(), "05");
+    assert_eq!(eval("'5'.padEnd(2, '0')").to_string(), "50");
+}
+
+// String.prototype.repeat
+#[test]
+fn string_repeat() {
+    assert_eq!(eval("'ab'.repeat(3)").to_string(), "ababab");
+    assert_eq!(eval("'x'.repeat(0)").to_string(), "");
+}
+
+// String.prototype.matchAll
+#[test]
+fn string_match_all() {
+    let v = eval("'a1 b2 c3'.matchAll(/\\d/g).length");
+    assert_eq!(v.to_number(), 3.0);
+}
+
+// Number.isInteger / isFinite / parseFloat / parseInt
+#[test]
+fn number_statics() {
+    assert_eq!(eval("Number.isInteger(3)").to_string(), "true");
+    assert_eq!(eval("Number.isInteger(3.5)").to_string(), "false");
+    assert_eq!(eval("Number.isFinite(5)").to_string(), "true");
+    assert_eq!(eval("Number.isFinite(Infinity)").to_string(), "false");
+    assert_eq!(eval("Number.parseFloat('3.14')").to_number(), 3.14);
+    assert_eq!(eval("Number.parseInt('0x10', 16)").to_number(), 16.0);
+}
+
+// Math additional methods
+#[test]
+fn math_more() {
+    assert!((eval("Math.sin(0)").to_number() - 0.0).abs() < 1e-10);
+    assert!((eval("Math.cos(0)").to_number() - 1.0).abs() < 1e-10);
+    assert!((eval("Math.exp(1)").to_number() - 2.718281828).abs() < 1e-6);
+    assert!((eval("Math.hypot(3, 4)").to_number() - 5.0).abs() < 1e-10);
+    assert_eq!(eval("Math.clamp(5, 0, 10)").to_number(), 5.0);
+    assert_eq!(eval("Math.clamp(15, 0, 10)").to_number(), 10.0);
+}
+
+// Promise.allSettled
+#[test]
+fn promise_all_settled() {
+    let v = eval(
+        "let out = ''; \
+         Promise.allSettled([Promise.resolve(1), Promise.reject('x')]).then(function(r){ \
+             out = r[0].status + r[1].status; \
+         }); out",
+    );
+    assert_eq!(v.to_string(), "fulfilledrejected");
+}
+
+// Promise.any
+#[test]
+fn promise_any() {
+    let v = eval(
+        "let out = ''; \
+         Promise.any([Promise.reject('a'), Promise.resolve(1)]).then(function(r){ \
+             out = 'ok:' + r; \
+         }); out",
+    );
+    assert_eq!(v.to_string(), "ok:1");
+}
+
+// queueMicrotask
+#[test]
+fn queue_microtask() {
+    let v = eval(
+        "let out = ''; \
+         queueMicrotask(function(){ out = 'mq'; }); \
+         out",
+    );
+    assert_eq!(v.to_string(), "mq");
+}
+
+// TextEncoder
+#[test]
+fn text_encoder() {
+    assert_eq!(eval("typeof TextEncoder").to_string(), "function");
+    let v = eval("new TextEncoder().encode('ab')");
+    if let Value::Object(o) = &v {
+        let o = o.borrow();
+        assert_eq!(o.elements.len(), 2);
+    } else {
+        panic!("expected array, got {:?}", v);
+    }
+}
+
+// crypto.randomUUID
+#[test]
+fn crypto_random_uuid() {
+    let v = eval("crypto.randomUUID()");
+    let s = v.to_string();
+    assert!(s.len() == 36, "UUID should be 36 chars, got {s}");
+    assert!(s.contains('-'), "UUID should contain dashes");
+}
+
+// structuredClone
+#[test]
+fn structured_clone() {
+    let v = eval("structuredClone({a: 1, b: [2, 3]}).a");
+    assert_eq!(v.to_number(), 1.0);
+    let v = eval("structuredClone([1, 2, 3])[1]");
+    assert_eq!(v.to_number(), 2.0);
+    let v = eval("structuredClone(42)");
+    assert_eq!(v.to_number(), 42.0);
+}

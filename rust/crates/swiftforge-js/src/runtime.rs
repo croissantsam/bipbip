@@ -264,6 +264,54 @@ impl<'a> Interpreter<'a> {
         self.global.borrow_mut().define("undefined".to_string(), Value::Undefined);
         self.global.borrow_mut().define("isNaN".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| Ok(Value::Bool(a.first().map(|v| v.to_number().is_nan()).unwrap_or(true))))))));
         self.global.borrow_mut().define("isFinite".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| Ok(Value::Bool(a.first().map(|v| v.to_number().is_finite()).unwrap_or(false))))))));
+        // queueMicrotask: queues a microtask to run after the current script.
+        self.global.borrow_mut().define("queueMicrotask".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            let cb = a.first().cloned().unwrap_or(Value::Undefined);
+            it.enqueue(Box::new(move |i| {
+                i.invoke(Value::Undefined, cb.clone(), Vec::new())?;
+                Ok(())
+            }));
+            Ok(Value::Undefined)
+        })))));
+        // requestIdleCallback: stub that runs the callback immediately.
+        self.global.borrow_mut().define("requestIdleCallback".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            let cb = a.first().cloned().unwrap_or(Value::Undefined);
+            let _ = it.invoke(Value::Undefined, cb.clone(), Vec::new());
+            Ok(Value::Undefined)
+        })))));
+        // TextEncoder: minimal UTF-8 encoder constructor.
+        let te = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, _a| {
+            let inst = Value::object();
+            inst.as_object().borrow_mut().set("encode", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let s = a.first().map(|v| v.to_string()).unwrap_or_default();
+                let bytes: Vec<Value> = s.bytes().map(|b| Value::Number(b as f64)).collect();
+                Ok(Value::array(bytes))
+            })))));
+            Ok(inst)
+        }))));
+        self.global.borrow_mut().define("TextEncoder".to_string(), te);
+        // structuredClone: minimal structured clone (deep copy for plain objects/arrays).
+        self.global.borrow_mut().define("structuredClone".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            let v = a.first().cloned().unwrap_or(Value::Undefined);
+            Ok(structured_clone_value(it, &v))
+        })))));
+        // crypto.randomUUID
+        let crypto = Value::object();
+        crypto.as_object().borrow_mut().set("randomUUID", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+            let n = uuid_random_u64();
+            Ok(Value::string(format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", n >> 32, (n >> 16) as u32 as u16 as u64, (n >> 8) as u32 as u16 as u64, n as u16 as u64, n & 0xFFFFFFFFFFFF)))
+        })))));
+        self.global.borrow_mut().define("crypto".to_string(), crypto);
+        // Intl: minimal stub (collator, etc. not needed for framework bundles).
+        let intl = Value::object();
+        for name in ["Collator", "NumberFormat", "DateTimeFormat"] {
+            intl.as_object().borrow_mut().set(name, Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::object()))))));
+        }
+        self.global.borrow_mut().define("Intl".to_string(), intl);
+        // Error.captureStackTrace: no-op stub.
+        if let Value::Object(eo) = &error_ctor {
+            eo.borrow_mut().set("captureStackTrace", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
+        }
     }
 
     fn install_set_map(&mut self) {
@@ -434,6 +482,23 @@ impl<'a> Interpreter<'a> {
         math.as_object().borrow_mut().set("trunc", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).trunc())))))));
         math.as_object().borrow_mut().set("random", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| Ok(Value::Number(0.5)))))));
         math.as_object().borrow_mut().set("sign", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| { let x=a.first().map(|v|v.to_number()).unwrap_or(0.0); Ok(Value::Number(if x>0.0{1.0}else if x<0.0{-1.0}else{0.0})) })))));
+        math.as_object().borrow_mut().set("sin", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).sin())))))));
+        math.as_object().borrow_mut().set("cos", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).cos())))))));
+        math.as_object().borrow_mut().set("tan", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).tan())))))));
+        math.as_object().borrow_mut().set("exp", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).exp())))))));
+        math.as_object().borrow_mut().set("log2", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).log2())))))));
+        math.as_object().borrow_mut().set("log10", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).log10())))))));
+        math.as_object().borrow_mut().set("cbrt", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).cbrt())))))));
+        math.as_object().borrow_mut().set("hypot", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| {
+            let m = a.iter().map(|v| v.to_number()).fold(0.0, |acc, x| acc + x*x).sqrt();
+            Ok(Value::Number(m))
+        })))));
+        math.as_object().borrow_mut().set("clamp", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| {
+            let v = a.first().map(|v| v.to_number()).unwrap_or(0.0);
+            let min = a.get(1).map(|v| v.to_number()).unwrap_or(f64::NEG_INFINITY);
+            let max = a.get(2).map(|v| v.to_number()).unwrap_or(f64::INFINITY);
+            Ok(Value::Number(v.clamp(min, max)))
+        })))));
         math.as_object().borrow_mut().set("PI", Value::Number(std::f64::consts::PI));
         math.as_object().borrow_mut().set("E", Value::Number(std::f64::consts::E));
         self.global.borrow_mut().define("Math".to_string(), math);
@@ -1065,6 +1130,51 @@ impl<'a> Interpreter<'a> {
             })))),
         );
         object.as_object().borrow_mut().set(
+            "entries",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let v = a.first().cloned().unwrap_or(Value::Undefined);
+                let mut out = Vec::new();
+                if let Value::Object(o) = &v {
+                    let o = o.borrow();
+                    if o.is_array {
+                        for (i, el) in o.elements.iter().enumerate() {
+                            out.push(Value::array(vec![Value::string(i.to_string()), el.clone()]));
+                        }
+                    } else {
+                        for (k, val) in o.props.iter() {
+                            out.push(Value::array(vec![Value::string(k.clone()), val.clone()]));
+                        }
+                    }
+                }
+                Ok(Value::array(out))
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "fromEntries",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let v = a.first().cloned().unwrap_or(Value::Undefined);
+                let obj = Value::object();
+                if let Value::Object(o) = &v {
+                    let o = o.borrow();
+                    if let Value::Object(dst) = &obj {
+                        let mut dst = dst.borrow_mut();
+                        for entry in o.elements.iter() {
+                            if let Value::Object(pair) = entry {
+                                let p = pair.borrow();
+                                if p.elements.len() >= 2 {
+                                    dst.set(
+                                        &to_property_key(&p.elements[0]),
+                                        p.elements.get(1).cloned().unwrap_or(Value::Undefined),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(obj)
+            })))),
+        );
+        object.as_object().borrow_mut().set(
             "assign",
             Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
                 // Object.assign(target, ...sources)
@@ -1182,6 +1292,45 @@ impl<'a> Interpreter<'a> {
         self.global.borrow_mut().define("String".to_string(), primitive_ctor("String"));
         self.global.borrow_mut().define("Number".to_string(), primitive_ctor("Number"));
         self.global.borrow_mut().define("Boolean".to_string(), primitive_ctor("Boolean"));
+        // Number static methods.
+        let num_ctor = self.global.borrow().get("Number").unwrap_or(Value::Undefined);
+        if let Value::Function(nf) = &num_ctor {
+            let ptr = Rc::as_ptr(nf) as usize;
+            FN_PROPS.with(|m| {
+                let mut m = m.borrow_mut();
+                let entry = m.entry(ptr).or_insert_with(|| Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())));
+                entry.borrow_mut().insert("isInteger".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                    let v = a.first().cloned().unwrap_or(Value::Undefined);
+                    Ok(Value::Bool(if let Value::Number(n) = v { n.is_finite() && n == n.trunc() } else { false }))
+                })))));
+                entry.borrow_mut().insert("isFinite".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                    let v = a.first().cloned().unwrap_or(Value::Undefined);
+                    Ok(Value::Bool(if let Value::Number(n) = v { n.is_finite() } else { false }))
+                })))));
+                entry.borrow_mut().insert("parseFloat".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                    let raw = a.first().map(|v| v.to_string()).unwrap_or_default();
+                    let mut end = 0;
+                    for (i, c) in raw.char_indices() {
+                        if c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E') { end = i + c.len_utf8(); }
+                        else { break; }
+                    }
+                    Ok(Value::Number(raw[..end].parse::<f64>().unwrap_or(f64::NAN)))
+                })))));
+                entry.borrow_mut().insert("parseInt".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                    let raw = a.first().map(|v| v.to_string()).unwrap_or_default().trim().to_string();
+                    let radix = a.get(1).map(|v| v.to_number() as u32).unwrap_or(10);
+                    let (sign, body) = if let Some(rest) = raw.strip_prefix('-') { (-1.0, rest) } else if let Some(rest) = raw.strip_prefix('+') { (1.0, rest) } else { (1.0, raw.as_str()) };
+                    let digits = if radix == 16 { body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")).unwrap_or(body) } else { body };
+                    let mut value = 0.0;
+                    let mut any = false;
+                    for c in digits.chars() {
+                        if let Some(d) = c.to_digit(radix) { value = value * radix as f64 + d as f64; any = true; }
+                        else { break; }
+                    }
+                    Ok(if any { Value::Number(sign * value) } else { Value::Number(f64::NAN) })
+                })))));
+            });
+        }
     }
 
     /// Drain the microtask queue (run all queued promise reactions).
@@ -2163,9 +2312,13 @@ impl<'a> Interpreter<'a> {
 
     fn get_member(&mut self, o: &Value, key: &str) -> Result<Value> {
         self.profile.member_gets += 1;
-        // Host objects first.
+        // Host objects first. Treat a null return as "not found" so we keep
+        // looking (e.g. on the prototype chain) instead of surfacing null as
+        // a callable value.
         if let Some(v) = self.ctx.get_prop(o, key) {
-            return Ok(v);
+            if !matches!(v, Value::Null) {
+                return Ok(v);
+            }
         }
         if let Value::Function(f) = o {
             let ptr = Rc::as_ptr(f) as usize;
@@ -2323,6 +2476,55 @@ impl<'a> Interpreter<'a> {
                 }
                 if key == "replaceAll" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let from=a.first().map(|v|v.to_string()).unwrap_or_default(); let to=a.get(1).map(|v|v.to_string()).unwrap_or_default(); Ok(Value::string(s.replace(&from,&to))) }))))); }
                 if key == "split" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let sep=a.first().map(|v|v.to_string()).unwrap_or_default(); let parts: Vec<Value> = s.split(&sep).map(|p| Value::string(p.to_string())).collect(); Ok(Value::array(parts)) }))))); }
+                if key == "padStart" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+                    let target_len = a.first().map(|v| v.to_number() as usize).unwrap_or(0);
+                    let pad = a.get(1).map(|v| v.to_string()).unwrap_or_else(|| " ".to_string());
+                    if s.len() >= target_len || pad.is_empty() { return Ok(Value::string(s.to_string())); }
+                    let mut result = String::new();
+                    let pad_chars: Vec<char> = pad.chars().collect();
+                    while result.chars().count() + s.len() < target_len {
+                        result.extend(pad_chars.iter().cloned());
+                    }
+                    let needed = target_len - s.len();
+                    let take = needed.min(result.chars().count());
+                    let pad_part: String = result.chars().take(take).collect();
+                    Ok(Value::string(format!("{}{}", pad_part, s)))
+                }))))); }
+                if key == "padEnd" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+                    let target_len = a.first().map(|v| v.to_number() as usize).unwrap_or(0);
+                    let pad = a.get(1).map(|v| v.to_string()).unwrap_or_else(|| " ".to_string());
+                    if s.len() >= target_len || pad.is_empty() { return Ok(Value::string(s.to_string())); }
+                    let mut result = s.to_string();
+                    let pad_chars: Vec<char> = pad.chars().collect();
+                    while result.len() < target_len {
+                        result.extend(pad_chars.iter().cloned());
+                    }
+                    result.truncate(target_len);
+                    Ok(Value::string(result))
+                }))))); }
+                if key == "repeat" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+                    let count = a.first().map(|v| v.to_number() as usize).unwrap_or(0);
+                    let mut result = String::new();
+                    for _ in 0..count { result.push_str(&s); }
+                    Ok(Value::string(result))
+                }))))); }
+                if key == "matchAll" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |it,_t,a| {
+                    let pattern = a.first().cloned().unwrap_or(Value::Undefined);
+                    let mut src = if let Value::Object(o) = &pattern { o.borrow().get("source").map(|v| v.to_string()).unwrap_or_default() } else { String::new() };
+                    // The lexer appends flags to the source string; strip trailing flag chars.
+                    while let Some(c) = src.chars().last() {
+                        if matches!(c, 'g' | 'i' | 'm' | 's' | 'u' | 'y') { src.pop(); } else { break; }
+                    }
+                    let matches = crate::regex::find_matches(&src, &s);
+                    let mut out = Vec::new();
+                    for (a, b) in matches {
+                        let m: String = s.chars().skip(a).take(b - a).collect();
+                        let arr = Value::array(vec![Value::string(m)]);
+                        if let Value::Object(o) = &arr { o.borrow_mut().set("index", Value::Number(a as f64)); }
+                        out.push(arr);
+                    }
+                    Ok(Value::array(out))
+                }))))); }
                 Ok(string_prop(s, key))
             }
             Value::Promise(p) => self.promise_member(p, key),
@@ -2426,10 +2628,11 @@ impl<'a> Interpreter<'a> {
                     },
                 )))))
             }
-            Value::Function(_) if key == "race" || key == "all" => {
-                // Promise.race / Promise.all statics. Real harness code uses
-                // race for timeouts; bundles use all for async batches.
+            Value::Function(_) if key == "race" || key == "all" || key == "allSettled" || key == "any" => {
+                // Promise.race / Promise.all / Promise.allSettled / Promise.any statics.
                 let is_all = key == "all";
+                let is_all_settled = key == "allSettled";
+                let is_any = key == "any";
                 Ok(Value::Function(Rc::new(Function::Native(Box::new(
                     move |it, _t, args| {
                         let p = it.new_promise();
@@ -2474,6 +2677,126 @@ impl<'a> Interpreter<'a> {
                                     *rem -= 1;
                                     if *rem == 0 {
                                         it.resolve_promise(p.clone(), Value::array(results.borrow().clone()))?;
+                                    }
+                                }
+                            }
+                        } else if is_all_settled {
+                            let results = Rc::new(RefCell::new(vec![Value::Undefined; items.len()]));
+                            let remaining = Rc::new(RefCell::new(items.len()));
+                            if items.is_empty() {
+                                it.resolve_promise(p.clone(), Value::array(Vec::new()))?;
+                            }
+                            for (i, v) in items.into_iter().enumerate() {
+                                let idx = i;
+                                if let Value::Promise(inner) = v {
+                                    let p_ok = p.clone();
+                                    let r_ok = results.clone();
+                                    let rem_ok = remaining.clone();
+                                    let on_ok = Value::Function(Rc::new(Function::Native(Box::new(
+                                        move |it2, _t2, a2| {
+                                            let val = a2.first().cloned().unwrap_or(Value::Undefined);
+                                            let obj = Value::object();
+                                            if let Value::Object(o) = &obj {
+                                                o.borrow_mut().set("status", Value::string("fulfilled"));
+                                                o.borrow_mut().set("value", val);
+                                            }
+                                            r_ok.borrow_mut()[idx] = obj;
+                                            let mut rem = rem_ok.borrow_mut();
+                                            *rem -= 1;
+                                            if *rem == 0 {
+                                                it2.resolve_promise(p_ok.clone(), Value::array(r_ok.borrow().clone()))?;
+                                            }
+                                            Ok(Value::Undefined)
+                                        },
+                                    ))));
+                                    let p_err = p.clone();
+                                    let r_ok_err = results.clone();
+                                    let rem_ok_err = remaining.clone();
+                                    let p_ok_err = p.clone();
+                                    let on_err = Value::Function(Rc::new(Function::Native(Box::new(
+                                        move |it2, _t2, a2| {
+                                            let val = a2.first().cloned().unwrap_or(Value::Undefined);
+                                            let obj = Value::object();
+                                            if let Value::Object(o) = &obj {
+                                                o.borrow_mut().set("status", Value::string("rejected"));
+                                                o.borrow_mut().set("reason", val);
+                                            }
+                                            r_ok_err.borrow_mut()[idx] = obj;
+                                            let mut rem = rem_ok_err.borrow_mut();
+                                            *rem -= 1;
+                                            if *rem == 0 {
+                                                it2.resolve_promise(p_ok_err.clone(), Value::array(r_ok_err.borrow().clone()))?;
+                                            }
+                                            Ok(Value::Undefined)
+                                        },
+                                    ))));
+                                    it.attach_reaction(inner, on_ok, on_err);
+                                } else {
+                                    let obj = Value::object();
+                                    if let Value::Object(o) = &obj {
+                                        o.borrow_mut().set("status", Value::string("fulfilled"));
+                                        o.borrow_mut().set("value", v);
+                                    }
+                                    results.borrow_mut()[idx] = obj;
+                                    let mut rem = remaining.borrow_mut();
+                                    *rem -= 1;
+                                    if *rem == 0 {
+                                        it.resolve_promise(p.clone(), Value::array(results.borrow().clone()))?;
+                                    }
+                                }
+                            }
+                        } else if is_any {
+                            let remaining = Rc::new(RefCell::new(items.len()));
+                            let settled = Rc::new(RefCell::new(false));
+                            let first_rejection = Rc::new(RefCell::new(Value::Undefined));
+                            if items.is_empty() {
+                                it.reject_promise(p.clone(), Value::string("All promises were rejected")).map(|_| ());
+                            }
+                            for v in items {
+                                if let Value::Promise(inner) = v {
+                                    let p_ok = p.clone();
+                                    let rem_ok = remaining.clone();
+                                    let set_ok = settled.clone();
+                                    let first_rej = first_rejection.clone();
+                                    let on_ok = Value::Function(Rc::new(Function::Native(Box::new(
+                                        move |it2, _t2, a2| {
+                                            let mut s = set_ok.borrow_mut();
+                                if !*s {
+                                                *s = true;
+                                                let val = a2.first().cloned().unwrap_or(Value::Undefined);
+                                            let _ = it2.resolve_promise(p_ok.clone(), val);
+                                            }
+                                            Ok(Value::Undefined)
+                                        },
+                                    ))));
+                                    let p_err = p.clone();
+                                    let rem_err = remaining.clone();
+                                    let set_err = settled.clone();
+                                    let first_rej2 = first_rejection.clone();
+                                    let on_err = Value::Function(Rc::new(Function::Native(Box::new(
+                                        move |it2, _t2, a2| {
+                                            let val = a2.first().cloned().unwrap_or(Value::Undefined);
+                                            let mut s = set_err.borrow_mut();
+                                            if !*s {
+                                                *first_rej2.borrow_mut() = val;
+                                            }
+                                            let mut rem = rem_err.borrow_mut();
+                                            *rem -= 1;
+                                            if *rem == 0 {
+                                                let mut s2 = set_err.borrow_mut();
+                                                if !*s2 {
+                                                    let _ = it2.reject_promise(p_err.clone(), first_rej2.borrow().clone());
+                                                }
+                                            }
+                                            Ok(Value::Undefined)
+                                        },
+                                    ))));
+                                    it.attach_reaction(inner, on_ok, on_err);
+                                } else {
+                                    let mut s = settled.borrow_mut();
+                                    if !*s {
+                                        *s = true;
+                                        let _ = it.resolve_promise(p.clone(), v);
                                     }
                                 }
                             }
@@ -2645,6 +2968,23 @@ impl<'a> Interpreter<'a> {
                                 },
                             )))));
                         }
+                        "fill" => {
+                            return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                                move |_it, _t, args| {
+                                    let mut a = arr.borrow_mut();
+                                    let v = args.first().cloned().unwrap_or(Value::Undefined);
+                                    let len = a.elements.len() as i64;
+                                    let mut start = args.get(1).map(|v| v.to_number() as i64).unwrap_or(0);
+                                    if start < 0 { start = (len + start).max(0); } else { start = start.min(len); }
+                                    let mut end = args.get(2).map(|v| v.to_number() as i64).unwrap_or(len);
+                                    if end < 0 { end = (len + end).max(0); } else { end = end.min(len); }
+                                    for i in start..end {
+                                        if let Some(el) = a.elements.get_mut(i as usize) { *el = v.clone(); }
+                                    }
+                                    Ok(Value::Object(arr.clone()))
+                                },
+                            )))));
+                        }
                         "filter" => {
                             return Ok(Value::Function(Rc::new(Function::Native(Box::new(
                                 move |it, _t, args| {
@@ -2741,6 +3081,17 @@ impl<'a> Interpreter<'a> {
                                 },
                             )))));
                         }
+                        "flat" => {
+                            return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                                move |it, _t, args| {
+                                    let depth = args.first().map(|v| v.to_number() as usize).unwrap_or(1);
+                                    let items = arr.borrow().elements.clone();
+                                    let mut out = Vec::new();
+                                    flat_helper(&items, depth, &mut out);
+                                    Ok(Value::array(out))
+                                },
+                            )))));
+                        }
                         "flatMap" => {
                             return Ok(Value::Function(Rc::new(Function::Native(Box::new(
                                 move |it, _t, args| {
@@ -2765,6 +3116,18 @@ impl<'a> Interpreter<'a> {
                                         if it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64)])?.is_truthy() { return Ok(v); }
                                     }
                                     Ok(Value::Undefined)
+                                },
+                            )))));
+                        }
+                        "findIndex" => {
+                            return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                                move |it, _t, args| {
+                                    let cb = args.first().cloned().unwrap_or(Value::Undefined);
+                                    let items = arr.borrow().elements.clone();
+                                    for (i, v) in items.into_iter().enumerate() {
+                                        if it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64)])?.is_truthy() { return Ok(Value::Number(i as f64)); }
+                                    }
+                                    Ok(Value::Number(-1.0))
                                 },
                             )))));
                         }
@@ -4020,3 +4383,92 @@ fn ms_to_local_hours(ms: f64) -> f64 { ms_to_utc_hours(ms) }
 fn ms_to_local_minutes(ms: f64) -> f64 { ms_to_utc_minutes(ms) }
 fn ms_to_local_seconds(ms: f64) -> f64 { ms_to_utc_seconds(ms) }
 fn ms_to_local_milliseconds(ms: f64) -> f64 { ms_to_utc_milliseconds(ms) }
+
+/// Recursively flatten an array up to `depth` levels into `out`.
+fn flat_helper(items: &[Value], depth: usize, out: &mut Vec<Value>) {
+    for v in items {
+        if depth > 0 {
+            if let Value::Object(o) = v {
+                let o = o.borrow();
+                if o.is_array {
+                    flat_helper(&o.elements, depth - 1, out);
+                    continue;
+                }
+            }
+        }
+        out.push(v.clone());
+    }
+}
+
+/// Deep-clone a value for structuredClone (handles plain objects, arrays,
+/// primitives, and promises by returning the same promise).
+fn structured_clone_value(_it: &mut crate::runtime::Interpreter, v: &Value) -> Value {
+    match v {
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => v.clone(),
+        Value::Object(o) => {
+            let o = o.borrow();
+            if o.is_array {
+                let mut out = Vec::new();
+                for el in &o.elements {
+                    out.push(structured_clone_value_dummy(el));
+                }
+                Value::array(out)
+            } else {
+                let mut obj = Value::object();
+                if let Value::Object(o2) = &obj {
+                    let mut o2 = o2.borrow_mut();
+                    for (k, val) in o.props.iter() {
+                        o2.set(k, structured_clone_value_dummy(val));
+                    }
+                }
+                obj
+            }
+        }
+        Value::Function(_) | Value::Promise(_) => v.clone(),
+    }
+}
+
+/// Shallow clone helper for structuredClone (primitives and known types only).
+fn structured_clone_value_dummy(v: &Value) -> Value {
+    match v {
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => v.clone(),
+        Value::Object(o) => {
+            let o = o.borrow();
+            if o.is_array {
+                let mut out = Vec::new();
+                for el in &o.elements {
+                    out.push(structured_clone_value_dummy(el));
+                }
+                Value::array(out)
+            } else {
+                let mut obj = Value::object();
+                if let Value::Object(o2) = &obj {
+                    let mut o2 = o2.borrow_mut();
+                    for (k, val) in o.props.iter() {
+                        o2.set(k, structured_clone_value_dummy(val));
+                    }
+                }
+                obj
+            }
+        }
+        _ => v.clone(),
+    }
+}
+
+/// Simple xorshift-based pseudo-random numbers for crypto.randomUUID.
+thread_local! {
+    static UUID_COUNTER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn uuid_random_u64() -> u64 {
+    UUID_COUNTER.with(|c| {
+        let mut n = c.get().wrapping_add(0x9E3779B97F4A7C15);
+        n ^= n >> 30;
+        n = n.wrapping_mul(0xBF58476D1CE4E5B9);
+        n ^= n >> 27;
+        n = n.wrapping_mul(0x94D049BB133111EB);
+        n ^= n >> 31;
+        c.set(n);
+        n
+    })
+}
