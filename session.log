@@ -1,0 +1,101 @@
+[0m
+> build · nvidia/nemotron-3.5-super-vl:free
+[0m→ [0mRead TASK.md 
+> build · nvidia/nemotron-3.5-super-vl:free
+I'll start by exploring the codebase structure and the key files mentioned in the task.
+[0m→ [0mRead rust/crates/swiftforge-js/src/value.rs 
+[0m→ [0mRead rust/crates/swiftforge-js/src/runtime.rs 
+> build · nvidia/nemotron-3.5-super-vl:free
+Let me read the rest of runtime.rs to understand the `invoke` method and how `Function::User` is invoked.
+[0m→ [0mRead rust/crates/swiftforge-js/src/runtime.rs [90m[offset=990][0m
+> build · nvidia/nemotron-3.5-super-vl:free
+Let me read the rest of runtime.rs to find `call_with_this` and how user functions are invoked.
+[0m→ [0mRead rust/crates/swiftforge-js/src/runtime.rs [90m[offset=2108][0m
+> build · nvidia/nemotron-3.5-super-vl:free
+Let me continue reading to find `call_with_this`, `call`, and `construct`.
+[0m→ [0mRead rust/crates/swiftforge-js/src/runtime.rs [90m[offset=2997][0m
+> build · nvidia/nemotron-3.5-super-vl:free
+Now let me look at the crate's lib.rs and existing tests to understand `crate::parse` and test structure.
+[0m→ [0mRead rust/crates/swiftforge-js/src/lib.rs 
+[0m✱ [0mGlob "rust/crates/swiftforge-js/tests/**/*.rs" [90m3 matches[0m
+[0m✱ [0mGlob "rust/crates/swiftforge-js/src/**/*.rs" [90m8 matches[0m
+> build · nvidia/nemotron-3.5-super-vl:free
+Let me look at the existing test files to understand test structure, and check the AST for function-related nodes.
+[0m→ [0mRead rust/crates/swiftforge-js/tests/js.rs [90m[limit=120][0m
+[0m✱ [0mGrep "pub enum Stmt|pub enum Expr|FunctionDecl|Stmt::Function|Expr::Function" [90min rust/crates/swiftforge-js/src/ast.rs · 3 matches[0m
+> build · nvidia/nemotron-3.5-super-vl:free
+[0m→ [0mRead rust/crates/swiftforge-js/src/ast.rs [90m[limit=170][0m
+> build · nvidia/nemotron-3.5-super-vl:free
+Let me look at the parser to understand how to parse a function body, and check the rest of js.rs tests.
+[0m→ [0mRead rust/crates/swiftforge-js/tests/js.rs [90m[offset=120, limit=200][0m
+[0m✱ [0mGrep "fn parse_function|fn parse_stmt|FunctionDecl|pub fn parse" [90min rust/crates/swiftforge-js/src/parser.rs · 8 matches[0m
+> build · nvidia/nemotron-3.5-super-vl:free
+[0m→ [0mRead rust/crates/swiftforge-js/src/parser.rs [90m[offset=740, limit=80][0m
+> build · nvidia/nemotron-3.5-super-vl:free
+[91m[1mError: [0mConnection lost while reading the response: ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()
+> build · nvidia/nemotron-3.5-super-vl:free
+[0m✱ [0mGrep "fn parse_block_body|fn parse_function_expr|fn parse_expr_function" [90min rust/crates/swiftforge-js/src/parser.rs · 1 match[0m
+> build · nvidia/nemotron-3.5-super-vl:free
+[0m✱ [0mGrep "TokenKind::Function|Expr::Function|parse_function" [90min rust/crates/swiftforge-js/src/parser.rs · 13 matches[0m
+> build · nvidia/nemotron-3.5-super-vl:free
+Now I have a clear understanding. Let me check if `Function` global already exists anywhere, and look at the parser's handling to make sure my approach works.
+[0m→ [0mRead rust/crates/swiftforge-js/src/parser.rs [90m[offset=840, limit=40][0m
+[0m✱ [0mGrep ""Function"" [90min rust/crates/swiftforge-js · 0 matches[0m
+> build · nvidia/nemotron-3.5-super-vl:free
+Now I'll implement the `Function` constructor. Let me add it to `install_builtins` in runtime.rs.
+[0m← [0mEdit rust/crates/swiftforge-js/src/runtime.rs
+Index: rust/crates/swiftforge-js/src/runtime.rs
+===================================================================
+--- rust/crates/swiftforge-js/src/runtime.rs
++++ rust/crates/swiftforge-js/src/runtime.rs
+@@ -311,8 +311,38 @@
+         // Error.captureStackTrace: no-op stub.
+         if let Value::Object(eo) = &error_ctor {
+             eo.borrow_mut().set("captureStackTrace", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
+         }
++        // `Function` constructor: Function(body) or Function(param, ..., body).
++        // The last argument is the function body; preceding arguments are param names.
++        // `Function()` (no args) yields an empty body.
++        let function_ctor = Value::Function(Rc::new(Function::Native(Box::new(move |it, _this, args| {
++            let src_args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
++            let (params, body) = if src_args.is_empty() {
++                (Vec::new(), String::new())
++            } else {
++                let last = src_args.len() - 1;
++                (src_args[..last].to_vec(), src_args[last].clone())
++            };
++            let params_src = params.join(", ");
++            let source = format!("function __fn__({params_src}) {{ {body} }}");
++            let program = crate::parse(&source)
++                .map_err(|e| Error::new(format!("Function: {e}")))?;
++            let (params, body) = match program.body.into_iter().next() {
++                Some(Stmt::FunctionDecl { params, body, .. }) => (params, body),
++                _ => return Err(Error::new("Function: failed to parse body")),
++            };
++            let f = Value::Function(Rc::new(Function::User {
++                name: None,
++                params,
++                body: Rc::new(body),
++                closure: it.global.clone(),
++                this: None,
++                async_: false,
++            }));
++            Ok(f)
++        }))));
++        self.global.borrow_mut().define("Function".to_string(), function_ctor);
+     }
+ 
+     fn install_set_map(&mut self) {
+         // Minimal Set
+
+> build · nvidia/nemotron-3.5-super-vl:free
+> build · nvidia/nemotron-3.5-super-vl:free
+> build · nvidia/nemotron-3.5-super-vl:free
+> build · nvidia/nemotron-3.5-super-vl:free
+> build · nvidia/nemotron-3.5-super-vl:free
+> build · nvidia/nemotron-3.5-super-vl:free
+> build · nvidia/nemotron-3.5-super-vl:free
+> build · nvidia/nemotron-3.5-super-vl:free
+> build · nvidia/nemotron-3.5-super-vl:free
+> build · nvidia/nemotron-3.5-super-vl:free
+> build · nvidia/nemotron-3.5-super-vl:free

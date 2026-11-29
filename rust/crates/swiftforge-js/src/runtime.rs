@@ -312,6 +312,36 @@ impl<'a> Interpreter<'a> {
         if let Value::Object(eo) = &error_ctor {
             eo.borrow_mut().set("captureStackTrace", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
         }
+        // `Function` constructor: Function(body) or Function(param, ..., body).
+        // The last argument is the function body; preceding arguments are param names.
+        // `Function()` (no args) yields an empty body.
+        let function_ctor = Value::Function(Rc::new(Function::Native(Box::new(move |it, _this, args| {
+            let src_args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let (params, body) = if src_args.is_empty() {
+                (Vec::new(), String::new())
+            } else {
+                let last = src_args.len() - 1;
+                (src_args[..last].to_vec(), src_args[last].clone())
+            };
+            let params_src = params.join(", ");
+            let source = format!("function __fn__({params_src}) {{ {body} }}");
+            let program = crate::parse(&source)
+                .map_err(|e| Error::new(format!("Function: {e}")))?;
+            let (params, body) = match program.body.into_iter().next() {
+                Some(Stmt::FunctionDecl { params, body, .. }) => (params, body),
+                _ => return Err(Error::new("Function: failed to parse body")),
+            };
+            let f = Value::Function(Rc::new(Function::User {
+                name: None,
+                params,
+                body: Rc::new(body),
+                closure: it.global.clone(),
+                this: None,
+                async_: false,
+            }));
+            Ok(f)
+        }))));
+        self.global.borrow_mut().define("Function".to_string(), function_ctor);
     }
 
     fn install_set_map(&mut self) {
