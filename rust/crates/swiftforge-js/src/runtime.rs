@@ -557,7 +557,7 @@ impl<'a> Interpreter<'a> {
                 }
                 Value::Object(o) => {
                     let o = o.borrow();
-                    for (k, v) in o.props.iter() { pairs.as_object().borrow_mut().set(k, Value::string(v.to_string())); }
+                    for (k, v) in o.ordered() { pairs.as_object().borrow_mut().set(&k, Value::string(v.to_string())); }
                 }
                 _ => {}
             }
@@ -579,20 +579,20 @@ impl<'a> Interpreter<'a> {
             obj.as_object().borrow_mut().set("delete", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
                 let k = a.first().map(|v| v.to_string()).unwrap_or_default();
                 let mut p = pairs_del.as_object().borrow_mut();
-                p.props.remove(&k);
+                p.delete(&k);
                 Ok(Value::Undefined)
             })))));
             let pairs_keys = pairs.clone();
             obj.as_object().borrow_mut().set("keys", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
                 let p = pairs_keys.as_object().borrow();
-                let ks: Vec<Value> = p.props.keys().map(|k| Value::string(k.clone())).collect();
+                let ks: Vec<Value> = p.keys().into_iter().map(Value::string).collect();
                 Ok(Value::array(ks))
             })))));
             let pairs_tos = pairs.clone();
             obj.as_object().borrow_mut().set("toString", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
                 let p = pairs_tos.as_object().borrow();
                 let mut parts: Vec<String> = Vec::new();
-                for (k, v) in p.props.iter() { parts.push(format!("{}={}", k, v.to_string())); }
+                for (k, v) in p.ordered() { parts.push(format!("{}={}", k, v.to_string())); }
                 Ok(Value::string(parts.join("&")))
             })))));
             Ok(obj)
@@ -1245,7 +1245,7 @@ impl<'a> Interpreter<'a> {
         if let Value::Function(f) = &date_ctor {
             let canonical = fn_proto_get_or_create(f);
             if let (Value::Object(src), Value::Object(dst)) = (&proto, &canonical) {
-                let methods: Vec<(String, Value)> = src.borrow().props.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                let methods: Vec<(String, Value)> = src.borrow().ordered();
                 for (k, v) in methods { dst.borrow_mut().set(&k, v); }
             }
         }
@@ -1291,8 +1291,8 @@ impl<'a> Interpreter<'a> {
                             out.push(Value::array(vec![Value::string(i.to_string()), el.clone()]));
                         }
                     } else {
-                        for (k, val) in o.props.iter() {
-                            out.push(Value::array(vec![Value::string(k.clone()), val.clone()]));
+                        for (k, val) in o.ordered() {
+                            out.push(Value::array(vec![Value::string(k), val]));
                         }
                     }
                 }
@@ -1334,7 +1334,7 @@ impl<'a> Interpreter<'a> {
                         if let Value::Object(s) = src {
                             let s = s.borrow();
                             let mut d = dst.borrow_mut();
-                            for (k, v) in s.props.iter() { d.set(k, v.clone()); }
+                            for (k, v) in s.ordered() { d.set(&k, v); }
                             if s.is_array {
                                 for (i, el) in s.elements.iter().enumerate() { d.set(&i.to_string(), el.clone()); }
                             }
@@ -1430,10 +1430,10 @@ impl<'a> Interpreter<'a> {
                 let descs = a.get(1).cloned().unwrap_or(Value::Undefined);
                 if let (Value::Object(o), Value::Object(dmap)) = (&obj, &descs) {
                     let dmap = dmap.borrow();
-                    for (k, desc) in dmap.props.iter() {
+                    for (k, desc) in dmap.ordered() {
                         if let Value::Object(d) = desc {
                             let d = d.borrow();
-                            if let Some(v) = d.get("value") { o.borrow_mut().set(k, v.clone()); }
+                            if let Some(v) = d.get("value") { o.borrow_mut().set(&k, v.clone()); }
                         }
                     }
                 }
@@ -1984,7 +1984,7 @@ impl<'a> Interpreter<'a> {
                         if o.is_array {
                             (0..o.elements.len()).map(|i| i.to_string()).collect()
                         } else {
-                            o.props.keys().cloned().collect()
+                            o.keys()
                         }
                     }
                     _ => Vec::new(),
@@ -2074,8 +2074,8 @@ impl<'a> Interpreter<'a> {
                         if let Value::Object(src) = &val {
                             let src = src.borrow();
                             let mut dst = obj.as_object().borrow_mut();
-                            for (sk, sv) in src.props.iter() {
-                                dst.set(sk, sv.clone());
+                            for (sk, sv) in src.ordered() {
+                                dst.set(&sk, sv);
                             }
                             if src.is_array {
                                 for (i, el) in src.elements.iter().enumerate() {
@@ -2164,6 +2164,19 @@ impl<'a> Interpreter<'a> {
                         other => self.eval(other, env)?,
                     };
                     return Ok(Value::string(v.type_of()));
+                }
+                // `delete obj.prop` / `delete obj[key]` must actually remove
+                // the property; deleting anything else is a no-op returning true.
+                if *op == UnaryOp::Delete {
+                    if let Expr::Member { object, property, computed } = expr.as_ref() {
+                        let o = self.eval(object, env)?;
+                        let key = self.member_key(property, *computed, env)?;
+                        if let Value::Object(obj) = &o {
+                            obj.borrow_mut().delete(&key);
+                        }
+                        return Ok(Value::Bool(true));
+                    }
+                    return Ok(Value::Bool(true));
                 }
                 let v = self.eval(expr, env)?;
                 apply_unary(*op, &v)
@@ -2317,9 +2330,16 @@ impl<'a> Interpreter<'a> {
                     }
                     let f = self.get_member(&this, &key)?;
                     if std::env::var("SF_DEBUG_CALL").is_ok() { eprintln!("CALL key={} argc={} this_is_obj={}", key, argv.len(), matches!(this, Value::Object(_))); }
+                    if matches!(f, Value::Undefined) && std::env::var("SF_DEBUG_UNDEF").is_ok() {
+                        let stack = self.call_stack.iter().rev().take(6).cloned().collect::<Vec<_>>().join(" <- ");
+                        eprintln!("UNDEF-MEMBER key={} this={} argc={} line={} stack=[{}]", key, this.to_string(), argv.len(), self.last_call_line, stack);
+                    }
                     return self.call_with_this(this, f, argv);
                 }
                 let f = self.eval(callee, env)?;
+                if matches!(f, Value::Undefined) && std::env::var("SF_DEBUG_UNDEF").is_ok() {
+                    eprintln!("UNDEF-CALLEE argc={}", args.len());
+                }
                 let mut argv = Vec::new();
                 for a in args {
                     self.eval_arg(a, env, &mut argv)?;
@@ -4131,9 +4151,9 @@ fn json_stringify(v: &Value) -> String {
                 format!("[{}]", parts.join(","))
             } else {
                 let parts: Vec<String> = o
-                    .props
-                    .iter()
-                    .map(|(k, val)| format!("{}:{}", json_quote(k), json_stringify(val)))
+                    .ordered()
+                    .into_iter()
+                    .map(|(k, val)| format!("{}:{}", json_quote(&k), json_stringify(&val)))
                     .collect();
                 format!("{{{}}}", parts.join(","))
             }
@@ -4315,7 +4335,7 @@ fn array_ctor() -> Value {
     if let Value::Function(fun) = &f {
         let canonical = fn_proto_get_or_create(fun);
         if let (Value::Object(src), Value::Object(dst)) = (&proto, &canonical) {
-            let methods: Vec<(String, Value)> = src.borrow().props.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let methods: Vec<(String, Value)> = src.borrow().ordered();
             for (k, v) in methods { dst.borrow_mut().set(&k, v); }
         }
     }
@@ -4348,7 +4368,7 @@ fn object_keys(v: &Value) -> Vec<Value> {
                     .map(|i| Value::string(i.to_string()))
                     .collect()
             } else {
-                o.props.keys().map(|k| Value::string(k.clone())).collect()
+                o.keys().into_iter().map(Value::string).collect()
             }
         }
         _ => Vec::new(),
@@ -4362,7 +4382,7 @@ fn object_values(v: &Value) -> Vec<Value> {
             if o.is_array {
                 o.elements.clone()
             } else {
-                o.props.values().cloned().collect()
+                o.ordered().into_iter().map(|(_, v)| v).collect()
             }
         }
         _ => Vec::new(),
@@ -4751,8 +4771,8 @@ fn structured_clone_value(_it: &mut crate::runtime::Interpreter, v: &Value) -> V
                 let mut obj = Value::object();
                 if let Value::Object(o2) = &obj {
                     let mut o2 = o2.borrow_mut();
-                    for (k, val) in o.props.iter() {
-                        o2.set(k, structured_clone_value_dummy(val));
+                    for (k, val) in o.ordered() {
+                        o2.set(&k, structured_clone_value_dummy(&val));
                     }
                 }
                 obj
@@ -4778,8 +4798,8 @@ fn structured_clone_value_dummy(v: &Value) -> Value {
                 let mut obj = Value::object();
                 if let Value::Object(o2) = &obj {
                     let mut o2 = o2.borrow_mut();
-                    for (k, val) in o.props.iter() {
-                        o2.set(k, structured_clone_value_dummy(val));
+                    for (k, val) in o.ordered() {
+                        o2.set(&k, structured_clone_value_dummy(&val));
                     }
                 }
                 obj
@@ -4988,8 +5008,8 @@ fn record_for_observer(record: &Value, wants_old: bool) -> Value {
     {
         let s = src.borrow();
         let mut d = out.as_object().borrow_mut();
-        for (k, v) in s.props.iter() {
-            d.props.insert(k.clone(), v.clone());
+        for (k, v) in s.ordered() {
+            d.set(&k, v);
         }
         if !wants_old {
             d.set("oldValue", Value::Null);

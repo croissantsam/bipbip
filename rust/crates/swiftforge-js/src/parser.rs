@@ -1562,7 +1562,18 @@ impl Parser {
     }
 
     fn parse_call_member(&mut self) -> Result<Expr> {
+        Ok(self.parse_call_member_mode(false)?.0)
+    }
+
+    /// Parse a call/member chain. In `new_mode`, the first argument list
+    /// encountered closes the `new` expression itself, and every suffix
+    /// after it (`.prop`, `[idx]`, `(args)`, tagged template) applies to the
+    /// *result* of `new` — i.e. `new Foo().bar` is `(new Foo()).bar`, never
+    /// `new (Foo().bar)`. Returns whether this chain already contains a `new`
+    /// expression (so the caller does not wrap it a second time).
+    fn parse_call_member_mode(&mut self, new_mode: bool) -> Result<(Expr, bool)> {
         let mut e = self.parse_primary()?;
+        let mut created_new = matches!(e, Expr::New { .. });
         loop {
             match self.peek().clone() {
                 TokenKind::QuestionDot if matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::LParen)) => {
@@ -1648,16 +1659,25 @@ impl Parser {
                         }
                     }
                     self.expect(&TokenKind::RParen, "')'")?;
-                    e = Expr::Call {
-                        callee: Box::new(e),
-                        args,
-                        line: call_line,
-                    };
+                    if new_mode && !created_new {
+                        // This argument list belongs to `new`, not to a call.
+                        created_new = true;
+                        e = Expr::New {
+                            callee: Box::new(e),
+                            args,
+                        };
+                    } else {
+                        e = Expr::Call {
+                            callee: Box::new(e),
+                            args,
+                            line: call_line,
+                        };
+                    }
                 }
                 _ => break,
             }
         }
-        Ok(e)
+        Ok((e, created_new))
     }
 
     fn parse_primary(&mut self) -> Result<Expr> {
@@ -1897,14 +1917,19 @@ impl Parser {
                 })
             }
             TokenKind::New => {
-                let callee = self.parse_call_member()?;
-                // Extract args if it's a Call.
-                match callee {
-                    Expr::Call { callee, args, .. } => Ok(Expr::New { callee, args }),
-                    other => Ok(Expr::New {
-                        callee: Box::new(other),
+                // `new C(args).prop` must parse as `(new C(args)).prop`.
+                // The callee chain is parsed in new-mode so that only the
+                // first argument list closes the `new`; later suffixes bind
+                // to the result. If no argument list was given (`new C`),
+                // wrap the callee here.
+                let (e, created) = self.parse_call_member_mode(true)?;
+                if created {
+                    Ok(e)
+                } else {
+                    Ok(Expr::New {
+                        callee: Box::new(e),
                         args: Vec::new(),
-                    }),
+                    })
                 }
             }
             _other => Err(syntax(format!(

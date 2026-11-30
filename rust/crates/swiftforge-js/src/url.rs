@@ -149,8 +149,9 @@ pub fn install(interp: &mut Interpreter) {
     // URLSearchParams
     let usp_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, args| {
         let mut pairs: Vec<(String, String)> = Vec::new();
-        if let Some(first) = args.first() {
-                if let Value::String(s) = first {
+        match args.first() {
+            // A query string: "?a=1&b=2".
+            Some(Value::String(s)) => {
                 let q = s.trim_start_matches('?');
                 for part in q.split('&') {
                     if part.is_empty() {
@@ -159,9 +160,32 @@ pub fn install(interp: &mut Interpreter) {
                     let mut kv = part.splitn(2, '=');
                     let k = kv.next().unwrap_or("").to_string();
                     let v = kv.next().unwrap_or("").to_string();
-                    pairs.push((k, v));
+                    pairs.push((decode_component(&k), decode_component(&v)));
                 }
             }
+            // A record: { a: 1, b: 2 }.
+            Some(Value::Object(o)) if !o.borrow().is_array => {
+                let props: Vec<(String, String)> = o
+                    .borrow()
+                    .ordered()
+                    .into_iter()
+                    .map(|(k, v)| (k, v.to_string()))
+                    .collect();
+                pairs.extend(props);
+            }
+            // A sequence of [key, value] pairs.
+            Some(Value::Object(o)) if o.borrow().is_array => {
+                let items = o.borrow().elements.clone();
+                for item in items {
+                    if let Value::Object(p) = item {
+                        let p = p.borrow();
+                        if p.is_array && p.elements.len() >= 2 {
+                            pairs.push((p.elements[0].to_string(), p.elements[1].to_string()));
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
         let arr: Vec<Value> = pairs
             .into_iter()
@@ -242,19 +266,46 @@ pub fn install(interp: &mut Interpreter) {
                 let value = args.get(1).map(|v| v.to_string()).unwrap_or_default();
                 if let Value::Object(o) = this {
                     if let Some(Value::Object(a)) = o.borrow().get("__p").cloned() {
-                        a.borrow_mut().elements.retain(|pair| {
-                            if let Value::Object(p) = pair {
-                                let p = p.borrow();
-                                p.elements.first().map(|v| v.to_string()).as_deref()
-                                    != Some(name.as_str())
-                            } else {
-                                true
+                        let mut elems = a.borrow_mut().elements.clone();
+                        let matches: Vec<usize> = elems
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, pair)| match pair {
+                                Value::Object(p) => (p.borrow().elements.first().map(|v| v.to_string())
+                                    == Some(name.clone())).then_some(i),
+                                _ => None,
+                            })
+                            .collect();
+                        match matches.first() {
+                            // Replace the first matching pair's value in place,
+                            // then drop any further pairs with the same name.
+                            Some(&first) => {
+                                if let Value::Object(p) = &elems[first] {
+                                    let mut p = p.borrow_mut();
+                                    if p.elements.len() >= 2 {
+                                        p.elements[1] = Value::string(value);
+                                    } else {
+                                        p.elements.push(Value::string(value));
+                                    }
+                                }
+                                let mut to_drop = std::collections::HashSet::new();
+                                for i in matches.iter().skip(1) {
+                                    to_drop.insert(*i);
+                                }
+                                let mut idx = 0;
+                                elems.retain(|_| {
+                                    let keep = !to_drop.contains(&idx);
+                                    idx += 1;
+                                    keep
+                                });
                             }
-                        });
-                        a.borrow_mut().elements.push(Value::array(vec![
-                            Value::string(name),
-                            Value::string(value),
-                        ]));
+                            // No existing pair: append a new one.
+                            None => elems.push(Value::array(vec![
+                                Value::string(name),
+                                Value::string(value),
+                            ])),
+                        }
+                        a.borrow_mut().elements = elems;
                     }
                 }
                 Ok(Value::Undefined)
@@ -304,25 +355,122 @@ pub fn install(interp: &mut Interpreter) {
             })))),
         );
 
-        // entries
+        // entries() -> [[key, value], ...]
         inst.as_object().borrow_mut().set(
             "entries",
             Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
-                let mut out = Vec::new();
-                if let Value::Object(o) = this {
+                let out = pairs_of(&this)
+                    .into_iter()
+                    .map(|(k, v)| Value::array(vec![k, v]))
+                    .collect::<Vec<_>>();
+                Ok(Value::array(out))
+            })))),
+        );
+
+        // keys() -> [key, ...]
+        inst.as_object().borrow_mut().set(
+            "keys",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+                let out = pairs_of(&this).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+                Ok(Value::array(out))
+            })))),
+        );
+
+        // values() -> [value, ...]
+        inst.as_object().borrow_mut().set(
+            "values",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+                let out = pairs_of(&this).into_iter().map(|(_, v)| v).collect::<Vec<_>>();
+                Ok(Value::array(out))
+            })))),
+        );
+
+        // forEach(callback, thisArg?)
+        inst.as_object().borrow_mut().set(
+            "forEach",
+            Value::Function(Rc::new(Function::Native(Box::new(|it, this, args| {
+                let cb = args.first().cloned().unwrap_or(Value::Undefined);
+                let this_arg = args.get(1).cloned().unwrap_or(Value::Undefined);
+                for (k, v) in pairs_of(&this) {
+                    it.invoke(this_arg.clone(), cb.clone(), vec![v, k, this.clone()])?;
+                }
+                Ok(Value::Undefined)
+            })))),
+        );
+
+        // sort() — sort pairs by key name (stable).
+        inst.as_object().borrow_mut().set(
+            "sort",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+                if let Value::Object(o) = &this {
                     if let Some(Value::Object(a)) = o.borrow().get("__p").cloned() {
-                        for pair in a.borrow().elements.iter() {
-                            if let Value::Object(p) = pair {
-                                out.push(pair.clone());
-                            }
-                        }
+                        a.borrow_mut().elements.sort_by(|x, y| {
+                            let key = |v: &Value| match v {
+                                Value::Object(p) => p.borrow().elements.first().map(|s| s.to_string()).unwrap_or_default(),
+                                other => other.to_string(),
+                            };
+                            key(x).cmp(&key(y))
+                        });
                     }
                 }
-                Ok(Value::array(out))
+                Ok(Value::Undefined)
             })))),
         );
 
         Ok(inst)
     }))));
     interp.global().borrow_mut().define("URLSearchParams".to_string(), usp_ctor);
+}
+/// The `(key, value)` pairs backing a `URLSearchParams` instance.
+fn pairs_of(this: &Value) -> Vec<(Value, Value)> {
+    let items = match this {
+        Value::Object(o) => match o.borrow().get("__p").cloned() {
+            Some(Value::Object(a)) if a.borrow().is_array => a.borrow().elements.clone(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    items
+        .into_iter()
+        .filter_map(|p| match p {
+            Value::Object(o) => {
+                let b = o.borrow();
+                Some((b.elements.first()?.clone(), b.elements.get(1)?.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Percent-decode a `application/x-www-form-urlencoded` component.
+fn decode_component(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(hex, 16) {
+                    Ok(b) => {
+                        out.push(b);
+                        i += 3;
+                    }
+                    Err(_) => {
+                        out.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }

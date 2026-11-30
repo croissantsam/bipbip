@@ -395,3 +395,92 @@ fn tosorted_basic() {
 fn str_match_basic() {
     assert_eq!(eval("'abc123'.match('[0-9]+')").to_string(), "123");
 }
+
+#[test]
+fn urlsearchparams_keys_values_entries() {
+    assert_eq!(
+        eval("new URLSearchParams('a=1&b=2').keys().join(',')").to_string(),
+        "a,b"
+    );
+    assert_eq!(
+        eval("new URLSearchParams('a=1&b=2').values().join(',')").to_string(),
+        "1,2"
+    );
+    assert_eq!(
+        eval("new URLSearchParams('a=1&b=2').entries().map(p => p.join('=')).join(';')").to_string(),
+        "a=1;b=2"
+    );
+    // `Array.from(sp.keys())` — the shape used by Speedometer's params.mjs.
+    assert_eq!(
+        eval("Array.from(new URLSearchParams('x=1&y=2').keys()).join(',')").to_string(),
+        "x,y"
+    );
+}
+
+#[test]
+fn urlsearchparams_accepts_a_record() {
+    assert_eq!(
+        eval("new URLSearchParams({a: 1, b: 'two'}).toString()").to_string(),
+        "a=1&b=two"
+    );
+}
+
+#[test]
+fn urlsearchparams_append_set_delete_and_for_each() {
+    assert_eq!(
+        eval("var s = new URLSearchParams('a=1'); s.append('b', '2'); s.append('b', '3'); s.toString()")
+            .to_string(),
+        "a=1&b=2&b=3"
+    );
+    assert_eq!(
+        eval("var s = new URLSearchParams('a=1&b=2'); s.set('a', '9'); s.toString()").to_string(),
+        "a=9&b=2"
+    );
+    assert_eq!(
+        eval("var s = new URLSearchParams('a=1&b=2'); s.delete('a'); s.toString()").to_string(),
+        "b=2"
+    );
+    assert_eq!(
+        eval("var s = new URLSearchParams('b=2&a=1'); s.sort(); s.toString()").to_string(),
+        "a=1&b=2"
+    );
+    assert_eq!(
+        eval("var s = new URLSearchParams('a=1&b=2'); var out = ''; s.forEach(function(v, k){ out += k + v; }); out")
+            .to_string(),
+        "a1b2"
+    );
+}
+
+#[test]
+fn object_property_order_is_insertion_order() {
+    // Property enumeration must be deterministic and follow insertion order
+    // (integer-like keys aside). This guards the Object `order` field.
+    assert_eq!(
+        eval("var o = {}; o.b = 1; o.a = 2; o.c = 3; Object.keys(o).join(',')").to_string(),
+        "b,a,c"
+    );
+    assert_eq!(
+        eval("var o = {z: 1, a: 2, m: 3}; Object.keys(o).join(',')").to_string(),
+        "z,a,m"
+    );
+    // for..in follows the same order.
+    assert_eq!(
+        eval("var o = {z: 1, a: 2, m: 3}; var s = ''; for (var k in o) { s += k; } s").to_string(),
+        "zam"
+    );
+    // JSON.stringify preserves order too.
+    assert_eq!(
+        eval("JSON.stringify({z: 1, a: 2})").to_string(),
+        "{\"z\":1,\"a\":2}"
+    );
+    // Re-assigning an existing key keeps its original position.
+    assert_eq!(
+        eval("var o = {a: 1, b: 2}; o.a = 9; Object.keys(o).join(',')").to_string(),
+        "a,b"
+    );
+    // delete then re-add moves the key to the end.
+    assert_eq!(
+        eval("var o = {a: 1, b: 2}; delete o.a; o.a = 3; Object.keys(o).join(',')").to_string(),
+        "b,a"
+    );
+}

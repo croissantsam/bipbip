@@ -133,13 +133,15 @@ impl DOMHandle {
         let is_element = n.kind() == NodeKind::Element;
 
         // Helper to create a native function Value capturing dom, doc_key, node
+        let docs_for_method = self.docs.clone();
         let make_method = |dom: SharedDom, doc_key: usize, node: NodeId, method_name: String| -> Value {
             let dom2 = dom.clone();
             let key = doc_key;
             let node_id = node;
             let method = method_name;
+            let docs = docs_for_method.clone();
             Value::Function(Rc::new(Function::Native(Box::new(move |interp, _this, args| {
-                DOMHandle::call_static(&dom2, key, node_id, &method, args, interp)
+                DOMHandle::call_static(&docs, &dom2, key, node_id, &method, args, interp)
             }))))
         };
 
@@ -275,6 +277,7 @@ impl DOMHandle {
 
     /// Static call helper for use in native function closures.
     pub fn call_static(
+        docs: &DocRegistry,
         dom: &SharedDom,
         doc_key: usize,
         node: NodeId,
@@ -284,7 +287,7 @@ impl DOMHandle {
     ) -> swiftforge_js::Result<Value> {
         // Take ownership of the RefMut so we can drop it before wrapping nodes
         let d = dom.borrow_mut();
-        Self::call_impl(d, doc_key, node, method, args, dom.clone())
+        Self::call_impl(d, docs, doc_key, node, method, args, dom.clone())
     }
 
     /// Call a method on a DOM node wrapper. Routes to `doc_key`.
@@ -292,13 +295,14 @@ impl DOMHandle {
         let dom = self.doc(doc_key);
         let dom_for_call = dom.clone();
         let d = dom.borrow_mut();
-        let result = Self::call_impl(d, doc_key, node, method, args, dom_for_call);
+        let result = Self::call_impl(d, &self.docs, doc_key, node, method, args, dom_for_call);
         Some(result)
     }
 
     /// Internal call implementation shared by call and call_static.
     fn call_impl(
         mut d: std::cell::RefMut<'_, Document>,
+        docs: &DocRegistry,
         doc_key: usize,
         node: NodeId,
         method: &str,
@@ -307,17 +311,27 @@ impl DOMHandle {
     ) -> swiftforge_js::Result<Value> {
         match method {
             "appendChild" => {
-                let child = args.first().and_then(unwrap_node);
-                match child {
-                    Some(c) => { d.append(node, c); Ok(args.first().cloned().unwrap_or(Value::Null)) }
+                match args.first() {
+                    Some(a) => match adopt_opt(docs, doc_key, &mut *d, a) {
+                        Some(c) => {
+                            d.append(node, c);
+                            Ok(args.first().cloned().unwrap_or(Value::Null))
+                        }
+                        None => Ok(Value::Null),
+                    },
                     None => Ok(Value::Null),
                 }
             }
             "insertBefore" => {
-                let child = args.first().and_then(unwrap_node);
                 let reference = args.get(1).and_then(unwrap_node);
-                match child {
-                    Some(c) => { d.insert_before(node, c, reference); Ok(args.first().cloned().unwrap_or(Value::Null)) }
+                match args.first() {
+                    Some(a) => match adopt_opt(docs, doc_key, &mut *d, a) {
+                        Some(c) => {
+                            d.insert_before(node, c, reference);
+                            Ok(args.first().cloned().unwrap_or(Value::Null))
+                        }
+                        None => Ok(Value::Null),
+                    },
                     None => Ok(Value::Null),
                 }
             }
@@ -329,16 +343,16 @@ impl DOMHandle {
             "remove" => { d.remove(node); Ok(Value::Undefined) }
             "append" => {
                 for a in &args {
-                    if let Some(c) = unwrap_node(a) { d.append(node, c); }
-                    else { let t = d.create_text(&a.to_string()); d.append(node, t); }
+                    let id = adopt_node(docs, doc_key, &mut *d, a);
+                    d.append(node, id);
                 }
                 Ok(Value::Undefined)
             }
             "prepend" => {
                 let first = d.node(node).children().first().copied();
                 for a in &args {
-                    if let Some(c) = unwrap_node(a) { d.insert_before(node, c, first); }
-                    else { let t = d.create_text(&a.to_string()); d.insert_before(node, t, first); }
+                    let id = adopt_node(docs, doc_key, &mut *d, a);
+                    d.insert_before(node, id, first);
                 }
                 Ok(Value::Undefined)
             }
@@ -365,7 +379,8 @@ impl DOMHandle {
                 let children: Vec<NodeId> = d.node(node).children().to_vec();
                 for c in children { d.remove(c); }
                 for a in &args {
-                    adopt_arg_static(doc_key, &mut *d, node, a);
+                    let id = adopt_node(docs, doc_key, &mut *d, a);
+                    d.append(node, id);
                 }
                 Ok(Value::Undefined)
             }
@@ -374,12 +389,8 @@ impl DOMHandle {
                     let pos = d.node(parent).children().iter().position(|&c| c == node);
                     let refchild = pos.and_then(|p| d.node(parent).children().get(p).copied());
                     for a in &args {
-                        if let Some(c) = unwrap_node(a) {
-                            match refchild { Some(r) => d.insert_before(parent, c, Some(r)), None => d.append(parent, c) }
-                        } else {
-                            let t = d.create_text(&a.to_string());
-                            match refchild { Some(r) => d.insert_before(parent, t, Some(r)), None => d.append(parent, t) }
-                        }
+                        let id = adopt_node(docs, doc_key, &mut *d, a);
+                        match refchild { Some(r) => d.insert_before(parent, id, Some(r)), None => d.append(parent, id) }
                     }
                     d.remove(node);
                 }
@@ -424,6 +435,9 @@ impl DOMHandle {
                 let m = query_all(&d, scope, &sel);
                 let dom2 = dom.clone();
                 drop(d);
+                if std::env::var("SF_DEBUG_QSA").is_ok() {
+                    eprintln!("QSA sel={:?} matches={}", sel, m.len());
+                }
                 return Ok(Value::array(m.into_iter().map(|n| wrap_node_keyed(&dom2, doc_key, n)).collect()));
             }
             "getElementsByTagName" => {
@@ -614,12 +628,13 @@ impl DOMHandle {
                 return Ok(wrap_node_keyed(&dom2, doc_key, nid));
             }
             "replaceChild" => {
-                let new_child = args.first().and_then(unwrap_node);
                 let old_child = args.get(1).and_then(unwrap_node);
-                if let (Some(new_c), Some(old_c)) = (new_child, old_child) {
+                if let Some(old_c) = old_child {
                     if let Some(parent) = d.node(old_c).parent() {
-                        d.insert_before(parent, new_c, Some(old_c));
-                        d.remove(old_c);
+                        if let Some(new_c) = args.first().and_then(|a| adopt_opt(docs, doc_key, &mut *d, a)) {
+                            d.insert_before(parent, new_c, Some(old_c));
+                            d.remove(old_c);
+                        }
                     }
                 }
                 Ok(Value::Undefined)
@@ -629,26 +644,85 @@ impl DOMHandle {
     }
 }
 
-/// Adopt an argument (DOM node or string) into `d` under `parent`. Cross-document
-/// moves copy the source subtree into `d`.
-fn adopt_arg(h: &DOMHandle, target_key: usize, d: &mut Document, parent: NodeId, a: &Value) {
-    adopt_arg_static(target_key, d, parent, a)
+/// A detached copy of a node subtree. Used to move nodes across documents:
+/// `NodeId`s are arena indices, so they are only meaningful inside the
+/// document that allocated them.
+#[derive(Clone)]
+pub(crate) struct NodeSnapshot {
+    tag: Option<String>,
+    text: Option<String>,
+    comment: Option<String>,
+    attrs: Vec<(String, String)>,
+    children: Vec<NodeSnapshot>,
 }
 
-fn adopt_arg_static(target_key: usize, d: &mut Document, parent: NodeId, a: &Value) {
-    if let Some(c) = unwrap_node(a) {
-        let src_key = unwrap_doc_key(a);
-        if src_key == target_key {
-            d.append(parent, c);
-        } else {
-            // For cross-document adoption in static context, we'd need access to the registry
-            // For now, just append as text fallback
-            let t = d.create_text(&a.to_string());
-            d.append(parent, t);
-        }
+/// Capture `id`'s subtree (and attributes) for replay into another document.
+pub(crate) fn snapshot_node(d: &Document, id: NodeId) -> NodeSnapshot {
+    let n = d.node(id);
+    let attrs = n.attributes().iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let children = n.children().iter().map(|&c| snapshot_node(d, c)).collect();
+    NodeSnapshot {
+        tag: n.tag().map(|t| t.to_string()),
+        text: n.text().map(|t| t.to_string()),
+        comment: if n.kind() == NodeKind::Comment { n.text().map(|t| t.to_string()) } else { None },
+        attrs,
+        children,
+    }
+}
+
+/// Materialise `s` into `d` as a detached subtree rooted at a new node.
+fn build_detached(d: &mut Document, s: NodeSnapshot) -> NodeId {
+    let id = if let Some(tag) = s.tag {
+        let id = d.create_element(&tag);
+        for (k, v) in s.attrs { d.node_mut(id).attributes_mut().set(k, v); }
+        id
+    } else if let Some(text) = s.text {
+        d.create_text(&text)
+    } else if let Some(text) = s.comment {
+        d.create_comment(&text)
     } else {
-        let t = d.create_text(&a.to_string());
-        d.append(parent, t);
+        d.create_element("#fragment")
+    };
+    for c in s.children { let child = build_detached(d, c); d.append(id, child); }
+    id
+}
+
+/// Materialise `s` into `d` under `parent`.
+pub(crate) fn build_snapshot(d: &mut Document, s: NodeSnapshot, parent: NodeId) {
+    let id = build_detached(d, s);
+    d.append(parent, id);
+}
+
+/// Adopt `a` into the document `target_key` as a node, if it is a node.
+///
+/// Same-document nodes are returned as-is (the caller inserts them);
+/// cross-document nodes are deep-copied out of their source document, because
+/// `NodeId`s cannot be reused across arena documents. Returns `None` for
+/// non-node arguments.
+fn adopt_opt(docs: &DocRegistry, target_key: usize, d: &mut Document, a: &Value) -> Option<NodeId> {
+    let c = unwrap_node(a)?;
+    if unwrap_doc_key(a) == target_key {
+        return Some(c);
+    }
+    let src = docs.borrow().get(unwrap_doc_key(a)).cloned();
+    if let Some(src) = src {
+        if src.borrow().doc_key == target_key {
+            return Some(c);
+        }
+        let snap = snapshot_node(&src.borrow(), c);
+        src.borrow_mut().remove(c);
+        return Some(build_detached(d, snap));
+    }
+    None
+}
+
+/// Like [`adopt_opt`], but turns non-node arguments into text nodes (used by
+/// the `append`/`prepend`/`replaceChildren`/`replaceWith` family, which
+/// accept strings).
+fn adopt_node(docs: &DocRegistry, target_key: usize, d: &mut Document, a: &Value) -> NodeId {
+    match adopt_opt(docs, target_key, d, a) {
+        Some(id) => id,
+        None => d.create_text(&a.to_string()),
     }
 }
 

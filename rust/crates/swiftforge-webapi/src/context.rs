@@ -12,7 +12,10 @@ use std::rc::Rc;
 use swiftforge_dom::{Document, NodeId};
 use swiftforge_js::{Context, Function, Interpreter, Object, Value};
 
-use crate::dom::{bind_dom, unwrap_doc_key, unwrap_node, wrap_node_keyed, DocRegistry, DOMHandle, DOM_NODE_CLASS};
+use crate::dom::{
+    bind_dom, build_snapshot, snapshot_node, unwrap_doc_key, unwrap_node, wrap_node_keyed, DocRegistry,
+    DOMHandle, DOM_NODE_CLASS, NodeSnapshot,
+};
 use crate::timers::TimerQueue;
 
 /// Shared, reference-counted web state.
@@ -1187,43 +1190,8 @@ impl WebContext {
 
 /// Run registered custom-element constructors on existing matching elements.
 
-#[derive(Clone)]
-struct NodeSnapshot {
-    tag: Option<String>,
-    text: Option<String>,
-    comment: Option<String>,
-    attrs: Vec<(String, String)>,
-    children: Vec<NodeSnapshot>,
-}
-
-fn snapshot_node(d: &swiftforge_dom::Document, id: swiftforge_dom::NodeId) -> NodeSnapshot {
-    let n = d.node(id);
-    let attrs = n.attributes().iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    let children = n.children().iter().map(|&c| snapshot_node(d, c)).collect();
-    NodeSnapshot {
-        tag: n.tag().map(|t| t.to_string()),
-        text: n.text().map(|t| t.to_string()),
-        comment: if n.kind() == swiftforge_dom::NodeKind::Comment { n.text().map(|t| t.to_string()) } else { None },
-        attrs,
-        children,
-    }
-}
-
-fn build_snapshot(d: &mut swiftforge_dom::Document, s: NodeSnapshot, parent: swiftforge_dom::NodeId) {
-    let id = if let Some(tag) = s.tag {
-        let id = d.create_element(&tag);
-        for (k, v) in s.attrs { d.node_mut(id).attributes_mut().set(k, v); }
-        id
-    } else if let Some(text) = s.text {
-        d.create_text(&text)
-    } else if let Some(text) = s.comment {
-        d.create_comment(&text)
-    } else {
-        d.create_element("#fragment")
-    };
-    d.append(parent, id);
-    for c in s.children { build_snapshot(d, c, id); }
-}
+// `NodeSnapshot` / `snapshot_node` / `build_snapshot` live in `crate::dom`:
+// they are shared with cross-document adoption in the DOM method layer.
 
 fn upgrade_custom_elements(it: &mut Interpreter, state: &WebState, doc_key: usize) {
     state.active_doc.set(doc_key);

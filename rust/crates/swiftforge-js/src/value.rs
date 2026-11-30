@@ -51,9 +51,12 @@ impl Promise {
     }
 }
 
-/// An object with ordered properties and an optional prototype reference.
+/// An object with insertion-ordered properties and an optional prototype reference.
 pub struct Object {
     pub props: HashMap<PropertyKey, Value>,
+    /// Property keys in insertion order (the order `Object.keys` /
+    /// `for..in` / `JSON.stringify` must enumerate them in).
+    pub order: Vec<PropertyKey>,
     /// Native "class" tag, e.g. "Array", "Object", or a DOM element tag.
     pub class: String,
     /// Prototype (for arrays' length, etc. handled specially).
@@ -67,6 +70,7 @@ impl Object {
     pub fn new(class: &str) -> Self {
         Object {
             props: HashMap::new(),
+            order: Vec::new(),
             class: class.to_string(),
             proto: None,
             elements: Vec::new(),
@@ -77,6 +81,7 @@ impl Object {
     pub fn array() -> Self {
         Object {
             props: HashMap::new(),
+            order: Vec::new(),
             class: "Array".to_string(),
             proto: None,
             elements: Vec::new(),
@@ -89,7 +94,34 @@ impl Object {
     }
 
     pub fn set(&mut self, key: &str, v: Value) {
+        if !self.props.contains_key(key) {
+            self.order.push(key.to_string());
+        }
         self.props.insert(key.to_string(), v);
+    }
+
+    /// Remove a property, keeping `order` consistent.
+    pub fn delete(&mut self, key: &str) {
+        if self.props.remove(key).is_some() {
+            self.order.retain(|k| k != key);
+        }
+    }
+
+    /// The object's own enumerable properties in insertion order.
+    pub fn ordered(&self) -> Vec<(String, Value)> {
+        self.order
+            .iter()
+            .filter_map(|k| self.props.get(k).map(|v| (k.clone(), v.clone())))
+            .collect()
+    }
+
+    /// The object's own property keys in insertion order.
+    pub fn keys(&self) -> Vec<String> {
+        self.order
+            .iter()
+            .filter(|k| self.props.contains_key(*k))
+            .cloned()
+            .collect()
     }
 }
 
@@ -136,6 +168,7 @@ impl Value {
     pub fn array(elements: Vec<Value>) -> Value {
         Value::Object(Rc::new(RefCell::new(Object {
             props: HashMap::new(),
+            order: Vec::new(),
             class: "Array".to_string(),
             proto: None,
             elements,
