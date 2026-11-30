@@ -98,7 +98,6 @@ final class PageSurfaceView: NSView {
             ctx?.saveGState()
             ctx?.textMatrix = .identity
             ctx?.translateBy(x: x, y: bounds.height - baseline)
-            ctx?.scaleBy(x: 1.0, y: -1.0)
             CTLineDraw(line, ctx!)
             ctx?.restoreGState()
         }

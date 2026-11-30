@@ -44,16 +44,15 @@ final class BrowserViewController: NSViewController {
         renderCurrentPage()
     }
 
-    /// Load the bundled M2 interactive fixture, render it, and wire a click.
+    /// Load Google as the default home page, then render.
     private func loadFixture() {
         guard let page else { return }
-        if let url = Bundle.main.url(forResource: "m2-interactive", withExtension: "html") {
-            let r = page.loadFile(url.path)
-            if !r.ok {
-                statusLabel.stringValue = "Load failed: \(SFResult.lastError() ?? "?")"
-            }
+        let home = "https://www.google.com"
+        let r = page.loadURL(home)
+        if !r.ok {
+            statusLabel.stringValue = "Load failed: \(SFResult.lastError() ?? "?")"
         }
-        addressBar.stringValue = "file:///fixtures/m2-interactive.html"
+        addressBar.stringValue = home
         renderCurrentPage()
         updateStatus()
     }
