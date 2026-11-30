@@ -801,7 +801,13 @@ impl Context for WebContext {
             rec.as_object().borrow_mut().set("target", this.clone());
             rec.as_object().borrow_mut().set("attributeName", Value::string(if method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS" { args.first().map(|v| v.to_string()).unwrap_or_default() } else { String::new() }));
             rec.as_object().borrow_mut().set("attributeNamespace", Value::Null);
-            rec.as_object().borrow_mut().set("oldValue", Value::Null);
+            let old_value = if method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS" {
+                let attr_name = args.first().map(|v| v.to_string()).unwrap_or_default();
+                let dom = self.dom_handle.doc(doc_key);
+                let d = dom.borrow();
+                d.node(node).attributes().get(&attr_name).map(|s| Value::string(s.to_string())).unwrap_or(Value::Null)
+            } else { Value::Null };
+            rec.as_object().borrow_mut().set("oldValue", old_value);
             rec.as_object().borrow_mut().set("previousSibling", Value::Null);
             rec.as_object().borrow_mut().set("nextSibling", Value::Null);
             let added = Value::array(Vec::new());
