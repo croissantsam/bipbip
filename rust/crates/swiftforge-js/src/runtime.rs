@@ -4754,7 +4754,19 @@ pub fn notify_mutation(record: Value) {
                             (Some(a), Some(b), Some(c), Some(d)) => a.to_string() == c.to_string() && b.to_string() == d.to_string(),
                             _ => Rc::as_ptr(&t) == Rc::as_ptr(&rt),
                         };
-                        if !same { should = false; }
+                        if !same {
+                            // subtree: match if target is an ancestor
+                            let subtree = obj.borrow().get("_subtree").map(|v| v.is_truthy()).unwrap_or(false);
+                            if subtree {
+                                let tid = t.borrow().get("__nodeId").map(|v| v.to_string()).unwrap_or_default();
+                                if let Some(Value::Object(anc)) = record.as_object().borrow().get("ancestors").cloned() {
+                                    if anc.borrow().is_array {
+                                        let in_anc = anc.borrow().elements.iter().any(|x| x.to_string() == tid);
+                                        if !in_anc { should = false; }
+                                    }
+                                } else { should = false; }
+                            } else { should = false; }
+                        }
                     }
                 }
                 // attributeFilter

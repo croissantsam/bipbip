@@ -814,6 +814,18 @@ impl Context for WebContext {
             }
             rec.as_object().borrow_mut().set("addedNodes", added);
             rec.as_object().borrow_mut().set("removedNodes", removed);
+            // ancestors for subtree matching
+            let mut anc: Vec<Value> = Vec::new();
+            {
+                let dom = self.dom_handle.doc(doc_key);
+                let d = dom.borrow();
+                let mut cur = d.node(node).parent();
+                while let Some(p) = cur {
+                    anc.push(Value::Number(p.0 as f64));
+                    cur = d.node(p).parent();
+                }
+            }
+            rec.as_object().borrow_mut().set("ancestors", Value::array(anc));
             swiftforge_js::notify_mutation(rec);
         }
         result
