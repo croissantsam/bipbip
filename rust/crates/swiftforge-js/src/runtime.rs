@@ -290,6 +290,7 @@ impl<'a> Interpreter<'a> {
             Ok(inst)
         }))));
         self.global.borrow_mut().define("TextEncoder".to_string(), te);
+        crate::url::install(self);
         // structuredClone: minimal structured clone (deep copy for plain objects/arrays).
         self.global.borrow_mut().define("structuredClone".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
             let v = a.first().cloned().unwrap_or(Value::Undefined);

@@ -60,6 +60,16 @@ fn arrow_functions() {
 }
 
 #[test]
+fn url_and_urlsearchparams_basic() {
+    assert_eq!(eval("let u = new URL('https://example.com:8080/a/b?x=1#h'); u.host").to_string(), "example.com:8080");
+    assert_eq!(eval("let u = new URL('https://example.com/a'); u.pathname").to_string(), "/a");
+    assert_eq!(eval("let u = new URL('https://example.com'); u.toString()").to_string(), "https://example.com/");
+    let p = eval("let s = new URLSearchParams('a=1&b=2'); s.get('b')");
+    assert_eq!(p.to_string(), "2");
+    assert_eq!(eval("let s = new URLSearchParams('a=1'); s.toString()").to_string(), "a=1");
+}
+
+#[test]
 fn function_constructor_basic() {
     assert_eq!(eval("Function(\"return 42\")()").to_number(), 42.0);
     assert_eq!(eval("Function(\"a\",\"b\",\"return a+b\")(1,2)").to_number(), 3.0);
@@ -350,3 +360,5 @@ fn structured_clone() {
     let v = eval("structuredClone(42)");
     assert_eq!(v.to_number(), 42.0);
 }
+
+
