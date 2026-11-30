@@ -1,37 +1,53 @@
-# Task: Implement the `Function` constructor (runtime gap)
+# Task: Fix DOM/Web API gaps blocking Speedometer suites
 
 You are working in the SwiftForge browser engine (Rust). Your job is the
-JavaScript runtime in crate `swiftforge-js`. Edit ONLY:
-- `rust/crates/swiftforge-js/src/runtime.rs`
-- `rust/crates/swiftforge-js/src/value.rs`
+DOM / Web API layer in crate `swiftforge-webapi`. Edit ONLY:
+- `rust/crates/swiftforge-webapi/src/dom.rs`
+- `rust/crates/swiftforge-webapi/src/context.rs`
+- `rust/crates/swiftforge-webapi/src/event.rs`
+- `rust/crates/swiftforge-webapi/src/timers.rs`
+- `rust/crates/swiftforge-webapi/src/eventloop.rs`
 
-Do NOT edit parser/lexer/ast or other crates. Other sessions own those.
+Do NOT edit the swiftforge-js crate or other crates. Other agents own those.
 
 ## Goal
-NewsSite-Next/Nuxt polyfills fail with `ReferenceError: Function is not defined`. Implement the
-global `Function` constructor so that `Function(body)` and `Function(param, ..., body)` create a
-callable function, and `Function("return this")()` works. This is the single blocker for those
-two suites.
+Real Speedometer 3.1 suites fail because of missing/incorrect DOM APIs and
+event-loop behavior. Implement them generally (never special-case Speedometer).
+
+## Known failing areas (use SF_SPEEDO_ONLY to reproduce)
+`SF_SPEEDO_ONLY=TodoMVC-Lit-Complex-DOM cargo test -p swiftforge-bench --test speedometer_full -- --nocapture`
+
+- TodoMVC-Lit-Complex-DOM: `querySelector ... TypeError: undefined is not a
+  function` (querySelector on a shadow root / element returns something wrong).
+- TodoMVC-jQuery: `jQuery is not defined` + `event-loop budget exhausted`.
+- TodoMVC-Backbone: `jQuery is not defined` + event-loop budget exhausted.
+- Several suites: `event-loop budget exhausted (20000 pumps)` — timers/rAF/
+  microtasks not settling; investigate the pump loop and timer/rAF scheduling.
+
+## Likely gaps to implement/fix
+- `querySelector`/`querySelectorAll` correctness (return real nodes/NodeList,
+  support on Element and ShadowRoot), `getElementById`, `matches`/`closest`.
+- `classList` (add/remove/toggle/contains), `dataset`, `style.setProperty/
+  getPropertyValue/removeProperty`, `getAttribute/setAttribute/removeAttribute`.
+- `focus`/`blur`/`click` dispatch, `getBoundingClientRect` real geometry,
+  `replaceChildren`, `insertBefore`/`removeChild`/`append`/`prepend`,
+  `createDocumentFragment`, `cloneNode`, `children`/`childNodes`/`firstChild`/
+  `lastChild`/`nextSibling`/`previousSibling`/`parentElement`.
+- Event model: bubbling/capture, `event.target/currentTarget`, `CustomEvent`
+  detail, `DOMContentLoaded`/`load` reliability, `Event` constructor.
+- Timers/rAF/microtask ordering so the event loop settles instead of exhausting
+  the pump budget (a busy `setTimeout(0)`/rAF loop must still terminate via the
+  deadline, but genuine app init must complete).
 
 ## Method
-- Inspect how `Value::Function`, `Function::Native`, and `Function::User` are defined in value.rs.
-- Find how a user function's params/body/AST are stored and invoked (search `Function::User`).
-- Implement `Function` as a native constructor that:
-  - Collects all string args; the last is the body, the rest are param names.
-  - Parses the body into a function (reuse the parser via `crate::parse`).
-  - Returns a `Value::Function` that, when called, executes that body in the caller's/global scope
-    with the given arguments bound to the params.
-  - Handle `Function()` (no args) → empty body.
-  - Handle `new Function(...)` (constructor call with `this`).
-- Add unit tests in swiftforge-js (m4 or js) covering `Function("return 42")() === 42` and
-  `Function("a","b","return a+b")(1,2) === 3`.
-- Verify with `SF_SPEEDO_ONLY=NewsSite-Next cargo test -p swiftforge-bench --test speedometer_full -- --nocapture`
-  (should advance past `Function is not defined`).
+- Reproduce, read the error, implement the missing behavior, add/adjust tests in
+  `swiftforge-webapi`, re-run until the suite advances or the blocker clearly
+  moves to the parser/runtime area (note it in the summary).
 
 ## Done criteria
-- `cargo test -p swiftforge-js` passes.
-- NewsSite-Next/Nuxt no longer report `Function is not defined`.
-- Commit: `git add -A && git commit -m "runtime: implement Function constructor"`.
-- Write `RUNTIME_NOTES.md` (append) summarizing.
+- `cargo test -p swiftforge-webapi` passes.
+- Targeted suites advance past the DOM/event-loop errors above.
+- Commit: `git add -A && git commit -m "webapi: DOM + event-loop fixes for frameworks"`.
+- Write `DOM_NOTES.md` summarizing fixes and which suites advanced.
 
 Work autonomously. Run commands. Do not ask questions.

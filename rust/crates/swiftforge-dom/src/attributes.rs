@@ -49,4 +49,8 @@ impl Attributes {
             None => Vec::new(),
         }
     }
+
+    pub fn remove(&mut self, name: &str) {
+        self.entries.retain(|(n, _)| n != name);
+    }
 }

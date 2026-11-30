@@ -207,7 +207,46 @@ impl WebContext {
         _document.as_object().borrow_mut().set("defaultView", self.window_value());
 
         // Common DOM constructor globals.
-        for name in ["NodeList", "Node", "Element", "HTMLCollection", "EventTarget", "Event", "CustomEvent", "KeyboardEvent", "MouseEvent", "WheelEvent", "FocusEvent", "InputEvent"] {
+        // Node constructor with constants - returns `this` to work with `super()` calls
+        let node_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            // Return the `this` value (a[0] is not used; the interpreter passes `this` separately)
+            // For constructor calls, the interpreter should pass the new instance as `this`
+            // We return the `this` value which is the first element of args in some runtimes,
+            // but here we need to return the receiver. The interpreter's `invoke` passes `this` as the first arg.
+            // Actually, the native function signature is (interp, this, args). The `this` is the receiver.
+            // We can't access `this` directly here, but the interpreter returns `this` if the function returns undefined.
+            // Let's return undefined to let the interpreter use the receiver.
+            Ok(Value::Undefined)
+        }))));
+        if let Value::Object(o) = &node_ctor {
+            o.borrow_mut().set("ELEMENT_NODE", Value::Number(1.0));
+            o.borrow_mut().set("ATTRIBUTE_NODE", Value::Number(2.0));
+            o.borrow_mut().set("TEXT_NODE", Value::Number(3.0));
+            o.borrow_mut().set("CDATA_SECTION_NODE", Value::Number(4.0));
+            o.borrow_mut().set("ENTITY_REFERENCE_NODE", Value::Number(5.0));
+            o.borrow_mut().set("ENTITY_NODE", Value::Number(6.0));
+            o.borrow_mut().set("PROCESSING_INSTRUCTION_NODE", Value::Number(7.0));
+            o.borrow_mut().set("COMMENT_NODE", Value::Number(8.0));
+            o.borrow_mut().set("DOCUMENT_NODE", Value::Number(9.0));
+            o.borrow_mut().set("DOCUMENT_TYPE_NODE", Value::Number(10.0));
+            o.borrow_mut().set("DOCUMENT_FRAGMENT_NODE", Value::Number(11.0));
+            o.borrow_mut().set("NOTATION_NODE", Value::Number(12.0));
+            o.borrow_mut().set("DOCUMENT_POSITION_DISCONNECTED", Value::Number(1.0));
+            o.borrow_mut().set("DOCUMENT_POSITION_PRECEDING", Value::Number(2.0));
+            o.borrow_mut().set("DOCUMENT_POSITION_FOLLOWING", Value::Number(4.0));
+            o.borrow_mut().set("DOCUMENT_POSITION_CONTAINS", Value::Number(8.0));
+            o.borrow_mut().set("DOCUMENT_POSITION_CONTAINED_BY", Value::Number(16.0));
+            o.borrow_mut().set("DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC", Value::Number(32.0));
+        }
+        global.borrow_mut().define("Node".to_string(), node_ctor);
+
+        // Element, HTMLElement - return `this` for `super()` calls
+        for name in ["Element", "HTMLElement"] {
+            let ctor = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined)))));
+            global.borrow_mut().define(name.to_string(), ctor);
+        }
+
+        for name in ["NodeList", "HTMLCollection", "EventTarget", "Event", "CustomEvent", "KeyboardEvent", "MouseEvent", "WheelEvent", "FocusEvent", "InputEvent"] {
             global.borrow_mut().define(name.to_string(), event_ctor(name));
         }
         global.borrow_mut().define("CustomEvent".to_string(), event_ctor("CustomEvent"));
@@ -278,6 +317,24 @@ impl WebContext {
         perf.as_object().borrow_mut().set("mark", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
         perf.as_object().borrow_mut().set("measure", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
         global.borrow_mut().define("performance".to_string(), perf);
+
+        // window.getComputedStyle - returns a mock CSSStyleDeclaration
+        let state = self.state.clone();
+        global.borrow_mut().define(
+            "getComputedStyle".to_string(),
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+                let _element = args.first().cloned().unwrap_or(Value::Undefined);
+                let _pseudo = args.get(1).cloned().unwrap_or(Value::Undefined);
+                // Return a mock CSSStyleDeclaration with getPropertyValue
+                let style = Value::object();
+                if let Value::Object(o) = &style {
+                    o.borrow_mut().set("getPropertyValue", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::string("")))))));
+                    o.borrow_mut().set("setProperty", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
+                    o.borrow_mut().set("removeProperty", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::string("")))))));
+                }
+                Ok(style)
+            })))),
+        );
 
         // Common browser globals used by framework bundles.
         global.borrow_mut().define("self".to_string(), window.clone());
@@ -501,6 +558,7 @@ impl Context for WebContext {
         if is_doc {
             match key {
                 "body" => { let dom = self.dom_handle.doc(doc_key); let b = find_tag(&dom.borrow(), "body"); return Some(b.map(|n| wrap_node_keyed(&dom, doc_key, n)).unwrap_or(Value::Null)); }
+                "head" => { let dom = self.dom_handle.doc(doc_key); let b = find_tag(&dom.borrow(), "head"); return Some(b.map(|n| wrap_node_keyed(&dom, doc_key, n)).unwrap_or(Value::Null)); }
                 "documentElement" => { let dom = self.dom_handle.doc(doc_key); let b = dom.borrow().descendants(dom.borrow().root()).into_iter().find(|&id| dom.borrow().node(id).kind() == swiftforge_dom::NodeKind::Element); return Some(b.map(|n| wrap_node_keyed(&dom, doc_key, n)).unwrap_or(Value::Null)); }
                 "readyState" => { return Some(Value::string("complete")); }
                 _ => {}
@@ -957,6 +1015,18 @@ pub fn load_frame(
         let id = args.first().map(|v| v.to_number()).unwrap_or(0.0) as u64;
         st.timers.borrow_mut().clear(id);
         Ok(Value::Undefined)
+    })))));
+    // getComputedStyle on frame window
+    frame_window.as_object().borrow_mut().set("getComputedStyle", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, args| {
+        let _element = args.first().cloned().unwrap_or(Value::Undefined);
+        let _pseudo = args.get(1).cloned().unwrap_or(Value::Undefined);
+        let style = Value::object();
+        if let Value::Object(o) = &style {
+            o.borrow_mut().set("getPropertyValue", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::string("")))))));
+            o.borrow_mut().set("setProperty", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
+            o.borrow_mut().set("removeProperty", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::string("")))))));
+        }
+        Ok(style)
     })))));
 
     // store frame
