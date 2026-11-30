@@ -787,27 +787,27 @@ impl Context for WebContext {
         }
         if method == "focus" || method == "blur" { return Some(Ok(Value::Undefined)); }
 
-        let result = self.dom_handle.call(doc_key, node, method, args.clone());
-        // Emit mutation records for real DOM changes.
         let mutating = matches!(
             method,
             "appendChild" | "removeChild" | "insertBefore" | "replaceChild" | "remove"
                 | "append" | "prepend" | "replaceChildren" | "replaceWith" | "setAttribute"
                 | "removeAttribute" | "setAttributeNS" | "removeAttributeNS"
         );
+        let pre_old_value = if mutating && (method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS") {
+            let attr_name = args.first().map(|v| v.to_string()).unwrap_or_default();
+            let dom = self.dom_handle.doc(doc_key);
+            let d = dom.borrow();
+            d.node(node).attributes().get(&attr_name).map(|s| Value::string(s.to_string())).unwrap_or(Value::Null)
+        } else { Value::Null };
+        let result = self.dom_handle.call(doc_key, node, method, args.clone());
+        // Emit mutation records for real DOM changes.
         if mutating {
             let rec = Value::object();
             rec.as_object().borrow_mut().set("type", Value::string(if method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS" { "attributes" } else { "childList" }));
             rec.as_object().borrow_mut().set("target", this.clone());
             rec.as_object().borrow_mut().set("attributeName", Value::string(if method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS" { args.first().map(|v| v.to_string()).unwrap_or_default() } else { String::new() }));
             rec.as_object().borrow_mut().set("attributeNamespace", Value::Null);
-            let old_value = if method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS" {
-                let attr_name = args.first().map(|v| v.to_string()).unwrap_or_default();
-                let dom = self.dom_handle.doc(doc_key);
-                let d = dom.borrow();
-                d.node(node).attributes().get(&attr_name).map(|s| Value::string(s.to_string())).unwrap_or(Value::Null)
-            } else { Value::Null };
-            rec.as_object().borrow_mut().set("oldValue", old_value);
+            rec.as_object().borrow_mut().set("oldValue", pre_old_value);
             rec.as_object().borrow_mut().set("previousSibling", Value::Null);
             rec.as_object().borrow_mut().set("nextSibling", Value::Null);
             let added = Value::array(Vec::new());
