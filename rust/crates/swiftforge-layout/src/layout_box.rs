@@ -33,6 +33,8 @@ pub struct LayoutBox {
     pub background: Option<(u8, u8, u8)>,
     /// For flex containers: true = column direction.
     pub flex_column: bool,
+    /// Gap between flex children (px).
+    pub gap: f32,
     /// Text content for text boxes (already line-broken if wrapped).
     pub text: String,
     /// Line boxes: (y_offset_from_rect_top, width) for text boxes.

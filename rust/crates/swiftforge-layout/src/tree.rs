@@ -64,8 +64,10 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
 /// Position flex children along the main axis (row or column).
 fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     let column = plant.flex_column;
+    let gap = plant.gap;
     let mut offset = 0.0;
-    for child in &mut plant.children {
+    let n = plant.children.len();
+    for (i, child) in plant.children.iter_mut().enumerate() {
         if column {
             child.rect.x = content_x + child.margin.left + child.padding.left + child.border.left;
             child.rect.y = content_y + offset + child.margin.top + child.padding.top + child.border.top;
@@ -74,6 +76,7 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             position_children(child, cx, cy);
             offset += child.margin.top + child.border.top + child.padding.top
                 + child.rect.height + child.padding.bottom + child.border.bottom + child.margin.bottom;
+            if i + 1 < n { offset += gap; }
         } else {
             child.rect.x = content_x + offset + child.margin.left + child.padding.left + child.border.left;
             child.rect.y = content_y + child.margin.top + child.padding.top + child.border.top;
@@ -82,6 +85,7 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             position_children(child, cx, cy);
             offset += child.margin.left + child.border.left + child.padding.left
                 + child.rect.width + child.padding.right + child.border.right + child.margin.right;
+            if i + 1 < n { offset += gap; }
         }
     }
 }
@@ -140,6 +144,7 @@ impl<'a> Builder<'a> {
                 color,
                 background: None,
                 flex_column: false,
+                gap: 0.0,
                 text: String::new(),
                 lines: Vec::new(),
                 children: Vec::new(),
@@ -166,6 +171,7 @@ impl<'a> Builder<'a> {
             color,
             background,
             flex_column: false,
+            gap: 0.0,
             text: String::new(),
             lines: Vec::new(),
             children: Vec::new(),
@@ -272,9 +278,14 @@ impl<'a> Builder<'a> {
             })
             .sum();
 
+        let gap = style
+            .get("gap")
+            .map(|v| v.to_px(font_size, width))
+            .unwrap_or(0.0);
         let mut layout = base.clone();
         layout.kind = BoxKind::Flex;
         layout.flex_column = column;
+        layout.gap = gap;
         layout.children = children;
         if column {
             layout.rect.height = main_extent;
