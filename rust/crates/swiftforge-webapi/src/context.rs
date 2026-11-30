@@ -765,13 +765,41 @@ impl WebContext {
             let dv = wrap_node_keyed(&f.document, f.doc_key, root);
             return Some(dv);
         }
-        // no loaded frame yet: empty per-frame document (not shared main).
-        Some(Value::Null)
+        // Lazily create an empty per-frame document/window so that
+        // `contentDocument`/`contentWindow` are objects even before `src` load.
+        let nested = Rc::new(RefCell::new(swiftforge_dom::Document::new()));
+        let new_key = {
+            let mut docs = self.state.documents.borrow_mut();
+            docs.push(nested.clone());
+            let k = docs.len() - 1;
+            nested.borrow_mut().set_doc_key(k);
+            k
+        };
+        let frame_window = Value::object();
+        frame_window.as_object().borrow_mut().set("__isWindow", Value::Bool(true));
+        frame_window.as_object().borrow_mut().set("__isFrame", Value::Bool(true));
+        let doc_root = nested.borrow().root();
+        let doc_val = wrap_node_keyed(&nested, new_key, doc_root);
+        frame_window.as_object().borrow_mut().set("document", doc_val.clone());
+        doc_val.as_object().borrow_mut().set("defaultView", frame_window.clone());
+        frame_window.as_object().borrow_mut().set("defaultView", frame_window.clone());
+        self.state.frames.borrow_mut().insert((doc_key, node), Frame {
+            document: nested.clone(),
+            window: frame_window,
+            doc_key: new_key,
+            src: String::new(),
+            node,
+            parent_key: doc_key,
+        });
+        Some(doc_val)
     }
 
     fn content_window(&self, doc_key: usize, node: NodeId) -> Option<Value> {
         if let Some(f) = self.state.frames.borrow().get(&(doc_key, node)).cloned() { return Some(f.window.clone()); }
-        Some(Value::Null)
+        // Trigger lazy creation via content_document, then return the window.
+        let _ = self.content_document(doc_key, node);
+        if let Some(f) = self.state.frames.borrow().get(&(doc_key, node)).cloned() { return Some(f.window.clone()); }
+        Some(Value::object())
     }
 }
 

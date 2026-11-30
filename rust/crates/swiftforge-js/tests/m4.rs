@@ -60,6 +60,14 @@ fn arrow_functions() {
 }
 
 #[test]
+fn function_constructor_basic() {
+    assert_eq!(eval("Function(\"return 42\")()").to_number(), 42.0);
+    assert_eq!(eval("Function(\"a\",\"b\",\"return a+b\")(1,2)").to_number(), 3.0);
+    // Should not throw.
+    let _ = eval("Function(\"return this\")()");
+}
+
+#[test]
 fn template_literals() {
     assert_eq!(eval("let n = 5; `val=${n}`").to_string(), "val=5");
     assert_eq!(eval("`a${1+1}b`").to_string(), "a2b");

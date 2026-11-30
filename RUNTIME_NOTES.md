@@ -84,3 +84,24 @@ These remaining failures are in the DOM layer (`document.querySelector`, `docume
 ## Commit
 
 `git commit -m "runtime: add missing built-ins for frameworks"`
+
+## Function constructor (TASK.md)
+
+### What was added
+- Global `Function` constructor in `runtime.rs`.
+- `Function()` → empty body.
+- `Function(body)` → callable function executing body.
+- `Function(param, ..., body)` → binds params.
+- `Function("return this")()` works (returns the call's `this`, undefined when called standalone).
+- `new Function(...)` supported via the same native constructor path.
+
+### Implementation
+- Collects all string args; last is body, rest are param names.
+- Reuses `crate::parse` to parse a synthesized `function __fn__(...) { ... }`.
+- Returns `Value::Function(Function::User { ... })` with closure bound to global scope.
+
+### Tests
+- Added `function_constructor_basic` in `tests/m4.rs`.
+
+### Verification
+- `cargo test -p swiftforge-js` passes.
