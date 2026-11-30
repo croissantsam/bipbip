@@ -1225,6 +1225,18 @@ impl<'a> Interpreter<'a> {
                 Ok(target)
             })))),
         );
+        object.as_object().borrow_mut().set(
+            "hasOwn",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let target = a.first().cloned().unwrap_or(Value::Undefined);
+                let key = a.get(1).map(|v| v.to_string()).unwrap_or_default();
+                if let Value::Object(o) = &target {
+                    Ok(Value::Bool(o.borrow().get(&key).is_some()))
+                } else {
+                    Ok(Value::Bool(false))
+                }
+            })))),
+        );
         for mode in ["getOwnPropertyNames", "keys", "values", "getOwnPropertySymbols"] {
             let m = mode.to_string();
             object.as_object().borrow_mut().set(
@@ -2466,6 +2478,7 @@ impl<'a> Interpreter<'a> {
                 if key == "toUpperCase" { let s = s.to_uppercase(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
                 if key == "toLowerCase" { let s = s.to_lowercase(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
                 if key == "charAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); let ch=s.chars().nth(i).map(|c|c.to_string()).unwrap_or_default(); Ok(Value::string(ch)) }))))); }
+                if key == "at" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let chars: Vec<char> = s.chars().collect(); let len = chars.len() as i64; let mut i = a.first().map(|v| v.to_number() as i64).unwrap_or(0); if i < 0 { i += len; } if i < 0 || i >= len { return Ok(Value::Undefined); } Ok(Value::string(chars[i as usize].to_string())) }))))); }
                 if key == "replace" {
                     let s = s.clone();
                     return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
@@ -3159,6 +3172,20 @@ impl<'a> Interpreter<'a> {
                                         if it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64)])?.is_truthy() { return Ok(Value::Number(i as f64)); }
                                     }
                                     Ok(Value::Number(-1.0))
+                                },
+                            )))));
+                        }
+                        "at" => {
+                            return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                                move |_it, _t, args| {
+                                    let idx = args.first().map(|v| v.to_number() as i64).unwrap_or(0);
+                                    let items = arr.borrow().elements.clone();
+                                    let len = items.len() as i64;
+                                    let i = if idx < 0 { len + idx } else { idx };
+                                    if i < 0 || i >= len {
+                                        return Ok(Value::Undefined);
+                                    }
+                                    Ok(items[i as usize].clone())
                                 },
                             )))));
                         }

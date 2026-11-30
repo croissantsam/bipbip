@@ -362,3 +362,11 @@ fn structured_clone() {
 }
 
 
+
+#[test]
+fn hasown_and_at_basic() {
+    assert_eq!(eval("Object.hasOwn({a:1}, 'a')").to_string(), "true");
+    assert_eq!(eval("Object.hasOwn({a:1}, 'b')").to_string(), "false");
+    assert_eq!(eval("[10,20,30].at(-1)").to_number(), 30.0);
+    assert_eq!(eval("'abc'.at(-1)").to_string(), "c");
+}
