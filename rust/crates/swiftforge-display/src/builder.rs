@@ -72,10 +72,15 @@ fn collect(b: &LayoutBox, list: &mut DisplayList) {
         let line_height = b.font_size * 1.2;
         for line in &b.lines {
             let baseline = b.rect.y + line.y + b.font_size * 0.8;
+            let x = match b.text_align {
+                1 => b.rect.x + (b.rect.width - line.width).max(0.0) / 2.0,
+                2 => b.rect.x + (b.rect.width - line.width).max(0.0),
+                _ => b.rect.x,
+            };
             list.items.push(DisplayItem {
                 node: b.node.0,
                 paint: Paint::TextRun {
-                    x: b.rect.x,
+                    x,
                     baseline_y: baseline,
                     font_size: b.font_size,
                     color: b.color,

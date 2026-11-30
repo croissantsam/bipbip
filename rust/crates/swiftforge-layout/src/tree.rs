@@ -253,6 +253,7 @@ impl<'a> Builder<'a> {
                     justify_content: 0,
                     align_items: 0,
                     gap: 0.0,
+                    text_align: 0,
                     position: 0,
                     off_top: f32::NAN,
                     off_left: f32::NAN,
@@ -294,6 +295,12 @@ impl<'a> Builder<'a> {
         let off_right = style.get("right").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN);
         let off_bottom = style.get("bottom").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN);
 
+        let text_align = match style.get("text-align") {
+            Some(swiftforge_css::Value::Ident(s)) if s == "center" => 1,
+            Some(swiftforge_css::Value::Ident(s)) if s == "right" || s == "end" => 2,
+            _ => 0,
+        };
+
         // Resolve content width.
         let outer = avail_width;
         let used_by_edges = margin.horizontal() + padding.horizontal() + border.horizontal();
@@ -321,6 +328,7 @@ impl<'a> Builder<'a> {
                 justify_content: 0,
                 align_items: 0,
                 gap: 0.0,
+                text_align: 0,
                 position: 0,
                 off_top: f32::NAN,
                 off_left: f32::NAN,
@@ -356,6 +364,7 @@ impl<'a> Builder<'a> {
             justify_content: 0,
             align_items: 0,
             gap: 0.0,
+            text_align,
             position,
             off_top,
             off_left,

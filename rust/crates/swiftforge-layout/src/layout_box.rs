@@ -41,6 +41,8 @@ pub struct LayoutBox {
     pub align_items: u8,
     /// Gap between flex children (px).
     pub gap: f32,
+    /// Text alignment: 0=left,1=center,2=right.
+    pub text_align: u8,
     /// Position mode: 0=static,1=relative,2=absolute,3=fixed,4=sticky.
     pub position: u8,
     /// Offsets for positioned elements (NaN = auto).
