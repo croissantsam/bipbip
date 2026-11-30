@@ -654,7 +654,15 @@ impl Context for WebContext {
         // onload/onerror etc: store on object; don't route to DOM attributes.
         if key.starts_with("on") { return false; }
 
-        self.dom_handle.set(doc_key, node, key, value)
+        let result = self.dom_handle.set(doc_key, node, key, value.clone());
+        // Emit characterData / childList records for content changes.
+        if matches!(key, "textContent" | "nodeValue" | "innerHTML" | "innerText") {
+            let rec = Value::object();
+            rec.as_object().borrow_mut().set("type", Value::string(if key == "innerHTML" { "childList" } else { "characterData" }));
+            rec.as_object().borrow_mut().set("target", object.clone());
+            swiftforge_js::notify_mutation(rec);
+        }
+        result
     }
 
     fn call_method(&self, this: &Value, method: &str, args: Vec<Value>) -> Option<swiftforge_js::Result<Value>> {
