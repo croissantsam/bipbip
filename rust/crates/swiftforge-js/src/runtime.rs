@@ -3189,6 +3189,30 @@ impl<'a> Interpreter<'a> {
                                 },
                             )))));
                         }
+                        "findLast" => {
+                            return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                                move |it, _t, args| {
+                                    let cb = args.first().cloned().unwrap_or(Value::Undefined);
+                                    let items = arr.borrow().elements.clone();
+                                    for (i, v) in items.into_iter().enumerate().rev() {
+                                        if it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64)])?.is_truthy() { return Ok(v); }
+                                    }
+                                    Ok(Value::Undefined)
+                                },
+                            )))));
+                        }
+                        "findLastIndex" => {
+                            return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                                move |it, _t, args| {
+                                    let cb = args.first().cloned().unwrap_or(Value::Undefined);
+                                    let items = arr.borrow().elements.clone();
+                                    for (i, v) in items.into_iter().enumerate().rev() {
+                                        if it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64)])?.is_truthy() { return Ok(Value::Number(i as f64)); }
+                                    }
+                                    Ok(Value::Number(-1.0))
+                                },
+                            )))));
+                        }
                         "some" => {
                             return Ok(Value::Function(Rc::new(Function::Native(Box::new(
                                 move |it, _t, args| {

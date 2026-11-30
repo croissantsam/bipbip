@@ -370,3 +370,9 @@ fn hasown_and_at_basic() {
     assert_eq!(eval("[10,20,30].at(-1)").to_number(), 30.0);
     assert_eq!(eval("'abc'.at(-1)").to_string(), "c");
 }
+
+#[test]
+fn findlast_basic() {
+    assert_eq!(eval("[1,2,3].findLast(x => x > 1)").to_number(), 3.0);
+    assert_eq!(eval("[1,2,3].findLastIndex(x => x > 1)").to_number(), 2.0);
+}
