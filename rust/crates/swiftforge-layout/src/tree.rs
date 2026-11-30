@@ -365,7 +365,7 @@ impl<'a> Builder<'a> {
             };
         }
 
-        let kind = if display == "block" {
+        let kind = if display == "block" || display == "inline-block" {
             BoxKind::Block
         } else {
             BoxKind::Inline
