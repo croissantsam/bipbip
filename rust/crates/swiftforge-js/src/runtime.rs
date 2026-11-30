@@ -145,6 +145,7 @@ impl Profile {
 thread_local! {
     static FN_PROPS: std::cell::RefCell<std::collections::HashMap<usize, Rc<std::cell::RefCell<std::collections::HashMap<String, Value>>>>> = std::cell::RefCell::new(std::collections::HashMap::new());
     static MUTATION_OBSERVERS: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
+    static PENDING_MUTATION_CALLBACKS: std::cell::RefCell<Vec<(Value, Value, Value)>> = std::cell::RefCell::new(Vec::new());
     static SYMBOL_COUNTER: std::cell::Cell<u64> = std::cell::Cell::new(0);
     static SYMBOL_CTOR: std::cell::Cell<usize> = std::cell::Cell::new(0);
 }
@@ -2229,6 +2230,11 @@ impl<'a> Interpreter<'a> {
                     }
                     // Host method fast path.
                     if let Some(r) = self.ctx.call_method(&this, &key, argv.clone()) {
+                        // Passe 2: run queued mutation callbacks.
+                        let pending = take_pending_mutation_callbacks();
+                        for (cb, rec, obs) in pending {
+                            let _ = self.invoke(Value::Undefined, cb, vec![rec, obs]);
+                        }
                         return r;
                     }
                     let f = self.get_member(&this, &key)?;
@@ -4703,6 +4709,15 @@ pub fn notify_mutation(record: Value) {
             if let Some(Value::Object(r)) = obj.borrow().get("_records").cloned() {
                 r.borrow_mut().elements.push(record.clone());
             }
+            let cb = obj.borrow().get("_cb").cloned().unwrap_or(Value::Undefined);
+            if !matches!(cb, Value::Undefined) {
+                PENDING_MUTATION_CALLBACKS.with(|p| p.borrow_mut().push((cb, record.clone(), o.clone())));
+            }
         }
     }
+}
+
+/// Drain pending mutation callbacks.
+pub fn take_pending_mutation_callbacks() -> Vec<(Value, Value, Value)> {
+    PENDING_MUTATION_CALLBACKS.with(|p| p.borrow_mut().drain(..).collect())
 }
