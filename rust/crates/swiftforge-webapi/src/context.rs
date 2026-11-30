@@ -654,12 +654,24 @@ impl Context for WebContext {
         // onload/onerror etc: store on object; don't route to DOM attributes.
         if key.starts_with("on") { return false; }
 
+        let old_content = if matches!(key, "textContent" | "nodeValue" | "innerHTML" | "innerText") {
+            let dom = self.dom_handle.doc(doc_key);
+            let d = dom.borrow();
+            d.text_content(node)
+        } else { String::new() };
         let result = self.dom_handle.set(doc_key, node, key, value.clone());
         // Emit characterData / childList records for content changes.
         if matches!(key, "textContent" | "nodeValue" | "innerHTML" | "innerText") {
             let rec = Value::object();
             rec.as_object().borrow_mut().set("type", Value::string(if key == "innerHTML" { "childList" } else { "characterData" }));
             rec.as_object().borrow_mut().set("target", object.clone());
+            rec.as_object().borrow_mut().set("oldValue", Value::string(old_content));
+            rec.as_object().borrow_mut().set("attributeName", Value::Null);
+            rec.as_object().borrow_mut().set("attributeNamespace", Value::Null);
+            rec.as_object().borrow_mut().set("previousSibling", Value::Null);
+            rec.as_object().borrow_mut().set("nextSibling", Value::Null);
+            rec.as_object().borrow_mut().set("addedNodes", Value::array(Vec::new()));
+            rec.as_object().borrow_mut().set("removedNodes", Value::array(Vec::new()));
             swiftforge_js::notify_mutation(rec);
         }
         result
@@ -806,7 +818,7 @@ impl Context for WebContext {
             rec.as_object().borrow_mut().set("type", Value::string(if method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS" { "attributes" } else { "childList" }));
             rec.as_object().borrow_mut().set("target", this.clone());
             rec.as_object().borrow_mut().set("attributeName", Value::string(if method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS" { args.first().map(|v| v.to_string()).unwrap_or_default() } else { String::new() }));
-            rec.as_object().borrow_mut().set("attributeNamespace", Value::Null);
+            rec.as_object().borrow_mut().set("attributeNamespace", if method == "setAttributeNS" || method == "removeAttributeNS" { Value::string(args.first().map(|v| v.to_string()).unwrap_or_default()) } else { Value::Null });
             rec.as_object().borrow_mut().set("oldValue", pre_old_value);
             rec.as_object().borrow_mut().set("previousSibling", Value::Null);
             rec.as_object().borrow_mut().set("nextSibling", Value::Null);
