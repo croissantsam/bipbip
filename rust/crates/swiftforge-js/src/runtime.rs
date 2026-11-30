@@ -1383,12 +1383,12 @@ impl<'a> Interpreter<'a> {
     }
 
     /// Create a new pending promise.
-    fn new_promise(&self) -> Rc<RefCell<Promise>> {
+    pub fn new_promise(&self) -> Rc<RefCell<Promise>> {
         Rc::new(RefCell::new(Promise::pending()))
     }
 
     /// Resolve a promise with a value, fulfilling or adopting thenables.
-    fn resolve_promise(&mut self, promise: Rc<RefCell<Promise>>, value: Value) -> Result<()> {
+    pub fn resolve_promise(&mut self, promise: Rc<RefCell<Promise>>, value: Value) -> Result<()> {
         // Already settled?
         if promise.borrow().state != PromiseState::Pending {
             return Ok(());
@@ -1444,7 +1444,7 @@ impl<'a> Interpreter<'a> {
     }
 
     /// Reject a promise.
-    fn reject_promise(&mut self, promise: Rc<RefCell<Promise>>, value: Value) -> Result<()> {
+    pub fn reject_promise(&mut self, promise: Rc<RefCell<Promise>>, value: Value) -> Result<()> {
         if promise.borrow().state != PromiseState::Pending {
             return Ok(());
         }

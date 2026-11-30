@@ -203,6 +203,53 @@ impl WebContext {
         *self.state.window.borrow_mut() = Some(window.clone());
         global.borrow_mut().define("window".to_string(), window.clone());
         global.borrow_mut().define("globalThis".to_string(), window.clone());
+
+        // fetch: minimal synchronous fetch returning a resolved Promise.
+        let state = self.state.clone();
+        let fetch_fn = Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, args| {
+            let url = args.first().map(|v| v.to_string()).unwrap_or_default();
+            let state = state.clone();
+            let (status, text, ok) = if url.starts_with("http://") || url.starts_with("https://") {
+                let fetcher = swiftforge_net::UreqFetcher::new();
+                match swiftforge_net::Fetcher::fetch(&fetcher, &url, swiftforge_net::RedirectPolicy::default()) {
+                    Ok(resp) => {
+                        let r = resp.into_resource();
+                        (200u16, r.text(), true)
+                    }
+                    Err(_) => (404u16, String::new(), false),
+                }
+            } else {
+                let root = state.mirror_root.borrow().clone();
+                let fetcher = swiftforge_net::FileFetcher::new(&root);
+                match swiftforge_net::Fetcher::fetch(&fetcher, &url, swiftforge_net::RedirectPolicy::default()) {
+                    Ok(resp) => {
+                        let r = resp.into_resource();
+                        (200u16, r.text(), true)
+                    }
+                    Err(_) => (404u16, String::new(), false),
+                }
+            };
+            let promise = it.new_promise();
+            let resp = Value::object();
+            resp.as_object().borrow_mut().set("ok", Value::Bool(ok));
+            resp.as_object().borrow_mut().set("status", Value::Number(status as f64));
+            resp.as_object().borrow_mut().set("url", Value::string(url.clone()));
+            let text_c = text.clone();
+            resp.as_object().borrow_mut().set("text", Value::Function(Rc::new(Function::Native(Box::new(move |interp, _t, _a| {
+                let p = interp.new_promise();
+                interp.resolve_promise(p.clone(), Value::string(text_c.clone()))?;
+                Ok(Value::Promise(p))
+            })))));
+            let text_c = text.clone();
+            resp.as_object().borrow_mut().set("json", Value::Function(Rc::new(Function::Native(Box::new(move |interp, _t, _a| {
+                let p = interp.new_promise();
+                interp.resolve_promise(p.clone(), Value::string(text_c.clone()))?;
+                Ok(Value::Promise(p))
+            })))));
+            it.resolve_promise(promise.clone(), resp)?;
+            Ok(Value::Promise(promise))
+        }))));
+        global.borrow_mut().define("fetch".to_string(), fetch_fn);
         // document.defaultView -> window
         _document.as_object().borrow_mut().set("defaultView", self.window_value());
 
