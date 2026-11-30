@@ -305,6 +305,26 @@ impl<'a> Interpreter<'a> {
             inst.as_object().borrow_mut().set("observe", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
                 // args: target, options; callback is bound at construction.
                 if let Some(target) = a.first() { inst_cb.as_object().borrow_mut().set("_target", target.clone()); }
+                let subtree = a.get(1).map(|o| match o {
+                    Value::Object(opt) => opt.borrow().get("subtree").map(|v| v.is_truthy()).unwrap_or(false),
+                    _ => false,
+                }).unwrap_or(false);
+                let child_list = a.get(1).map(|o| match o {
+                    Value::Object(opt) => opt.borrow().get("childList").map(|v| v.is_truthy()).unwrap_or(true),
+                    _ => true,
+                }).unwrap_or(true);
+                let attributes = a.get(1).map(|o| match o {
+                    Value::Object(opt) => opt.borrow().get("attributes").map(|v| v.is_truthy()).unwrap_or(true),
+                    _ => true,
+                }).unwrap_or(true);
+                let character_data = a.get(1).map(|o| match o {
+                    Value::Object(opt) => opt.borrow().get("characterData").map(|v| v.is_truthy()).unwrap_or(true),
+                    _ => true,
+                }).unwrap_or(true);
+                inst_cb.as_object().borrow_mut().set("_subtree", Value::Bool(subtree));
+                inst_cb.as_object().borrow_mut().set("_childList", Value::Bool(child_list));
+                inst_cb.as_object().borrow_mut().set("_attributes", Value::Bool(attributes));
+                inst_cb.as_object().borrow_mut().set("_characterData", Value::Bool(character_data));
                 MUTATION_OBSERVERS.with(|m| m.borrow_mut().push(inst_reg.clone()));
                 Ok(Value::Undefined)
             })))));
