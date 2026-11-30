@@ -276,6 +276,7 @@ impl<'a> Builder<'a> {
                     grid_columns: 1,
                     grid_col_gap: 0.0,
                     grid_row_gap: 0.0,
+                    image_src: String::new(),
                     position: 0,
                     off_top: f32::NAN,
                     off_left: f32::NAN,
@@ -326,6 +327,7 @@ impl<'a> Builder<'a> {
         };
 
         let line_height = style.get("line-height").map(|v| v.to_px(font_size, avail_width)).unwrap_or(0.0);
+
 
         let margin_auto_left = style.get("margin-left").map(|v| matches!(v, swiftforge_css::Value::Ident(s) if s == "auto")).unwrap_or(false);
         let margin_auto_right = style.get("margin-right").map(|v| matches!(v, swiftforge_css::Value::Ident(s) if s == "auto")).unwrap_or(false);
@@ -380,6 +382,7 @@ impl<'a> Builder<'a> {
                 grid_columns: 1,
                 grid_col_gap: 0.0,
                 grid_row_gap: 0.0,
+                image_src: String::new(),
                 position: 0,
                 off_top: f32::NAN,
                 off_left: f32::NAN,
@@ -401,6 +404,12 @@ impl<'a> Builder<'a> {
 
         let mut node = self.doc.node(id);
         let is_text = node.kind() == NodeKind::Text;
+        let image_src = if node.tag() == Some("img") {
+            node.attributes().get("src").map(|s| s.to_string()).unwrap_or_default()
+        } else {
+            String::new()
+        };
+
 
         let mut layout = LayoutBox {
             node: id,
@@ -426,6 +435,7 @@ impl<'a> Builder<'a> {
             grid_columns,
             grid_col_gap,
             grid_row_gap,
+            image_src,
             position,
             off_top,
             off_left,
@@ -443,6 +453,14 @@ impl<'a> Builder<'a> {
             layout.lines = self.line_break(&text, font_size, width);
             layout.rect.height = self.text_height(&layout.lines, font_size);
             return layout;
+        }
+        if node.tag() == Some("img") {
+            layout.kind = BoxKind::Image;
+            let attr_w = node.attributes().get("width").and_then(|w| w.parse::<f32>().ok());
+            let attr_h = node.attributes().get("height").and_then(|h| h.parse::<f32>().ok());
+            layout.rect.width = attr_w.or(Some(layout.rect.width)).unwrap_or(16.0);
+            layout.rect.height = attr_h.or(Some(layout.rect.height)).unwrap_or(16.0);
+            layout.children.clear();
         }
 
         // Flex container: lay out children in a row/column.

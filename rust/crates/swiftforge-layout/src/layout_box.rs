@@ -17,6 +17,8 @@ pub enum BoxKind {
     Flex,
     /// A grid container.
     Grid,
+    /// An image element.
+    Image,
 }
 
 /// A layout box. Distinct from the DOM node; references it by id.
@@ -61,6 +63,8 @@ pub struct LayoutBox {
     pub grid_col_gap: f32,
     /// For grid containers: row gap px.
     pub grid_row_gap: f32,
+    /// For image elements: source URL.
+    pub image_src: String,
     /// Position mode: 0=static,1=relative,2=absolute,3=fixed,4=sticky.
     pub position: u8,
     /// Offsets for positioned elements (NaN = auto).

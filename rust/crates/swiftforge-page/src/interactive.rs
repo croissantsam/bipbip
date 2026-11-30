@@ -180,7 +180,9 @@ impl InteractivePage {
             let d = self.dom.borrow();
             layout_document(&d, &styles, self.viewport.width)
         };
-        let list = build_display_list(&root);
+        let mut list = build_display_list(&root);
+        // Emit images from <img> elements backed by cached decoded RGBA.
+        add_image_paints(&root, &mut list);
         self.display_items = list.items.len();
         self.text_runs = collect_text_runs(&list);
         let canvas = render_without_text(&list, self.viewport.width as usize, self.viewport.height as usize);
@@ -308,4 +310,33 @@ fn json_escape(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+fn add_image_paints(root: &swiftforge_layout::LayoutBox, list: &mut swiftforge_display::DisplayList) {
+    let mut stack = vec![root];
+    while let Some(b) = stack.pop() {
+        if b.kind == swiftforge_layout::BoxKind::Image && !b.image_src.is_empty() {
+            if let Ok(cache) = swiftforge_render::image_cache().lock() {
+                if let Some((w, h, px)) = cache.get(&b.image_src) {
+                    list.items.push(swiftforge_display::DisplayItem {
+                        node: b.node.0,
+                        paint: swiftforge_display::Paint::Image {
+                            rect: swiftforge_display::Rect {
+                                x: b.rect.x,
+                                y: b.rect.y,
+                                width: b.rect.width,
+                                height: b.rect.height,
+                            },
+                            pixels: px.clone(),
+                            img_width: *w,
+                            img_height: *h,
+                        },
+                    });
+                }
+            }
+        }
+        for c in &b.children {
+            stack.push(c);
+        }
+    }
 }
