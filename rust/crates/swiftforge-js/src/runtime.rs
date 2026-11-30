@@ -2268,7 +2268,11 @@ impl<'a> Interpreter<'a> {
                         // Passe 2: run queued mutation callbacks.
                         let pending = take_pending_mutation_callbacks();
                         for (cb, rec, obs) in pending {
-                            let _ = self.invoke(Value::Undefined, cb, vec![rec, obs]);
+                            // microtask ordering
+                            let cb2 = cb.clone();
+                            let rec2 = rec.clone();
+                            let obs2 = obs.clone();
+                            self.enqueue(Box::new(move |it| { it.invoke(Value::Undefined, cb2, vec![rec2, obs2])?; Ok(()) }));
                         }
                         return r;
                     }
