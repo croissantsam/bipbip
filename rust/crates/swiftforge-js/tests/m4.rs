@@ -390,3 +390,8 @@ fn tosorted_basic() {
     assert_eq!(eval("[1,2,3].with(1, 9).join(',')").to_string(), "1,9,3");
     assert_eq!(eval("[3,1,2].toSorted().join(',')").to_string(), "1,2,3");
 }
+
+#[test]
+fn str_match_basic() {
+    assert_eq!(eval("'abc123'.match('[0-9]+')").to_string(), "123");
+}

@@ -2541,6 +2541,30 @@ impl<'a> Interpreter<'a> {
                 }
                 if key == "replaceAll" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let from=a.first().map(|v|v.to_string()).unwrap_or_default(); let to=a.get(1).map(|v|v.to_string()).unwrap_or_default(); Ok(Value::string(s.replace(&from,&to))) }))))); }
                 if key == "split" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let sep=a.first().map(|v|v.to_string()).unwrap_or_default(); let parts: Vec<Value> = s.split(&sep).map(|p| Value::string(p.to_string())).collect(); Ok(Value::array(parts)) }))))); }
+                if key == "match" {
+                    let s = s.clone();
+                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+                        let pattern = a.first().cloned().unwrap_or(Value::Undefined);
+                        let src = if let Value::Object(o) = &pattern {
+                            if matches!(o.borrow().get("__isRegExp"), Some(Value::Bool(true))) {
+                                o.borrow().get("source").map(|v| v.to_string()).unwrap_or_default()
+                            } else {
+                                pattern.to_string()
+                            }
+                        } else {
+                            pattern.to_string()
+                        };
+                        let ms = crate::regex::find_matches(&src, &s);
+                        if ms.is_empty() {
+                            return Ok(Value::Null);
+                        }
+                        let mut out = Vec::new();
+                        for (a, b) in ms {
+                            out.push(Value::string(s.chars().skip(a).take(b - a).collect::<String>()));
+                        }
+                        Ok(Value::array(out))
+                    })))));
+                }
                 if key == "padStart" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
                     let target_len = a.first().map(|v| v.to_number() as usize).unwrap_or(0);
                     let pad = a.get(1).map(|v| v.to_string()).unwrap_or_else(|| " ".to_string());
