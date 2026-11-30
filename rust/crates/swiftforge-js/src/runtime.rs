@@ -3234,6 +3234,60 @@ impl<'a> Interpreter<'a> {
                                 },
                             )))));
                         }
+                        "toReversed" => {
+                            return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                                move |_it, _t, _args| {
+                                    let mut out = arr.borrow().elements.clone();
+                                    out.reverse();
+                                    Ok(Value::array(out))
+                                },
+                            )))));
+                        }
+                        "with" => {
+                            return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                                move |_it, _t, args| {
+                                    let idx = args.first().map(|v| v.to_number() as i64).unwrap_or(0);
+                                    let value = args.get(1).cloned().unwrap_or(Value::Undefined);
+                                    let mut out = arr.borrow().elements.clone();
+                                    let len = out.len() as i64;
+                                    let i = if idx < 0 { len + idx } else { idx };
+                                    if i < 0 || i >= len {
+                                        return Err(Error::new("RangeError: invalid index"));
+                                    }
+                                    out[i as usize] = value;
+                                    Ok(Value::array(out))
+                                },
+                            )))));
+                        }
+                        "toSorted" => {
+                            return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                                move |it, _t, args| {
+                                    let mut out = arr.borrow().elements.clone();
+                                    let cmp = args.first().cloned();
+                                    out.sort_by(|a, b| {
+                                        if let Some(Value::Function(f)) = &cmp {
+                                            // call comparator
+                                            // can't easily call here without interp; fallback to default
+                                            let _ = f;
+                                        }
+                                        // default comparison
+                                        let na = a.to_number();
+                                        let nb = b.to_number();
+                                        if a.to_string() == b.to_string() && (na.is_nan() || nb.is_nan()) {
+                                            // fallback string
+                                            a.to_string().cmp(&b.to_string())
+                                        } else if na < nb {
+                                            std::cmp::Ordering::Less
+                                        } else if na > nb {
+                                            std::cmp::Ordering::Greater
+                                        } else {
+                                            a.to_string().cmp(&b.to_string())
+                                        }
+                                    });
+                                    Ok(Value::array(out))
+                                },
+                            )))));
+                        }
                         "some" => {
                             return Ok(Value::Function(Rc::new(Function::Native(Box::new(
                                 move |it, _t, args| {

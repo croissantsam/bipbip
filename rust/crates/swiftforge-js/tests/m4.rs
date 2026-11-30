@@ -383,3 +383,10 @@ fn object_groupby_basic() {
     // can't easily inspect object; ensure no throw
     let _ = v;
 }
+
+#[test]
+fn tosorted_basic() {
+    assert_eq!(eval("[3,1,2].toReversed().join(',')").to_string(), "2,1,3");
+    assert_eq!(eval("[1,2,3].with(1, 9).join(',')").to_string(), "1,9,3");
+    assert_eq!(eval("[3,1,2].toSorted().join(',')").to_string(), "1,2,3");
+}
