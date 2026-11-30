@@ -41,16 +41,44 @@ pub fn layout_document(
 fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     if plant.kind == BoxKind::Flex {
         position_flex(plant, content_x, content_y);
+        // handle absolute children inside flex
+        for child in &mut plant.children {
+            if child.position == 2 || child.position == 3 {
+                let top = if child.off_top.is_nan() { 0.0 } else { child.off_top };
+                let left = if child.off_left.is_nan() { 0.0 } else { child.off_left };
+                child.rect.x = content_x + left;
+                child.rect.y = content_y + top;
+                let cx = child.rect.x;
+                let cy = child.rect.y;
+                position_children(child, cx, cy);
+            }
+        }
         return;
     }
     let mut y = content_y;
     for child in &mut plant.children {
+        if child.position == 2 || child.position == 3 {
+            // absolute/fixed: remove from flow
+            let top = if child.off_top.is_nan() { 0.0 } else { child.off_top };
+            let left = if child.off_left.is_nan() { 0.0 } else { child.off_left };
+            child.rect.x = content_x + left;
+            child.rect.y = content_y + top;
+            let cx = child.rect.x;
+            let cy = child.rect.y;
+            position_children(child, cx, cy);
+            continue;
+        }
         let child_x = content_x + child.margin.left + child.padding.left + child.border.left;
         child.rect.x = child_x;
         child.rect.y = y + child.margin.top + child.padding.top + child.border.top;
         let child_content_x = child.rect.x;
         let child_content_y = child.rect.y;
         position_children(child, child_content_x, child_content_y);
+        // relative offset
+        if child.position == 1 {
+            if !child.off_top.is_nan() { child.rect.y += child.off_top; }
+            if !child.off_left.is_nan() { child.rect.x += child.off_left; }
+        }
         y += child.margin.top
             + child.border.top
             + child.padding.top
@@ -225,6 +253,11 @@ impl<'a> Builder<'a> {
                     justify_content: 0,
                     align_items: 0,
                     gap: 0.0,
+                    position: 0,
+                    off_top: f32::NAN,
+                    off_left: f32::NAN,
+                    off_right: f32::NAN,
+                    off_bottom: f32::NAN,
                     text: String::new(),
                     lines: Vec::new(),
                     children: Vec::new(),
@@ -246,6 +279,20 @@ impl<'a> Builder<'a> {
         let margin = self.spacing(&style, "margin", avail_width);
         let padding = self.spacing(&style, "padding", avail_width);
         let border = self.spacing(&style, "border", avail_width);
+
+        // Resolve position offsets.
+        let position = match style.get("position") {
+            Some(swiftforge_css::Value::Ident(s)) if s == "relative" => 1,
+            Some(swiftforge_css::Value::Ident(s)) if s == "absolute" => 2,
+            Some(swiftforge_css::Value::Ident(s)) if s == "fixed" => 3,
+            Some(swiftforge_css::Value::Ident(s)) if s == "sticky" => 4,
+            _ => 0,
+        };
+        // outer not yet defined; use avail_width
+        let off_top = style.get("top").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN);
+        let off_left = style.get("left").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN);
+        let off_right = style.get("right").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN);
+        let off_bottom = style.get("bottom").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN);
 
         // Resolve content width.
         let outer = avail_width;
@@ -274,6 +321,11 @@ impl<'a> Builder<'a> {
                 justify_content: 0,
                 align_items: 0,
                 gap: 0.0,
+                position: 0,
+                off_top: f32::NAN,
+                off_left: f32::NAN,
+                off_right: f32::NAN,
+                off_bottom: f32::NAN,
                 text: String::new(),
                 lines: Vec::new(),
                 children: Vec::new(),
@@ -304,6 +356,11 @@ impl<'a> Builder<'a> {
             justify_content: 0,
             align_items: 0,
             gap: 0.0,
+            position,
+            off_top,
+            off_left,
+            off_right,
+            off_bottom,
             text: String::new(),
             lines: Vec::new(),
             children: Vec::new(),
