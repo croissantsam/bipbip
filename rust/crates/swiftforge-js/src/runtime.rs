@@ -326,6 +326,16 @@ impl<'a> Interpreter<'a> {
                     _ => None,
                 }).unwrap_or(Value::Undefined);
                 inst_cb.as_object().borrow_mut().set("_attributeFilter", attr_filter);
+                let attr_old = a.get(1).map(|o| match o {
+                    Value::Object(opt) => opt.borrow().get("attributeOldValue").map(|v| v.is_truthy()).unwrap_or(false),
+                    _ => false,
+                }).unwrap_or(false);
+                let char_old = a.get(1).map(|o| match o {
+                    Value::Object(opt) => opt.borrow().get("characterDataOldValue").map(|v| v.is_truthy()).unwrap_or(false),
+                    _ => false,
+                }).unwrap_or(false);
+                inst_cb.as_object().borrow_mut().set("_attributeOldValue", Value::Bool(attr_old));
+                inst_cb.as_object().borrow_mut().set("_characterDataOldValue", Value::Bool(char_old));
                 inst_cb.as_object().borrow_mut().set("_subtree", Value::Bool(subtree));
                 inst_cb.as_object().borrow_mut().set("_childList", Value::Bool(child_list));
                 inst_cb.as_object().borrow_mut().set("_attributes", Value::Bool(attributes));
