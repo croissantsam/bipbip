@@ -291,6 +291,26 @@ impl<'a> Interpreter<'a> {
         }))));
         self.global.borrow_mut().define("TextEncoder".to_string(), te);
         crate::url::install(self);
+        // MutationObserver: minimal (records API; no automatic callback yet).
+        let mo_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, _a| {
+            let inst = Value::object();
+            inst.as_object().borrow_mut().set("_records", Value::array(Vec::new()));
+            inst.as_object().borrow_mut().set("observe", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| Ok(Value::Undefined))))));
+            inst.as_object().borrow_mut().set("disconnect", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| Ok(Value::Undefined))))));
+            inst.as_object().borrow_mut().set("takeRecords", Value::Function(Rc::new(Function::Native(Box::new(|_i,this,_a| {
+                if let Value::Object(o) = this {
+                    if let Some(Value::Object(r)) = o.borrow().get("_records").cloned() {
+                        let out = r.borrow().elements.clone();
+                        r.borrow_mut().elements.clear();
+                        return Ok(Value::array(out));
+                    }
+                }
+                Ok(Value::array(Vec::new()))
+            })))));
+            Ok(inst)
+        }))));
+        self.global.borrow_mut().define("MutationObserver".to_string(), mo_ctor);
+
         // structuredClone: minimal structured clone (deep copy for plain objects/arrays).
         self.global.borrow_mut().define("structuredClone".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
             let v = a.first().cloned().unwrap_or(Value::Undefined);
