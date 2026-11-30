@@ -292,11 +292,19 @@ impl<'a> Interpreter<'a> {
         self.global.borrow_mut().define("TextEncoder".to_string(), te);
         crate::url::install(self);
         // MutationObserver: minimal (records API; no automatic callback yet).
-        let mo_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, _a| {
+        let mo_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, a| {
             let inst = Value::object();
             inst.as_object().borrow_mut().set("_records", Value::array(Vec::new()));
-            inst.as_object().borrow_mut().set("observe", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| Ok(Value::Undefined))))));
-            inst.as_object().borrow_mut().set("disconnect", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| Ok(Value::Undefined))))));
+            let cb = a.first().cloned().unwrap_or(Value::Undefined);
+            inst.as_object().borrow_mut().set("_cb", cb);
+            inst.as_object().borrow_mut().set("_target", Value::Undefined);
+            let inst_cb = inst.clone();
+            inst.as_object().borrow_mut().set("observe", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+                // args: target, options; callback is bound at construction.
+                if let Some(target) = a.first() { inst_cb.as_object().borrow_mut().set("_target", target.clone()); }
+                Ok(Value::Undefined)
+            })))));
+            inst.as_object().borrow_mut().set("disconnect", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::Undefined))))));
             inst.as_object().borrow_mut().set("takeRecords", Value::Function(Rc::new(Function::Native(Box::new(|_i,this,_a| {
                 if let Value::Object(o) = this {
                     if let Some(Value::Object(r)) = o.borrow().get("_records").cloned() {
