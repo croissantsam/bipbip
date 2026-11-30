@@ -321,6 +321,11 @@ impl<'a> Interpreter<'a> {
                     Value::Object(opt) => opt.borrow().get("characterData").map(|v| v.is_truthy()).unwrap_or(true),
                     _ => true,
                 }).unwrap_or(true);
+                let attr_filter = a.get(1).and_then(|o| match o {
+                    Value::Object(opt) => opt.borrow().get("attributeFilter").cloned(),
+                    _ => None,
+                }).unwrap_or(Value::Undefined);
+                inst_cb.as_object().borrow_mut().set("_attributeFilter", attr_filter);
                 inst_cb.as_object().borrow_mut().set("_subtree", Value::Bool(subtree));
                 inst_cb.as_object().borrow_mut().set("_childList", Value::Bool(child_list));
                 inst_cb.as_object().borrow_mut().set("_attributes", Value::Bool(attributes));
@@ -4741,6 +4746,15 @@ pub fn notify_mutation(record: Value) {
                     "characterData" => want_char,
                     _ => true,
                 };
+                // attributeFilter
+                let should = if rtype == "attributes" {
+                    if let Some(Value::Object(f)) = obj.borrow().get("_attributeFilter").cloned() {
+                        if f.borrow().is_array && !f.borrow().elements.is_empty() {
+                            let attr = record.as_object().borrow().get("attributeName").map(|v| v.to_string()).unwrap_or_default();
+                            f.borrow().elements.iter().any(|x| x.to_string() == attr)
+                        } else { should }
+                    } else { should }
+                } else { should };
                 if should {
                     PENDING_MUTATION_CALLBACKS.with(|p| p.borrow_mut().push((cb, record.clone(), o.clone())));
                 }
