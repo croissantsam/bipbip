@@ -58,7 +58,32 @@ fn escaped(c: char) -> ClassItem {
 /// Parse one alternative into pieces.
 fn parse_alt(chars: &[char], i: &mut usize) -> Vec<Piece> {
     let mut out = Vec::new();
-    while *i < chars.len() && chars[*i] != '|' {
+    while *i < chars.len() && chars[*i] != '|' && chars[*i] != ')' {
+        // Group: `( ... )`, `(?: ... )`, `(?= ... )`, `(?! ... )`, lookbehind.
+        // Captures are not modelled; the group is transparent for matching,
+        // so its inner pieces are inlined.
+        if chars[*i] == '(' {
+            *i += 1;
+            if *i < chars.len() && chars[*i] == '?' {
+                *i += 1;
+                if *i < chars.len() && chars[*i] == ':' {
+                    *i += 1;
+                } else if *i < chars.len() && (chars[*i] == '=' || chars[*i] == '!') {
+                    *i += 1;
+                } else if *i < chars.len() && chars[*i] == '<' {
+                    *i += 1;
+                    if *i < chars.len() && (chars[*i] == '=' || chars[*i] == '!') { *i += 1; }
+                }
+            }
+            let mut inner = Vec::new();
+            loop {
+                inner.extend(parse_alt(chars, i));
+                if *i < chars.len() && chars[*i] == '|' { *i += 1; } else { break; }
+            }
+            if *i < chars.len() && chars[*i] == ')' { *i += 1; }
+            out.extend(inner);
+            continue;
+        }
         let atom = match chars[*i] {
             '^' => { *i += 1; Atom::Start }
             '$' => { *i += 1; Atom::End }

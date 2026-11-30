@@ -2528,6 +2528,39 @@ impl<'a> Interpreter<'a> {
                 return Ok(v);
             }
         }
+        // RegExp instances: expose exec/test (backed by the internal matcher).
+        if let Value::Object(obj) = o {
+            let is_re = matches!(obj.borrow().get("__isRegExp"), Some(Value::Bool(true)));
+            if is_re && (key == "exec" || key == "test") {
+                let src = match obj.borrow().get("source") {
+                    Some(Value::String(s)) => s.to_string(),
+                    _ => String::new(),
+                };
+                let is_test = key == "test";
+                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                    move |_it, _this, args| {
+                        let s = args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let ms = crate::regex::find_matches(&src, &s);
+                        if is_test {
+                            return Ok(Value::Bool(!ms.is_empty()));
+                        }
+                        match ms.into_iter().next() {
+                            Some((start, end)) => {
+                                let matched = s[start..end].to_string();
+                                let arr = Value::array(vec![Value::string(matched)]);
+                                if let Value::Object(a) = &arr {
+                                    let mut a = a.borrow_mut();
+                                    a.set("index", Value::Number(start as f64));
+                                    a.set("input", Value::string(s.clone()));
+                                }
+                                Ok(arr)
+                            }
+                            None => Ok(Value::Null),
+                        }
+                    },
+                )))));
+            }
+        }
         if let Value::Function(f) = o {
             let ptr = Rc::as_ptr(f) as usize;
             let found = FN_PROPS.with(|m| {
@@ -2643,6 +2676,8 @@ impl<'a> Interpreter<'a> {
                 if key == "toUpperCase" { let s = s.to_uppercase(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
                 if key == "toLowerCase" { let s = s.to_lowercase(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
                 if key == "charAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); let ch=s.chars().nth(i).map(|c|c.to_string()).unwrap_or_default(); Ok(Value::string(ch)) }))))); }
+                if key == "charCodeAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); match s.chars().nth(i) { Some(c) => Ok(Value::Number(c as u32 as f64)), None => Ok(Value::Number(f64::NAN)) } }))))); }
+                if key == "codePointAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); match s.chars().nth(i) { Some(c) => Ok(Value::Number(c as u32 as f64)), None => Ok(Value::Undefined) } }))))); }
                 if key == "at" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let chars: Vec<char> = s.chars().collect(); let len = chars.len() as i64; let mut i = a.first().map(|v| v.to_number() as i64).unwrap_or(0); if i < 0 { i += len; } if i < 0 || i >= len { return Ok(Value::Undefined); } Ok(Value::string(chars[i as usize].to_string())) }))))); }
                 if key == "replace" {
                     let s = s.clone();

@@ -105,3 +105,39 @@ These remaining failures are in the DOM layer (`document.querySelector`, `docume
 
 ### Verification
 - `cargo test -p swiftforge-js` passes.
+
+## Parser robustness for real bundles (Speedometer full)
+
+### What was added
+- **Member/call precedence for `new`**: `new C(args).prop` now parses as
+  `(new C(args)).prop` (new-mode call/member parsing closes `new` at the first
+  argument list; later suffixes bind to the result). Fixes
+  `new URLSearchParams(...).get(...)` and chained `.keys()/.has()`.
+- **Contextual keywords as names**: any keyword is accepted as an object key,
+  method name, function name, or parameter name (`from`, `yield`, `do`,
+  `instanceof`-as-identifier, `default`, `class`, ...). `ident_like()` +
+  an extended `keyword_name()`.
+- **`from`** is a contextual keyword: usable as an identifier, parameter, and
+  named function expression (`function from(values){}`).
+- **`new.target`** meta-property parses (evaluates to undefined; member access
+  on it yields undefined).
+- **Computed keys in object destructuring declarations**: `const { [k]: v } = o`.
+- **Static class members**: `static` methods/fields are attached to the
+  constructor at class-definition time (emitted via `NoScopeBlock` after the
+  class `FunctionDecl`), so `C.staticM()` works before any `new C()`.
+- **RegExp**: `exec`/`test` methods (backed by the internal matcher) and group
+  support `(...)`, `(?:...)`, `(?=...)`/`(?!...)`/lookbehind (transparent,
+  non-capturing) in the regex parser.
+- **`String.prototype.charCodeAt` / `codePointAt`**.
+
+### Effect on Speedometer full (honest)
+- `Editor-CodeMirror` and `Editor-TipTap` now parse and run to completion
+  (remaining failure is the harness metric extraction seeing a non-primitive
+  property value, not a parse/engine crash).
+- `Charts-*` still blocked on destructuring-assignment expressions
+  (`({ a, b = 1 } = obj)`), a not-yet-implemented feature.
+
+### Tests
+- `keywords_are_valid_property_names`, `new_target_and_computed_destructuring_parse`,
+  `static_class_members_are_attached_to_the_constructor`,
+  `regexp_exec_and_test`, `string_char_code_at` in `tests/m4.rs`.

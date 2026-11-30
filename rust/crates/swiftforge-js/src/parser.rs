@@ -648,8 +648,10 @@ impl Parser {
         };
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut constructor = None;
-        let mut methods: Vec<(String, Option<Expr>, Vec<String>, Vec<Stmt>, bool)> = Vec::new();
-        let mut fields: Vec<(String, Option<Expr>)> = Vec::new();
+        // (name, computed-name, params, body, is_async, is_static)
+        let mut methods: Vec<(String, Option<Expr>, Vec<String>, Vec<Stmt>, bool, bool)> = Vec::new();
+        // (name, init, is_static)
+        let mut fields: Vec<(String, Option<Expr>, bool)> = Vec::new();
         let mut static_blocks: Vec<Stmt> = Vec::new();
         while *self.peek() != TokenKind::RBrace && *self.peek() != TokenKind::Eof {
             // `static { ... }` class static initializer block.
@@ -660,8 +662,8 @@ impl Parser {
                 static_blocks.extend(self.parse_block_body()?);
                 continue;
             }
-            // Optional getter/setter or static/async (ignored modifiers).
-            let _ = self.eat_ident("static");
+            // Optional getter/setter or static/async modifiers.
+            let is_static = self.eat_ident("static");
             let async_flag = self.eat_ident("async");
             let _ = async_flag;
             // `get foo(){}` / `set foo(v){}` modifiers, but a method named
@@ -681,7 +683,7 @@ impl Parser {
                     self.advance();
                     let init = if self.eat(&TokenKind::Assign) { Some(self.parse_assign()?) } else { None };
                     self.eat(&TokenKind::Semicolon);
-                    fields.push((name, init));
+                    fields.push((name, init, is_static));
                     continue;
                 }
             }
@@ -706,7 +708,7 @@ impl Parser {
             if mname == "constructor" {
                 constructor = Some((params, body));
             } else {
-                methods.push((mname, computed_name, params, body, async_flag));
+                methods.push((mname, computed_name, params, body, async_flag, is_static));
             }
         }
         self.expect(&TokenKind::RBrace, "'}'")?;
@@ -731,31 +733,52 @@ impl Parser {
                 (Vec::new(), Vec::new())
             }
         });
-        // Initialize class fields.
+        // Initialize instance class fields (static fields are emitted after the
+        // class declaration, since they run at definition time).
         let mut field_inits = Vec::new();
-        for (fname, init) in fields {
+        let mut static_field_inits: Vec<Stmt> = Vec::new();
+        for (fname, init, is_static) in fields {
             let val = match init { Some(e) => e, None => Expr::Undefined };
-            field_inits.push(Stmt::Expr(Expr::Assign {
+            let assign = Stmt::Expr(Expr::Assign {
                 op: AssignOp::Assign,
                 target: Box::new(Expr::Member {
-                    object: Box::new(Expr::This),
+                    object: Box::new(if is_static { Expr::Ident(name.clone()) } else { Expr::This }),
                     property: Box::new(Expr::String(fname)),
                     computed: false,
                 }),
                 value: Box::new(val),
-            }));
+            });
+            if is_static { static_field_inits.push(assign); } else { field_inits.push(assign); }
         }
         // Assign methods to prototype BEFORE running constructor body, so
         // methods are available during construction (like real classes).
+        // Static methods are assigned to the class function itself, after the
+        // declaration (they must exist before any instance is created).
         let mut body = Vec::new();
-        for (mname, computed_name, params, mbody, masync) in methods {
+        let mut static_method_inits: Vec<Stmt> = Vec::new();
+        for (mname, computed_name, params, mbody, masync, is_static) in methods {
             let (property, computed) = match computed_name {
                 Some(e) => (e, true),
                 None => (Expr::String(mname.clone()), false),
             };
-            body.push(Stmt::Expr(Expr::Assign {
-                op: AssignOp::Assign,
-                target: Box::new(Expr::Member {
+            let target = if is_static {
+                static_method_inits.push(Stmt::Expr(Expr::Assign {
+                    op: AssignOp::Assign,
+                    target: Box::new(Expr::Member {
+                        object: Box::new(Expr::Ident(name.clone())),
+                        property: Box::new(property),
+                        computed,
+                    }),
+                    value: Box::new(Expr::Function {
+                        name: Some(mname),
+                        params,
+                        body: mbody,
+                        async_: masync,
+                    }),
+                }));
+                continue;
+            } else {
+                Expr::Member {
                     object: Box::new(Expr::Member {
                         object: Box::new(Expr::Ident(name.clone())),
                         property: Box::new(Expr::String("prototype".to_string())),
@@ -763,7 +786,11 @@ impl Parser {
                     }),
                     property: Box::new(property),
                     computed,
-                }),
+                }
+            };
+            body.push(Stmt::Expr(Expr::Assign {
+                op: AssignOp::Assign,
+                target: Box::new(target),
                 value: Box::new(Expr::Function {
                     name: Some(mname),
                     params,
@@ -780,12 +807,24 @@ impl Parser {
         if let Some(parent) = &extends {
             desugar_super_stmts(&mut body, parent);
         }
-        Ok(Stmt::FunctionDecl {
-            name,
+        let decl = Stmt::FunctionDecl {
+            name: name.clone(),
             params: ctor_params,
             body,
             async_: false,
-        })
+        };
+        // Static members are initialized at class-definition time, right after
+        // the class binding is created. `NoScopeBlock` keeps them in the same
+        // lexical scope (no new scope) so the class name stays visible.
+        let mut out = Vec::new();
+        out.push(decl);
+        out.extend(static_method_inits);
+        out.extend(static_field_inits);
+        if out.len() == 1 {
+            Ok(out.pop().unwrap())
+        } else {
+            Ok(Stmt::NoScopeBlock(out))
+        }
     }
 
     fn parse_function_decl(&mut self) -> Result<Stmt> {

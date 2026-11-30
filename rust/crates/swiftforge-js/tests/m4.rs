@@ -521,3 +521,42 @@ fn new_target_and_computed_destructuring_parse() {
     // `from` as a named function expression.
     assert_eq!(eval("(function from(x){ return x + 1; })(41)").to_number(), 42.0);
 }
+
+#[test]
+fn static_class_members_are_attached_to_the_constructor() {
+    assert_eq!(
+        eval("class A { static define(){ return 1; } } A.define()").to_number(),
+        1.0
+    );
+    assert_eq!(
+        eval("class A { static x = 5; } A.x").to_number(),
+        5.0
+    );
+    // Static members exist before any instance is created.
+    assert_eq!(
+        eval("class A { static f(){ return 7; } } typeof A.f").to_string(),
+        "function"
+    );
+    // Instance methods stay on the prototype, not the constructor.
+    assert_eq!(
+        eval("class A { m(){ return 1; } static m(){ return 2; } } A.m() + new A().m()").to_number(),
+        3.0
+    );
+}
+
+#[test]
+fn regexp_exec_and_test() {
+    assert_eq!(eval("var r = /Chrome\\/(\\d+)/; r.exec('Chrome/120') !== null").to_string(), "true");
+    assert_eq!(eval("var r = /Chrome\\/(\\d+)/; r.exec('Chrome/120')[0]").to_string(), "Chrome/120");
+    assert_eq!(eval("var r = /Chrome\\/(\\d+)/; r.exec('Chrome/120').index").to_number(), 0.0);
+    assert_eq!(eval("var r = /Chrome\\/(\\d+)/; r.test('Chrome/120')").to_string(), "true");
+    assert_eq!(eval("var r = /Chrome\\/(\\d+)/; r.test('nope')").to_string(), "false");
+    assert_eq!(eval("var r = /\\d+/; r.exec('abc')").to_string(), "null");
+}
+
+#[test]
+fn string_char_code_at() {
+    assert_eq!(eval("'A'.charCodeAt(0)").to_number(), 65.0);
+    assert_eq!(eval("'ABC'.charCodeAt(1)").to_number(), 66.0);
+    assert!(eval("'A'.charCodeAt(5)").to_number().is_nan());
+}
