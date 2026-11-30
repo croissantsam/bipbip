@@ -484,3 +484,40 @@ fn object_property_order_is_insertion_order() {
         "b,a"
     );
 }
+
+#[test]
+fn keywords_are_valid_property_names() {
+    // Any keyword may be used as an object-literal key / property name.
+    let keys = [
+        "interface", "instanceof", "in", "type", "const", "default", "class", "new",
+        "delete", "typeof", "void", "this", "null", "true", "false", "yield", "await",
+        "async", "from", "get", "set", "do", "switch", "case", "throw", "return",
+        "function", "if", "else", "while", "for", "break", "continue", "var", "let",
+        "import", "export", "undefined",
+    ];
+    for k in keys {
+        let src = format!("var o = {{ {k}: 1 }}; o.{k}");
+        let v = eval(&src);
+        assert_eq!(v.to_number(), 1.0, "key {k} failed for {src}");
+    }
+    // `from` is also usable as a parameter name and a plain identifier.
+    assert_eq!(eval("(function(from){ return from; })(7)").to_number(), 7.0);
+    assert_eq!(eval("var from = 3; from").to_number(), 3.0);
+    // Shorthand and method forms.
+    assert_eq!(eval("var o = { do() { return 5; } }; o.do()").to_number(), 5.0);
+}
+
+#[test]
+fn new_target_and_computed_destructuring_parse() {
+    // `new.target` is a meta-property; it must parse and evaluate to undefined
+    // outside a constructor (and member access on it yields undefined).
+    assert_eq!(eval("var x = new.target; x === undefined").to_string(), "true");
+    assert_eq!(eval("new.target.datasetElementType === undefined").to_string(), "true");
+    // Computed keys in object destructuring declarations.
+    assert_eq!(
+        eval("var k = 'a'; var { [k]: v } = { a: 5 }; v").to_number(),
+        5.0
+    );
+    // `from` as a named function expression.
+    assert_eq!(eval("(function from(x){ return x + 1; })(41)").to_number(), 42.0);
+}

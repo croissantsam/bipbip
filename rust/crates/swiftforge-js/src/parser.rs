@@ -291,7 +291,8 @@ impl Parser {
         if *self.peek() == TokenKind::LBrace {
             self.advance();
             let tmp = format!("__destructureObj{unique}");
-            let mut props: Vec<(String, Option<String>, Option<Expr>, Vec<Stmt>)> = Vec::new();
+            // (key, varname, default, nested, computed-key-expr)
+            let mut props: Vec<(String, Option<String>, Option<Expr>, Vec<Stmt>, Option<Expr>)> = Vec::new();
             let mut rest_name: Option<String> = None;
             while *self.peek() != TokenKind::RBrace && *self.peek() != TokenKind::Eof {
                 // Handle rest element: ...rest
@@ -304,22 +305,43 @@ impl Parser {
                     if !self.eat(&TokenKind::Comma) { break; }
                     continue;
                 }
-                let key = match self.advance() {
-                    TokenKind::Identifier(s) => s,
-                    TokenKind::String(s) => s,
-                    other => match keyword_name(&other) {
-                        Some(s) => s.to_string(),
-                        None => return Err(syntax(format!("expected identifier in object destructuring at line {}", self.line()))),
-                    },
+                // Computed key: `[expr]: name`.
+                let computed_key: Option<Expr> = if *self.peek() == TokenKind::LBracket {
+                    self.advance();
+                    let e = self.parse_expr()?;
+                    self.expect(&TokenKind::RBracket, "']' after computed destructuring key")?;
+                    Some(e)
+                } else {
+                    None
+                };
+                let key = if computed_key.is_some() {
+                    String::new()
+                } else {
+                    match self.advance() {
+                        TokenKind::Identifier(s) => s,
+                        TokenKind::String(s) => s,
+                        other => match keyword_name(&other) {
+                            Some(s) => s.to_string(),
+                            None => return Err(syntax(format!("expected identifier in object destructuring at line {}", self.line()))),
+                        },
+                    }
                 };
                 let mut varname: Option<String> = None;
                 let mut nested = Vec::new();
                 if self.eat(&TokenKind::Colon) {
                     if matches!(self.peek(), TokenKind::LBrace | TokenKind::LBracket) {
-                        let base = Expr::Member {
-                            object: Box::new(Expr::Ident(tmp.clone())),
-                            property: Box::new(Expr::String(key.clone())),
-                            computed: false,
+                        let base = if let Some(ke) = &computed_key {
+                            Expr::Member {
+                                object: Box::new(Expr::Ident(tmp.clone())),
+                                property: Box::new(ke.clone()),
+                                computed: true,
+                            }
+                        } else {
+                            Expr::Member {
+                                object: Box::new(Expr::Ident(tmp.clone())),
+                                property: Box::new(Expr::String(key.clone())),
+                                computed: false,
+                            }
                         };
                         nested = self.parse_binding_pattern(base)?;
                     } else {
@@ -332,19 +354,27 @@ impl Parser {
                     varname = Some(key.clone());
                 }
                 let default = if self.eat(&TokenKind::Assign) { Some(self.parse_assign()?) } else { None };
-                props.push((key, varname, default, nested));
+                props.push((key, varname, default, nested, computed_key));
                 if !self.eat(&TokenKind::Comma) { break; }
             }
             self.expect(&TokenKind::RBrace, "'}'")?;
             let init = if self.eat(&TokenKind::Assign) { Some(self.parse_assign()?) } else { None };
             let mut stmts = vec![Stmt::VarDecl { name: tmp.clone(), init }];
-            for (key, varname, default, nested) in props {
+            for (key, varname, default, nested, computed_key) in props {
                 stmts.extend(nested);
                 if let Some(varname) = varname {
-                    let member = Expr::Member {
-                        object: Box::new(Expr::Ident(tmp.clone())),
-                        property: Box::new(Expr::String(key)),
-                        computed: false,
+                    let member = if let Some(ke) = computed_key {
+                        Expr::Member {
+                            object: Box::new(Expr::Ident(tmp.clone())),
+                            property: Box::new(ke),
+                            computed: true,
+                        }
+                    } else {
+                        Expr::Member {
+                            object: Box::new(Expr::Ident(tmp.clone())),
+                            property: Box::new(Expr::String(key)),
+                            computed: false,
+                        }
                     };
                     let init_expr = match default {
                         Some(def) => Expr::Logical {
@@ -776,9 +806,12 @@ impl Parser {
         }
         self.advance(); // function
         self.eat(&TokenKind::Star); // generator
-        let name = match self.advance() {
-            TokenKind::Identifier(s) => s,
-            _ => return Err(syntax("expected function name")),
+        let name = match ident_like(self.peek()) {
+            Some(s) => {
+                self.advance();
+                s
+            }
+            None => return Err(syntax("expected function name")),
         };
         let (params, defaults) = self.parse_params()?;
         let mut body = default_prologue(&defaults);
@@ -829,6 +862,11 @@ impl Parser {
                     } else {
                         self.advance();
                     }
+                }
+                // `from` is a contextual keyword: valid as a parameter name.
+                TokenKind::From if depth == 0 => {
+                    params.push("from".to_string());
+                    self.advance();
                 }
                 _ => { self.advance(); }
             }
@@ -1745,6 +1783,9 @@ impl Parser {
                 }
             }
             TokenKind::Identifier(s) => Ok(Expr::Ident(s)),
+            // `from` is only a keyword inside import/export; elsewhere it is a
+            // perfectly ordinary identifier (e.g. `replace(from, to, text)`).
+            TokenKind::From => Ok(Expr::Ident("from".to_string())),
             TokenKind::LParen => {
                 let mut e = self.parse_assign()?;
                 while *self.peek() == TokenKind::Comma {
@@ -1899,13 +1940,10 @@ impl Parser {
                 // Function expression (the `function` token was consumed by
                 // `parse_primary`'s match).
                 self.eat(&TokenKind::Star); // generator
-                let name = match self.peek() {
-                    TokenKind::Identifier(_) => match self.advance() {
-                        TokenKind::Identifier(s) => Some(s),
-                        _ => None,
-                    },
-                    _ => None,
-                };
+                let name = ident_like(self.peek()).map(|s| {
+                    self.advance();
+                    s
+                });
                 let (params, defaults) = self.parse_params()?;
                 let mut body = default_prologue(&defaults);
                 body.extend(self.parse_block_body()?);
@@ -1917,6 +1955,16 @@ impl Parser {
                 })
             }
             TokenKind::New => {
+                // `new.target` is a meta-property (the constructor, or
+                // undefined when not called via `new`). Model it as
+                // undefined; member suffixes on it then yield undefined.
+                if *self.peek() == TokenKind::Dot
+                    && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Identifier(s)) if s == "target")
+                {
+                    self.advance(); // '.'
+                    self.advance(); // 'target'
+                    return Ok(Expr::Undefined);
+                }
                 // `new C(args).prop` must parse as `(new C(args)).prop`.
                 // The callee chain is parsed in new-mode so that only the
                 // first argument list closes the `new`; later suffixes bind
@@ -2219,6 +2267,16 @@ fn default_prologue(defaults: &[(String, Expr)]) -> Vec<Stmt> {
 }
 
 /// Keywords are valid property names after `.` and as object literal keys.
+/// The identifier text for a token that may stand in for a name: a plain
+/// identifier, or a contextual keyword used as a name (e.g. `function from()`,
+/// `{ default: 1 }`). Real bundles use keywords as names constantly.
+fn ident_like(k: &TokenKind) -> Option<String> {
+    match k {
+        TokenKind::Identifier(s) => Some(s.clone()),
+        other => keyword_name(other).map(|s| s.to_string()),
+    }
+}
+
 fn keyword_name(k: &TokenKind) -> Option<&'static str> {
     Some(match k {
         TokenKind::From => "from",
@@ -2243,7 +2301,9 @@ fn keyword_name(k: &TokenKind) -> Option<&'static str> {
         TokenKind::Typeof => "typeof",
         TokenKind::Void => "void",
         TokenKind::Delete => "delete",
+        TokenKind::Do => "do",
         TokenKind::Await => "await",
+        TokenKind::Yield => "yield",
         TokenKind::Import => "import",
         TokenKind::Export => "export",
         TokenKind::True => "true",
