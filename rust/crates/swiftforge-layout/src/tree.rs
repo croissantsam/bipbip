@@ -64,6 +64,7 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
 /// Position flex children along the main axis (row or column).
 fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     let column = plant.flex_column;
+    let wrap = plant.flex_wrap;
     let gap = plant.gap;
     let jc = plant.justify_content;
     let ai = plant.align_items;
@@ -72,50 +73,16 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         return;
     }
 
-    // Measure main-axis sizes.
-    let mut sizes: Vec<f32> = Vec::with_capacity(n);
-    let mut total_main = 0.0;
-    for child in &plant.children {
-        let s = if column {
-            child.rect.height + child.margin.vertical() + child.padding.vertical() + child.border.vertical()
-        } else {
-            child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal()
-        };
-        sizes.push(s);
-        total_main += s;
-    }
-    let gaps_total = gap * (n as f32 - 1.0).max(0.0);
-    total_main += gaps_total;
-
-    let container_main = if column { plant.rect.height } else { plant.rect.width };
-    let free = (container_main - total_main).max(0.0);
-
-    // Determine starting offset and inter-item spacing based on justify-content.
-    let (mut offset, extra_gap) = match jc {
-        1 => (free / 2.0, 0.0),          // center
-        2 => (free, 0.0),                // end
-        3 => { // space-between
-            if n > 1 { (0.0, free / (n as f32 - 1.0)) } else { (0.0, 0.0) }
-        }
-        4 => { // space-around
-            let g = free / n as f32;
-            (g / 2.0, g)
-        }
-        5 => { // space-evenly
-            let g = free / (n as f32 + 1.0);
-            (g, g)
-        }
-        _ => (0.0, 0.0), // start
-    };
-
-    for (i, child) in plant.children.iter_mut().enumerate() {
-        if column {
+    // Column layout (no wrap for now).
+    if column {
+        let mut offset = 0.0;
+        for (i, child) in plant.children.iter_mut().enumerate() {
             let cross_free = (plant.rect.width - (child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal())).max(0.0);
             let cross_offset = match ai {
                 1 => 0.0,
                 2 => cross_free / 2.0,
                 3 => cross_free,
-                _ => 0.0, // stretch not implemented (keep 0)
+                _ => 0.0,
             };
             child.rect.x = content_x + cross_offset + child.margin.left + child.padding.left + child.border.left;
             child.rect.y = content_y + offset + child.margin.top + child.padding.top + child.border.top;
@@ -124,9 +91,80 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             position_children(child, cx, cy);
             offset += child.margin.top + child.border.top + child.padding.top
                 + child.rect.height + child.padding.bottom + child.border.bottom + child.margin.bottom;
-            if i + 1 < n { offset += gap + extra_gap; }
-        } else {
-            let cross_free = (plant.rect.height - (child.rect.height + child.margin.vertical() + child.padding.vertical() + child.border.vertical())).max(0.0);
+            if i + 1 < n { offset += gap; }
+        }
+        return;
+    }
+
+    // Row layout with optional wrap.
+    let container_width = if plant.rect.width > 0.0 { plant.rect.width } else { f32::MAX };
+
+    // Build lines of child indices.
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut current_width = 0.0;
+    for i in 0..n {
+        let child = &plant.children[i];
+        let w = child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal();
+        if wrap && !current.is_empty() && current_width + gap + w > container_width {
+            lines.push(current);
+            current = Vec::new();
+            current_width = 0.0;
+        }
+        if !current.is_empty() {
+            current_width += gap;
+        }
+        current.push(i);
+        current_width += w;
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+
+    // Position each line.
+    let mut y_offset = 0.0;
+    let mut max_line_height: f32 = 0.0;
+    for line in &lines {
+        let line_count = line.len();
+        // total main width of this line
+        let mut line_main = 0.0;
+        for (j, &idx) in line.iter().enumerate() {
+            let child = &plant.children[idx];
+            let w = child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal();
+            line_main += w;
+            if j + 1 < line_count {
+                line_main += gap;
+            }
+        }
+        let free = (container_width - line_main).max(0.0);
+        let (mut offset, extra_gap) = match jc {
+            1 => (free / 2.0, 0.0),
+            2 => (free, 0.0),
+            3 => {
+                if line_count > 1 { (0.0, free / (line_count as f32 - 1.0)) } else { (0.0, 0.0) }
+            }
+            4 => {
+                let g = free / line_count as f32;
+                (g / 2.0, g)
+            }
+            5 => {
+                let g = free / (line_count as f32 + 1.0);
+                (g, g)
+            }
+            _ => (0.0, 0.0),
+        };
+
+        // line height
+        let mut line_height: f32 = 0.0;
+        for &idx in line {
+            let child = &plant.children[idx];
+            let h = child.rect.height + child.margin.vertical() + child.padding.vertical() + child.border.vertical();
+            if h > line_height { line_height = h; }
+        }
+
+        for (j, &idx) in line.iter().enumerate() {
+            let child = &mut plant.children[idx];
+            let cross_free = (line_height - (child.rect.height + child.margin.vertical() + child.padding.vertical() + child.border.vertical())).max(0.0);
             let cross_offset = match ai {
                 1 => 0.0,
                 2 => cross_free / 2.0,
@@ -134,14 +172,22 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
                 _ => 0.0,
             };
             child.rect.x = content_x + offset + child.margin.left + child.padding.left + child.border.left;
-            child.rect.y = content_y + cross_offset + child.margin.top + child.padding.top + child.border.top;
+            child.rect.y = content_y + y_offset + cross_offset + child.margin.top + child.padding.top + child.border.top;
             let cx = child.rect.x;
             let cy = child.rect.y;
             position_children(child, cx, cy);
-            offset += child.margin.left + child.border.left + child.padding.left
-                + child.rect.width + child.padding.right + child.border.right + child.margin.right;
-            if i + 1 < n { offset += gap + extra_gap; }
+            let w = child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal();
+            offset += w;
+            if j + 1 < line_count {
+                offset += gap + extra_gap;
+            }
         }
+        y_offset += line_height + gap;
+        if line_height > max_line_height { max_line_height = line_height; }
+    }
+    // update container height for wrapped content
+    if wrap && lines.len() > 1 {
+        plant.rect.height = y_offset;
     }
 }
 
