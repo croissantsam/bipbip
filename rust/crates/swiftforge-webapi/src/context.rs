@@ -820,8 +820,26 @@ impl Context for WebContext {
             rec.as_object().borrow_mut().set("attributeName", Value::string(if method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS" { args.first().map(|v| v.to_string()).unwrap_or_default() } else { String::new() }));
             rec.as_object().borrow_mut().set("attributeNamespace", if method == "setAttributeNS" || method == "removeAttributeNS" { Value::string(args.first().map(|v| v.to_string()).unwrap_or_default()) } else { Value::Null });
             rec.as_object().borrow_mut().set("oldValue", pre_old_value);
-            rec.as_object().borrow_mut().set("previousSibling", Value::Null);
-            rec.as_object().borrow_mut().set("nextSibling", Value::Null);
+            // previousSibling / nextSibling
+            let (prev_sib, next_sib) = {
+                let dom = self.dom_handle.doc(doc_key);
+                let d = dom.borrow();
+                let kids = d.node(node).children().to_vec();
+                // find child node id if passed
+                let child_id = args.first().and_then(|a| match a { Value::Object(ao) => ao.borrow().get("__nodeId").map(|v| v.to_number() as u32), _ => None });
+                let mut prev = Value::Null;
+                let mut next = Value::Null;
+                if let Some(cid) = child_id {
+                    let pos = kids.iter().position(|k| k.0 == cid);
+                    if let Some(p) = pos {
+                        if p > 0 { prev = wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, kids[p - 1]); }
+                        if p + 1 < kids.len() { next = wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, kids[p + 1]); }
+                    }
+                }
+                (prev, next)
+            };
+            rec.as_object().borrow_mut().set("previousSibling", prev_sib);
+            rec.as_object().borrow_mut().set("nextSibling", next_sib);
             let added = Value::array(Vec::new());
             let removed = Value::array(Vec::new());
             if method == "appendChild" || method == "append" || method == "prepend" || method == "insertBefore" {
