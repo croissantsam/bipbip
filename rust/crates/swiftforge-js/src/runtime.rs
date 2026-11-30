@@ -4746,6 +4746,17 @@ pub fn notify_mutation(record: Value) {
                     "characterData" => want_char,
                     _ => true,
                 };
+                // target matching (subtree not yet implemented)
+                let mut should = should;
+                if let Some(Value::Object(t)) = obj.borrow().get("_target").cloned() {
+                    if let Some(Value::Object(rt)) = record.as_object().borrow().get("target").cloned() {
+                        let same = match (t.borrow().get("__nodeId"), t.borrow().get("__docKey"), rt.borrow().get("__nodeId"), rt.borrow().get("__docKey")) {
+                            (Some(a), Some(b), Some(c), Some(d)) => a.to_string() == c.to_string() && b.to_string() == d.to_string(),
+                            _ => Rc::as_ptr(&t) == Rc::as_ptr(&rt),
+                        };
+                        if !same { should = false; }
+                    }
+                }
                 // attributeFilter
                 let should = if rtype == "attributes" {
                     if let Some(Value::Object(f)) = obj.borrow().get("_attributeFilter").cloned() {
