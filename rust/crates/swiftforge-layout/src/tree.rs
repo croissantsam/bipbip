@@ -68,7 +68,17 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             position_children(child, cx, cy);
             continue;
         }
-        let child_x = content_x + child.margin.left + child.padding.left + child.border.left;
+        let child_x = if child.margin_auto_left && child.margin_auto_right {
+            let avail = plant.rect.width - (child.rect.width + child.padding.horizontal() + child.border.horizontal());
+            content_x + (avail / 2.0).max(0.0) + child.padding.left + child.border.left
+        } else if child.margin_auto_left {
+            let avail = plant.rect.width - (child.rect.width + child.padding.horizontal() + child.border.horizontal() + child.margin.right);
+            content_x + avail.max(0.0) + child.padding.left + child.border.left
+        } else if child.margin_auto_right {
+            content_x + child.margin.left + child.padding.left + child.border.left
+        } else {
+            content_x + child.margin.left + child.padding.left + child.border.left
+        };
         child.rect.x = child_x;
         child.rect.y = y + child.margin.top + child.padding.top + child.border.top;
         let child_content_x = child.rect.x;
@@ -256,6 +266,8 @@ impl<'a> Builder<'a> {
                     gap: 0.0,
                     text_align: 0,
                     line_height: 0.0,
+                    margin_auto_left: false,
+                    margin_auto_right: false,
                     position: 0,
                     off_top: f32::NAN,
                     off_left: f32::NAN,
@@ -307,6 +319,9 @@ impl<'a> Builder<'a> {
 
         let line_height = style.get("line-height").map(|v| v.to_px(font_size, avail_width)).unwrap_or(0.0);
 
+        let margin_auto_left = style.get("margin-left").map(|v| matches!(v, swiftforge_css::Value::Ident(s) if s == "auto")).unwrap_or(false);
+        let margin_auto_right = style.get("margin-right").map(|v| matches!(v, swiftforge_css::Value::Ident(s) if s == "auto")).unwrap_or(false);
+
         // Resolve content width.
         let outer = avail_width;
         let used_by_edges = margin.horizontal() + padding.horizontal() + border.horizontal();
@@ -337,6 +352,8 @@ impl<'a> Builder<'a> {
                 gap: 0.0,
                 text_align: 0,
                 line_height: 0.0,
+                margin_auto_left: false,
+                margin_auto_right: false,
                 position: 0,
                 off_top: f32::NAN,
                 off_left: f32::NAN,
@@ -375,6 +392,8 @@ impl<'a> Builder<'a> {
             gap: 0.0,
             text_align,
             line_height,
+            margin_auto_left,
+            margin_auto_right,
             position,
             off_top,
             off_left,

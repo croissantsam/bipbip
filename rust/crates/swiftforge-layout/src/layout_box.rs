@@ -47,6 +47,10 @@ pub struct LayoutBox {
     pub text_align: u8,
     /// Line height in px; 0 = default (1.2em).
     pub line_height: f32,
+    /// margin-left: auto
+    pub margin_auto_left: bool,
+    /// margin-right: auto
+    pub margin_auto_right: bool,
     /// Position mode: 0=static,1=relative,2=absolute,3=fixed,4=sticky.
     pub position: u8,
     /// Offsets for positioned elements (NaN = auto).
