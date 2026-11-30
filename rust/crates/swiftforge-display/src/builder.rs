@@ -71,7 +71,7 @@ fn collect(b: &LayoutBox, list: &mut DisplayList) {
 
     // Text lines.
     if b.kind == BoxKind::Text || !b.lines.is_empty() {
-        let line_height = b.font_size * 1.2;
+        let line_height = if b.line_height > 0.0 { b.line_height } else { b.font_size * 1.2 };
         for line in &b.lines {
             let baseline = b.rect.y + line.y + b.font_size * 0.8;
             let x = match b.text_align {
