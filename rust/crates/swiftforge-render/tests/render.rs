@@ -70,3 +70,22 @@ fn display_list_from_layout_has_items() {
     let list = build_display_list(&root);
     assert!(!list.items.is_empty());
 }
+#[test]
+fn image_paint_renders() {
+    use swiftforge_display::{DisplayItem, Paint, Rect};
+    let mut pixels = vec![0u8; 4];
+    pixels[0] = 200; pixels[1] = 10; pixels[2] = 10; pixels[3] = 255;
+    let list = swiftforge_display::DisplayList {
+        items: vec![DisplayItem {
+            node: 0,
+            paint: Paint::Image {
+                rect: Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 },
+                pixels,
+                img_width: 1,
+                img_height: 1,
+            },
+        }],
+    };
+    let canvas = swiftforge_render::render(&list, 1, 1);
+    assert_eq!(&canvas.pixels[0..4], &[200, 10, 10, 255]);
+}

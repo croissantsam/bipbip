@@ -79,6 +79,29 @@ impl Canvas {
             }
         }
     }
+
+    fn draw_image(&mut self, rect: &Rect, pixels: &[u8], img_width: u32, img_height: u32) {
+        if img_width == 0 || img_height == 0 || pixels.is_empty() { return; }
+        let dst_x0 = rect.x.max(0.0) as usize;
+        let dst_y0 = rect.y.max(0.0) as usize;
+        let dst_w = rect.width.max(0.0) as usize;
+        let dst_h = rect.height.max(0.0) as usize;
+        let dst_x1 = (dst_x0 + dst_w).min(self.width);
+        let dst_y1 = (dst_y0 + dst_h).min(self.height);
+        for dy in dst_y0..dst_y1 {
+            for dx in dst_x0..dst_x1 {
+                let sx = ((dx - dst_x0) * img_width as usize / dst_w.max(1)).min(img_width as usize - 1);
+                let sy = ((dy - dst_y0) * img_height as usize / dst_h.max(1)).min(img_height as usize - 1);
+                let src_idx = (sy * img_width as usize + sx) * 4;
+                if src_idx + 3 >= pixels.len() { continue; }
+                let idx = (dy * self.width + dx) * 4;
+                self.pixels[idx] = pixels[src_idx];
+                self.pixels[idx + 1] = pixels[src_idx + 1];
+                self.pixels[idx + 2] = pixels[src_idx + 2];
+                self.pixels[idx + 3] = pixels[src_idx + 3];
+            }
+        }
+    }
 }
 
 /// Render a display list onto a fresh canvas of the given size.
@@ -88,6 +111,9 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
         match &item.paint {
             Paint::FillRect { rect, color, border_radius } => {
                 canvas.fill_rect_rounded(rect, Color { r: color.0, g: color.1, b: color.2 }, *border_radius);
+            }
+            Paint::Image { rect, pixels, img_width, img_height } => {
+                canvas.draw_image(rect, pixels, *img_width, *img_height);
             }
             Paint::TextRun {
                 x,
@@ -176,4 +202,10 @@ fn draw_text(
         canvas.fill_rect(&rect, c);
         cx += advance;
     }
+}
+/// Decode image bytes (PNG/JPEG) into RGBA8. Returns (width, height, pixels).
+pub fn decode_image(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let rgba = img.to_rgba8();
+    Some((rgba.width(), rgba.height(), rgba.into_raw()))
 }

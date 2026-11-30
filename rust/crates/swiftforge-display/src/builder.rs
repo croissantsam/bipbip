@@ -20,6 +20,13 @@ pub enum Paint {
         color: (u8, u8, u8),
         border_radius: f32,
     },
+    /// Draw an RGBA image scaled into rect.
+    Image {
+        rect: Rect,
+        pixels: Vec<u8>,
+        img_width: u32,
+        img_height: u32,
+    },
     /// Draw a run of text at a baseline position.
     TextRun {
         x: f32,
