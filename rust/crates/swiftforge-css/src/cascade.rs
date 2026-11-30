@@ -244,9 +244,9 @@ fn apply_tag_defaults(doc: &Document, id: NodeId, style: &mut ComputedStyle) {
         None => return,
     };
     let default_display = match tag {
-        "html" | "body" | "div" | "p" | "section" | "article" | "header" | "footer" | "ul"
-        | "ol" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "pre"
-        | "table" => "block",
+        "html" | "body" | "div" | "p" | "section" | "article" | "header" | "footer" | "nav"
+        | "main" | "aside" | "ul" | "ol" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+        | "blockquote" | "pre" | "table" | "form" | "fieldset" | "figure" | "figcaption" => "block",
         "span" | "a" | "em" | "strong" | "b" | "i" => "inline",
         _ => "inline",
     };
