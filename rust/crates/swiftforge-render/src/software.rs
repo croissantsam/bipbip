@@ -134,8 +134,10 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
 pub fn render_without_text(list: &DisplayList, width: usize, height: usize) -> Canvas {
     let mut canvas = Canvas::new(width, height);
     for item in &list.items {
-        if let Paint::FillRect { rect, color, .. } = &item.paint {
-            canvas.fill_rect(rect, Color { r: color.0, g: color.1, b: color.2 });
+        match &item.paint {
+            Paint::FillRect { rect, color, .. } => canvas.fill_rect(rect, Color { r: color.0, g: color.1, b: color.2 }),
+            Paint::Image { rect, pixels, img_width, img_height } => canvas.draw_image(rect, pixels, *img_width, *img_height),
+            _ => {}
         }
     }
     canvas
