@@ -86,3 +86,16 @@ fn length_units_resolve() {
     let px = styles[&p].get("font-size").unwrap().to_px(10.0, 0.0);
     assert!((px - 20.0).abs() < 0.001);
 }
+
+
+#[test]
+fn child_combinator_matches() {
+    use swiftforge_css::matches_selector;
+    use swiftforge_css::parse_selector;
+    let doc = parse("<div><p class='a'>x</p></div><p class='b'>y</p>");
+    let sel = parse_selector("div > p").unwrap();
+    let a = doc.descendants(doc.root()).into_iter().find(|&id| doc.node(id).attributes().get("class") == Some("a")).unwrap();
+    let b = doc.descendants(doc.root()).into_iter().find(|&id| doc.node(id).attributes().get("class") == Some("b")).unwrap();
+    assert!(matches_selector(&doc, &sel, a));
+    assert!(!matches_selector(&doc, &sel, b));
+}

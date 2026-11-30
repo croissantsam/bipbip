@@ -1,7 +1,7 @@
 //! Parse a stylesheet from CSS text. Aborts a rule on malformed input and
 //! continues with the next, rather than failing the whole sheet.
 
-use crate::selector::{Compound, Selector};
+use crate::selector::{Combinator, Compound, Selector};
 use crate::stylesheet::{Declaration, Rule, Stylesheet};
 use crate::tokenizer::{tokenize, CssToken};
 use crate::value::parse_value;
@@ -164,16 +164,81 @@ fn parse_selector_list(text: &str) -> Vec<Selector> {
 }
 
 pub fn parse_selector(text: &str) -> Option<Selector> {
-    // Split on whitespace (descendant combinator only, for M1).
-    let parts: Vec<&str> = text.split_whitespace().collect();
-    let mut compounds = Vec::new();
-    for part in parts {
-        compounds.push(parse_compound(part)?);
+    let mut compounds: Vec<Compound> = Vec::new();
+    let mut combinators: Vec<Combinator> = Vec::new();
+    let mut current = String::new();
+    let mut pending: Option<Combinator> = None;
+    let mut chars = text.chars().peekable();
+
+    // skip leading whitespace
+    while matches!(chars.peek(), Some(c) if c.is_whitespace()) {
+        chars.next();
     }
+
+    loop {
+        // read a compound until whitespace or combinator
+        while let Some(&c) = chars.peek() {
+            if c.is_whitespace() || c == '>' || c == '+' || c == '~' {
+                break;
+            }
+            current.push(chars.next().unwrap());
+        }
+        let trimmed = current.trim();
+        if !trimmed.is_empty() {
+            compounds.push(parse_compound(trimmed)?);
+            current.clear();
+            if let Some(cb) = pending.take() {
+                combinators.push(cb);
+            }
+        }
+
+        // skip whitespace
+        let mut ws = false;
+        while matches!(chars.peek(), Some(c) if c.is_whitespace()) {
+            ws = true;
+            chars.next();
+        }
+
+        // explicit combinator
+        if let Some(&c) = chars.peek() {
+            if c == '>' || c == '+' || c == '~' {
+                let cb = match c {
+                    '>' => Combinator::Child,
+                    '+' => Combinator::AdjacentSibling,
+                    '~' => Combinator::GeneralSibling,
+                    _ => Combinator::Descendant,
+                };
+                chars.next();
+                // skip whitespace after combinator
+                while matches!(chars.peek(), Some(c) if c.is_whitespace()) {
+                    chars.next();
+                }
+                pending = Some(cb);
+                continue;
+            }
+        }
+
+        // implicit descendant combinator if whitespace separated compounds
+        if ws && chars.peek().is_some() && pending.is_none() && !compounds.is_empty() {
+            pending = Some(Combinator::Descendant);
+        }
+
+        if chars.peek().is_none() {
+            break;
+        }
+    }
+
     if compounds.is_empty() {
         None
     } else {
-        Some(Selector { compounds })
+        // ensure combinators length
+        while combinators.len() + 1 < compounds.len() {
+            combinators.push(Combinator::Descendant);
+        }
+        Some(Selector {
+            compounds,
+            combinators,
+        })
     }
 }
 

@@ -80,11 +80,23 @@ fn matches_pseudo(doc: &Document, id: NodeId, pseudo: &str) -> bool {
     }
 }
 
-/// A full selector: compounds separated by descendant combinators.
+/// A combinator between two compounds in a selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Combinator {
+    Descendant,
+    Child,
+    AdjacentSibling,
+    GeneralSibling,
+}
+
+/// A full selector: compounds separated by combinators.
 #[derive(Debug, Clone)]
 pub struct Selector {
     /// Left-to-right compounds; the last is the subject.
     pub compounds: Vec<Compound>,
+    /// Combinators between compounds[i] and compounds[i+1].
+    /// Length is compounds.len().saturating_sub(1).
+    pub combinators: Vec<Combinator>,
 }
 
 impl Selector {
@@ -117,16 +129,71 @@ impl Selector {
         if idx == 0 {
             return true;
         }
-        // Descendant: some ancestor must match the remaining chain.
-        let mut ancestor = doc.node(id).parent();
-        while let Some(a) = ancestor {
-            if self.matches_from(doc, a, idx - 1) {
-                return true;
+        let comb = self
+            .combinators
+            .get(idx - 1)
+            .copied()
+            .unwrap_or(Combinator::Descendant);
+
+        match comb {
+            Combinator::Descendant => {
+                let mut ancestor = doc.node(id).parent();
+                while let Some(a) = ancestor {
+                    if self.matches_from(doc, a, idx - 1) {
+                        return true;
+                    }
+                    ancestor = doc.node(a).parent();
+                }
+                false
             }
-            ancestor = doc.node(a).parent();
+            Combinator::Child => {
+                if let Some(p) = doc.node(id).parent() {
+                    self.matches_from(doc, p, idx - 1)
+                } else {
+                    false
+                }
+            }
+            Combinator::AdjacentSibling => {
+                if let Some(prev) = prev_element_sibling(doc, id) {
+                    self.matches_from(doc, prev, idx - 1)
+                } else {
+                    false
+                }
+            }
+            Combinator::GeneralSibling => {
+                // any earlier sibling
+                if let Some(parent) = doc.node(id).parent() {
+                    let children = doc.node(parent).children();
+                    let mut found = false;
+                    for &c in children {
+                        if c == id {
+                            break;
+                        }
+                        if self.matches_from(doc, c, idx - 1) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    found
+                } else {
+                    false
+                }
+            }
         }
-        false
     }
+}
+
+/// Find the previous element sibling of `id`.
+fn prev_element_sibling(doc: &Document, id: NodeId) -> Option<NodeId> {
+    let parent = doc.node(id).parent()?;
+    let children = doc.node(parent).children();
+    let pos = children.iter().position(|&c| c == id)?;
+    for &c in children[..pos].iter().rev() {
+        if doc.node(c).kind() == NodeKind::Element {
+            return Some(c);
+        }
+    }
+    None
 }
 
 /// Convenience: does `selector` match `id`?
