@@ -176,6 +176,17 @@ impl InteractivePage {
             let d = self.dom.borrow();
             swiftforge_css::cascade_with_viewport(&d, &sheet, self.viewport.width)
         };
+        // Cache inline SVG as rendered images.
+        {
+            let d = self.dom.borrow();
+            for id in d.descendants(d.root()) {
+                if d.node(id).tag() == Some("svg") {
+                    let xml = serialize_svg(&d, id);
+                    let key = format!("__inline_svg_{}", id.0);
+                    let _ = swiftforge_render::cache_image(&key, xml.as_bytes());
+                }
+            }
+        }
         let root = {
             let d = self.dom.borrow();
             layout_document(&d, &styles, self.viewport.width)
@@ -337,6 +348,52 @@ fn add_image_paints(root: &swiftforge_layout::LayoutBox, list: &mut swiftforge_d
         }
         for c in &b.children {
             stack.push(c);
+        }
+    }
+}
+
+fn serialize_svg(d: &swiftforge_dom::Document, id: swiftforge_dom::NodeId) -> String {
+    let mut out = String::new();
+    let n = d.node(id);
+    if let Some(tag) = n.tag() {
+        out.push('<');
+        out.push_str(tag);
+        for (k, v) in n.attributes().iter() {
+            out.push(' ');
+            out.push_str(k);
+            out.push_str("=\"");
+            out.push_str(v);
+            out.push('"');
+        }
+        out.push('>');
+        for &c in n.children() {
+            out.push_str(&serialize_node(d, c));
+        }
+        out.push_str("</");
+        out.push_str(tag);
+        out.push('>');
+    }
+    out
+}
+
+fn serialize_node(d: &swiftforge_dom::Document, id: swiftforge_dom::NodeId) -> String {
+    let n = d.node(id);
+    match n.kind() {
+        swiftforge_dom::NodeKind::Text => n.text().unwrap_or("").to_string(),
+        swiftforge_dom::NodeKind::Comment => String::new(),
+        _ => {
+            if let Some(tag) = n.tag() {
+                let mut out = format!("<{tag}");
+                for (k, v) in n.attributes().iter() {
+                    out.push_str(&format!(" {k}=\"{v}\""));
+                }
+                out.push('>');
+                for &c in n.children() {
+                    out.push_str(&serialize_node(d, c));
+                }
+                out.push_str(&format!("</{tag}>"));
+                out
+            } else { String::new() }
         }
     }
 }

@@ -406,6 +406,8 @@ impl<'a> Builder<'a> {
         let is_text = node.kind() == NodeKind::Text;
         let image_src = if node.tag() == Some("img") {
             node.attributes().get("src").map(|s| s.to_string()).unwrap_or_default()
+        } else if node.tag() == Some("svg") {
+            format!("__inline_svg_{}", id.0)
         } else {
             String::new()
         };
@@ -454,7 +456,7 @@ impl<'a> Builder<'a> {
             layout.rect.height = self.text_height(&layout.lines, font_size);
             return layout;
         }
-        if node.tag() == Some("img") {
+        if node.tag() == Some("img") || node.tag() == Some("svg") {
             layout.kind = BoxKind::Image;
             let attr_w = node.attributes().get("width").and_then(|w| w.parse::<f32>().ok());
             let attr_h = node.attributes().get("height").and_then(|h| h.parse::<f32>().ok());
