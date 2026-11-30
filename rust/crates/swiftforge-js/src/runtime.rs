@@ -4731,7 +4731,19 @@ pub fn notify_mutation(record: Value) {
             }
             let cb = obj.borrow().get("_cb").cloned().unwrap_or(Value::Undefined);
             if !matches!(cb, Value::Undefined) {
-                PENDING_MUTATION_CALLBACKS.with(|p| p.borrow_mut().push((cb, record.clone(), o.clone())));
+                let rtype = record.as_object().borrow().get("type").map(|v| v.to_string()).unwrap_or_default();
+                let want_child = obj.borrow().get("_childList").map(|v| v.is_truthy()).unwrap_or(true);
+                let want_attr = obj.borrow().get("_attributes").map(|v| v.is_truthy()).unwrap_or(true);
+                let want_char = obj.borrow().get("_characterData").map(|v| v.is_truthy()).unwrap_or(true);
+                let should = match rtype.as_str() {
+                    "childList" => want_child,
+                    "attributes" => want_attr,
+                    "characterData" => want_char,
+                    _ => true,
+                };
+                if should {
+                    PENDING_MUTATION_CALLBACKS.with(|p| p.borrow_mut().push((cb, record.clone(), o.clone())));
+                }
             }
         }
     }
