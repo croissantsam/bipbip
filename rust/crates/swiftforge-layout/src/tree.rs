@@ -160,6 +160,31 @@ impl<'a> Builder<'a> {
     /// Returns the box with its content rect positioned at (0,0) relative to
     /// its own top-left; the parent positions it.
     fn build_box(&mut self, id: NodeId, avail_width: f32, _y: f32) -> LayoutBox {
+        // Hide non-visual elements so their (raw) text content is not rendered.
+        if let Some(tag) = self.doc.node(id).tag() {
+            if matches!(tag, "script" | "style" | "noscript" | "head" | "meta" | "link" | "title" | "template") {
+                let node = id;
+                return LayoutBox {
+                    node,
+                    kind: BoxKind::Block,
+                    rect: crate::geometry::Rect::new(0.0, 0.0, 0.0, 0.0),
+                    margin: Spacing::all(0.0),
+                    padding: Spacing::all(0.0),
+                    border: Spacing::all(0.0),
+                    font_size: 0.0,
+                    color: (0, 0, 0),
+                    background: None,
+                    flex_column: false,
+                    flex_wrap: false,
+                    justify_content: 0,
+                    align_items: 0,
+                    gap: 0.0,
+                    text: String::new(),
+                    lines: Vec::new(),
+                    children: Vec::new(),
+                };
+            }
+        }
         let style = self.style(id).cloned().unwrap_or_default();
         let display = style.display().to_string();
         let font_size = style
