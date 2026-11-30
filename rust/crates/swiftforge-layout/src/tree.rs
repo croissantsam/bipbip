@@ -65,27 +65,82 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
 fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     let column = plant.flex_column;
     let gap = plant.gap;
-    let mut offset = 0.0;
+    let jc = plant.justify_content;
+    let ai = plant.align_items;
     let n = plant.children.len();
+    if n == 0 {
+        return;
+    }
+
+    // Measure main-axis sizes.
+    let mut sizes: Vec<f32> = Vec::with_capacity(n);
+    let mut total_main = 0.0;
+    for child in &plant.children {
+        let s = if column {
+            child.rect.height + child.margin.vertical() + child.padding.vertical() + child.border.vertical()
+        } else {
+            child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal()
+        };
+        sizes.push(s);
+        total_main += s;
+    }
+    let gaps_total = gap * (n as f32 - 1.0).max(0.0);
+    total_main += gaps_total;
+
+    let container_main = if column { plant.rect.height } else { plant.rect.width };
+    let free = (container_main - total_main).max(0.0);
+
+    // Determine starting offset and inter-item spacing based on justify-content.
+    let (mut offset, extra_gap) = match jc {
+        1 => (free / 2.0, 0.0),          // center
+        2 => (free, 0.0),                // end
+        3 => { // space-between
+            if n > 1 { (0.0, free / (n as f32 - 1.0)) } else { (0.0, 0.0) }
+        }
+        4 => { // space-around
+            let g = free / n as f32;
+            (g / 2.0, g)
+        }
+        5 => { // space-evenly
+            let g = free / (n as f32 + 1.0);
+            (g, g)
+        }
+        _ => (0.0, 0.0), // start
+    };
+
     for (i, child) in plant.children.iter_mut().enumerate() {
         if column {
-            child.rect.x = content_x + child.margin.left + child.padding.left + child.border.left;
+            let cross_free = (plant.rect.width - (child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal())).max(0.0);
+            let cross_offset = match ai {
+                1 => 0.0,
+                2 => cross_free / 2.0,
+                3 => cross_free,
+                _ => 0.0, // stretch not implemented (keep 0)
+            };
+            child.rect.x = content_x + cross_offset + child.margin.left + child.padding.left + child.border.left;
             child.rect.y = content_y + offset + child.margin.top + child.padding.top + child.border.top;
             let cx = child.rect.x;
             let cy = child.rect.y;
             position_children(child, cx, cy);
             offset += child.margin.top + child.border.top + child.padding.top
                 + child.rect.height + child.padding.bottom + child.border.bottom + child.margin.bottom;
-            if i + 1 < n { offset += gap; }
+            if i + 1 < n { offset += gap + extra_gap; }
         } else {
+            let cross_free = (plant.rect.height - (child.rect.height + child.margin.vertical() + child.padding.vertical() + child.border.vertical())).max(0.0);
+            let cross_offset = match ai {
+                1 => 0.0,
+                2 => cross_free / 2.0,
+                3 => cross_free,
+                _ => 0.0,
+            };
             child.rect.x = content_x + offset + child.margin.left + child.padding.left + child.border.left;
-            child.rect.y = content_y + child.margin.top + child.padding.top + child.border.top;
+            child.rect.y = content_y + cross_offset + child.margin.top + child.padding.top + child.border.top;
             let cx = child.rect.x;
             let cy = child.rect.y;
             position_children(child, cx, cy);
             offset += child.margin.left + child.border.left + child.padding.left
                 + child.rect.width + child.padding.right + child.border.right + child.margin.right;
-            if i + 1 < n { offset += gap; }
+            if i + 1 < n { offset += gap + extra_gap; }
         }
     }
 }
@@ -144,6 +199,9 @@ impl<'a> Builder<'a> {
                 color,
                 background: None,
                 flex_column: false,
+                flex_wrap: false,
+                justify_content: 0,
+                align_items: 0,
                 gap: 0.0,
                 text: String::new(),
                 lines: Vec::new(),
@@ -171,6 +229,9 @@ impl<'a> Builder<'a> {
             color,
             background,
             flex_column: false,
+            flex_wrap: false,
+            justify_content: 0,
+            align_items: 0,
             gap: 0.0,
             text: String::new(),
             lines: Vec::new(),
@@ -255,6 +316,30 @@ impl<'a> Builder<'a> {
             })
             .unwrap_or(false);
 
+        let flex_wrap = style
+            .get("flex-wrap")
+            .and_then(|v| match v {
+                swiftforge_css::Value::Ident(s) => Some(s == "wrap" || s == "wrap-reverse"),
+                _ => None,
+            })
+            .unwrap_or(false);
+
+        let justify_content = match style.get("justify-content") {
+            Some(swiftforge_css::Value::Ident(s)) if s == "center" => 1,
+            Some(swiftforge_css::Value::Ident(s)) if s == "flex-end" || s == "end" => 2,
+            Some(swiftforge_css::Value::Ident(s)) if s == "space-between" => 3,
+            Some(swiftforge_css::Value::Ident(s)) if s == "space-around" => 4,
+            Some(swiftforge_css::Value::Ident(s)) if s == "space-evenly" => 5,
+            _ => 0,
+        };
+
+        let align_items = match style.get("align-items") {
+            Some(swiftforge_css::Value::Ident(s)) if s == "flex-start" || s == "start" => 1,
+            Some(swiftforge_css::Value::Ident(s)) if s == "center" => 2,
+            Some(swiftforge_css::Value::Ident(s)) if s == "flex-end" || s == "end" => 3,
+            _ => 0,
+        };
+
         let node = self.doc.node(id);
         let child_ids: Vec<NodeId> = node.children().to_vec();
         let mut children = Vec::new();
@@ -285,12 +370,19 @@ impl<'a> Builder<'a> {
         let mut layout = base.clone();
         layout.kind = BoxKind::Flex;
         layout.flex_column = column;
+        layout.flex_wrap = flex_wrap;
+        layout.justify_content = justify_content;
+        layout.align_items = align_items;
         layout.gap = gap;
         layout.children = children;
         if column {
             layout.rect.height = main_extent;
         } else {
-            layout.rect.width = main_extent.max(width.min(main_extent));
+            if width > 0.0 {
+                layout.rect.width = width;
+            } else {
+                layout.rect.width = main_extent;
+            }
         }
         layout
     }
