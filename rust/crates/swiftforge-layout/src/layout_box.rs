@@ -51,6 +51,8 @@ pub struct LayoutBox {
     pub margin_auto_left: bool,
     /// margin-right: auto
     pub margin_auto_right: bool,
+    /// underline text
+    pub text_decoration: bool,
     /// Position mode: 0=static,1=relative,2=absolute,3=fixed,4=sticky.
     pub position: u8,
     /// Offsets for positioned elements (NaN = auto).

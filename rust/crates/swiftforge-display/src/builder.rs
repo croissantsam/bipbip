@@ -89,6 +89,17 @@ fn collect(b: &LayoutBox, list: &mut DisplayList) {
                     text: b.text.clone(),
                 },
             });
+            if b.text_decoration {
+                let uw = line.width.max(b.font_size * 0.5);
+                list.items.push(DisplayItem {
+                    node: b.node.0,
+                    paint: Paint::FillRect {
+                        rect: Rect { x, y: baseline + 1.0, width: uw, height: 1.0 },
+                        color: b.color,
+                        border_radius: 0.0,
+                    },
+                });
+            }
             let _ = line_height;
         }
     }

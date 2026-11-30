@@ -268,6 +268,7 @@ impl<'a> Builder<'a> {
                     line_height: 0.0,
                     margin_auto_left: false,
                     margin_auto_right: false,
+                    text_decoration: false,
                     position: 0,
                     off_top: f32::NAN,
                     off_left: f32::NAN,
@@ -321,6 +322,10 @@ impl<'a> Builder<'a> {
 
         let margin_auto_left = style.get("margin-left").map(|v| matches!(v, swiftforge_css::Value::Ident(s) if s == "auto")).unwrap_or(false);
         let margin_auto_right = style.get("margin-right").map(|v| matches!(v, swiftforge_css::Value::Ident(s) if s == "auto")).unwrap_or(false);
+        let text_decoration = style.get("text-decoration").map(|v| match v {
+            swiftforge_css::Value::Ident(s) => s.contains("underline"),
+            _ => false,
+        }).unwrap_or(false);
 
         // Resolve content width.
         let outer = avail_width;
@@ -354,6 +359,7 @@ impl<'a> Builder<'a> {
                 line_height: 0.0,
                 margin_auto_left: false,
                 margin_auto_right: false,
+                text_decoration: false,
                 position: 0,
                 off_top: f32::NAN,
                 off_left: f32::NAN,
@@ -394,6 +400,7 @@ impl<'a> Builder<'a> {
             line_height,
             margin_auto_left,
             margin_auto_right,
+            text_decoration,
             position,
             off_top,
             off_left,
