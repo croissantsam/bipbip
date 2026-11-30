@@ -276,7 +276,8 @@ impl<'a> Builder<'a> {
             .get("color")
             .and_then(|v| v.to_rgb())
             .unwrap_or((0, 0, 0));
-        let background = style.get("background-color").and_then(|v| v.to_rgb());
+        let background = style.get("background-color").and_then(|v| v.to_rgb())
+            .or_else(|| style.get("background").and_then(|v| v.to_rgb()));
         let border_radius = style.get("border-radius").map(|v| v.to_px(font_size, avail_width)).unwrap_or(0.0);
 
         let margin = self.spacing(&style, "margin", avail_width);
