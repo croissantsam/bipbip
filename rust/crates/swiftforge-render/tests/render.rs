@@ -25,6 +25,7 @@ fn fill_rect_paints_pixels() {
                     height: 3.0,
                 },
                 color: (10, 20, 30),
+                border_radius: 0.0,
             },
         }],
     };

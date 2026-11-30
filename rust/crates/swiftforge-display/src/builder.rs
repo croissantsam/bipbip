@@ -18,6 +18,7 @@ pub enum Paint {
     FillRect {
         rect: Rect,
         color: (u8, u8, u8),
+        border_radius: f32,
     },
     /// Draw a run of text at a baseline position.
     TextRun {
@@ -63,6 +64,7 @@ fn collect(b: &LayoutBox, list: &mut DisplayList) {
                     height: br.height,
                 },
                 color: bg,
+                border_radius: b.border_radius,
             },
         });
     }

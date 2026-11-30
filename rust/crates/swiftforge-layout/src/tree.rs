@@ -248,6 +248,7 @@ impl<'a> Builder<'a> {
                     font_size: 0.0,
                     color: (0, 0, 0),
                     background: None,
+                    border_radius: 0.0,
                     flex_column: false,
                     flex_wrap: false,
                     justify_content: 0,
@@ -276,6 +277,7 @@ impl<'a> Builder<'a> {
             .and_then(|v| v.to_rgb())
             .unwrap_or((0, 0, 0));
         let background = style.get("background-color").and_then(|v| v.to_rgb());
+        let border_radius = style.get("border-radius").map(|v| v.to_px(font_size, avail_width)).unwrap_or(0.0);
 
         let margin = self.spacing(&style, "margin", avail_width);
         let padding = self.spacing(&style, "padding", avail_width);
@@ -323,6 +325,7 @@ impl<'a> Builder<'a> {
                 font_size,
                 color,
                 background: None,
+                border_radius: 0.0,
                 flex_column: false,
                 flex_wrap: false,
                 justify_content: 0,
@@ -359,6 +362,7 @@ impl<'a> Builder<'a> {
             font_size,
             color,
             background,
+            border_radius,
             flex_column: false,
             flex_wrap: false,
             justify_content: 0,

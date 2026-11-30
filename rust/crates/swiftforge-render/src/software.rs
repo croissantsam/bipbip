@@ -43,6 +43,42 @@ impl Canvas {
             }
         }
     }
+
+    fn fill_rect_rounded(&mut self, rect: &Rect, color: Color, radius: f32) {
+        if radius <= 0.0 {
+            self.fill_rect(rect, color);
+            return;
+        }
+        let r = radius.max(0.0);
+        let x0 = rect.x.max(0.0) as usize;
+        let y0 = rect.y.max(0.0) as usize;
+        let x1 = (rect.x + rect.width).max(0.0) as usize;
+        let y1 = (rect.y + rect.height).max(0.0) as usize;
+        let x1 = x1.min(self.width);
+        let y1 = y1.min(self.height);
+        let rx = rect.x;
+        let ry = rect.y;
+        let rw = rect.width;
+        let rh = rect.height;
+        let rad = r.min(rw / 2.0).min(rh / 2.0);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                let cx = if px < rx + rad { rx + rad } else if px > rx + rw - rad { rx + rw - rad } else { px };
+                let cy = if py < ry + rad { ry + rad } else if py > ry + rh - rad { ry + rh - rad } else { py };
+                let dx = px - cx;
+                let dy = py - cy;
+                if dx * dx + dy * dy <= rad * rad {
+                    let idx = (y * self.width + x) * 4;
+                    self.pixels[idx] = color.r;
+                    self.pixels[idx + 1] = color.g;
+                    self.pixels[idx + 2] = color.b;
+                    self.pixels[idx + 3] = 255;
+                }
+            }
+        }
+    }
 }
 
 /// Render a display list onto a fresh canvas of the given size.
@@ -50,8 +86,8 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
     let mut canvas = Canvas::new(width, height);
     for item in &list.items {
         match &item.paint {
-            Paint::FillRect { rect, color } => {
-                canvas.fill_rect(rect, Color { r: color.0, g: color.1, b: color.2 });
+            Paint::FillRect { rect, color, border_radius } => {
+                canvas.fill_rect_rounded(rect, Color { r: color.0, g: color.1, b: color.2 }, *border_radius);
             }
             Paint::TextRun {
                 x,
@@ -72,7 +108,7 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
 pub fn render_without_text(list: &DisplayList, width: usize, height: usize) -> Canvas {
     let mut canvas = Canvas::new(width, height);
     for item in &list.items {
-        if let Paint::FillRect { rect, color } = &item.paint {
+        if let Paint::FillRect { rect, color, .. } = &item.paint {
             canvas.fill_rect(rect, Color { r: color.0, g: color.1, b: color.2 });
         }
     }
