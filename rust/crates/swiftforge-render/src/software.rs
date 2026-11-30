@@ -222,7 +222,8 @@ pub fn image_cache() -> &'static std::sync::Mutex<std::collections::HashMap<Stri
 
 /// Decode image bytes and store them in the cache under `src`.
 pub fn cache_image(src: &str, bytes: &[u8]) -> bool {
-    if let Some((w, h, px)) = decode_image(bytes) {
+    let decoded = decode_image(bytes).or_else(|| decode_svg(bytes));
+    if let Some((w, h, px)) = decoded {
         if let Ok(mut cache) = image_cache().lock() {
             cache.insert(src.to_string(), (w, h, px));
         }
@@ -230,4 +231,16 @@ pub fn cache_image(src: &str, bytes: &[u8]) -> bool {
     } else {
         false
     }
+}
+
+/// Decode SVG data into RGBA8. Returns (width, height, pixels).
+pub fn decode_svg(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let opt = usvg::Options::default();
+    let tree = usvg::Tree::from_data(bytes, &opt).ok()?;
+    let size = tree.size().to_int_size();
+    let w = size.width().max(1);
+    let h = size.height().max(1);
+    let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
+    resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
+    Some((w, h, pixmap.data().to_vec()))
 }
