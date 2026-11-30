@@ -39,6 +39,10 @@ pub fn layout_document(
 /// Assign absolute coordinates to a box's children given the box's content
 /// origin. Children stack vertically (block flow) with margins/padding/border.
 fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
+    if plant.kind == BoxKind::Grid {
+        position_grid(plant, content_x, content_y);
+        return;
+    }
     if plant.kind == BoxKind::Flex {
         position_flex(plant, content_x, content_y);
         // handle absolute children inside flex
@@ -269,6 +273,9 @@ impl<'a> Builder<'a> {
                     margin_auto_left: false,
                     margin_auto_right: false,
                     text_decoration: false,
+                    grid_columns: 1,
+                    grid_col_gap: 0.0,
+                    grid_row_gap: 0.0,
                     position: 0,
                     off_top: f32::NAN,
                     off_left: f32::NAN,
@@ -327,6 +334,16 @@ impl<'a> Builder<'a> {
             _ => false,
         }).unwrap_or(false);
 
+        let grid_columns = parse_grid_columns(style.get("grid-template-columns"));
+        let grid_col_gap = style.get("column-gap")
+            .or_else(|| style.get("gap"))
+            .map(|v| v.to_px(font_size, avail_width))
+            .unwrap_or(0.0);
+        let grid_row_gap = style.get("row-gap")
+            .or_else(|| style.get("gap"))
+            .map(|v| v.to_px(font_size, avail_width))
+            .unwrap_or(0.0);
+
         // Resolve content width.
         let outer = avail_width;
         let used_by_edges = margin.horizontal() + padding.horizontal() + border.horizontal();
@@ -360,6 +377,9 @@ impl<'a> Builder<'a> {
                 margin_auto_left: false,
                 margin_auto_right: false,
                 text_decoration: false,
+                grid_columns: 1,
+                grid_col_gap: 0.0,
+                grid_row_gap: 0.0,
                 position: 0,
                 off_top: f32::NAN,
                 off_left: f32::NAN,
@@ -371,7 +391,9 @@ impl<'a> Builder<'a> {
             };
         }
 
-        let kind = if display == "block" || display == "inline-block" {
+        let kind = if display == "grid" || display == "inline-grid" {
+            BoxKind::Grid
+        } else if display == "block" || display == "inline-block" {
             BoxKind::Block
         } else {
             BoxKind::Inline
@@ -401,6 +423,9 @@ impl<'a> Builder<'a> {
             margin_auto_left,
             margin_auto_right,
             text_decoration,
+            grid_columns,
+            grid_col_gap,
+            grid_row_gap,
             position,
             off_top,
             off_left,
@@ -694,4 +719,90 @@ fn split_keep_space(text: &str) -> Vec<String> {
         out.push(String::new());
     }
     out
+}
+/// Parse `grid-template-columns` into a column count (basic subset).
+fn parse_grid_columns(value: Option<&swiftforge_css::Value>) -> u32 {
+    let Some(v) = value else { return 1; };
+    let s = match v {
+        swiftforge_css::Value::Ident(s) => s.clone(),
+        swiftforge_css::Value::Raw(s) => s.clone(),
+        swiftforge_css::Value::Length(_, _) => return 1,
+        _ => return 1,
+    };
+    let s = s.trim();
+    if s.is_empty() { return 1; }
+    // repeat(N, ...) 
+    if s.starts_with("repeat(") && s.ends_with(')') {
+        let inner = &s[7..s.len() - 1];
+        if let Some(comma) = inner.find(',') {
+            let n: u32 = inner[..comma].trim().parse().unwrap_or(1);
+            return n.max(1);
+        }
+    }
+    // count space-separated tracks (ignoring function groups)
+    let mut count = 0u32;
+    let mut depth: u32 = 0;
+    let mut in_track = false;
+    for ch in s.chars() {
+        match ch {
+            '(' => { depth += 1; in_track = true; }
+            ')' => { depth = depth.saturating_sub(1); if depth == 0 { in_track = false; count += 1; } }
+            c if c.is_whitespace() && depth == 0 => {
+                if in_track { count += 1; in_track = false; }
+            }
+            _ => { if !in_track { in_track = true; } }
+        }
+    }
+    if in_track { count += 1; }
+    count.max(1)
+}
+
+/// Position grid children into a uniform column track grid.
+fn position_grid(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
+    let cols = plant.grid_columns.max(1) as usize;
+    let col_gap = plant.grid_col_gap;
+    let row_gap = plant.grid_row_gap;
+    let n = plant.children.len();
+    if n == 0 { return; }
+    let container_width = plant.rect.width.max(0.0);
+    let total_col_gap = col_gap * (cols as f32 - 1.0).max(0.0);
+    let col_width = ((container_width - total_col_gap) / cols as f32).max(0.0);
+
+    // Measure max child height per row.
+    let mut row_heights: Vec<f32> = Vec::new();
+    for i in 0..n {
+        let row = i / cols;
+        let h = plant.children[i].rect.height
+            + plant.children[i].margin.vertical()
+            + plant.children[i].padding.vertical()
+            + plant.children[i].border.vertical();
+        if row_heights.len() <= row { row_heights.push(0.0); }
+        if h > row_heights[row] { row_heights[row] = h; }
+    }
+    let mut row_y = Vec::new();
+    let mut acc = 0.0;
+    for h in &row_heights {
+        row_y.push(acc);
+        acc += h + row_gap;
+    }
+
+    for i in 0..n {
+        let row = i / cols;
+        let col = i % cols;
+        let child = &mut plant.children[i];
+        let child_x = content_x + col as f32 * (col_width + col_gap) + child.margin.left + child.padding.left + child.border.left;
+        let child_y = content_y + row_y[row] + child.margin.top + child.padding.top + child.border.top;
+        child.rect.x = child_x;
+        child.rect.y = child_y;
+        // sized to track width if not explicitly set
+        if child.rect.width <= 0.0 || child.rect.width > col_width {
+            // leave content sizing; just position. (Do not force width.)
+        }
+        let cx = child.rect.x;
+        let cy = child.rect.y;
+        position_children(child, cx, cy);
+    }
+    // update container height
+    let total_height = row_y.last().copied().unwrap_or(0.0) + row_heights.last().copied().unwrap_or(0.0);
+    plant.rect.height = total_height.max(plant.rect.height);
 }

@@ -15,6 +15,8 @@ pub enum BoxKind {
     Text,
     /// A flex container (row or column).
     Flex,
+    /// A grid container.
+    Grid,
 }
 
 /// A layout box. Distinct from the DOM node; references it by id.
@@ -53,6 +55,12 @@ pub struct LayoutBox {
     pub margin_auto_right: bool,
     /// underline text
     pub text_decoration: bool,
+    /// For grid containers: number of columns.
+    pub grid_columns: u32,
+    /// For grid containers: column gap px.
+    pub grid_col_gap: f32,
+    /// For grid containers: row gap px.
+    pub grid_row_gap: f32,
     /// Position mode: 0=static,1=relative,2=absolute,3=fixed,4=sticky.
     pub position: u8,
     /// Offsets for positioned elements (NaN = auto).
