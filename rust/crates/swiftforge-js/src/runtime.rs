@@ -145,7 +145,7 @@ impl Profile {
 thread_local! {
     static FN_PROPS: std::cell::RefCell<std::collections::HashMap<usize, Rc<std::cell::RefCell<std::collections::HashMap<String, Value>>>>> = std::cell::RefCell::new(std::collections::HashMap::new());
     static MUTATION_OBSERVERS: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
-    static PENDING_MUTATION_CALLBACKS: std::cell::RefCell<Vec<(Value, Value, Value)>> = std::cell::RefCell::new(Vec::new());
+    static PENDING_MUTATION_OBSERVERS: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
     static SYMBOL_COUNTER: std::cell::Cell<u64> = std::cell::Cell::new(0);
     static SYMBOL_CTOR: std::cell::Cell<usize> = std::cell::Cell::new(0);
 }
@@ -293,76 +293,119 @@ impl<'a> Interpreter<'a> {
         }))));
         self.global.borrow_mut().define("TextEncoder".to_string(), te);
         crate::url::install(self);
-        // MutationObserver: minimal (records API; no automatic callback yet).
+        // MutationObserver — DOM "Mutation observers" module.
         let mo_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, a| {
+            let Some(cb) = a.first().cloned() else {
+                return Err(Error::new("TypeError: MutationObserver requires a callback"));
+            };
+            if !matches!(cb, Value::Function(_)) {
+                return Err(Error::new("TypeError: MutationObserver callback must be a function"));
+            }
             let inst = Value::object();
             inst.as_object().borrow_mut().set("_records", Value::array(Vec::new()));
-            let cb = a.first().cloned().unwrap_or(Value::Undefined);
+            inst.as_object().borrow_mut().set("_observed", Value::array(Vec::new()));
             inst.as_object().borrow_mut().set("_cb", cb);
-            inst.as_object().borrow_mut().set("_target", Value::Undefined);
+
             let inst_cb = inst.clone();
             let inst_reg = inst.clone();
-            inst.as_object().borrow_mut().set("observe", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
-                // args: target, options; callback is bound at construction.
-                if let Some(target) = a.first() { inst_cb.as_object().borrow_mut().set("_target", target.clone()); }
-                let subtree = a.get(1).map(|o| match o {
-                    Value::Object(opt) => opt.borrow().get("subtree").map(|v| v.is_truthy()).unwrap_or(false),
-                    _ => false,
-                }).unwrap_or(false);
-                let child_list = a.get(1).map(|o| match o {
-                    Value::Object(opt) => opt.borrow().get("childList").map(|v| v.is_truthy()).unwrap_or(true),
-                    _ => true,
-                }).unwrap_or(true);
-                let attributes = a.get(1).map(|o| match o {
-                    Value::Object(opt) => opt.borrow().get("attributes").map(|v| v.is_truthy()).unwrap_or(true),
-                    _ => true,
-                }).unwrap_or(true);
-                let character_data = a.get(1).map(|o| match o {
-                    Value::Object(opt) => opt.borrow().get("characterData").map(|v| v.is_truthy()).unwrap_or(true),
-                    _ => true,
-                }).unwrap_or(true);
-                let attr_filter = a.get(1).and_then(|o| match o {
-                    Value::Object(opt) => opt.borrow().get("attributeFilter").cloned(),
-                    _ => None,
-                }).unwrap_or(Value::Undefined);
-                inst_cb.as_object().borrow_mut().set("_attributeFilter", attr_filter);
-                let attr_old = a.get(1).map(|o| match o {
-                    Value::Object(opt) => opt.borrow().get("attributeOldValue").map(|v| v.is_truthy()).unwrap_or(false),
-                    _ => false,
-                }).unwrap_or(false);
-                let char_old = a.get(1).map(|o| match o {
-                    Value::Object(opt) => opt.borrow().get("characterDataOldValue").map(|v| v.is_truthy()).unwrap_or(false),
-                    _ => false,
-                }).unwrap_or(false);
-                inst_cb.as_object().borrow_mut().set("_attributeOldValue", Value::Bool(attr_old));
-                inst_cb.as_object().borrow_mut().set("_characterDataOldValue", Value::Bool(char_old));
-                inst_cb.as_object().borrow_mut().set("_subtree", Value::Bool(subtree));
-                inst_cb.as_object().borrow_mut().set("_childList", Value::Bool(child_list));
-                inst_cb.as_object().borrow_mut().set("_attributes", Value::Bool(attributes));
-                inst_cb.as_object().borrow_mut().set("_characterData", Value::Bool(character_data));
-                MUTATION_OBSERVERS.with(|m| m.borrow_mut().push(inst_reg.clone()));
-                Ok(Value::Undefined)
-            })))));
-            let inst_disc = inst.clone();
-            inst.as_object().borrow_mut().set("disconnect", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
-                let target_ptr = Rc::as_ptr(inst_disc.as_object()) as usize;
-                MUTATION_OBSERVERS.with(|m| {
-                    m.borrow_mut().retain(|o| {
-                        if let Value::Object(obj) = o { Rc::as_ptr(obj) as usize != target_ptr } else { true }
-                    });
-                });
-                Ok(Value::Undefined)
-            })))));
-            inst.as_object().borrow_mut().set("takeRecords", Value::Function(Rc::new(Function::Native(Box::new(|_i,this,_a| {
-                if let Value::Object(o) = this {
-                    if let Some(Value::Object(r)) = o.borrow().get("_records").cloned() {
-                        let out = r.borrow().elements.clone();
-                        r.borrow_mut().elements.clear();
-                        return Ok(Value::array(out));
+            inst.as_object().borrow_mut().set("observe", Value::Function(Rc::new(Function::Native(Box::new(
+                move |_i, _t, a| {
+                    let Some(target) = a.first().cloned() else {
+                        return Err(Error::new("TypeError: MutationObserver.observe requires a target"));
+                    };
+                    let opts = a.get(1).cloned().unwrap_or(Value::Undefined);
+                    let field = |k: &str| match &opts {
+                        Value::Object(o) => o.borrow().get(k).cloned(),
+                        _ => None,
+                    };
+                    let flag = |k: &str| field(k).map(|v| v.is_truthy()).unwrap_or(false);
+
+                    let attr_old = flag("attributeOldValue");
+                    let char_old = flag("characterDataOldValue");
+                    let attr_filter = field("attributeFilter").unwrap_or(Value::Undefined);
+
+                    // Record types default to false; the old-value flags and
+                    // `attributeFilter` imply their corresponding type.
+                    let child_list = flag("childList");
+                    let attributes =
+                        flag("attributes") || attr_old || !matches!(attr_filter, Value::Undefined);
+                    let character_data = flag("characterData") || char_old;
+                    let subtree = flag("subtree");
+                    if !child_list && !attributes && !character_data {
+                        return Err(Error::new(
+                            "TypeError: The options object must set at least one of \
+                             'childList', 'attributes', or 'characterData' to true.",
+                        ));
                     }
-                }
-                Ok(Value::array(Vec::new()))
-            })))));
+
+                    let entry = Value::object();
+                    {
+                        let mut e = entry.as_object().borrow_mut();
+                        e.set("target", target);
+                        e.set("subtree", Value::Bool(subtree));
+                        e.set("childList", Value::Bool(child_list));
+                        e.set("attributes", Value::Bool(attributes));
+                        e.set("characterData", Value::Bool(character_data));
+                        e.set("attributeOldValue", Value::Bool(attr_old));
+                        e.set("characterDataOldValue", Value::Bool(char_old));
+                        e.set("attributeFilter", attr_filter);
+                    }
+                    if let Some(Value::Object(observed)) = inst_cb.as_object().borrow_mut().props.get_mut("_observed") {
+                        observed.borrow_mut().elements.push(entry);
+                    }
+                    let ptr = Rc::as_ptr(inst_reg.as_object()) as usize;
+                    MUTATION_OBSERVERS.with(|m| {
+                        let mut m = m.borrow_mut();
+                        let known = m.iter().any(|o| matches!(o, Value::Object(x) if Rc::as_ptr(x) as usize == ptr));
+                        if !known {
+                            m.push(inst_reg.clone());
+                        }
+                    });
+                    Ok(Value::Undefined)
+                },
+            )))));
+
+            let inst_disc = inst.clone();
+            inst.as_object().borrow_mut().set(
+                "disconnect",
+                Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                    // Stop observing and drop any queued (not yet delivered) records.
+                    if let Some(Value::Object(observed)) = inst_disc.as_object().borrow().get("_observed").cloned() {
+                        observed.borrow_mut().elements.clear();
+                    }
+                    if let Some(Value::Object(r)) = inst_disc.as_object().borrow().get("_records").cloned() {
+                        r.borrow_mut().elements.clear();
+                    }
+                    let ptr = Rc::as_ptr(inst_disc.as_object()) as usize;
+                    MUTATION_OBSERVERS.with(|m| {
+                        m.borrow_mut().retain(|o| match o {
+                            Value::Object(x) => Rc::as_ptr(x) as usize != ptr,
+                            _ => true,
+                        });
+                    });
+                    PENDING_MUTATION_OBSERVERS.with(|m| {
+                        m.borrow_mut().retain(|o| match o {
+                            Value::Object(x) => Rc::as_ptr(x) as usize != ptr,
+                            _ => true,
+                        });
+                    });
+                    Ok(Value::Undefined)
+                })))),
+            );
+
+            inst.as_object().borrow_mut().set(
+                "takeRecords",
+                Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+                    if let Value::Object(o) = this {
+                        if let Some(Value::Object(r)) = o.borrow().get("_records").cloned() {
+                            let out = r.borrow_mut().elements.drain(..).collect::<Vec<_>>();
+                            return Ok(Value::array(out));
+                        }
+                    }
+                    Ok(Value::array(Vec::new()))
+                })))),
+            );
+
             Ok(inst)
         }))));
         self.global.borrow_mut().define("MutationObserver".to_string(), mo_ctor);
@@ -1776,15 +1819,17 @@ impl<'a> Interpreter<'a> {
                 catch_block,
                 finally_block,
             } => {
-                // Execute try block.
+                // Execute try block. Native (Rust) errors surface as catchable
+                // JS errors rather than aborting the whole script.
                 let mut result: Completion = Completion::Normal;
                 let mut thrown: Option<Value> = None;
                 for s in try_block {
-                    match self.exec_stmt(s, env)? {
-                        Completion::Normal => {}
-                        Completion::Return(v) => { result = Completion::Return(v); break; }
-                        Completion::Throw(v) => { thrown = Some(v); break; }
-                        Completion::Break | Completion::Continue => { result = Completion::Normal; break; }
+                    match self.exec_stmt(s, env) {
+                        Ok(Completion::Normal) => {}
+                        Ok(Completion::Return(v)) => { result = Completion::Return(v); break; }
+                        Ok(Completion::Throw(v)) => { thrown = Some(v); break; }
+                        Ok(Completion::Break | Completion::Continue) => { result = Completion::Normal; break; }
+                        Err(e) => { thrown = Some(error_as_value(&e)); break; }
                     }
                 }
                 // If thrown, run catch.
@@ -1797,11 +1842,12 @@ impl<'a> Interpreter<'a> {
                         }
                         let mut catch_result: Completion = Completion::Normal;
                         for s in cb {
-                            match self.exec_stmt(s, &scope)? {
-                                Completion::Normal => {}
-                                Completion::Return(rv) => { catch_result = Completion::Return(rv); break; }
-                                Completion::Throw(rv) => { catch_result = Completion::Throw(rv); break; }
-                                Completion::Break | Completion::Continue => { catch_result = Completion::Normal; break; }
+                            match self.exec_stmt(s, &scope) {
+                                Ok(Completion::Normal) => {}
+                                Ok(Completion::Return(rv)) => { catch_result = Completion::Return(rv); break; }
+                                Ok(Completion::Throw(rv)) => { catch_result = Completion::Throw(rv); break; }
+                                Ok(Completion::Break | Completion::Continue) => { catch_result = Completion::Normal; break; }
+                                Err(e) => { catch_result = Completion::Throw(error_as_value(&e)); break; }
                             }
                         }
                         result = catch_result;
@@ -1813,7 +1859,7 @@ impl<'a> Interpreter<'a> {
                 // Finally.
                 if let Some(fb) = finally_block {
                     for s in fb {
-                        match self.exec_stmt(s, env)? {
+                        match self.exec_stmt(s, env).unwrap_or_else(|e| Completion::Throw(error_as_value(&e))) {
                             Completion::Normal => {}
                             Completion::Return(rv) => { result = Completion::Return(rv); break; }
                             Completion::Throw(rv) => { result = Completion::Throw(rv); break; }
@@ -2266,14 +2312,7 @@ impl<'a> Interpreter<'a> {
                     // Host method fast path.
                     if let Some(r) = self.ctx.call_method(&this, &key, argv.clone()) {
                         // Passe 2: run queued mutation callbacks.
-                        let pending = take_pending_mutation_callbacks();
-                        for (cb, rec, obs) in pending {
-                            // microtask ordering
-                            let cb2 = cb.clone();
-                            let rec2 = rec.clone();
-                            let obs2 = obs.clone();
-                            self.enqueue(Box::new(move |it| { it.invoke(Value::Undefined, cb2, vec![rec2, obs2])?; Ok(()) }));
-                        }
+                        self.drain_mutation_callbacks();
                         return r;
                     }
                     let f = self.get_member(&this, &key)?;
@@ -3507,9 +3546,38 @@ impl<'a> Interpreter<'a> {
 
 
 
+    /// Schedule queued MutationObserver callbacks as microtasks.
+    ///
+    /// The observer's record queue is *not* drained here: the spec only queues
+    /// a single "notify" microtask per observer, and the queue is read (and
+    /// emptied) when that microtask actually runs. That way a synchronous
+    /// `takeRecords()`/`disconnect()` before the microtask still observes and
+    /// clears the records.
+    fn drain_mutation_callbacks(&mut self) {
+        for obs in take_pending_mutation_callbacks() {
+            let Value::Object(obj) = &obs else { continue };
+            let cb = obj.borrow().get("_cb").cloned().unwrap_or(Value::Undefined);
+            if matches!(cb, Value::Undefined) {
+                continue;
+            }
+            self.enqueue(Box::new(move |it| {
+                let records = take_observer_records(&obs);
+                if records.is_empty() {
+                    // `takeRecords()` or `disconnect()` emptied the queue.
+                    return Ok(());
+                }
+                let recs = Value::array(records);
+                it.invoke(Value::Undefined, cb, vec![recs, obs])?;
+                Ok(())
+            }));
+        }
+    }
+
     fn set_member(&mut self, o: &Value, key: &str, v: Value) -> Result<()> {
         self.profile.member_sets += 1;
         if self.ctx.set_prop(o, key, v.clone()) {
+            // Passe 2: property writes can emit mutation records.
+            self.drain_mutation_callbacks();
             return Ok(());
         }
         if let Value::Function(f) = o {
@@ -4740,67 +4808,223 @@ fn uuid_random_u64() -> u64 {
 }
 
 
-/// Notify all registered MutationObservers with a record (pushed to `_records`).
+/// Queue `record` on every registered MutationObserver whose `observe()`
+/// options accept it, and mark those observers as needing a (batched) callback.
 pub fn notify_mutation(record: Value) {
+    let rtype = record_type(&record);
+    let rec_target = record_target(&record);
+    let attr_name = record_attr_name(&record);
+    let ancestors = record_ancestors(&record);
+
     let obs: Vec<Value> = MUTATION_OBSERVERS.with(|m| m.borrow().clone());
     for o in obs {
-        if let Value::Object(obj) = &o {
-            if let Some(Value::Object(r)) = obj.borrow().get("_records").cloned() {
-                r.borrow_mut().elements.push(record.clone());
+        let Value::Object(obj) = &o else { continue };
+
+        // Find the `observe()` entry that matches this record.
+        let matched = {
+            let borrowed = obj.borrow();
+            let Some(Value::Object(observed)) = borrowed.get("_observed") else {
+                continue;
+            };
+            let entries = observed.borrow().elements.clone();
+            entries.into_iter().find(|e| entry_accepts(e, &rtype, &rec_target, &attr_name, &ancestors))
+        };
+        let Some(entry) = matched else { continue };
+
+        let cb = obj.borrow().get("_cb").cloned().unwrap_or(Value::Undefined);
+        if matches!(cb, Value::Undefined) {
+            continue;
+        }
+
+        // `oldValue` is only populated for observers that asked for it.
+        let wants_old = match rtype.as_str() {
+            "attributes" => entry_flag(&entry, "attributeOldValue"),
+            "characterData" => entry_flag(&entry, "characterDataOldValue"),
+            _ => false,
+        };
+        let queued = record_for_observer(&record, wants_old);
+
+        if let Some(Value::Object(r)) = obj.borrow().get("_records").cloned() {
+            r.borrow_mut().elements.push(queued);
+        }
+
+        let ptr = Rc::as_ptr(obj) as usize;
+        PENDING_MUTATION_OBSERVERS.with(|p| {
+            let mut p = p.borrow_mut();
+            let queued_already = p
+                .iter()
+                .any(|o| matches!(o, Value::Object(x) if Rc::as_ptr(x) as usize == ptr));
+            if !queued_already {
+                p.push(o.clone());
             }
-            let cb = obj.borrow().get("_cb").cloned().unwrap_or(Value::Undefined);
-            if !matches!(cb, Value::Undefined) {
-                let rtype = record.as_object().borrow().get("type").map(|v| v.to_string()).unwrap_or_default();
-                let want_child = obj.borrow().get("_childList").map(|v| v.is_truthy()).unwrap_or(true);
-                let want_attr = obj.borrow().get("_attributes").map(|v| v.is_truthy()).unwrap_or(true);
-                let want_char = obj.borrow().get("_characterData").map(|v| v.is_truthy()).unwrap_or(true);
-                let should = match rtype.as_str() {
-                    "childList" => want_child,
-                    "attributes" => want_attr,
-                    "characterData" => want_char,
-                    _ => true,
-                };
-                // target matching (subtree not yet implemented)
-                let mut should = should;
-                if let Some(Value::Object(t)) = obj.borrow().get("_target").cloned() {
-                    if let Some(Value::Object(rt)) = record.as_object().borrow().get("target").cloned() {
-                        let same = match (t.borrow().get("__nodeId"), t.borrow().get("__docKey"), rt.borrow().get("__nodeId"), rt.borrow().get("__docKey")) {
-                            (Some(a), Some(b), Some(c), Some(d)) => a.to_string() == c.to_string() && b.to_string() == d.to_string(),
-                            _ => Rc::as_ptr(&t) == Rc::as_ptr(&rt),
-                        };
-                        if !same {
-                            // subtree: match if target is an ancestor
-                            let subtree = obj.borrow().get("_subtree").map(|v| v.is_truthy()).unwrap_or(false);
-                            if subtree {
-                                let tid = t.borrow().get("__nodeId").map(|v| v.to_string()).unwrap_or_default();
-                                if let Some(Value::Object(anc)) = record.as_object().borrow().get("ancestors").cloned() {
-                                    if anc.borrow().is_array {
-                                        let in_anc = anc.borrow().elements.iter().any(|x| x.to_string() == tid);
-                                        if !in_anc { should = false; }
-                                    }
-                                } else { should = false; }
-                            } else { should = false; }
-                        }
-                    }
-                }
-                // attributeFilter
-                let should = if rtype == "attributes" {
-                    if let Some(Value::Object(f)) = obj.borrow().get("_attributeFilter").cloned() {
-                        if f.borrow().is_array && !f.borrow().elements.is_empty() {
-                            let attr = record.as_object().borrow().get("attributeName").map(|v| v.to_string()).unwrap_or_default();
-                            f.borrow().elements.iter().any(|x| x.to_string() == attr)
-                        } else { should }
-                    } else { should }
-                } else { should };
-                if should {
-                    PENDING_MUTATION_CALLBACKS.with(|p| p.borrow_mut().push((cb, record.clone(), o.clone())));
+        });
+    }
+}
+
+/// `"childList" | "attributes" | "characterData"` for a record.
+fn record_type(record: &Value) -> String {
+    record
+        .as_object()
+        .borrow()
+        .get("type")
+        .map(|v| v.to_string())
+        .unwrap_or_default()
+}
+
+/// The record's target node, if it carries one.
+fn record_target(record: &Value) -> Option<Rc<std::cell::RefCell<crate::value::Object>>> {
+    match record.as_object().borrow().get("target").cloned() {
+        Some(Value::Object(o)) => Some(o),
+        _ => None,
+    }
+}
+
+fn record_attr_name(record: &Value) -> String {
+    record
+        .as_object()
+        .borrow()
+        .get("attributeName")
+        .and_then(|v| match v {
+            Value::Null => None,
+            other => Some(other.to_string()),
+        })
+        .unwrap_or_default()
+}
+
+/// Ancestor node ids of the record's target (nearest first).
+fn record_ancestors(record: &Value) -> Vec<String> {
+    match record.as_object().borrow().get("ancestors").cloned() {
+        Some(Value::Object(anc)) if anc.borrow().is_array => {
+            anc.borrow().elements.iter().map(|x| x.to_string()).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn entry_flag(entry: &Value, key: &str) -> bool {
+    match entry {
+        Value::Object(o) => o.borrow().get(key).map(|v| v.is_truthy()).unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// `(nodeId, docKey)` identity of a wrapped DOM node.
+fn node_identity(o: &Rc<std::cell::RefCell<crate::value::Object>>) -> Option<(String, String)> {
+    let b = o.borrow();
+    let id = b.get("__nodeId")?.to_string();
+    let doc = b.get("__docKey").map(|v| v.to_string()).unwrap_or_default();
+    Some((id, doc))
+}
+
+fn same_node(a: &Rc<std::cell::RefCell<crate::value::Object>>, b: &Rc<std::cell::RefCell<crate::value::Object>>) -> bool {
+    match (node_identity(a), node_identity(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => Rc::as_ptr(a) == Rc::as_ptr(b),
+    }
+}
+
+/// Does a single `observe()` entry accept this record?
+fn entry_accepts(
+    entry: &Value,
+    rtype: &str,
+    rec_target: &Option<Rc<std::cell::RefCell<crate::value::Object>>>,
+    attr_name: &str,
+    ancestors: &[String],
+) -> bool {
+    let Value::Object(e) = entry else { return false };
+    let e = e.borrow();
+
+    // Record type must be enabled.
+    let enabled = match rtype {
+        "childList" => e.get("childList").map(|v| v.is_truthy()).unwrap_or(false),
+        "attributes" => e.get("attributes").map(|v| v.is_truthy()).unwrap_or(false),
+        "characterData" => e.get("characterData").map(|v| v.is_truthy()).unwrap_or(false),
+        _ => false,
+    };
+    if !enabled {
+        return false;
+    }
+
+    // Target must be the observed node, or a descendant of it when subtree.
+    let Some(Value::Object(target)) = e.get("target").cloned() else {
+        return false;
+    };
+    let Some(rec_target) = rec_target.clone() else { return false };
+    if !same_node(&target, &rec_target) {
+        if !e.get("subtree").map(|v| v.is_truthy()).unwrap_or(false) {
+            return false;
+        }
+        let Some(target_id) = target.borrow().get("__nodeId").map(|v| v.to_string()) else {
+            return false;
+        };
+        if !ancestors.iter().any(|a| *a == target_id) {
+            return false;
+        }
+    }
+
+    // `attributeFilter` narrows which attribute names are reported.
+    if rtype == "attributes" {
+        if let Some(Value::Object(filter)) = e.get("attributeFilter").cloned() {
+            if filter.borrow().is_array && !filter.borrow().elements.is_empty() {
+                let matched = filter
+                    .borrow()
+                    .elements
+                    .iter()
+                    .any(|x| x.to_string() == attr_name);
+                if !matched {
+                    return false;
                 }
             }
         }
     }
+
+    true
 }
 
-/// Drain pending mutation callbacks.
-pub fn take_pending_mutation_callbacks() -> Vec<(Value, Value, Value)> {
-    PENDING_MUTATION_CALLBACKS.with(|p| p.borrow_mut().drain(..).collect())
+/// Copy `record` for one observer, blanking `oldValue` unless it was requested.
+fn record_for_observer(record: &Value, wants_old: bool) -> Value {
+    let Value::Object(src) = record else { return record.clone() };
+    let out = Value::object();
+    {
+        let s = src.borrow();
+        let mut d = out.as_object().borrow_mut();
+        for (k, v) in s.props.iter() {
+            d.props.insert(k.clone(), v.clone());
+        }
+        if !wants_old {
+            d.set("oldValue", Value::Null);
+        }
+    }
+    out
+}
+
+/// Drain the observers queued for a callback and return them.
+pub fn take_pending_mutation_callbacks() -> Vec<Value> {
+    PENDING_MUTATION_OBSERVERS.with(|p| p.borrow_mut().drain(..).collect())
+}
+
+/// Drain an observer's queued records into a fresh array (leaving it empty).
+pub fn take_observer_records(obs: &Value) -> Vec<Value> {
+    if let Value::Object(obj) = obs {
+        if let Some(Value::Object(r)) = obj.borrow().get("_records").cloned() {
+            return r.borrow_mut().elements.drain(..).collect();
+        }
+    }
+    Vec::new()
+}
+
+
+/// Turn a Rust `Error` into a throwable JS error value (`e.name`, `e.message`).
+fn error_as_value(e: &Error) -> Value {
+    let (name, message) = match e.message.split_once(':') {
+        Some((n, rest)) if matches!(n, "TypeError" | "RangeError" | "ReferenceError" | "SyntaxError" | "EvalError" | "URIError") => {
+            (n.to_string(), rest.trim().to_string())
+        }
+        _ => ("Error".to_string(), e.message.clone()),
+    };
+    let o = Value::object();
+    o.as_object().borrow_mut().set("name", Value::string(name));
+    o.as_object().borrow_mut().set("message", Value::string(message));
+    o.as_object().borrow_mut().set("class", Value::string("Error"));
+    o
 }

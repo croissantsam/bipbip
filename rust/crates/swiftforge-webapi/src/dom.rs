@@ -243,7 +243,15 @@ impl DOMHandle {
         let dom = self.doc(doc_key);
         let mut d = dom.borrow_mut();
         match key {
-            "textContent" => {
+            // Character data writes apply to the node itself when it *is* a
+            // text/comment node (elements fall through to "replace all" below).
+            "nodeValue" | "innerText" | "textContent"
+                if matches!(d.node(node).kind(), NodeKind::Text | NodeKind::Comment) =>
+            {
+                d.node_mut(node).set_text(value.to_string());
+                true
+            }
+            "textContent" | "innerText" => {
                 let children: Vec<NodeId> = d.node(node).children().to_vec();
                 for c in children { d.remove(c); }
                 let t = d.create_text(&value.to_string());

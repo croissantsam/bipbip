@@ -547,6 +547,37 @@ fn values_match(a: &swiftforge_js::Value, b: &swiftforge_js::Value) -> bool {
     }
 }
 
+/// Qualified attribute name carried by an attribute-mutating DOM method.
+fn attribute_name_of(method: &str, args: &[Value]) -> String {
+    let idx = if matches!(method, "setAttributeNS" | "removeAttributeNS") { 1 } else { 0 };
+    args.get(idx).map(|v| v.to_string()).unwrap_or_default()
+}
+
+/// Index of the value argument for a `setAttribute*` call.
+fn attribute_value_index(method: &str) -> usize {
+    if method == "setAttributeNS" { 2 } else { 1 }
+}
+
+/// `(addedNodes, removedNodes)` implied by a childList-mutating method.
+fn child_changes(method: &str, args: &[Value], this: &Value) -> (Vec<Value>, Vec<Value>) {
+    let nodes = |vs: &[Value]| -> Vec<Value> {
+        vs.iter().filter(|v| matches!(v, Value::Object(_))).cloned().collect()
+    };
+    match method {
+        "appendChild" | "insertBefore" => (nodes(&args[..1.min(args.len())]), Vec::new()),
+        "append" | "prepend" => (nodes(args), Vec::new()),
+        "replaceChildren" => (nodes(args), Vec::new()),
+        "replaceChild" => (
+            nodes(&args[..1.min(args.len())]),
+            nodes(&args[1..2.min(args.len())]),
+        ),
+        "removeChild" => (Vec::new(), nodes(&args[..1.min(args.len())])),
+        "remove" => (Vec::new(), vec![this.clone()]),
+        "replaceWith" => (nodes(args), vec![this.clone()]),
+        _ => (Vec::new(), Vec::new()),
+    }
+}
+
 impl Context for WebContext {
     fn get_global(&self, _name: &str) -> Option<Value> { None }
 
@@ -654,25 +685,117 @@ impl Context for WebContext {
         // onload/onerror etc: store on object; don't route to DOM attributes.
         if key.starts_with("on") { return false; }
 
-        let old_content = if matches!(key, "textContent" | "nodeValue" | "innerHTML" | "innerText") {
+        let content_key = matches!(key, "textContent" | "nodeValue" | "innerHTML" | "innerText");
+        let pre = if content_key {
             let dom = self.dom_handle.doc(doc_key);
             let d = dom.borrow();
-            d.text_content(node)
-        } else { String::new() };
+            Some((
+                d.node(node).kind(),
+                d.text_content(node),
+                d.node(node).children().to_vec(),
+                d.node(node).parent(),
+            ))
+        } else { None };
+
         let result = self.dom_handle.set(doc_key, node, key, value.clone());
-        // Emit characterData / childList records for content changes.
-        if matches!(key, "textContent" | "nodeValue" | "innerHTML" | "innerText") {
-            let rec = Value::object();
-            rec.as_object().borrow_mut().set("type", Value::string(if key == "innerHTML" { "childList" } else { "characterData" }));
-            rec.as_object().borrow_mut().set("target", object.clone());
-            rec.as_object().borrow_mut().set("oldValue", Value::string(old_content));
-            rec.as_object().borrow_mut().set("attributeName", Value::Null);
-            rec.as_object().borrow_mut().set("attributeNamespace", Value::Null);
-            rec.as_object().borrow_mut().set("previousSibling", Value::Null);
-            rec.as_object().borrow_mut().set("nextSibling", Value::Null);
-            rec.as_object().borrow_mut().set("addedNodes", Value::array(Vec::new()));
-            rec.as_object().borrow_mut().set("removedNodes", Value::array(Vec::new()));
-            swiftforge_js::notify_mutation(rec);
+
+        // Content writes are "replace all": they surface as a `childList`
+        // record on elements and a `characterData` record on text nodes.
+        if let Some((kind, old_text, old_kids, parent)) = pre {
+            let (new_text, new_kids) = {
+                let dom = self.dom_handle.doc(doc_key);
+                let d = dom.borrow();
+                (d.text_content(node), d.node(node).children().to_vec())
+            };
+            if old_text != new_text || old_kids != new_kids {
+                let is_text_like = matches!(kind, swiftforge_dom::NodeKind::Text | swiftforge_dom::NodeKind::Comment);
+                let rec = Value::object();
+                rec.as_object().borrow_mut().set("attributeName", Value::Null);
+                rec.as_object().borrow_mut().set("attributeNamespace", Value::Null);
+
+                if is_text_like {
+                    let siblings = parent
+                        .map(|p| {
+                            let dom = self.dom_handle.doc(doc_key);
+                            let d = dom.borrow();
+                            d.node(p).children().to_vec()
+                        })
+                        .unwrap_or_default();
+                    let pos = siblings.iter().position(|k| *k == node);
+                    let (prev, next) = match pos {
+                        Some(p) => (
+                            if p > 0 { Some(siblings[p - 1]) } else { None },
+                            if p + 1 < siblings.len() { Some(siblings[p + 1]) } else { None },
+                        ),
+                        None => (None, None),
+                    };
+                    rec.as_object().borrow_mut().set("type", Value::string("characterData"));
+                    rec.as_object().borrow_mut().set("oldValue", Value::string(old_text));
+                    rec.as_object().borrow_mut().set("addedNodes", Value::array(Vec::new()));
+                    rec.as_object().borrow_mut().set("removedNodes", Value::array(Vec::new()));
+                    rec.as_object().borrow_mut().set(
+                        "previousSibling",
+                        prev.map(|k| wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, k))
+                            .unwrap_or(Value::Null),
+                    );
+                    rec.as_object().borrow_mut().set(
+                        "nextSibling",
+                        next.map(|k| wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, k))
+                            .unwrap_or(Value::Null),
+                    );
+                } else {
+                    let wrap_all = |ids: &[swiftforge_dom::NodeId]| -> Vec<Value> {
+                        ids.iter()
+                            .map(|k| wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, *k))
+                            .collect()
+                    };
+                    // Siblings of the first inserted node (post-mutation), or —
+                    // when nothing was inserted — of the first removed one.
+                    let (probe_list, probe_ids, _post) = if !new_kids.is_empty() {
+                        (&new_kids, &new_kids, true)
+                    } else {
+                        (&old_kids, &old_kids, false)
+                    };
+                    let pos = probe_ids.first().and_then(|id| probe_list.iter().position(|k| k == id));
+                    let (prev, next) = match pos {
+                        Some(p) => (
+                            if p > 0 { Some(probe_list[p - 1]) } else { None },
+                            if p + 1 < probe_list.len() { Some(probe_list[p + 1]) } else { None },
+                        ),
+                        None => (None, None),
+                    };
+                    rec.as_object().borrow_mut().set("type", Value::string("childList"));
+                    rec.as_object().borrow_mut().set("oldValue", Value::Null);
+                    rec.as_object().borrow_mut().set("removedNodes", Value::array(wrap_all(&old_kids)));
+                    rec.as_object().borrow_mut().set("addedNodes", Value::array(wrap_all(&new_kids)));
+                    rec.as_object().borrow_mut().set(
+                        "previousSibling",
+                        prev.map(|k| wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, k))
+                            .unwrap_or(Value::Null),
+                    );
+                    rec.as_object().borrow_mut().set(
+                        "nextSibling",
+                        next.map(|k| wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, k))
+                            .unwrap_or(Value::Null),
+                    );
+                }
+
+                rec.as_object().borrow_mut().set("target", object.clone());
+
+                // Ancestors of the record target, for `subtree` matching.
+                let mut anc: Vec<Value> = Vec::new();
+                {
+                    let dom = self.dom_handle.doc(doc_key);
+                    let d = dom.borrow();
+                    let mut cur = d.node(node).parent();
+                    while let Some(p) = cur {
+                        anc.push(Value::Number(p.0 as f64));
+                        cur = d.node(p).parent();
+                    }
+                }
+                rec.as_object().borrow_mut().set("ancestors", Value::array(anc));
+                swiftforge_js::notify_mutation(rec);
+            }
         }
         result
     }
@@ -799,63 +922,132 @@ impl Context for WebContext {
         }
         if method == "focus" || method == "blur" { return Some(Ok(Value::Undefined)); }
 
-        let mutating = matches!(
+        let is_attr = matches!(
+            method,
+            "setAttribute" | "removeAttribute" | "setAttributeNS" | "removeAttributeNS"
+        );
+        let is_child = matches!(
             method,
             "appendChild" | "removeChild" | "insertBefore" | "replaceChild" | "remove"
-                | "append" | "prepend" | "replaceChildren" | "replaceWith" | "setAttribute"
-                | "removeAttribute" | "setAttributeNS" | "removeAttributeNS"
+                | "append" | "prepend" | "replaceChildren" | "replaceWith"
         );
-        let pre_old_value = if mutating && (method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS") {
-            let attr_name = args.first().map(|v| v.to_string()).unwrap_or_default();
+        let mutating = is_attr || is_child;
+
+        // ---- snapshot the state the record must describe *before* mutating ----
+        let (parent_before, kids_before) = {
             let dom = self.dom_handle.doc(doc_key);
             let d = dom.borrow();
-            d.node(node).attributes().get(&attr_name).map(|s| Value::string(s.to_string())).unwrap_or(Value::Null)
+            (
+                d.node(node).parent(),
+                if is_child { d.node(node).children().to_vec() } else { Vec::new() },
+            )
+        };
+        let pre_old_value = if is_attr {
+            let attr_name = attribute_name_of(method, &args);
+            let dom = self.dom_handle.doc(doc_key);
+            let d = dom.borrow();
+            d.node(node).attributes().get(&attr_name)
+                .map(|s| Value::string(s.to_string()))
+                .unwrap_or(Value::Null)
         } else { Value::Null };
+
+        // A record is only queued when the DOM actually changes.
+        let changed = if !is_attr {
+            true
+        } else if matches!(method, "removeAttribute" | "removeAttributeNS") {
+            !matches!(pre_old_value, Value::Null)
+        } else {
+            let new_value = args.get(attribute_value_index(method)).cloned().unwrap_or(Value::Undefined);
+            match &pre_old_value {
+                Value::Null => true,
+                old => old.to_string() != new_value.to_string(),
+            }
+        };
+
         let result = self.dom_handle.call(doc_key, node, method, args.clone());
-        // Emit mutation records for real DOM changes.
-        if mutating {
+
+        if mutating && changed {
             let rec = Value::object();
-            rec.as_object().borrow_mut().set("type", Value::string(if method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS" { "attributes" } else { "childList" }));
-            rec.as_object().borrow_mut().set("target", this.clone());
-            rec.as_object().borrow_mut().set("attributeName", Value::string(if method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS" { args.first().map(|v| v.to_string()).unwrap_or_default() } else { String::new() }));
-            rec.as_object().borrow_mut().set("attributeNamespace", if method == "setAttributeNS" || method == "removeAttributeNS" { Value::string(args.first().map(|v| v.to_string()).unwrap_or_default()) } else { Value::Null });
-            rec.as_object().borrow_mut().set("oldValue", pre_old_value);
-            // previousSibling / nextSibling
-            let (prev_sib, next_sib) = {
-                let dom = self.dom_handle.doc(doc_key);
-                let d = dom.borrow();
-                let kids = d.node(node).children().to_vec();
-                // find child node id if passed
-                let child_id = args.first().and_then(|a| match a { Value::Object(ao) => ao.borrow().get("__nodeId").map(|v| v.to_number() as u32), _ => None });
-                let mut prev = Value::Null;
-                let mut next = Value::Null;
-                if let Some(cid) = child_id {
-                    let pos = kids.iter().position(|k| k.0 == cid);
-                    if let Some(p) = pos {
-                        if p > 0 { prev = wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, kids[p - 1]); }
-                        if p + 1 < kids.len() { next = wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, kids[p + 1]); }
-                    }
+            rec.as_object().borrow_mut().set("type", Value::string(if is_attr { "attributes" } else { "childList" }));
+
+            // `remove`/`replaceWith` mutate the *parent*, so the record's target
+            // is the parent, not the removed node itself.
+            let record_node = if matches!(method, "remove" | "replaceWith") {
+                parent_before.unwrap_or(node)
+            } else { node };
+            rec.as_object().borrow_mut().set(
+                "target",
+                wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, record_node),
+            );
+
+            if is_attr {
+                rec.as_object().borrow_mut().set("attributeName", Value::string(attribute_name_of(method, &args)));
+                rec.as_object().borrow_mut().set(
+                    "attributeNamespace",
+                    if matches!(method, "setAttributeNS" | "removeAttributeNS") {
+                        match args.first() { Some(v) => v.clone(), None => Value::Null }
+                    } else { Value::Null },
+                );
+                rec.as_object().borrow_mut().set("oldValue", pre_old_value);
+                rec.as_object().borrow_mut().set("addedNodes", Value::array(Vec::new()));
+                rec.as_object().borrow_mut().set("removedNodes", Value::array(Vec::new()));
+            } else {
+                rec.as_object().borrow_mut().set("attributeName", Value::Null);
+                rec.as_object().borrow_mut().set("attributeNamespace", Value::Null);
+                // `oldValue`/`characterDataOldValue` only apply to characterData.
+                rec.as_object().borrow_mut().set("oldValue", Value::Null);
+
+                let (mut added, mut removed) = child_changes(method, &args, this);
+                if method == "replaceChildren" {
+                    removed = kids_before
+                        .iter()
+                        .map(|k| wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, *k))
+                        .collect();
                 }
-                (prev, next)
-            };
-            rec.as_object().borrow_mut().set("previousSibling", prev_sib);
-            rec.as_object().borrow_mut().set("nextSibling", next_sib);
-            let added = Value::array(Vec::new());
-            let removed = Value::array(Vec::new());
-            if method == "appendChild" || method == "append" || method == "prepend" || method == "insertBefore" {
-                if let Some(a) = args.first() { if let Value::Object(ao) = a { added.as_object().borrow_mut().elements.push(a.clone()); } }
+                rec.as_object().borrow_mut().set("addedNodes", Value::array(added.clone()));
+                rec.as_object().borrow_mut().set("removedNodes", Value::array(removed.clone()));
+
+                // Siblings are relative to the first inserted node, or — if
+                // nothing was inserted — the first removed node. Insertions are
+                // described from the post-mutation child list, removals from
+                // the pre-mutation one.
+                let probe = added.first().or_else(|| removed.first()).cloned();
+                let probe_id = probe.as_ref().and_then(|v| match v {
+                    Value::Object(o) => o.borrow().get("__nodeId").map(|n| n.to_number() as u32),
+                    _ => None,
+                });
+                let (siblings, _post) = if !added.is_empty() {
+                    let dom = self.dom_handle.doc(doc_key);
+                    let d = dom.borrow();
+                    (d.node(record_node).children().to_vec(), true)
+                } else {
+                    (kids_before.clone(), false)
+                };
+                let (prev, next) = match probe_id.and_then(|id| siblings.iter().position(|k| k.0 == id)) {
+                    Some(p) => (
+                        if p > 0 { Some(siblings[p - 1]) } else { None },
+                        if p + 1 < siblings.len() { Some(siblings[p + 1]) } else { None },
+                    ),
+                    None => (None, None),
+                };
+                rec.as_object().borrow_mut().set(
+                    "previousSibling",
+                    prev.map(|k| wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, k))
+                        .unwrap_or(Value::Null),
+                );
+                rec.as_object().borrow_mut().set(
+                    "nextSibling",
+                    next.map(|k| wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, k))
+                        .unwrap_or(Value::Null),
+                );
             }
-            if method == "removeChild" || method == "remove" || method == "replaceChild" {
-                if let Some(a) = args.first() { if let Value::Object(ao) = a { removed.as_object().borrow_mut().elements.push(a.clone()); } }
-            }
-            rec.as_object().borrow_mut().set("addedNodes", added);
-            rec.as_object().borrow_mut().set("removedNodes", removed);
-            // ancestors for subtree matching
+
+            // Ancestors of the record target, used for `subtree` matching.
             let mut anc: Vec<Value> = Vec::new();
             {
                 let dom = self.dom_handle.doc(doc_key);
                 let d = dom.borrow();
-                let mut cur = d.node(node).parent();
+                let mut cur = d.node(record_node).parent();
                 while let Some(p) = cur {
                     anc.push(Value::Number(p.0 as f64));
                     cur = d.node(p).parent();

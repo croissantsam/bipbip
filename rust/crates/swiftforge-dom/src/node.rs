@@ -112,6 +112,17 @@ impl Node {
         }
     }
 
+    /// Replace a text/comment node's payload. Returns `false` for other kinds.
+    pub fn set_text(&mut self, text: String) -> bool {
+        match &mut self.data {
+            NodeData::Text { text: t } | NodeData::Comment { text: t } => {
+                *t = text;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn children_mut(&mut self) -> &mut Vec<NodeId> {
         &mut self.children
     }
