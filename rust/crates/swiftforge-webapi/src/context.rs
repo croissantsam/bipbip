@@ -799,7 +799,21 @@ impl Context for WebContext {
             let rec = Value::object();
             rec.as_object().borrow_mut().set("type", Value::string(if method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS" { "attributes" } else { "childList" }));
             rec.as_object().borrow_mut().set("target", this.clone());
-            rec.as_object().borrow_mut().set("attributeName", Value::string(args.first().map(|v| v.to_string()).unwrap_or_default()));
+            rec.as_object().borrow_mut().set("attributeName", Value::string(if method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS" { args.first().map(|v| v.to_string()).unwrap_or_default() } else { String::new() }));
+            rec.as_object().borrow_mut().set("attributeNamespace", Value::Null);
+            rec.as_object().borrow_mut().set("oldValue", Value::Null);
+            rec.as_object().borrow_mut().set("previousSibling", Value::Null);
+            rec.as_object().borrow_mut().set("nextSibling", Value::Null);
+            let added = Value::array(Vec::new());
+            let removed = Value::array(Vec::new());
+            if method == "appendChild" || method == "append" || method == "prepend" || method == "insertBefore" {
+                if let Some(a) = args.first() { if let Value::Object(ao) = a { added.as_object().borrow_mut().elements.push(a.clone()); } }
+            }
+            if method == "removeChild" || method == "remove" || method == "replaceChild" {
+                if let Some(a) = args.first() { if let Value::Object(ao) = a { removed.as_object().borrow_mut().elements.push(a.clone()); } }
+            }
+            rec.as_object().borrow_mut().set("addedNodes", added);
+            rec.as_object().borrow_mut().set("removedNodes", removed);
             swiftforge_js::notify_mutation(rec);
         }
         result
