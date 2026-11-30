@@ -138,24 +138,27 @@ pub fn navigate<F: Fetcher>(
     // ES modules.
     load_modules(&mut page, &doc, &base, fetcher, &mut seen, &mut report);
 
-    // Images (fetched and counted; decode lands with a codec).
-    let img_srcs: Vec<String> = doc
+    // Images (fetched, decoded, cached; rendered as Paint::Image).
+    let img_srcs: Vec<(String, String)> = doc
         .descendants(doc.root())
         .into_iter()
         .filter(|&id| doc.node(id).tag() == Some("img"))
-        .filter_map(|id| doc.node(id).attributes().get("src").map(|s| resolve(&base, s)))
+        .filter_map(|id| {
+            doc.node(id).attributes().get("src").map(|s| (s.to_string(), resolve(&base, s)))
+        })
         .collect();
-    for src in img_srcs {
-        if !seen.insert(src.clone()) {
+    for (raw, abs) in img_srcs {
+        if !seen.insert(abs.clone()) {
             continue;
         }
-        match fetcher.fetch(&src, RedirectPolicy::default()) {
+        match fetcher.fetch(&abs, RedirectPolicy::default()) {
             Ok(r) => {
                 let res = r.into_resource();
-                let _ = swiftforge_render::cache_image(&src, &res.body);
+                let _ = swiftforge_render::cache_image(&abs, &res.body);
+                let _ = swiftforge_render::cache_image(&raw, &res.body);
                 report.images += 1;
             }
-            Err(e) => report.failed.push(format!("{src}: {e}")),
+            Err(e) => report.failed.push(format!("{abs}: {e}")),
         }
     }
 
