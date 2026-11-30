@@ -12,17 +12,34 @@ SwiftForge macOS App (Swift / AppKit)
 SwiftForge Engine (Rust)
   ├── swiftforge-core   Browser / Page / Frame lifecycle
   ├── swiftforge-ffi    C ABI boundary
-  └── (future) net, html, dom, js, css, style, layout, text, display, render, webapi
+  ├── swiftforge-dom    Arena DOM
+  ├── swiftforge-html   HTML tokenizer + tree builder
+  ├── swiftforge-css    CSS tokenizer/parser, selectors, cascade
+  ├── swiftforge-js     JS lexer, parser, AST, interpreter
+  ├── swiftforge-layout Block-flow layout + text wrapping
+  ├── swiftforge-text   Shaping/measurement abstraction
+  ├── swiftforge-display Display list
+  ├── swiftforge-render Software RGBA rasterizer
+  ├── swiftforge-page   End-to-end pipeline + navigation
+  ├── swiftforge-webapi DOM bindings, events, timers, event loop
+  └── swiftforge-net    HTTP/HTTPS fetcher (trait + mock + ureq)
           │
           ▼
-Metal backend (future)
+Software rendering backend (Metal planned)
 ```
 
-## Current crates (M0)
+## Current status
 
-- `swiftforge-core` — `Browser`, `Page`, `PageState`, `Viewport`, error type.
-- `swiftforge-ffi` — opaque `SFEngine` / `SFPage` handles and the C symbols.
-- `swiftforge-bench` — placeholder for future microbenchmarks.
+- Milestones M0–M10 are implemented as documented in `README.md` and the ADRs
+  in `docs/decisions/` (M10 single-process research browser).
+- Rendering is currently software-only (RGBA canvas); Metal backend is planned.
+- Text shaping uses a deterministic built-in shaper; CoreText is used by the
+  Swift shell for glyph rasterization.
+- JavaScript is a tree-walking interpreter (no JIT/GC tracing yet).
+- Networking uses a `Fetcher` trait with `MockFetcher` (tests) and
+  `UreqFetcher` (production, rustls).
+- Speedometer 3.1 runs through the real harness but remains compatibility-gated
+  (no official score claimed).
 
 ## Threading
 
@@ -33,5 +50,5 @@ precondition and not yet enforced.
 ## Status codes
 
 `SFStatus.code`: 0 ok, 1 invalid handle, 2 invalid utf-8, 3 unimplemented,
-4 internal. The last error message is retrievable via `sf_engine_last_error()`
-and is valid until the next FFI call on the same thread.
+4 internal, 5 IO. The last error message is retrievable via
+`sf_engine_last_error()` and is valid until the next FFI call on the same thread.
