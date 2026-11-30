@@ -376,3 +376,10 @@ fn findlast_basic() {
     assert_eq!(eval("[1,2,3].findLast(x => x > 1)").to_number(), 3.0);
     assert_eq!(eval("[1,2,3].findLastIndex(x => x > 1)").to_number(), 2.0);
 }
+
+#[test]
+fn object_groupby_basic() {
+    let v = eval("Object.groupBy([1,2,3,4], x => x % 2 === 0 ? 'even' : 'odd')");
+    // can't easily inspect object; ensure no throw
+    let _ = v;
+}

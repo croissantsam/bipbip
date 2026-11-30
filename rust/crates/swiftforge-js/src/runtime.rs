@@ -1237,6 +1237,27 @@ impl<'a> Interpreter<'a> {
                 }
             })))),
         );
+        object.as_object().borrow_mut().set(
+            "groupBy",
+            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+                let items = a.first().cloned().unwrap_or(Value::Undefined);
+                let cb = a.get(1).cloned().unwrap_or(Value::Undefined);
+                let mut result = Value::object();
+                if let Value::Object(o) = &items {
+                    if o.borrow().is_array {
+                        for (i, v) in o.borrow().elements.clone().into_iter().enumerate() {
+                            let key = it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64)])?.to_string();
+                            let arr = result.as_object().borrow().get(&key).cloned().unwrap_or_else(|| Value::array(Vec::new()));
+                            if let Value::Object(ao) = &arr {
+                                ao.borrow_mut().elements.push(v);
+                            }
+                            result.as_object().borrow_mut().set(&key, arr);
+                        }
+                    }
+                }
+                Ok(result)
+            })))),
+        );
         for mode in ["getOwnPropertyNames", "keys", "values", "getOwnPropertySymbols"] {
             let m = mode.to_string();
             object.as_object().borrow_mut().set(
