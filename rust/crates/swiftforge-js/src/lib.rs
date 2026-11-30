@@ -17,5 +17,5 @@ pub mod value;
 
 pub use error::{Error, Result};
 pub use parser::parse;
-pub use runtime::{Context, Interpreter, Profile};
+pub use runtime::{Context, Interpreter, Profile, notify_mutation};
 pub use value::{Function, Object, PropertyKey, Value};

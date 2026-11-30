@@ -779,7 +779,22 @@ impl Context for WebContext {
         }
         if method == "focus" || method == "blur" { return Some(Ok(Value::Undefined)); }
 
-        self.dom_handle.call(doc_key, node, method, args)
+        let result = self.dom_handle.call(doc_key, node, method, args.clone());
+        // Emit mutation records for real DOM changes.
+        let mutating = matches!(
+            method,
+            "appendChild" | "removeChild" | "insertBefore" | "replaceChild" | "remove"
+                | "append" | "prepend" | "replaceChildren" | "replaceWith" | "setAttribute"
+                | "removeAttribute" | "setAttributeNS" | "removeAttributeNS"
+        );
+        if mutating {
+            let rec = Value::object();
+            rec.as_object().borrow_mut().set("type", Value::string(if method == "setAttribute" || method == "removeAttribute" || method == "setAttributeNS" || method == "removeAttributeNS" { "attributes" } else { "childList" }));
+            rec.as_object().borrow_mut().set("target", this.clone());
+            rec.as_object().borrow_mut().set("attributeName", Value::string(args.first().map(|v| v.to_string()).unwrap_or_default()));
+            swiftforge_js::notify_mutation(rec);
+        }
+        result
     }
 
     fn get_module_source(&self, spec: &str) -> Option<String> {

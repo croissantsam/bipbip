@@ -144,6 +144,7 @@ impl Profile {
 
 thread_local! {
     static FN_PROPS: std::cell::RefCell<std::collections::HashMap<usize, Rc<std::cell::RefCell<std::collections::HashMap<String, Value>>>>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    static MUTATION_OBSERVERS: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
     static SYMBOL_COUNTER: std::cell::Cell<u64> = std::cell::Cell::new(0);
     static SYMBOL_CTOR: std::cell::Cell<usize> = std::cell::Cell::new(0);
 }
@@ -299,12 +300,23 @@ impl<'a> Interpreter<'a> {
             inst.as_object().borrow_mut().set("_cb", cb);
             inst.as_object().borrow_mut().set("_target", Value::Undefined);
             let inst_cb = inst.clone();
+            let inst_reg = inst.clone();
             inst.as_object().borrow_mut().set("observe", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
                 // args: target, options; callback is bound at construction.
                 if let Some(target) = a.first() { inst_cb.as_object().borrow_mut().set("_target", target.clone()); }
+                MUTATION_OBSERVERS.with(|m| m.borrow_mut().push(inst_reg.clone()));
                 Ok(Value::Undefined)
             })))));
-            inst.as_object().borrow_mut().set("disconnect", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::Undefined))))));
+            let inst_disc = inst.clone();
+            inst.as_object().borrow_mut().set("disconnect", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+                let target_ptr = Rc::as_ptr(inst_disc.as_object()) as usize;
+                MUTATION_OBSERVERS.with(|m| {
+                    m.borrow_mut().retain(|o| {
+                        if let Value::Object(obj) = o { Rc::as_ptr(obj) as usize != target_ptr } else { true }
+                    });
+                });
+                Ok(Value::Undefined)
+            })))));
             inst.as_object().borrow_mut().set("takeRecords", Value::Function(Rc::new(Function::Native(Box::new(|_i,this,_a| {
                 if let Value::Object(o) = this {
                     if let Some(Value::Object(r)) = o.borrow().get("_records").cloned() {
@@ -4680,4 +4692,17 @@ fn uuid_random_u64() -> u64 {
         c.set(n);
         n
     })
+}
+
+
+/// Notify all registered MutationObservers with a record (pushed to `_records`).
+pub fn notify_mutation(record: Value) {
+    let obs: Vec<Value> = MUTATION_OBSERVERS.with(|m| m.borrow().clone());
+    for o in obs {
+        if let Value::Object(obj) = &o {
+            if let Some(Value::Object(r)) = obj.borrow().get("_records").cloned() {
+                r.borrow_mut().elements.push(record.clone());
+            }
+        }
+    }
 }
