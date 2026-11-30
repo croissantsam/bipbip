@@ -150,7 +150,11 @@ pub fn navigate<F: Fetcher>(
             continue;
         }
         match fetcher.fetch(&src, RedirectPolicy::default()) {
-            Ok(_) => report.images += 1,
+            Ok(r) => {
+                let res = r.into_resource();
+                let _ = swiftforge_render::cache_image(&src, &res.body);
+                report.images += 1;
+            }
             Err(e) => report.failed.push(format!("{src}: {e}")),
         }
     }

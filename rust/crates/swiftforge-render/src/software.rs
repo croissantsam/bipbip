@@ -209,3 +209,23 @@ pub fn decode_image(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let rgba = img.to_rgba8();
     Some((rgba.width(), rgba.height(), rgba.into_raw()))
 }
+
+/// Process-wide image cache keyed by source URL.
+pub static IMAGE_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (u32, u32, Vec<u8>)>>> = std::sync::OnceLock::new();
+
+/// Get or create the image cache.
+pub fn image_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, (u32, u32, Vec<u8>)>> {
+    IMAGE_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Decode image bytes and store them in the cache under `src`.
+pub fn cache_image(src: &str, bytes: &[u8]) -> bool {
+    if let Some((w, h, px)) = decode_image(bytes) {
+        if let Ok(mut cache) = image_cache().lock() {
+            cache.insert(src.to_string(), (w, h, px));
+        }
+        true
+    } else {
+        false
+    }
+}

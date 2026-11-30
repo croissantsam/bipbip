@@ -7,4 +7,4 @@
 
 mod software;
 
-pub use software::{render, render_without_text, collect_text_runs, Canvas, Color, TextRun};
+pub use software::{render, render_without_text, collect_text_runs, Canvas, Color, TextRun, cache_image, decode_image, image_cache};
