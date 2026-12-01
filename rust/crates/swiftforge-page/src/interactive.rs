@@ -28,6 +28,8 @@ pub struct InteractivePage {
     max_nodes: usize,
     /// Text runs for host-side (CoreText) rasterization.
     text_runs: Vec<TextRun>,
+    /// Page creation time (animation clock origin).
+    created: std::time::Instant,
 }
 
 impl InteractivePage {
@@ -54,6 +56,7 @@ impl InteractivePage {
             display_items: 0,
             max_nodes: 100_000,
             text_runs: Vec::new(),
+            created: std::time::Instant::now(),
         }
     }
 
@@ -175,6 +178,7 @@ impl InteractivePage {
 
     /// Recompute styles, layout, display list and pixels from the current DOM.
     pub fn render(&mut self) -> &Canvas {
+        swiftforge_css::set_anim_time(self.created.elapsed().as_secs_f64() as f32 * 1000.0);
         let css = self.collect_css();
         let sheet = parse_stylesheet(&css);
         let styles = {

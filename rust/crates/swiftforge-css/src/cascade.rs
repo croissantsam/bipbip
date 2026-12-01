@@ -8,7 +8,16 @@ use std::collections::HashMap;
 
 use swiftforge_dom::{Document, NodeId, NodeKind};
 
-use crate::stylesheet::Stylesheet;
+use crate::stylesheet::{Declaration, Stylesheet};
+use std::cell::Cell;
+
+thread_local! {
+    /// Current animation time (ms) for time-based @keyframes interpolation.
+    pub static ANIM_MS: Cell<f32> = const { Cell::new(0.0) };
+}
+
+/// Set the animation clock (ms).
+pub fn set_anim_time(ms: f32) { ANIM_MS.with(|c| c.set(ms)); }
 use crate::value::Value;
 
 /// Properties that inherit from the parent by default.
@@ -241,10 +250,25 @@ fn compute_subtree(
     };
     if let Some(name) = anim_name {
         if let Some(frames) = sheet.keyframes.get(&name) {
-            if let Some((_, decls)) = frames.iter().max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)) {
-                for d in decls {
-                    style.set(&d.name, d.value.clone());
-                }
+            let dur = style.get("animation-duration").map(|v| v.to_px(16.0, 0.0)).unwrap_or(0.0);
+            let delay = style.get("animation-delay").map(|v| v.to_px(16.0, 0.0)).unwrap_or(0.0);
+            let t = ANIM_MS.with(|c| c.get()) - delay;
+            let progress = if dur > 0.0 { (t / dur).fract().clamp(0.0, 1.0) * 100.0 } else { 100.0 };
+            let mut sorted: Vec<(f32, Vec<Declaration>)> = frames.clone();
+            sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            // find surrounding frames
+            let mut lo = &sorted[0];
+            let mut hi = &sorted[sorted.len()-1];
+            for w in sorted.windows(2) {
+                if w[0].0 <= progress && progress <= w[1].0 { lo = &w[0]; hi = &w[1]; break; }
+            }
+            let span = (hi.0 - lo.0).max(1.0);
+            let f = ((progress - lo.0) / span).clamp(0.0, 1.0);
+            for d in &lo.1 {
+                let v = if let Some(hd) = hi.1.iter().find(|x| x.name == d.name) {
+                    interp_value(&d.value, &hd.value, f)
+                } else { d.value.clone() };
+                style.set(&d.name, v);
             }
         }
     }
@@ -296,5 +320,23 @@ fn apply_tag_defaults(doc: &Document, id: NodeId, style: &mut ComputedStyle) {
     }
     if style.get("color").is_none() {
         style.set("color", Value::NamedColor(crate::value::NamedColor::Black));
+    }
+}
+
+/// Linearly interpolate two numeric/color values.
+fn interp_value(a: &Value, b: &Value, f: f32) -> Value {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => Value::Number(x + (y - x) * f),
+        _ => {
+            let ca = a.to_rgb();
+            let cb = b.to_rgb();
+            if let (Some((r1,g1,b1)), Some((r2,g2,b2))) = (ca, cb) {
+                let r = (r1 as f32 + (r2 as f32 - r1 as f32)*f) as u8;
+                let g = (g1 as f32 + (g2 as f32 - g1 as f32)*f) as u8;
+                let bl = (b1 as f32 + (b2 as f32 - b1 as f32)*f) as u8;
+                return Value::Color(r,g,bl);
+            }
+            if f >= 1.0 { b.clone() } else { a.clone() }
+        }
     }
 }

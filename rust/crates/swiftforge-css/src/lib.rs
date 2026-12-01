@@ -11,7 +11,7 @@ mod stylesheet;
 mod tokenizer;
 mod value;
 
-pub use cascade::{cascade, cascade_with_viewport, ComputedStyle};
+pub use cascade::{cascade, cascade_with_viewport, set_anim_time, ComputedStyle};
 pub use parser::{parse_stylesheet, parse_selector};
 pub use selector::{matches_selector, Selector};
 pub use stylesheet::{Declaration, Rule, Stylesheet};

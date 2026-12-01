@@ -16,6 +16,7 @@ final class BrowserViewController: NSViewController {
     private let reloadButton = NSButton(title: "⟳", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "Ready")
     private let contentView = PageSurfaceView(frame: .zero)
+    private var animTimer: Timer?
 
     init(engine: Engine) {
         self.engine = engine
@@ -55,6 +56,15 @@ final class BrowserViewController: NSViewController {
         addressBar.stringValue = home
         renderCurrentPage()
         updateStatus()
+        startAnimLoop()
+    }
+
+    /// Re-render at ~60fps so time-based CSS animations advance.
+    private func startAnimLoop() {
+        animTimer?.invalidate()
+        animTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            self?.renderCurrentPage()
+        }
     }
 
     /// Push engine pixels to the surface view, sized to the current viewport.
