@@ -4,6 +4,7 @@
 //! [`Context`] implementation. It owns the event loop used by the page.
 
 mod context;
+pub mod sourcemap;
 mod dom;
 mod event;
 mod eventloop;

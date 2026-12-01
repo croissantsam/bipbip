@@ -318,6 +318,12 @@ impl InteractivePage {
         self.ctx.state.modules.borrow().len()
     }
     /// Set resource root for loading iframe `src` through `Fetcher`.
+    /// Register a source map for a module URL (also visible to the JS runtime).
+    pub fn set_sourcemap(&mut self, url: String, sm: swiftforge_webapi::sourcemap::SourceMap) {
+        self.ctx.set_sourcemap(url.clone(), sm.clone());
+        self.sourcemaps.borrow_mut().insert(url, sm);
+    }
+
     /// The original (pre-minification) name at a module's generated position.
     pub fn original_name(&self, module_url: &str, line: usize, col: usize) -> Option<String> {
         self.sourcemaps.borrow().get(module_url).and_then(|sm| sm.original_name(line, col).map(|s| s.to_string()))

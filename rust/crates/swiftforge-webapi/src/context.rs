@@ -38,6 +38,8 @@ pub struct WebState {
     pub modules: RefCell<std::collections::HashMap<String, String>>,
     /// Optional network fetcher for on-demand module loading (dynamic import).
     pub fetcher: RefCell<Option<Rc<dyn swiftforge_net::Fetcher>>>,
+    /// Source maps by module URL (for minified name linking).
+    pub sourcemaps: RefCell<std::collections::HashMap<String, crate::sourcemap::SourceMap>>,
     /// window event handlers: (type, callback).
     pub window_handlers: RefCell<Vec<(String, swiftforge_js::Value)>>,
     /// docKey -> document registry (0 = main; >0 nested iframes).
@@ -83,6 +85,11 @@ impl WebContext {
         *self.state.fetcher.borrow_mut() = Some(f);
     }
 
+    /// Register a source map for a module URL.
+    pub fn set_sourcemap(&self, url: String, sm: crate::sourcemap::SourceMap) {
+        self.state.sourcemaps.borrow_mut().insert(url, sm);
+    }
+
     /// Create a new context over an empty document.
     pub fn new() -> (WebContext, Value) {
         let dom = Rc::new(RefCell::new(Document::new()));
@@ -107,6 +114,7 @@ impl WebContext {
             console: RefCell::new(Vec::new()),
             modules: RefCell::new(std::collections::HashMap::new()),
             fetcher: RefCell::new(None),
+            sourcemaps: RefCell::new(std::collections::HashMap::new()),
             window_handlers: RefCell::new(Vec::new()),
             documents: documents.clone(),
             frames: RefCell::new(std::collections::HashMap::new()),
@@ -1181,6 +1189,19 @@ impl Context for WebContext {
             swiftforge_js::notify_mutation(rec);
         }
         result
+    }
+
+    fn get_original_name(&self, module_url: &str, offset: usize) -> Option<String> {
+        let sm = self.state.sourcemaps.borrow().get(module_url).cloned()?;
+        let src = self.get_module_source(module_url)?;
+        // byte offset -> (0-based line, 0-based column)
+        let mut line = 0usize;
+        let mut col = 0usize;
+        for (i, c) in src.char_indices() {
+            if i >= offset { break; }
+            if c == '\n' { line += 1; col = 0; } else { col += c.len_utf8(); }
+        }
+        sm.original_name(line, col).map(|s| s.to_string())
     }
 
     fn get_module_source(&self, spec: &str) -> Option<String> {

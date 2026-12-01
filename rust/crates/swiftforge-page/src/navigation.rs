@@ -302,7 +302,7 @@ pub fn load_module_graph<F: Fetcher>(
             if let Ok(r) = fetcher.fetch(&abs, RedirectPolicy::default()) {
                 let map_json = r.into_resource().text();
                 if let Some(sm) = crate::sourcemap::SourceMap::parse(&map_json) {
-                    page.sourcemaps.borrow_mut().insert(url.clone(), sm);
+                    page.set_sourcemap(url.clone(), sm);
                 }
             }
         }
