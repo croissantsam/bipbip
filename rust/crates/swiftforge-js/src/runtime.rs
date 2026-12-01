@@ -3211,6 +3211,18 @@ impl<'a> Interpreter<'a> {
                                 },
                             )))));
                         }
+                        "shift" => {
+                            return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                                move |_it, _t, _args| {
+                                    let mut a = arr.borrow_mut();
+                                    if a.elements.is_empty() {
+                                        Ok(Value::Undefined)
+                                    } else {
+                                        Ok(a.elements.remove(0))
+                                    }
+                                },
+                            )))));
+                        }
                         "indexOf" => {
                             return Ok(Value::Function(Rc::new(Function::Native(Box::new(
                                 move |_it, _t, args| {

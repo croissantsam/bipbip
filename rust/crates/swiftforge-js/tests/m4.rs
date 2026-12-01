@@ -613,3 +613,11 @@ fn date_statics_and_string_concat() {
     assert_eq!(eval("'a'.concat('b', 'c')").to_string(), "abc");
     assert_eq!(eval("'x'.concat(1, 2)").to_string(), "x12");
 }
+
+#[test]
+fn array_shift_and_unshift() {
+    assert_eq!(eval("var a = [1,2,3]; a.shift(); a.join(',')").to_string(), "2,3");
+    assert_eq!(eval("var a = [1,2,3]; a.shift()").to_number(), 1.0);
+    assert_eq!(eval("var a = []; a.shift() === undefined").to_string(), "true");
+    assert_eq!(eval("var a = [2,3]; a.unshift(1); a.join(',')").to_string(), "1,2,3");
+}
