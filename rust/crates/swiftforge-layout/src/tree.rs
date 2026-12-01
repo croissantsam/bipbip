@@ -653,6 +653,21 @@ impl<'a> Builder<'a> {
             }
         }
 
+        // Generate ::before / ::after content as text children.
+        for (key, is_before) in [("__before:content", true), ("__after:content", false)] {
+            if let Some(v) = style.get(key) {
+                let raw = match v { swiftforge_css::Value::Ident(s) => s.clone(), swiftforge_css::Value::Raw(s) => s.clone(), _ => String::new() };
+                let t = raw.trim().trim_matches('"').to_string();
+                if !t.is_empty() && t != "none" {
+                    let lines = self.line_break(&t, font_size, if width <= 0.0 { f32::MAX } else { width });
+                    let h = self.text_height(&lines, font_size);
+                    let w = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
+                    let tb = make_text_box(t, lines, w, h, font_size, color);
+                    if is_before { layout.children.insert(0, tb); } else { layout.children.push(tb); }
+                }
+            }
+        }
+
         // Intrinsic (max-content) width for flex/grid items built with width<=0.
         if width <= 0.0 {
             let child_w = layout.children.iter()
@@ -1007,6 +1022,54 @@ fn parse_transform(value: Option<&swiftforge_css::Value>, font_size: f32, basis:
     }
     let _ = (font_size, basis);
     (tx, ty, sx, sy)
+}
+
+/// Build a text LayoutBox (for generated ::before/::after content).
+fn make_text_box(text: String, lines: Vec<LineBox>, w: f32, h: f32, font_size: f32, color: (u8,u8,u8)) -> LayoutBox {
+    LayoutBox {
+        node: NodeId(0),
+        kind: BoxKind::Text,
+        rect: crate::geometry::Rect::new(0.0, 0.0, w, h),
+        margin: Spacing::all(0.0),
+        padding: Spacing::all(0.0),
+        border: Spacing::all(0.0),
+        font_size,
+        color,
+        background: None,
+        border_radius: 0.0,
+        flex_column: false,
+        flex_wrap: false,
+        justify_content: 0,
+        align_items: 0,
+        gap: 0.0,
+        flex_grow: 0.0,
+        flex_shrink: 1.0,
+        flex_basis: 0.0,
+        text_align: 0,
+        line_height: 0.0,
+        margin_auto_left: false,
+        margin_auto_right: false,
+        text_decoration: false,
+        grid_columns: 1,
+        grid_tracks: Vec::new(),
+        grid_col_gap: 0.0,
+        grid_row_gap: 0.0,
+        image_src: String::new(),
+        position: 0,
+        off_top: f32::NAN,
+        off_left: f32::NAN,
+        off_right: f32::NAN,
+        off_bottom: f32::NAN,
+        text,
+        lines,
+        children: Vec::new(),
+        hidden: false,
+        tx: 0.0,
+        ty: 0.0,
+        sx: 1.0,
+        sy: 1.0,
+        opacity: 1.0,
+    }
 }
 
 /// Parse `grid-template-columns` into track sizes. Positive = px, negative = -fr, 0 = auto.

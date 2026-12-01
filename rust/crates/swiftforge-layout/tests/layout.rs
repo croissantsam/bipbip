@@ -194,3 +194,18 @@ fn transform_scale_scales_box() {
     assert!((a.rect.width - 100.0).abs() < 1.0, "w={}", a.rect.width);
     assert!((a.rect.height - 40.0).abs() < 1.0, "h={}", a.rect.height);
 }
+
+#[test]
+fn before_after_content_generated() {
+    let (doc, root) = layout(
+        "<div class='x'>body</div>",
+        ".x::before{content:\"pre-\"}.x::after{content:\"-post\"}",
+        800.0,
+    );
+    let x = find(&root, "div", &doc).unwrap();
+    // before + body text + after
+    let texts: Vec<String> = x.children.iter().map(|c| c.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.contains("pre-")), "before content missing: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("body")), "body missing: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("-post")), "after content missing: {texts:?}");
+}
