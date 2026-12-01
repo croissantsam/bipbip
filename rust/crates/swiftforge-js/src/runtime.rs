@@ -2529,36 +2529,38 @@ impl<'a> Interpreter<'a> {
             }
         }
         // RegExp instances: expose exec/test (backed by the internal matcher).
-        if let Value::Object(obj) = o {
-            let is_re = matches!(obj.borrow().get("__isRegExp"), Some(Value::Bool(true)));
-            if is_re && (key == "exec" || key == "test") {
-                let src = match obj.borrow().get("source") {
-                    Some(Value::String(s)) => s.to_string(),
-                    _ => String::new(),
-                };
-                let is_test = key == "test";
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
-                    move |_it, _this, args| {
-                        let s = args.first().map(|v| v.to_string()).unwrap_or_default();
-                        let ms = crate::regex::find_matches(&src, &s);
-                        if is_test {
-                            return Ok(Value::Bool(!ms.is_empty()));
-                        }
-                        match ms.into_iter().next() {
-                            Some((start, end)) => {
-                                let matched = s[start..end].to_string();
-                                let arr = Value::array(vec![Value::string(matched)]);
-                                if let Value::Object(a) = &arr {
-                                    let mut a = a.borrow_mut();
-                                    a.set("index", Value::Number(start as f64));
-                                    a.set("input", Value::string(s.clone()));
-                                }
-                                Ok(arr)
+        if key == "exec" || key == "test" {
+            if let Value::Object(obj) = o {
+                let is_re = matches!(obj.borrow().get("__isRegExp"), Some(Value::Bool(true)));
+                if is_re {
+                    let src = match obj.borrow().get("source") {
+                        Some(Value::String(s)) => s.to_string(),
+                        _ => String::new(),
+                    };
+                    let is_test = key == "test";
+                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        move |_it, _this, args| {
+                            let s = args.first().map(|v| v.to_string()).unwrap_or_default();
+                            let ms = crate::regex::find_matches(&src, &s);
+                            if is_test {
+                                return Ok(Value::Bool(!ms.is_empty()));
                             }
-                            None => Ok(Value::Null),
-                        }
-                    },
-                )))));
+                            match ms.into_iter().next() {
+                                Some((start, end)) => {
+                                    let matched = s[start..end].to_string();
+                                    let arr = Value::array(vec![Value::string(matched)]);
+                                    if let Value::Object(a) = &arr {
+                                        let mut a = a.borrow_mut();
+                                        a.set("index", Value::Number(start as f64));
+                                        a.set("input", Value::string(s.clone()));
+                                    }
+                                    Ok(arr)
+                                }
+                                None => Ok(Value::Null),
+                            }
+                        },
+                    )))));
+                }
             }
         }
         if let Value::Function(f) = o {
@@ -4011,6 +4013,13 @@ impl<'a> Interpreter<'a> {
                 let name = match stmt.as_ref() {
                     Stmt::FunctionDecl { name, .. } => Some(name.clone()),
                     Stmt::VarDecl { name, .. } => Some(name.clone()),
+                    // A class with static members desugars to a NoScopeBlock
+                    // whose first statement is the class FunctionDecl.
+                    Stmt::NoScopeBlock(stmts) => stmts.iter().find_map(|s| match s {
+                        Stmt::FunctionDecl { name, .. } => Some(name.clone()),
+                        Stmt::VarDecl { name, .. } => Some(name.clone()),
+                        _ => None,
+                    }),
                     _ => None,
                 };
                 if let Some(name) = name {
