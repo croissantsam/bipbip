@@ -229,6 +229,7 @@ impl<'a> Interpreter<'a> {
                 self.last_call_offset = callee_offset(callee);
                 if std::env::var("SF_DEBUG_CALL").is_ok() {
                     LAST_CALLEE.with(|c| *c.borrow_mut() = format!("{:?}", callee));
+                    CURRENT_CALLEE.with(|c| *c.borrow_mut() = Some(format!("{:?}", callee)));
                 }
                 // Optional chaining call: obj?.method(...) short-circuits to
                 // undefined when obj is null/undefined.

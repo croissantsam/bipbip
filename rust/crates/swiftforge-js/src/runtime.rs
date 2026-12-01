@@ -182,6 +182,35 @@ thread_local! {
     /// recursing forever.
     pub(crate) static MODULE_CACHE: std::cell::RefCell<std::collections::HashMap<String, Value>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The callee expression of the `Expr::Call` currently being evaluated, so
+    /// error traces report the real callee rather than a stale `LAST_CALLEE`.
+    pub(crate) static CURRENT_CALLEE: std::cell::RefCell<Option<String>> =
+        std::cell::RefCell::new(None);
+}
+
+thread_local! {
+    /// Cached SF_DEBUG_HOIST / SF_DEBUG_ENTER watch name (avoids an env lookup
+    /// on every identifier/call).
+    static DEBUG_WATCH: std::cell::RefCell<(bool, String)> = const { std::cell::RefCell::new((false, String::new())) };
+}
+
+/// The identifier name watched by SF_DEBUG_HOIST / SF_DEBUG_ENTER, or None.
+/// Cached after the first call so the hot paths stay cheap.
+pub(crate) fn debug_watch() -> Option<String> {
+    DEBUG_WATCH.with(|c| {
+        let mut b = c.borrow_mut();
+        if !b.0 {
+            b.1 = std::env::var("SF_DEBUG_HOIST")
+                .or_else(|_| std::env::var("SF_DEBUG_ENTER"))
+                .unwrap_or_default();
+            b.0 = true;
+        }
+        if b.1.is_empty() {
+            None
+        } else {
+            Some(b.1.clone())
+        }
+    })
 }
 
 const MAX_DEPTH: usize = 32;

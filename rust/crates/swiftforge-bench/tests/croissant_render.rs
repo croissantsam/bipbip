@@ -92,6 +92,21 @@ fn run_probe() {
     eprintln!("$_TSR.initialized = {}", page.eval_for_test("self.$_TSR && self.$_TSR.initialized"));
     eprintln!("$R.tsr length     = {}", page.eval_for_test("self.$R && self.$R.tsr && self.$R.tsr.length"));
     eprintln!("document readyState = {}", page.eval_for_test("document.readyState"));
+    eprintln!("typeof ka         = {}", page.eval_for_test("typeof ka"));
+    eprintln!("$_TSR.router      = {}", page.eval_for_test("typeof self.$_TSR && typeof self.$_TSR.router"));
+    eprintln!("manifest.keys     = {}", page.eval_for_test("self.$_TSR && self.$_TSR.router && self.$_TSR.router.manifest && Object.keys(self.$_TSR.router.manifest).join(',')"));
+    eprintln!("manifest.routes   = {}", page.eval_for_test("self.$_TSR && self.$_TSR.router && self.$_TSR.router.manifest && typeof self.$_TSR.router.manifest.routes"));
+    eprintln!("manifest.preloads = {}", page.eval_for_test("self.$_TSR && self.$_TSR.router && self.$_TSR.router.manifest && typeof self.$_TSR.router.manifest.preloads"));
+    eprintln!("manifest.scripts  = {}", page.eval_for_test("self.$_TSR && self.$_TSR.router && self.$_TSR.router.manifest && typeof self.$_TSR.router.manifest.scripts"));
+    eprintln!("initialized       = {}", page.eval_for_test("self.$_TSR && self.$_TSR.initialized"));
+    eprintln!("streamEnded       = {}", page.eval_for_test("self.$_TSR && self.$_TSR.streamEnded"));
+    eprintln!("window.Gc         = {}", page.eval_for_test("typeof window.Gc"));
+    eprintln!("window.Wc         = {}", page.eval_for_test("typeof window.Wc"));
+    eprintln!("window.Hc         = {}", page.eval_for_test("typeof window.Hc"));
+    eprintln!("Wc() returns      = {}", page.eval_for_test("typeof window.Wc && typeof window.Wc()"));
+    eprintln!("ka() direct       = {}", page.eval_for_test("typeof ka && ka(), \"ka-called\""));
+    eprintln!("after Wc(), hydrated = {}", page.eval_for_test("typeof window.Wc && window.Wc(), self.$_TSR && self.$_TSR.hydrated"));
+
 
     // Captured console (log/error/warn/info/debug). React reports caught render
     // errors via console.error, so this is where the remaining hydration

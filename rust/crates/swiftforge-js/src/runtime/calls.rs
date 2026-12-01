@@ -33,7 +33,7 @@ impl<'a> Interpreter<'a> {
                     ..
                 } => {
                     if std::env::var("SF_DEBUG_CALL").is_ok() { eprintln!("USERCALL2 name={:?} async={:?} argc={} this={}", name, async_, params.len(), this.to_string()); }
-                    if let Ok(watch) = std::env::var("SF_DEBUG_ENTER") {
+                    if let Some(watch) = debug_watch() {
                         if name.as_deref() == Some(watch.as_str()) {
                             let argv: Vec<String> = args
                                 .iter()
@@ -117,8 +117,9 @@ impl<'a> Interpreter<'a> {
                     self.call_stack.iter().rev().take(depth).cloned().collect::<Vec<_>>().join(" <- ")
                 };
                 if std::env::var("SF_DEBUG_CALL").is_ok() {
-                    let ce = LAST_CALLEE.with(|c| c.borrow().clone());
-                    eprintln!("NOTFN f={} off={} line={} callee={}", f.to_string(), off, line, ce);
+                    let ce = CURRENT_CALLEE.with(|c| c.borrow().clone()).unwrap_or_else(|| LAST_CALLEE.with(|c| c.borrow().clone()));
+                    let stack = self.call_stack.iter().rev().take(12).cloned().collect::<Vec<_>>().join(" <- ");
+                    eprintln!("NOTFN f={:?} off={} line={} callee={} stack=[{}]", f, off, line, ce, stack);
                 }
                 // Maybe a host object with a call trap; otherwise error.
                 Err(Error::new(format!(

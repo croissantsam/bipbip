@@ -475,7 +475,7 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate)     fn hoist_stmt(&mut self, stmt: &Stmt, env: &Env) {
-        if let Ok(watch) = std::env::var("SF_DEBUG_HOIST") {
+        if let Some(watch) = debug_watch() {
             let dbg = |what: &str, name: &str| {
                 if name == watch {
                     eprintln!("HOIST {what} {name} env={:p} own={}", Rc::as_ptr(env), env.borrow().has_own(name));
