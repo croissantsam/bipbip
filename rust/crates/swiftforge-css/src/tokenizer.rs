@@ -56,7 +56,9 @@ pub fn tokenize(input: &str) -> Vec<CssToken> {
                 out.push(CssToken::Hash(chars[start..j].iter().collect()));
                 i = j;
             }
-            c if c.is_ascii_digit() || c == '-' || c == '.' => {
+            c if c.is_ascii_digit()
+                || (c == '-' && matches!(chars.get(i + 1), Some(d) if d.is_ascii_digit() || d == &'.'))
+                || (c == '.' && matches!(chars.get(i + 1), Some(d) if d.is_ascii_digit())) => {
                 let start = i;
                 let mut j = i;
                 while j < chars.len()

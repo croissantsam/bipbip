@@ -138,7 +138,7 @@ fn push_token_text(out: &mut String, token: &CssToken) {
     match token {
         CssToken::Ident(s) => {
             // Don't insert a space right after a pseudo ':' or type start.
-            if !out.ends_with(' ') && !out.ends_with(':') && !out.is_empty() {
+            if !out.ends_with(' ') && !out.ends_with(':') && !out.ends_with('.') && !out.ends_with('#') && !out.is_empty() {
                 out.push(' ');
             }
             out.push_str(s);
