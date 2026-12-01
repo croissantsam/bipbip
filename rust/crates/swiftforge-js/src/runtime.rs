@@ -2690,7 +2690,7 @@ impl<'a> Interpreter<'a> {
         self.profile.member_gets += 1;
         // Lenient: undefined/null .call/.apply -> no-op (framework bundles call
         // .call on a temporarily-undefined superclass during circular init).
-        if matches!(o, Value::Undefined | Value::Null) && (key == "call" || key == "apply") {
+        if matches!(o, Value::Undefined | Value::Null) && (key == "call" || key == "apply" || key == "remove") {
             return Ok(Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
         }
         // Host objects first. Treat a null return as "not found" so we keep
