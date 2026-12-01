@@ -197,6 +197,44 @@ impl<'a> Interpreter<'a> {
                     Ok(Value::Promise(chained))
                 },
             ))))),
+            // Promise.prototype.finally: call onFinally when the promise settles,
+            // then settle the chained promise with the original outcome (unless
+            // onFinally throws).
+            "finally" => Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                move |it, _this, args| {
+                    let on_finally = args.first().cloned().unwrap_or(Value::Undefined);
+                    let chained = it.new_promise();
+                    let p_clone = p.clone();
+                    let chained_clone_f = chained.clone();
+                    let chained_clone_r = chained.clone();
+                    let on_finally_f = on_finally.clone();
+                    let on_finally_r = on_finally;
+                    let on_f = Value::Function(Rc::new(Function::Native(Box::new(
+                        move |it2, _t, args| {
+                            let v = args.first().cloned().unwrap_or(Value::Undefined);
+                            let result = it2.invoke(Value::Undefined, on_finally_f.clone(), Vec::new());
+                            match result {
+                                Ok(_) => { let _ = it2.resolve_promise(chained_clone_f.clone(), v); }
+                                Err(e) => { let _ = it2.reject_promise(chained_clone_f.clone(), Value::string(e.to_string())); }
+                            }
+                            Ok(Value::Undefined)
+                        },
+                    ))));
+                    let on_r = Value::Function(Rc::new(Function::Native(Box::new(
+                        move |it2, _t, args| {
+                            let v = args.first().cloned().unwrap_or(Value::Undefined);
+                            let result = it2.invoke(Value::Undefined, on_finally_r.clone(), Vec::new());
+                            match result {
+                                Ok(_) => { let _ = it2.reject_promise(chained_clone_r.clone(), v); }
+                                Err(e) => { let _ = it2.reject_promise(chained_clone_r.clone(), Value::string(e.to_string())); }
+                            }
+                            Ok(Value::Undefined)
+                        },
+                    ))));
+                    it.promise_then_chain(p_clone, on_f, on_r, chained.clone());
+                    Ok(Value::Promise(chained))
+                },
+            ))))),
             _ => Ok(Value::Undefined),
         }
     }
