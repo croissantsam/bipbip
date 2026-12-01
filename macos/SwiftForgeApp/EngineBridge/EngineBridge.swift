@@ -163,6 +163,12 @@ final class Page {
     }
 
     /// Evaluate a script; returns the numeric result (0 on error).
+    func evalString(_ src: String) -> String? {
+        guard let handle else { return nil }
+        guard let p = sf_page_eval_string(handle, src) else { return nil }
+        return String(cString: p)
+    }
+
     func evalNumber(_ src: String) -> Double {
         guard let handle else { return 0 }
         return src.withCString { sf_page_eval_number(handle, $0) }

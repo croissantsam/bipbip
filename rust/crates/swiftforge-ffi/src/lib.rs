@@ -562,6 +562,32 @@ pub extern "C" fn sf_page_eval_number(page: *mut SFPage, utf8_src: *const c_char
     }
 }
 
+/// Evaluate JS and return the string result (thread-local buffer; do not free).
+#[no_mangle]
+pub extern "C" fn sf_page_eval_string(page: *mut SFPage, utf8_src: *const c_char) -> *const c_char {
+    thread_local! {
+        static BUF: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
+    }
+    if page.is_null() || utf8_src.is_null() {
+        return ptr::null();
+    }
+    let src = match unsafe { CStr::from_ptr(utf8_src) }.to_str() {
+        Ok(s) => s,
+        Err(_) => return ptr::null(),
+    };
+    let page = unsafe { &mut *page };
+    let out = if let Some(ip) = &mut page.page {
+        match ip.run_script(src) {
+            Ok(v) => v.to_string(),
+            Err(e) => { set_error(&e); String::new() }
+        }
+    } else { String::new() };
+    BUF.with(|b| {
+        *b.borrow_mut() = CString::new(out).ok();
+        b.borrow().as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null())
+    })
+}
+
 /// Return the current page state as a stable string, or null on error.
 #[no_mangle]
 pub extern "C" fn sf_page_state(engine: *mut SFEngine, page: *mut SFPage) -> *const c_char {

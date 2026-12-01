@@ -25,6 +25,9 @@ final class PageSurfaceView: NSView {
     private var cs = CGColorSpaceCreateDeviceRGB()
     private var runs: [TextRun] = []
     private var engineSize = (w: 1, h: 1)
+    var onKey: ((NSEvent) -> ())?
+    override var acceptsFirstResponder: Bool { true }
+    override func keyDown(with event: NSEvent) { onKey?(event) }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)

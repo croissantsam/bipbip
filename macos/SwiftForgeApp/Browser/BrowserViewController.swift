@@ -17,6 +17,8 @@ final class BrowserViewController: NSViewController {
     private let statusLabel = NSTextField(labelWithString: "Ready")
     private let contentView = PageSurfaceView(frame: .zero)
     private var animTimer: Timer?
+    private var searchNode: UInt32 = 0
+    private var searchText = ""
 
     init(engine: Engine) {
         self.engine = engine
@@ -57,7 +59,36 @@ final class BrowserViewController: NSViewController {
         renderCurrentPage()
         updateStatus()
         startAnimLoop()
+        setupSearch()
     }
+
+    private func setupSearch() {
+        guard let page else { return }
+        searchNode = UInt32(page.evalNumber("document.querySelector('textarea.gLFyf, input[name=q], input.gLFyf, .gLFyf')?.__nodeId || 0"))
+        contentView.onKey = { [weak self] event in self?.handleKey(event) }
+        if searchNode > 0 {
+            page.dispatch(nodeId: searchNode, type: "focus")
+            contentView.window?.makeFirstResponder(contentView)
+        }
+    }
+
+    private func handleKey(_ event: NSEvent) {
+        guard let page, searchNode > 0 else { return }
+        if event.keyCode == 13 { // Enter -> search
+            let q = searchText.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            searchText = ""
+            let _ = page.evalString("var e=document.querySelector('textarea.gLFyf, input[name=q], .gLFyf'); if(e) e.value=''")
+            addressBar.stringValue = "https://www.google.com/search?q=\(q)"
+            let r = page.loadURL("https://www.google.com/search?q=\(q)")
+            if !r.ok { statusLabel.stringValue = "Search failed" }
+            renderCurrentPage()
+        } else if let chars = event.characters, !chars.isEmpty {
+            searchText += chars
+            let _ = page.evalString("var e=document.querySelector('textarea.gLFyf, input[name=q], .gLFyf'); if(e) e.value=\"\(searchText)\"")
+            renderCurrentPage()
+        }
+    }
+
 
     /// Re-render at ~60fps so time-based CSS animations advance.
     private func startAnimLoop() {
