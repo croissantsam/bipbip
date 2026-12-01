@@ -112,9 +112,10 @@ fn return_escapes_try_block() {
 
 #[test]
 fn labeled_break_out_of_nested_loops() {
+    // `break outer` exits both loops at i=0,j=1, so the inner body ran once (j=0).
     assert_eq!(
         num("var n=0; outer: for(var i=0;i<3;i++){ for(var j=0;j<3;j++){ if(j==1) break outer; n++ } } n"),
-        3.0
+        1.0
     );
 }
 

@@ -96,8 +96,10 @@ enum Completion {
     Normal,
     Return(Value),
     Throw(Value),
-    Break,
-    Continue,
+    /// `break`, optionally carrying a label (`Some(label)` for `break label`).
+    Break(Option<String>),
+    /// `continue`, optionally carrying a label.
+    Continue(Option<String>),
 }
 
 /// A microtask: a thunk to run after the current script, before rendering.
@@ -121,6 +123,13 @@ pub struct Interpreter<'a> {
     ic: Option<(usize, String, Value)>,
     /// Current module URL for relative import resolution.
     current_module: Option<String>,
+    /// Label of the loop currently being entered via a labeled statement, so
+    /// `break label` / `continue label` bind to the correct loop.
+    bound_label: Option<String>,
+    /// Label of the loop whose body is currently executing (set for the body
+    /// duration). The `for`-desugar's `NoScopeBlock` uses it to decide whether
+    /// a propagating `continue label` should still run the loop update.
+    current_loop_label: Option<String>,
     /// Line of the most recent call expression (for error reporting).
     last_call_line: u32,
     /// Byte offset of the most recent call's callee (for error reporting).
@@ -177,6 +186,8 @@ impl<'a> Interpreter<'a> {
             profile: Profile::default(),
             ic: None,
             current_module: None,
+            bound_label: None,
+            current_loop_label: None,
             last_call_line: 0,
             last_call_offset: 0,
             call_stack: Vec::new(),
@@ -2004,7 +2015,7 @@ impl<'a> Interpreter<'a> {
                 Completion::Normal => {}
                 Completion::Return(v) => return Ok(v),
                 Completion::Throw(v) => return Err(self.throw_to_error(v)),
-                Completion::Break | Completion::Continue => {}
+                Completion::Break(_) | Completion::Continue(_) => {}
             }
             if let Some(v) = Self::LAST.with(|l| l.borrow().clone()) {
                 last_val = v;
@@ -2083,15 +2094,29 @@ impl<'a> Interpreter<'a> {
                 // Desugared for-loop update lives after the body here; a
                 // `continue` in the body must still run the update, so keep
                 // executing the remaining statements and propagate it up.
-                let mut pending_continue = false;
+                // A labeled continue only runs the update when its label names
+                // *this* loop (current_loop_label); otherwise it targets an
+                // outer loop and must skip the update.
+                let mut pending: Option<Option<String>> = None;
                 for s in body {
                     match self.exec_stmt(s, env)? {
                         Completion::Normal => {}
-                        Completion::Continue => pending_continue = true,
+                        Completion::Continue(l) => {
+                            let targets_this = l.is_none()
+                                || l.as_ref() == self.current_loop_label.as_ref();
+                            if targets_this {
+                                pending = Some(l);
+                            } else {
+                                return Ok(Completion::Continue(l));
+                            }
+                        }
                         other => return Ok(other),
                     }
                 }
-                if pending_continue { Ok(Completion::Continue) } else { Ok(Completion::Normal) }
+                match pending {
+                    Some(l) => Ok(Completion::Continue(l)),
+                    None => Ok(Completion::Normal),
+                }
             }
             Stmt::Return(e) => {
                 let v = match e {
@@ -2107,8 +2132,26 @@ impl<'a> Interpreter<'a> {
                 let v = self.eval(e, env)?;
                 Ok(Completion::Throw(v))
             }
-            Stmt::Break => Ok(Completion::Break),
-            Stmt::Continue => Ok(Completion::Continue),
+            Stmt::Break(label) => Ok(Completion::Break(label.clone())),
+            Stmt::Continue(label) => Ok(Completion::Continue(label.clone())),
+            Stmt::Labeled(label, body) => {
+                if is_loop_stmt(body) {
+                    // Bind the label to the loop so `break label` /
+                    // `continue label` target it (the for-desugar wraps the
+                    // loop in a NoScopeBlock, so look through that).
+                    let old = self.bound_label.replace(label.clone());
+                    let r = self.exec_stmt(body, env);
+                    self.bound_label = old;
+                    r
+                } else {
+                    // A labeled non-loop statement: only `break label` is
+                    // meaningful here (consume it); propagate anything else.
+                    match self.exec_stmt(body, env)? {
+                        Completion::Break(Some(l)) if l == *label => Ok(Completion::Normal),
+                        other => Ok(other),
+                    }
+                }
+            }
             Stmt::Try {
                 try_block,
                 catch_param,
@@ -2128,8 +2171,8 @@ impl<'a> Interpreter<'a> {
                         // an enclosing loop, not this statement. Swallowing
                         // them here turns `do { break } while(1)` into an
                         // infinite loop.
-                        Ok(Completion::Break) => { result = Completion::Break; break; }
-                        Ok(Completion::Continue) => { result = Completion::Continue; break; }
+                        Ok(Completion::Break(l)) => { result = Completion::Break(l); break; }
+                        Ok(Completion::Continue(l)) => { result = Completion::Continue(l); break; }
                         Err(e) => { thrown = Some(error_as_value(&e)); break; }
                     }
                 }
@@ -2148,8 +2191,8 @@ impl<'a> Interpreter<'a> {
                                 Ok(Completion::Return(rv)) => { catch_result = Completion::Return(rv); break; }
                                 Ok(Completion::Throw(rv)) => { catch_result = Completion::Throw(rv); break; }
                                 // Propagate to the enclosing loop, as in `try`.
-                                Ok(Completion::Break) => { catch_result = Completion::Break; break; }
-                                Ok(Completion::Continue) => { catch_result = Completion::Continue; break; }
+                                Ok(Completion::Break(l)) => { catch_result = Completion::Break(l); break; }
+                                Ok(Completion::Continue(l)) => { catch_result = Completion::Continue(l); break; }
                                 Err(e) => { catch_result = Completion::Throw(error_as_value(&e)); break; }
                             }
                         }
@@ -2173,8 +2216,8 @@ impl<'a> Interpreter<'a> {
                             Completion::Normal => {}
                             Completion::Return(rv) => { result = Completion::Return(rv); break; }
                             Completion::Throw(rv) => { result = Completion::Throw(rv); break; }
-                            Completion::Break => { result = Completion::Break; break; }
-                            Completion::Continue => { result = Completion::Continue; break; }
+                            Completion::Break(l) => { result = Completion::Break(l); break; }
+                            Completion::Continue(l) => { result = Completion::Continue(l); break; }
                         }
                     }
                 }
@@ -2196,6 +2239,7 @@ impl<'a> Interpreter<'a> {
             }
             Stmt::While { test, body } => {
                 let mut guard = 0;
+                let my_label = self.bound_label.take();
                 while self.eval(test, env)?.is_truthy() {
                     guard += 1;
                     if guard > 1_000_000 {
@@ -2204,9 +2248,22 @@ impl<'a> Interpreter<'a> {
                         }
                         return Err(Error::new("loop limit exceeded"));
                     }
-                    match self.exec_stmt(body, env)? {
-                        Completion::Normal | Completion::Continue => {}
-                        Completion::Break => break,
+                    let old_cll = std::mem::replace(&mut self.current_loop_label, my_label.clone());
+                    let r = self.exec_stmt(body, env);
+                    self.current_loop_label = old_cll;
+                    match r? {
+                        Completion::Normal | Completion::Continue(None) => {}
+                        // A labeled break/continue matching this loop's label is
+                        // consumed; otherwise it targets an outer statement.
+                        Completion::Continue(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) { continue; }
+                            return Ok(Completion::Continue(Some(l)));
+                        }
+                        Completion::Break(None) => break,
+                        Completion::Break(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) { break; }
+                            return Ok(Completion::Break(Some(l)));
+                        }
                         Completion::Return(v) => return Ok(Completion::Return(v)),
                         Completion::Throw(v) => return Ok(Completion::Throw(v)),
                     }
@@ -2215,6 +2272,7 @@ impl<'a> Interpreter<'a> {
             }
             Stmt::DoWhile { body, test } => {
                 let mut guard = 0;
+                let my_label = self.bound_label.take();
                 loop {
                     guard += 1;
                     if guard > 1_000_000 {
@@ -2223,9 +2281,23 @@ impl<'a> Interpreter<'a> {
                         }
                         return Err(Error::new("loop limit exceeded"));
                     }
-                    match self.exec_stmt(body, env)? {
-                        Completion::Normal | Completion::Continue => {}
-                        Completion::Break => break,
+                    let old_cll = std::mem::replace(&mut self.current_loop_label, my_label.clone());
+                    let r = self.exec_stmt(body, env);
+                    self.current_loop_label = old_cll;
+                    match r? {
+                        Completion::Normal | Completion::Continue(None) => {}
+                        Completion::Break(None) => break,
+                        Completion::Continue(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) {
+                                if !self.eval(test, env)?.is_truthy() { break; }
+                                continue;
+                            }
+                            return Ok(Completion::Continue(Some(l)));
+                        }
+                        Completion::Break(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) { break; }
+                            return Ok(Completion::Break(Some(l)));
+                        }
                         other => return Ok(other),
                     }
                     if !self.eval(test, env)?.is_truthy() { break; }
@@ -2251,7 +2323,9 @@ impl<'a> Interpreter<'a> {
                         for s in body {
                             match self.exec_stmt(s, env)? {
                                 Completion::Normal => {}
-                                Completion::Break => return Ok(Completion::Normal),
+                                // Unlabeled `break` exits the switch; a labeled
+                                // break targets an outer statement.
+                                Completion::Break(None) => return Ok(Completion::Normal),
                                 other => return Ok(other),
                             }
                         }
@@ -2283,12 +2357,24 @@ impl<'a> Interpreter<'a> {
                     Value::String(s) => s.chars().map(|c| Value::string(c.to_string())).collect(),
                     _ => Vec::new(),
                 };
+                let my_label = self.bound_label.take();
                 for item in items {
                     let scope = Scope::new(Some(env.clone()));
                     scope.borrow_mut().define(var.clone(), item);
-                    match self.exec_stmt(body, &scope)? {
-                        Completion::Normal | Completion::Continue => {}
-                        Completion::Break => break,
+                    let old_cll = std::mem::replace(&mut self.current_loop_label, my_label.clone());
+                    let r = self.exec_stmt(body, &scope);
+                    self.current_loop_label = old_cll;
+                    match r? {
+                        Completion::Normal | Completion::Continue(None) => {}
+                        Completion::Continue(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) { continue; }
+                            return Ok(Completion::Continue(Some(l)));
+                        }
+                        Completion::Break(None) => break,
+                        Completion::Break(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) { break; }
+                            return Ok(Completion::Break(Some(l)));
+                        }
                         Completion::Return(v) => return Ok(Completion::Return(v)),
                         Completion::Throw(v) => return Ok(Completion::Throw(v)),
                     }
@@ -2308,12 +2394,24 @@ impl<'a> Interpreter<'a> {
                     }
                     _ => Vec::new(),
                 };
+                let my_label = self.bound_label.take();
                 for k in keys {
                     let scope = Scope::new(Some(env.clone()));
                     scope.borrow_mut().define(var.clone(), Value::string(k));
-                    match self.exec_stmt(body, &scope)? {
-                        Completion::Normal | Completion::Continue => {}
-                        Completion::Break => break,
+                    let old_cll = std::mem::replace(&mut self.current_loop_label, my_label.clone());
+                    let r = self.exec_stmt(body, &scope);
+                    self.current_loop_label = old_cll;
+                    match r? {
+                        Completion::Normal | Completion::Continue(None) => {}
+                        Completion::Continue(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) { continue; }
+                            return Ok(Completion::Continue(Some(l)));
+                        }
+                        Completion::Break(None) => break,
+                        Completion::Break(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) { break; }
+                            return Ok(Completion::Break(Some(l)));
+                        }
                         Completion::Return(v) => return Ok(Completion::Return(v)),
                         Completion::Throw(v) => return Ok(Completion::Throw(v)),
                     }
@@ -4147,7 +4245,7 @@ impl<'a> Interpreter<'a> {
                             }
                             return Err(self.throw_to_error(v));
                         }
-                        Completion::Normal | Completion::Break | Completion::Continue => Value::Undefined,
+                        Completion::Normal | Completion::Break(_) | Completion::Continue(_) => Value::Undefined,
                     };
                     if *async_ {
                         // M4: async runs synchronously; wrap the result in a
@@ -4571,6 +4669,16 @@ impl<'a> Interpreter<'a> {
             if std::env::var("SF_MODDBG").is_ok() { eprintln!("EXPORT {} = {}", name, v.to_string()); }
             exp.as_object().borrow_mut().set(&name, v);
         }
+    }
+}
+
+/// Whether a statement is a loop (or the `for`-desugar `NoScopeBlock` that
+/// wraps one), so a label on it binds `break`/`continue label` to that loop.
+fn is_loop_stmt(s: &Stmt) -> bool {
+    match s {
+        Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::ForOf { .. } | Stmt::ForIn { .. } => true,
+        Stmt::NoScopeBlock(v) => matches!(v.last(), Some(Stmt::While { .. })),
+        _ => false,
     }
 }
 

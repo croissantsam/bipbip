@@ -122,15 +122,21 @@ impl Parser {
             }
             TokenKind::Break => {
                 self.advance();
-                if matches!(self.peek(), TokenKind::Identifier(_)) { self.advance(); }
+                let label = match self.peek().clone() {
+                    TokenKind::Identifier(s) => { self.advance(); Some(s) }
+                    _ => None,
+                };
                 self.eat(&TokenKind::Semicolon);
-                Ok(Stmt::Break)
+                Ok(Stmt::Break(label))
             }
             TokenKind::Continue => {
                 self.advance();
-                if matches!(self.peek(), TokenKind::Identifier(_)) { self.advance(); }
+                let label = match self.peek().clone() {
+                    TokenKind::Identifier(s) => { self.advance(); Some(s) }
+                    _ => None,
+                };
                 self.eat(&TokenKind::Semicolon);
-                Ok(Stmt::Continue)
+                Ok(Stmt::Continue(label))
             }
             TokenKind::LBrace => {
                 self.advance();
@@ -146,11 +152,16 @@ impl Parser {
                 Ok(Stmt::Empty)
             }
             TokenKind::Identifier(_) if matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Colon)) => {
-                // Labeled statement `label: stmt` (break/continue labels are
-                // treated as plain break/continue).
+                // Labeled statement `label: stmt`. The label is preserved so
+                // `break label` / `continue label` target this statement.
+                let label = match self.peek().clone() {
+                    TokenKind::Identifier(s) => s,
+                    _ => unreachable!(),
+                };
                 self.advance();
                 self.advance();
-                self.parse_stmt()
+                let inner = self.parse_stmt()?;
+                Ok(Stmt::Labeled(label, Box::new(inner)))
             }
             _ => {
                 let e = self.parse_expr()?;
@@ -2161,6 +2172,7 @@ fn desugar_super_stmts(stmts: &mut Vec<Stmt>, parent: &str) {
 
 fn desugar_super_stmt(stmt: &mut Stmt, parent: &str) {
     match stmt {
+        Stmt::Labeled(_, inner) => desugar_super_stmt(inner, parent),
         Stmt::Expr(e) => *e = desugar_super_expr(std::mem::replace(e, Expr::Undefined), parent),
         Stmt::VarDecl { init, .. } => {
             if let Some(e) = init {
@@ -2219,7 +2231,7 @@ fn desugar_super_stmt(stmt: &mut Stmt, parent: &str) {
                 *e = desugar_super_expr(std::mem::replace(e, Expr::Undefined), parent);
             }
         }
-        Stmt::Empty | Stmt::Import { .. } | Stmt::Break | Stmt::Continue => {}
+        Stmt::Empty | Stmt::Import { .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
     }
 }
 

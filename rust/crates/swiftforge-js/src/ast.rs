@@ -55,8 +55,12 @@ pub enum Stmt {
         async_: bool,
     },
     Throw(Expr),
-    Break,
-    Continue,
+    /// `break` (unlabeled) or `break label`.
+    Break(Option<String>),
+    /// `continue` (unlabeled) or `continue label`.
+    Continue(Option<String>),
+    /// Labeled statement `label: stmt`.
+    Labeled(String, Box<Stmt>),
     Try {
         try_block: Vec<Stmt>,
         catch_param: Option<String>,
