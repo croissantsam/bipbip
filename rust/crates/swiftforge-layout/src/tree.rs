@@ -545,13 +545,17 @@ impl<'a> Builder<'a> {
                 layout.rect.height = font_size * 1.6;
             }
         }
-        // Render an <input>'s placeholder (or value) as muted text inside the box.
-        if node.tag() == Some("input") {
+        // Render a visible input/textarea's placeholder as muted text inside
+        // the box. Hidden inputs (type=hidden, aria-hidden, display:none) are
+        // skipped so their decoy values are not shown.
+        let is_hidden = node.attributes().get("type").map(|t| t.eq_ignore_ascii_case("hidden")).unwrap_or(false)
+            || node.attributes().get("aria-hidden").map(|v| v == "true").unwrap_or(false)
+            || node.attributes().get("style").map(|s| s.replace(' ', "").contains("display:none")).unwrap_or(false);
+        if (node.tag() == Some("input") || node.tag() == Some("textarea")) && !is_hidden {
             let ph = node
                 .attributes()
                 .get("placeholder")
-                .map(|s| s.to_string())
-                .or_else(|| node.attributes().get("value").map(|s| s.to_string()));
+                .map(|s| s.to_string());
             if let Some(t) = ph {
                 if !t.is_empty() {
                     let avail = (layout.rect.width - 12.0).max(10.0);
