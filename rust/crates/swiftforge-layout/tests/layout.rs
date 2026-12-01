@@ -206,6 +206,6 @@ fn before_after_content_generated() {
     // before + body text + after
     let texts: Vec<String> = x.children.iter().map(|c| c.text.clone()).collect();
     assert!(texts.iter().any(|t| t.contains("pre-")), "before content missing: {texts:?}");
-    assert!(texts.iter().any(|t| t.contains("body")), "body missing: {texts:?}");
+    assert!(x.text.contains("body"), "body missing: {:?}", x.text);
     assert!(texts.iter().any(|t| t.contains("-post")), "after content missing: {texts:?}");
 }

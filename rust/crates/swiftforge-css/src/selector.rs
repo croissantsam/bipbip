@@ -76,6 +76,7 @@ fn matches_pseudo(doc: &Document, id: NodeId, pseudo: &str) -> bool {
             }
         }
         "hover" | "focus" | "active" | "visited" | "checked" | "disabled" | "enabled" => false,
+        "" => true, // empty pseudo (from "::") — no-op
         "before" | "after" => true, // pseudo-elements: match the originating element
         _ => {
             // :nth-child(N) — 1-based index among element siblings.
