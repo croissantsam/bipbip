@@ -93,7 +93,12 @@ impl InteractivePage {
         let mut errors = Vec::new();
         for s in scripts {
             if let Err(e) = self.run_script(&s) {
-                errors.push(e);
+                if std::env::var("SF_DEBUG_SCRIPT").is_ok() {
+                    let snip: String = s.chars().take(140).collect();
+                    errors.push(format!("{e} [script: {snip:?}]"));
+                } else {
+                    errors.push(e);
+                }
             }
         }
         errors

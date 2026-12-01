@@ -191,6 +191,8 @@ impl DOMHandle {
             "dataset" => { let o = Value::object(); for (k, v) in d.node(node).attributes().iter() { if let Some(rest) = k.strip_prefix("data-") { let camel = camelize(rest); o.as_object().borrow_mut().set(&camel, Value::string(v.to_string())); } } Some(o) },
             "title" => Some(Value::string("")),
             "value" => Some(Value::string(attr(&d, node, "value"))),
+            "src" => Some(Value::string(attr(&d, node, "src"))),
+            "href" => Some(Value::string(attr(&d, node, "href"))),
             "checked" => Some(Value::Bool(attr(&d, node, "checked") == "true" || d.node(node).attributes().get("checked").is_some() && attr(&d, node, "checked") != "false")),
             "id" => Some(Value::string(attr(&d, node, "id"))),
             "className" => Some(Value::string(attr(&d, node, "class"))),

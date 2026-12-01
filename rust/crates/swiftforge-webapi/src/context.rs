@@ -312,6 +312,8 @@ impl WebContext {
         navigator.as_object().borrow_mut().set("maxTouchPoints", Value::Number(0.0));
         navigator.as_object().borrow_mut().set("onLine", Value::Bool(true));
         navigator.as_object().borrow_mut().set("clipboard", Value::object());
+        navigator.as_object().borrow_mut().set("sendBeacon", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(true)))))));
+        navigator.as_object().borrow_mut().set("userAgentData", Value::object());
         global.borrow_mut().define("navigator".to_string(), navigator);
 
         // DOMParser
@@ -459,15 +461,22 @@ impl WebContext {
         );
         // performance.now() + mark/measure
         let state = self.state.clone();
+        let state_now = state.clone();
         let perf = Value::object();
         perf.as_object().borrow_mut().set(
             "now",
             Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(move |_i, _t, _a| {
-                Ok(Value::Number(state.perf_start.elapsed().as_secs_f64() * 1000.0))
+                Ok(Value::Number(state_now.perf_start.elapsed().as_secs_f64() * 1000.0))
             })))),
         );
         perf.as_object().borrow_mut().set("mark", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
         perf.as_object().borrow_mut().set("measure", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
+        perf.as_object().borrow_mut().set("clearMarks", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
+        perf.as_object().borrow_mut().set("clearMeasures", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
+        perf.as_object().borrow_mut().set("getEntries", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::array(Vec::new())))))));
+        perf.as_object().borrow_mut().set("getEntriesByType", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::array(Vec::new())))))));
+        perf.as_object().borrow_mut().set("getEntriesByName", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::array(Vec::new())))))));
+        perf.as_object().borrow_mut().set("timeOrigin", Value::Number(state.perf_start.elapsed().as_secs_f64() * 1000.0));
         global.borrow_mut().define("performance".to_string(), perf);
 
         // window.getComputedStyle - returns a mock CSSStyleDeclaration

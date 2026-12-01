@@ -266,6 +266,19 @@ impl<'a> Interpreter<'a> {
         self.global.borrow_mut().define("undefined".to_string(), Value::Undefined);
         self.global.borrow_mut().define("isNaN".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| Ok(Value::Bool(a.first().map(|v| v.to_number().is_nan()).unwrap_or(true))))))));
         self.global.borrow_mut().define("isFinite".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| Ok(Value::Bool(a.first().map(|v| v.to_number().is_finite()).unwrap_or(false))))))));
+        // URI encoding/decoding globals.
+        self.global.borrow_mut().define("encodeURIComponent".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Ok(Value::string(uri_encode(&a.first().map(|v| v.to_string()).unwrap_or_default(), true)))
+        })))));
+        self.global.borrow_mut().define("decodeURIComponent".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Ok(Value::string(uri_decode(&a.first().map(|v| v.to_string()).unwrap_or_default(), true)))
+        })))));
+        self.global.borrow_mut().define("encodeURI".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Ok(Value::string(uri_encode(&a.first().map(|v| v.to_string()).unwrap_or_default(), false)))
+        })))));
+        self.global.borrow_mut().define("decodeURI".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Ok(Value::string(uri_decode(&a.first().map(|v| v.to_string()).unwrap_or_default(), false)))
+        })))));
         // queueMicrotask: queues a microtask to run after the current script.
         self.global.borrow_mut().define("queueMicrotask".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
             let cb = a.first().cloned().unwrap_or(Value::Undefined);
@@ -492,6 +505,29 @@ impl<'a> Interpreter<'a> {
                 Ok(Value::Undefined)
             })))));
             let s = store.clone();
+            obj.as_object().borrow_mut().set("values", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+                Ok(Value::array(s.as_object().borrow().elements.clone()))
+            })))));
+            let s = store.clone();
+            obj.as_object().borrow_mut().set("keys", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+                Ok(Value::array(s.as_object().borrow().elements.clone()))
+            })))));
+            let s = store.clone();
+            obj.as_object().borrow_mut().set("entries", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+                let out: Vec<Value> = s.as_object().borrow().elements.iter().map(|v| Value::array(vec![v.clone(), v.clone()])).collect();
+                Ok(Value::array(out))
+            })))));
+            let s = store.clone();
+            let obj_fe = obj.clone();
+            obj.as_object().borrow_mut().set("forEach", Value::Function(Rc::new(Function::Native(Box::new(move |it,_t,a| {
+                let cb = a.first().cloned().unwrap_or(Value::Undefined);
+                let this_arg = a.get(1).cloned().unwrap_or(Value::Undefined);
+                for v in s.as_object().borrow().elements.clone() {
+                    it.invoke(this_arg.clone(), cb.clone(), vec![v.clone(), v.clone(), obj_fe.clone()])?;
+                }
+                Ok(Value::Undefined)
+            })))));
+            let s = store.clone();
             obj.as_object().borrow_mut().set("size", Value::Number(store_set_size(&s) as f64));
             Ok(obj)
         }))));
@@ -529,6 +565,31 @@ impl<'a> Interpreter<'a> {
             obj.as_object().borrow_mut().set("delete", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
                 let key=a.first().cloned().unwrap_or(Value::Undefined);
                 if let Some(i)=map_pos(&k,&key){ k.as_object().borrow_mut().elements.remove(i); v.as_object().borrow_mut().elements.remove(i); }
+                Ok(Value::Undefined)
+            })))));
+            let k = keys.clone(); let v = vals.clone();
+            obj.as_object().borrow_mut().set("keys", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+                Ok(Value::array(k.as_object().borrow().elements.clone()))
+            })))));
+            let k = keys.clone(); let v = vals.clone();
+            obj.as_object().borrow_mut().set("values", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+                Ok(Value::array(v.as_object().borrow().elements.clone()))
+            })))));
+            let k = keys.clone(); let v = vals.clone();
+            obj.as_object().borrow_mut().set("entries", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+                let kb = k.as_object().borrow(); let vb = v.as_object().borrow();
+                let out: Vec<Value> = kb.elements.iter().cloned().zip(vb.elements.iter().cloned()).map(|(kk,vv)| Value::array(vec![kk,vv])).collect();
+                Ok(Value::array(out))
+            })))));
+            let k = keys.clone(); let v = vals.clone();
+            let obj_fe = obj.clone();
+            obj.as_object().borrow_mut().set("forEach", Value::Function(Rc::new(Function::Native(Box::new(move |it,_t,a| {
+                let cb = a.first().cloned().unwrap_or(Value::Undefined);
+                let this_arg = a.get(1).cloned().unwrap_or(Value::Undefined);
+                let kb = k.as_object().borrow().elements.clone(); let vb = v.as_object().borrow().elements.clone();
+                for (kk,vv) in kb.into_iter().zip(vb.into_iter()) {
+                    it.invoke(this_arg.clone(), cb.clone(), vec![vv, kk, obj_fe.clone()])?;
+                }
                 Ok(Value::Undefined)
             })))));
             let k = keys.clone();
@@ -1468,12 +1529,57 @@ impl<'a> Interpreter<'a> {
                 Ok(Value::Bool(x.strict_eq(&y)))
             })))),
         );
+        object.as_object().borrow_mut().set(
+            "setPrototypeOf",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let obj = a.first().cloned().unwrap_or(Value::Undefined);
+                let proto = a.get(1).cloned().unwrap_or(Value::Null);
+                if let Value::Object(o) = &obj {
+                    o.borrow_mut().proto = if matches!(proto, Value::Null | Value::Undefined) { None } else { Some(proto) };
+                }
+                Ok(obj)
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "getPrototypeOf",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let obj = a.first().cloned().unwrap_or(Value::Undefined);
+                if let Value::Object(o) = &obj {
+                    if let Some(p) = &o.borrow().proto { return Ok(p.clone()); }
+                }
+                Ok(Value::Null)
+            })))),
+        );
         self.global.borrow_mut().define("Object".to_string(), object);
 
         // Constructor globals with a prototype object and common statics, so
         // sloppy-mode scripts using Array.prototype.slice.call etc. work.
         self.global.borrow_mut().define("Array".to_string(), array_ctor());
         self.global.borrow_mut().define("String".to_string(), primitive_ctor("String"));
+        // Typed arrays (minimal: backed by a dense number array).
+        for ta in ["Uint8Array","Int8Array","Uint16Array","Int16Array","Uint32Array","Int32Array","Float32Array","Float64Array","Uint8ClampedArray"] {
+            let name = ta.to_string();
+            self.global.borrow_mut().define(name.clone(), Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,args| {
+                let a = args.first().cloned().unwrap_or(Value::Undefined);
+                let elems: Vec<Value> = match &a {
+                    Value::Number(n) => (0..(*n as usize)).map(|_| Value::Number(0.0)).collect(),
+                    Value::Object(o) if o.borrow().is_array => o.borrow().elements.clone(),
+                    Value::Object(o) => o.borrow().elements.iter().map(|v| Value::Number(v.to_number())).collect(),
+                    _ => Vec::new(),
+                };
+                let arr = Value::array(elems);
+                if let Value::Object(o) = &arr { o.borrow_mut().class = name.clone(); }
+                Ok(arr)
+            })))));
+        }
+        self.global.borrow_mut().define("ArrayBuffer".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,args| {
+            let n = args.first().map(|v| v.to_number() as usize).unwrap_or(0);
+            let buf = Value::array((0..n).map(|_| Value::Number(0.0)).collect());
+            if let Value::Object(o) = &buf { o.borrow_mut().class = "ArrayBuffer".to_string(); o.borrow_mut().set("byteLength", Value::Number(n as f64)); }
+            Ok(buf)
+        })))));
+        self.global.borrow_mut().define("DataView".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| Ok(Value::object()))))));
+
         self.global.borrow_mut().define("Number".to_string(), primitive_ctor("Number"));
         self.global.borrow_mut().define("Boolean".to_string(), primitive_ctor("Boolean"));
         // Number static methods.
@@ -1513,6 +1619,23 @@ impl<'a> Interpreter<'a> {
                     }
                     Ok(if any { Value::Number(sign * value) } else { Value::Number(f64::NAN) })
                 })))));
+                entry.borrow_mut().insert("isSafeInteger".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                    let v = a.first().cloned().unwrap_or(Value::Undefined);
+                    Ok(Value::Bool(if let Value::Number(n) = v { n.is_finite() && n == n.trunc() && n.abs() <= 9007199254740991.0 } else { false }))
+                })))));
+                entry.borrow_mut().insert("isNaN".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                    let v = a.first().cloned().unwrap_or(Value::Undefined);
+                    Ok(Value::Bool(matches!(v, Value::Number(n) if n.is_nan())))
+                })))));
+                let mut e = entry.borrow_mut();
+                e.insert("MIN_SAFE_INTEGER".to_string(), Value::Number(-9007199254740991.0));
+                e.insert("MAX_SAFE_INTEGER".to_string(), Value::Number(9007199254740991.0));
+                e.insert("EPSILON".to_string(), Value::Number(f64::EPSILON));
+                e.insert("MIN_VALUE".to_string(), Value::Number(f64::MIN_POSITIVE));
+                e.insert("MAX_VALUE".to_string(), Value::Number(f64::MAX));
+                e.insert("POSITIVE_INFINITY".to_string(), Value::Number(f64::INFINITY));
+                e.insert("NEGATIVE_INFINITY".to_string(), Value::Number(f64::NEG_INFINITY));
+                e.insert("NaN".to_string(), Value::Number(f64::NAN));
             });
         }
     }
@@ -5124,4 +5247,43 @@ fn error_as_value(e: &Error) -> Value {
     o.as_object().borrow_mut().set("message", Value::string(message));
     o.as_object().borrow_mut().set("class", Value::string("Error"));
     o
+}
+
+/// Percent-encode a string. When `component` is true, all reserved characters
+/// are encoded (encodeURIComponent); otherwise only characters that are not
+/// valid in a URI are encoded (encodeURI).
+fn uri_encode(s: &str, component: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        let keep = b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')')
+            || (!component && matches!(b, b';' | b',' | b'/' | b'?' | b':' | b'@' | b'&' | b'=' | b'+' | b'$' | b'#'));
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// Percent-decode a string. When `component` is true, '+' is decoded to space.
+fn uri_decode(s: &str, component: bool) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' if i + 2 < b.len() => {
+                let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(hex, 16) {
+                    Ok(v) => { out.push(v); i += 3; }
+                    Err(_) => { out.push(b[i]); i += 1; }
+                }
+            }
+            b'+' if component => { out.push(b' '); i += 1; }
+            c => { out.push(c); i += 1; }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
