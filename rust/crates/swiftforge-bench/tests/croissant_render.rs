@@ -83,6 +83,15 @@ fn croissant_streaming_hydration_probe() {
     eprintln!("$R.tsr length     = {}", page.eval_for_test("self.$R && self.$R.tsr && self.$R.tsr.length"));
     eprintln!("document readyState = {}", page.eval_for_test("document.readyState"));
 
+    // Captured console (log/error/warn/info/debug). React reports caught render
+    // errors via console.error, so this is where the remaining hydration
+    // failures surface — without any bundle patching.
+    let console = page.console_output();
+    eprintln!("== console ({} msgs) ==", console.len());
+    for m in console.iter().take(60) {
+        eprintln!("  {m}");
+    }
+
     eprintln!("== paint ==");
     eprintln!("display_items={} text_runs={}", page.display_items(), page.text_runs().len());
     let mut texts: Vec<String> = page.text_runs().iter().map(|r| r.text.clone()).collect();

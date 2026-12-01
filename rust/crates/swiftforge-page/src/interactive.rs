@@ -320,6 +320,13 @@ impl InteractivePage {
     pub fn module_count(&self) -> usize {
         self.ctx.state.modules.borrow().len()
     }
+
+    /// Captured console output (log/error/warn/info/debug), in order.
+    /// Non-invasive error capture: framework code that reports via
+    /// `console.error` (e.g. React) lands here without patching the bundle.
+    pub fn console_output(&self) -> Vec<String> {
+        self.ctx.state.console.borrow().clone()
+    }
     /// Set resource root for loading iframe `src` through `Fetcher`.
     /// Register a source map for a module URL (also visible to the JS runtime).
     pub fn set_sourcemap(&mut self, url: String, sm: swiftforge_webapi::sourcemap::SourceMap) {

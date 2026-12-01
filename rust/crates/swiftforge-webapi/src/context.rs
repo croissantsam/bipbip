@@ -18,6 +18,44 @@ use crate::dom::{
 };
 use crate::timers::TimerQueue;
 
+/// Format a value for console output. Strings/numbers/primitives use their
+/// normal string form; objects are expanded so framework-reported errors are
+/// legible: Error-like objects (`message`/`stack`) print their message and
+/// stack, plain objects print their own `key: value` pairs. This is what makes
+/// `console.error(err)` from React useful without patching the bundle.
+fn console_arg(v: &Value) -> String {
+    if let Value::Object(o) = v {
+        let b = o.borrow();
+        if let Some(m) = b.get("message") {
+            let mut s = console_arg(m);
+            if let Some(st) = b.get("stack") {
+                let st = console_arg(st);
+                if !st.is_empty() && st != s {
+                    s.push('\n');
+                    s.push_str(&st);
+                }
+            }
+            return s;
+        }
+        if let Some(st) = b.get("stack") {
+            let st = console_arg(st);
+            if !st.is_empty() {
+                return st;
+            }
+        }
+        let keys = b.keys();
+        if keys.is_empty() {
+            return "{}".to_string();
+        }
+        let parts: Vec<String> = keys
+            .iter()
+            .filter_map(|k| b.get(k).map(|val| format!("{k}: {}", console_arg(val))))
+            .collect();
+        return format!("{{ {} }}", parts.join(", "));
+    }
+    v.to_string()
+}
+
 /// Shared, reference-counted web state.
 pub struct WebState {
     pub dom: Rc<RefCell<Document>>,
@@ -160,16 +198,21 @@ impl WebContext {
         // console
         let console = Value::Object(Rc::new(RefCell::new(Object::new("Object"))));
         let state = self.state.clone();
-        console.as_object().borrow_mut().set(
-            "log",
-            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
-                let parts: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-                state.console.borrow_mut().push(parts.join(" "));
-                Ok(Value::Undefined)
-            })))),
-        );
-        for m in ["error", "warn", "info", "debug"] {
-            console.as_object().borrow_mut().set(m, Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
+        // log/error/warn/info/debug all capture into the ring buffer, prefixed
+        // with their level. Capturing error/warn is essential for diagnosing
+        // framework code (e.g. React reports caught render errors via
+        // console.error) without patching the bundle and shifting offsets.
+        for m in ["log", "error", "warn", "info", "debug"] {
+            let state = state.clone();
+            console.as_object().borrow_mut().set(
+                m,
+                Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+                    let parts: Vec<String> = args.iter().map(console_arg).collect();
+                    let prefix = if m == "log" { String::new() } else { format!("[{m}] ") };
+                    state.console.borrow_mut().push(format!("{prefix}{}", parts.join(" ")));
+                    Ok(Value::Undefined)
+                })))),
+            );
         }
         global.borrow_mut().define("console".to_string(), console);
 
