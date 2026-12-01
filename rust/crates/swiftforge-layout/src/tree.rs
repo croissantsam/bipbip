@@ -335,9 +335,13 @@ impl<'a> Builder<'a> {
     /// Returns the box with its content rect positioned at (0,0) relative to
     /// its own top-left; the parent positions it.
     fn build_box(&mut self, id: NodeId, avail_width: f32, _y: f32, pct_basis: f32) -> LayoutBox {
+        // Inline style="display:none" hides the element (and its subtree).
+        let inline_hidden = self.doc.node(id).attributes().get("style")
+            .map(|s| { let s = s.replace(' ', ""); s.contains("display:none") })
+            .unwrap_or(false);
         // Hide non-visual elements so their (raw) text content is not rendered.
         if let Some(tag) = self.doc.node(id).tag() {
-            if matches!(tag, "script" | "style" | "noscript" | "head" | "meta" | "link" | "title" | "template") {
+            if inline_hidden || matches!(tag, "script" | "style" | "noscript" | "head" | "meta" | "link" | "title" | "template") {
                 let node = id;
                 return LayoutBox {
                     node,
@@ -696,7 +700,7 @@ impl<'a> Builder<'a> {
             }
         }
         // visibility:hidden — skip painting this box (children may override).
-        layout.hidden = matches!(style.get("visibility"), Some(swiftforge_css::Value::Ident(s)) if s.trim() == "hidden");
+        layout.hidden = inline_hidden || matches!(style.get("visibility"), Some(swiftforge_css::Value::Ident(s)) if s.trim() == "hidden");
         // Resolve grid-template-columns into track sizes (px; negative = fr units, 0 = auto).
         layout.grid_tracks = parse_grid_tracks(style.get("grid-template-columns"), font_size, pct_basis);
         let (tx, ty, tsx, tsy) = parse_transform(style.get("transform"), font_size, pct_basis);
