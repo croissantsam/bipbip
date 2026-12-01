@@ -2483,7 +2483,8 @@ impl<'a> Interpreter<'a> {
                     if std::env::var("SF_DEBUG_CALL").is_ok() { eprintln!("CALL key={} argc={} this_is_obj={}", key, argv.len(), matches!(this, Value::Object(_))); }
                     if matches!(f, Value::Undefined) && std::env::var("SF_DEBUG_UNDEF").is_ok() {
                         let stack = self.call_stack.iter().rev().take(6).cloned().collect::<Vec<_>>().join(" <- ");
-                        eprintln!("UNDEF-MEMBER key={} this={} argc={} line={} stack=[{}]", key, this.to_string(), argv.len(), self.last_call_line, stack);
+                        let keys = if let Value::Object(o) = &this { o.borrow().keys().join(",") } else { String::new() };
+                        eprintln!("UNDEF-MEMBER key={} this={} keys=[{}] argc={} line={} stack=[{}]", key, this.to_string(), keys, argv.len(), self.last_call_line, stack);
                     }
                     return self.call_with_this(this, f, argv);
                 }
@@ -4313,6 +4314,7 @@ impl<'a> Interpreter<'a> {
 
     fn record_export(&mut self, name: String, v: Value) {
         if let Some(exp) = &self.module_exports {
+            if std::env::var("SF_MODDBG").is_ok() { eprintln!("EXPORT {} = {}", name, v.to_string()); }
             exp.as_object().borrow_mut().set(&name, v);
         }
     }
