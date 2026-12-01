@@ -54,6 +54,9 @@ impl Promise {
 /// An object with insertion-ordered properties and an optional prototype reference.
 pub struct Object {
     pub props: HashMap<PropertyKey, Value>,
+    /// Accessor properties: an own `get` function keyed by property name.
+    /// Populated by `Object.defineProperty(obj, k, { get: fn })`.
+    pub getters: HashMap<PropertyKey, Value>,
     /// Property keys in insertion order (the order `Object.keys` /
     /// `for..in` / `JSON.stringify` must enumerate them in).
     pub order: Vec<PropertyKey>,
@@ -70,6 +73,7 @@ impl Object {
     pub fn new(class: &str) -> Self {
         Object {
             props: HashMap::new(),
+            getters: HashMap::new(),
             order: Vec::new(),
             class: class.to_string(),
             proto: None,
@@ -81,6 +85,7 @@ impl Object {
     pub fn array() -> Self {
         Object {
             props: HashMap::new(),
+            getters: HashMap::new(),
             order: Vec::new(),
             class: "Array".to_string(),
             proto: None,
@@ -93,33 +98,65 @@ impl Object {
         self.props.get(key)
     }
 
+    /// The own accessor (getter) function for `key`, if any.
+    pub fn get_accessor(&self, key: &str) -> Option<&Value> {
+        self.getters.get(key)
+    }
+
     pub fn set(&mut self, key: &str, v: Value) {
-        if !self.props.contains_key(key) {
+        // A data assignment overrides any existing accessor.
+        self.getters.remove(key);
+        if !self.has_own(key) {
             self.order.push(key.to_string());
         }
         self.props.insert(key.to_string(), v);
     }
 
+    /// Define an own accessor (getter) property, taking precedence over data.
+    pub fn set_accessor(&mut self, key: &str, getter: Value) {
+        self.props.remove(key);
+        if !self.has_own(key) {
+            self.order.push(key.to_string());
+        }
+        self.getters.insert(key.to_string(), getter);
+    }
+
+    /// Whether `key` is an own property (data or accessor).
+    pub fn has_own(&self, key: &str) -> bool {
+        self.order.iter().any(|k| k == key)
+    }
+
     /// Remove a property, keeping `order` consistent.
     pub fn delete(&mut self, key: &str) {
-        if self.props.remove(key).is_some() {
+        let had = self.getters.remove(key).is_some() | self.props.remove(key).is_some();
+        if had {
             self.order.retain(|k| k != key);
         }
     }
 
     /// The object's own enumerable properties in insertion order.
+    /// Accessor properties are yielded with an `Undefined` value (the object
+    /// model has no interpreter to invoke the getter).
     pub fn ordered(&self) -> Vec<(String, Value)> {
         self.order
             .iter()
-            .filter_map(|k| self.props.get(k).map(|v| (k.clone(), v.clone())))
+            .filter_map(|k| {
+                if let Some(v) = self.props.get(k) {
+                    Some((k.clone(), v.clone()))
+                } else if self.getters.contains_key(k) {
+                    Some((k.clone(), Value::Undefined))
+                } else {
+                    None
+                }
+            })
             .collect()
     }
 
-    /// The object's own property keys in insertion order.
+    /// The object's own property keys (data + accessor) in insertion order.
     pub fn keys(&self) -> Vec<String> {
         self.order
             .iter()
-            .filter(|k| self.props.contains_key(*k))
+            .filter(|k| self.props.contains_key(*k) || self.getters.contains_key(*k))
             .cloned()
             .collect()
     }
@@ -168,6 +205,7 @@ impl Value {
     pub fn array(elements: Vec<Value>) -> Value {
         Value::Object(Rc::new(RefCell::new(Object {
             props: HashMap::new(),
+            getters: HashMap::new(),
             order: Vec::new(),
             class: "Array".to_string(),
             proto: None,
@@ -298,6 +336,17 @@ fn fmt_number(n: f64) -> String {
 }
 
 /// Apply a binary operator to two values.
+/// Relational comparison (`<`, `>`, `<=`, `>=`). Both strings compare
+/// lexicographically; otherwise the operands are compared numerically.
+/// Returns `None` for unordered results (e.g. NaN), making every relational
+/// comparison false.
+fn cmp_rel(l: &Value, r: &Value) -> Option<std::cmp::Ordering> {
+    match (l, r) {
+        (Value::String(a), Value::String(b)) => Some((&**a).cmp(&**b)),
+        _ => l.to_number().partial_cmp(&r.to_number()),
+    }
+}
+
 pub fn apply_binary(op: BinaryOp, l: &Value, r: &Value) -> Value {
     match op {
         BinaryOp::Add => {
@@ -315,10 +364,10 @@ pub fn apply_binary(op: BinaryOp, l: &Value, r: &Value) -> Value {
         BinaryOp::EqEqEq => Value::Bool(l.strict_eq(r)),
         BinaryOp::NotEq => Value::Bool(!l.loose_eq(r)),
         BinaryOp::NotEqEq => Value::Bool(!l.strict_eq(r)),
-        BinaryOp::Lt => Value::Bool(l.to_number() < r.to_number()),
-        BinaryOp::Gt => Value::Bool(l.to_number() > r.to_number()),
-        BinaryOp::LtEq => Value::Bool(l.to_number() <= r.to_number()),
-        BinaryOp::GtEq => Value::Bool(l.to_number() >= r.to_number()),
+        BinaryOp::Lt => Value::Bool(matches!(cmp_rel(l, r), Some(std::cmp::Ordering::Less))),
+        BinaryOp::Gt => Value::Bool(matches!(cmp_rel(l, r), Some(std::cmp::Ordering::Greater))),
+        BinaryOp::LtEq => Value::Bool(matches!(cmp_rel(l, r), Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal))),
+        BinaryOp::GtEq => Value::Bool(matches!(cmp_rel(l, r), Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal))),
         BinaryOp::BitAnd => Value::Number(((l.to_number() as i64) & (r.to_number() as i64)) as f64),
         BinaryOp::BitOr => Value::Number(((l.to_number() as i64) | (r.to_number() as i64)) as f64),
         BinaryOp::BitXor => Value::Number(((l.to_number() as i64) ^ (r.to_number() as i64)) as f64),

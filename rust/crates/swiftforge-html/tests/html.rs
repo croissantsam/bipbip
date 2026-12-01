@@ -89,3 +89,66 @@ fn end_tag_mismatch_recovers() {
     let doc = parse("<div><p>x</span></div>");
     assert!(tags(&doc).contains(&"p".to_string()));
 }
+#[test]
+fn source_head_content_lands_in_head_not_body() {
+    // Regression: the implied `<head>` was popped before the source's own
+    // `<head>` token arrived, so a *second* head was created inside `<body>`
+    // and meta/title/link all ended up in the body.
+    let doc = parse(
+        "<!DOCTYPE html><html lang=\"fr\"><head><meta charset=\"utf-8\">\
+         <title>CroissantLabs</title><link rel=\"stylesheet\" href=\"/a.css\">\
+         </head><body><p>hi</p></body></html>",
+    );
+    let html = doc
+        .descendants(doc.root())
+        .into_iter()
+        .find(|&id| doc.node(id).tag() == Some("html"))
+        .unwrap();
+    let head = doc
+        .descendants(html)
+        .into_iter()
+        .find(|&id| doc.node(id).tag() == Some("head"))
+        .unwrap();
+    let body = doc
+        .descendants(html)
+        .into_iter()
+        .find(|&id| doc.node(id).tag() == Some("body"))
+        .unwrap();
+
+    // Exactly one head, and it must be a child of <html>, not of <body>.
+    let heads = doc
+        .descendants(doc.root())
+        .into_iter()
+        .filter(|&id| doc.node(id).tag() == Some("head"))
+        .count();
+    assert_eq!(heads, 1);
+
+    let head_kids: Vec<String> = doc
+        .descendants(head)
+        .into_iter()
+        .filter_map(|id| doc.node(id).tag().map(|t| t.to_string()))
+        .collect();
+    assert!(head_kids.contains(&"meta".to_string()), "meta in head: {head_kids:?}");
+    assert!(head_kids.contains(&"title".to_string()), "title in head: {head_kids:?}");
+    assert!(head_kids.contains(&"link".to_string()), "link in head: {head_kids:?}");
+
+    let body_kids: Vec<String> = doc
+        .descendants(body)
+        .into_iter()
+        .filter_map(|id| doc.node(id).tag().map(|t| t.to_string()))
+        .collect();
+    assert!(!body_kids.contains(&"head".to_string()), "no nested head: {body_kids:?}");
+    assert!(body_kids.contains(&"p".to_string()), "p in body: {body_kids:?}");
+    assert_eq!(doc.text_content(body).trim(), "hi");
+}
+
+#[test]
+fn html_attributes_merge_onto_implied_element() {
+    let doc = parse("<html lang=\"fr\"><head><title>t</title></head><body></body></html>");
+    let html = doc
+        .descendants(doc.root())
+        .into_iter()
+        .find(|&id| doc.node(id).tag() == Some("html"))
+        .unwrap();
+    assert_eq!(doc.node(html).attributes().get("lang"), Some("fr"));
+}

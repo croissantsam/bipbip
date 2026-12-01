@@ -644,6 +644,30 @@ impl Parser {
             let parent = self.parse_call_member()?;
             let temp = format!("__extendsClass{}", self.pos);
             extends_prelude.push(Stmt::VarDecl { name: temp.clone(), init: Some(parent) });
+            // Link `Child.prototype.[[Prototype]] = Parent.prototype` so the
+            // child's instances inherit the parent's methods (prototype
+            // inheritance for `extends`). Runs in the constructor before any
+            // `super(...)` call.
+            extends_prelude.push(Stmt::Expr(Expr::Call {
+                callee: Box::new(Expr::Member {
+                    object: Box::new(Expr::Ident("Object".to_string())),
+                    property: Box::new(Expr::String("setPrototypeOf".to_string())),
+                    computed: false,
+                }),
+                args: vec![
+                    Expr::Member {
+                        object: Box::new(Expr::Ident(name.clone())),
+                        property: Box::new(Expr::String("prototype".to_string())),
+                        computed: false,
+                    },
+                    Expr::Member {
+                        object: Box::new(Expr::Ident(temp.clone())),
+                        property: Box::new(Expr::String("prototype".to_string())),
+                        computed: false,
+                    },
+                ],
+                line: 0,
+            }));
             Some(temp)
         } else {
             None
@@ -1227,20 +1251,27 @@ impl Parser {
         self.expect(&TokenKind::RParen, "')'")?;
         let body = Box::new(self.parse_stmt()?);
 
-        // Desugar: init; while (test) { body; update; }
+        // Desugar: init; while (test) { <body>; update; }
+        //
+        // The body keeps its own `Block` scope, but it must sit inside a
+        // `NoScopeBlock` alongside the update: `Block` propagates `Continue`
+        // immediately, which would skip `i++` and make `for(;;)` spin forever.
+        // `NoScopeBlock` runs the remaining statements (the update) before
+        // forwarding the `Continue`, while `Break`/`Return` still short-circuit.
         let mut prefix = Vec::new();
         if let Some(init) = init {
             prefix.push(*init);
         }
-        let mut loop_body = Vec::new();
-        loop_body.push(*body);
-        if let Some(update) = update {
-            loop_body.push(Stmt::Expr(update));
-        }
         let test_expr = test.unwrap_or(Expr::Bool(true));
+        let mut loop_body = Vec::new();
+        if let Some(update) = update {
+            loop_body.push(Stmt::NoScopeBlock(vec![*body, Stmt::Expr(update)]));
+        } else {
+            loop_body.push(*body);
+        }
         prefix.push(Stmt::While {
             test: test_expr,
-            body: Box::new(Stmt::Block(loop_body)),
+            body: Box::new(Stmt::NoScopeBlock(loop_body)),
         });
         Ok(Stmt::NoScopeBlock(prefix))
     }
@@ -2195,7 +2226,10 @@ fn desugar_super_stmt(stmt: &mut Stmt, parent: &str) {
 fn desugar_super_expr(e: Expr, parent: &str) -> Expr {
     match e {
         Expr::Call { callee, args, line } => {
-            let is_super = matches!(callee.as_ref(), Expr::Ident(n) if n == "super");
+            let is_super = match callee.as_ref() {
+                Expr::Ident(n) | Expr::IdentAt(n, _) => n == "super",
+                _ => false,
+            };
             if is_super {
                 let elems = args.into_iter().map(Some).collect();
                 return Expr::Call {

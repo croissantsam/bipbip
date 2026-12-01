@@ -26,6 +26,7 @@ fn fill_rect_paints_pixels() {
                 },
                 color: (10, 20, 30),
                 border_radius: 0.0,
+                opacity: 1.0,
             },
         }],
     };

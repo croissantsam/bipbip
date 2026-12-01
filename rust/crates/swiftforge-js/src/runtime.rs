@@ -118,6 +118,8 @@ pub struct Interpreter<'a> {
     current_module: Option<String>,
     /// Line of the most recent call expression (for error reporting).
     last_call_line: u32,
+    /// Byte offset of the most recent call's callee (for error reporting).
+    last_call_offset: usize,
     /// Simple JS call stack for error reporting.
     call_stack: Vec<String>,
     /// Remaining interpreter steps (synchronous-loop watchdog).
@@ -171,6 +173,7 @@ impl<'a> Interpreter<'a> {
             ic: None,
             current_module: None,
             last_call_line: 0,
+            last_call_offset: 0,
             call_stack: Vec::new(),
             step_budget: u64::MAX,
             pending_throw: None,
@@ -216,17 +219,24 @@ impl<'a> Interpreter<'a> {
         self.install_url_search_params();
         self.install_set_map();
         // Error constructors: used by real suite code for validation errors.
-        let error_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
-            let message = a.first().map(|v| v.to_string()).unwrap_or_default();
-            let obj = Value::object();
-            if let Value::Object(o) = &obj {
-                o.borrow_mut().set("name", Value::string("Error"));
-                o.borrow_mut().set("message", Value::string(message));
-            }
-            Ok(obj)
-        }))));
-        for name in ["Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError"] {
-            self.global.borrow_mut().define(name.to_string(), error_ctor.clone());
+        // Each subclass produces an object with the matching `name`.
+        for name in [
+            "Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError",
+            "EvalError", "URIError",
+        ] {
+            let error_name = name.to_string();
+            let error_ctor = Value::Function(Rc::new(Function::Native(Box::new(
+                move |_i, _t, a| {
+                    let message = a.first().map(|v| v.to_string()).unwrap_or_default();
+                    let obj = Value::object();
+                    if let Value::Object(o) = &obj {
+                        o.borrow_mut().set("name", Value::string(error_name.clone()));
+                        o.borrow_mut().set("message", Value::string(message));
+                    }
+                    Ok(obj)
+                },
+            ))));
+            self.global.borrow_mut().define(name.to_string(), error_ctor);
         }
         // Symbol: modern bundles use Symbol.iterator / toStringTag / species.
         // A unique string value is sufficient for this engine's purposes.
@@ -318,6 +328,46 @@ impl<'a> Interpreter<'a> {
             Ok(inst)
         }))));
         self.global.borrow_mut().define("TextEncoder".to_string(), te);
+        // Streams queuing strategies (react-dom pulls these in transitively).
+        for name in ["ByteLengthQueuingStrategy", "CountQueuingStrategy"] {
+            let is_byte = name == "ByteLengthQueuingStrategy";
+            let ctor = Value::Function(Rc::new(Function::Native(Box::new(
+                move |_i, _t, a| {
+                    let init = a.first().cloned().unwrap_or_else(Value::object);
+                    let hwm = if let Value::Object(o) = &init {
+                        o.borrow()
+                            .get("highWaterMark")
+                            .cloned()
+                            .unwrap_or(Value::Number(0.0))
+                    } else {
+                        Value::Number(0.0)
+                    };
+                    let inst = Value::object();
+                    inst.as_object().borrow_mut().set("highWaterMark", hwm);
+                    // `size`: byte-length uses byteLength, count uses 1.
+                    inst.as_object().borrow_mut().set(
+                        "size",
+                        Value::Function(Rc::new(Function::Native(Box::new(
+                            move |_i2, _t2, b| {
+                                if is_byte {
+                                    let v = b.first().cloned().unwrap_or(Value::Undefined);
+                                    let n = if let Value::Object(o) = &v {
+                                        o.borrow().get("byteLength").cloned().unwrap_or(Value::Number(0.0)).to_number()
+                                    } else {
+                                        0.0
+                                    };
+                                    Ok(Value::Number(n))
+                                } else {
+                                    Ok(Value::Number(1.0))
+                                }
+                            },
+                        )))),
+                    );
+                    Ok(inst)
+                },
+            ))));
+            self.global.borrow_mut().define(name.to_string(), ctor);
+        }
         crate::url::install(self);
         // MutationObserver — DOM "Mutation observers" module.
         let mo_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, a| {
@@ -454,10 +504,8 @@ impl<'a> Interpreter<'a> {
             intl.as_object().borrow_mut().set(name, Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::object()))))));
         }
         self.global.borrow_mut().define("Intl".to_string(), intl);
-        // Error.captureStackTrace: no-op stub.
-        if let Value::Object(eo) = &error_ctor {
-            eo.borrow_mut().set("captureStackTrace", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-        }
+        // `Error.captureStackTrace` (V8) is not provided; native-function statics
+        // aren't modeled here. Bundles that call it are rare.
         // `Function` constructor: Function(body) or Function(param, ..., body).
         // The last argument is the function body; preceding arguments are param names.
         // `Function()` (no args) yields an empty body.
@@ -725,6 +773,28 @@ impl<'a> Interpreter<'a> {
         })))));
         math.as_object().borrow_mut().set("PI", Value::Number(std::f64::consts::PI));
         math.as_object().borrow_mut().set("E", Value::Number(std::f64::consts::E));
+        math.as_object().borrow_mut().set("LN2", Value::Number(std::f64::consts::LN_2));
+        math.as_object().borrow_mut().set("LN10", Value::Number(std::f64::consts::LN_10));
+        math.as_object().borrow_mut().set("LOG2E", Value::Number(std::f64::consts::LOG2_E));
+        math.as_object().borrow_mut().set("LOG10E", Value::Number(std::f64::consts::LOG10_E));
+        math.as_object().borrow_mut().set("SQRT2", Value::Number(std::f64::consts::SQRT_2));
+        math.as_object().borrow_mut().set("SQRT1_2", Value::Number(std::f64::consts::FRAC_1_SQRT_2));
+        // clz32: count leading zero bits of ToUint32(x). React's scheduler
+        // relies on this (via `31 - Math.clz32`) to walk lane bitmasks; a
+        // missing/incorrect implementation makes its loops spin forever.
+        math.as_object().borrow_mut().set(
+            "clz32",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let x = a.first().map(|v| v.to_number()).unwrap_or(0.0);
+                // ToUint32: wrap modulo 2^32 (and map NaN to 0).
+                let u = if x.is_finite() {
+                    (x.trunc() as i64 as u64 & 0xFFFF_FFFF) as u32
+                } else {
+                    0
+                };
+                Ok(Value::Number(u.leading_zeros() as f64))
+            })))),
+        );
         self.global.borrow_mut().define("Math".to_string(), math);
     }
 
@@ -1404,17 +1474,30 @@ impl<'a> Interpreter<'a> {
             Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
                 // Object.assign(target, ...sources)
                 let target = a.first().cloned().unwrap_or_else(Value::object);
-                if let Value::Object(dst) = &target {
-                    for src in a.iter().skip(1) {
-                        if let Value::Object(s) = src {
-                            let s = s.borrow();
-                            let mut d = dst.borrow_mut();
-                            for (k, v) in s.ordered() { d.set(&k, v); }
-                            if s.is_array {
-                                for (i, el) in s.elements.iter().enumerate() { d.set(&i.to_string(), el.clone()); }
+                match &target {
+                    Value::Object(dst) => {
+                        for src in a.iter().skip(1) {
+                            if let Value::Object(s) = src {
+                                let s = s.borrow();
+                                let mut d = dst.borrow_mut();
+                                for (k, v) in s.ordered() { d.set(&k, v); }
+                                if s.is_array {
+                                    for (i, el) in s.elements.iter().enumerate() { d.set(&i.to_string(), el.clone()); }
+                                }
                             }
                         }
                     }
+                    // A function target carries its own properties in FN_PROPS
+                    // (e.g. `Object.assign(queryBuilderFn, { handler })`).
+                    Value::Function(f) => {
+                        for src in a.iter().skip(1) {
+                            if let Value::Object(s) = src {
+                                let s = s.borrow();
+                                for (k, v) in s.ordered() { set_fn_prop(f, &k, v); }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
                 Ok(target)
             })))),
@@ -1491,8 +1574,26 @@ impl<'a> Interpreter<'a> {
                     let mut o = o.borrow_mut();
                     if let Value::Object(d) = &desc {
                         let d = d.borrow();
-                        if let Some(v) = d.get("value") { o.set(&key, v.clone()); }
-                        else if d.get("get").is_some() || d.get("set").is_some() { /* accessor not modeled; ignore */ }
+                        if let Some(g) = d.get("get") {
+                            if matches!(g, Value::Function(_)) {
+                                o.set_accessor(&key, g.clone());
+                            } else if let Some(v) = d.get("value") {
+                                o.set(&key, v.clone());
+                            }
+                        } else if let Some(v) = d.get("value") {
+                            o.set(&key, v.clone());
+                        } else if let Some(s) = d.get("set") {
+                            // Setters aren't modeled; store as a no-op getter
+                            // so the property at least exists.
+                            if matches!(s, Value::Function(_)) {
+                                o.set_accessor(
+                                    &key,
+                                    Value::Function(Rc::new(Function::Native(Box::new(
+                                        |_i, _t, _a| Ok(Value::Undefined),
+                                    )))),
+                                );
+                            }
+                        }
                     }
                 }
                 Ok(obj)
@@ -1520,7 +1621,28 @@ impl<'a> Interpreter<'a> {
             Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
                 let obj = a.first().cloned().unwrap_or_else(Value::object);
                 let key = a.get(1).map(|v| v.to_string()).unwrap_or_default();
-                if let Value::Object(o) = &obj { if let Some(v) = o.borrow().get(&key).cloned() { let d=Value::object(); d.as_object().borrow_mut().set("value",v); d.as_object().borrow_mut().set("writable",Value::Bool(true)); d.as_object().borrow_mut().set("enumerable",Value::Bool(true)); d.as_object().borrow_mut().set("configurable",Value::Bool(true)); return Ok(d); } }
+                if let Value::Object(o) = &obj {
+                    let ob = o.borrow();
+                    if let Some(g) = ob.get_accessor(&key).cloned() {
+                        drop(ob);
+                        let d = Value::object();
+                        d.as_object().borrow_mut().set("get", g);
+                        d.as_object().borrow_mut().set("set", Value::Undefined);
+                        d.as_object().borrow_mut().set("enumerable", Value::Bool(true));
+                        d.as_object().borrow_mut().set("configurable", Value::Bool(true));
+                        return Ok(d);
+                    }
+                    if let Some(v) = ob.get(&key).cloned() {
+                        drop(ob);
+                        let d = Value::object();
+                        d.as_object().borrow_mut().set("value", v);
+                        d.as_object().borrow_mut().set("writable", Value::Bool(true));
+                        d.as_object().borrow_mut().set("enumerable", Value::Bool(true));
+                        d.as_object().borrow_mut().set("configurable", Value::Bool(true));
+                        return Ok(d);
+                    }
+                    drop(ob);
+                }
                 Ok(Value::Undefined)
             })))),
         );
@@ -1866,6 +1988,10 @@ impl<'a> Interpreter<'a> {
     /// post-microtask state (a REPL convenience, not core JS semantics).
     pub fn run(&mut self, program: &Program) -> Result<Value> {
         let env = self.global.clone();
+        // Hoist top-level function declarations (and var bindings) so code
+        // that references them before their textual position resolves — as it
+        // must per JS semantics.
+        self.hoist(&program.body, &env);
         let mut last: Option<&Expr> = None;
         let mut last_val = Value::Undefined;
         for stmt in &program.body {
@@ -1986,7 +2112,12 @@ impl<'a> Interpreter<'a> {
                         Ok(Completion::Normal) => {}
                         Ok(Completion::Return(v)) => { result = Completion::Return(v); break; }
                         Ok(Completion::Throw(v)) => { thrown = Some(v); break; }
-                        Ok(Completion::Break | Completion::Continue) => { result = Completion::Normal; break; }
+                        // `break`/`continue` must escape the try — they target
+                        // an enclosing loop, not this statement. Swallowing
+                        // them here turns `do { break } while(1)` into an
+                        // infinite loop.
+                        Ok(Completion::Break) => { result = Completion::Break; break; }
+                        Ok(Completion::Continue) => { result = Completion::Continue; break; }
                         Err(e) => { thrown = Some(error_as_value(&e)); break; }
                     }
                 }
@@ -2004,24 +2135,34 @@ impl<'a> Interpreter<'a> {
                                 Ok(Completion::Normal) => {}
                                 Ok(Completion::Return(rv)) => { catch_result = Completion::Return(rv); break; }
                                 Ok(Completion::Throw(rv)) => { catch_result = Completion::Throw(rv); break; }
-                                Ok(Completion::Break | Completion::Continue) => { catch_result = Completion::Normal; break; }
+                                // Propagate to the enclosing loop, as in `try`.
+                                Ok(Completion::Break) => { catch_result = Completion::Break; break; }
+                                Ok(Completion::Continue) => { catch_result = Completion::Continue; break; }
                                 Err(e) => { catch_result = Completion::Throw(error_as_value(&e)); break; }
                             }
                         }
-                        result = catch_result;
+                        // A `break`/`continue`/`return` from the try block is
+                        // superseded only if the catch block itself completes
+                        // with one; otherwise keep the try's completion.
+                        if !matches!(catch_result, Completion::Normal) {
+                            result = catch_result;
+                        }
                     } else {
                         // No catch: rethrow.
                         result = Completion::Throw(v);
                     }
                 }
-                // Finally.
+                // Finally. A completion from `finally` (`break`/`continue`/
+                // `return`/`throw`) overrides whatever the try/catch produced;
+                // otherwise the pending completion is preserved.
                 if let Some(fb) = finally_block {
                     for s in fb {
                         match self.exec_stmt(s, env).unwrap_or_else(|e| Completion::Throw(error_as_value(&e))) {
                             Completion::Normal => {}
                             Completion::Return(rv) => { result = Completion::Return(rv); break; }
                             Completion::Throw(rv) => { result = Completion::Throw(rv); break; }
-                            Completion::Break | Completion::Continue => { result = Completion::Normal; break; }
+                            Completion::Break => { result = Completion::Break; break; }
+                            Completion::Continue => { result = Completion::Continue; break; }
                         }
                     }
                 }
@@ -2046,6 +2187,9 @@ impl<'a> Interpreter<'a> {
                 while self.eval(test, env)?.is_truthy() {
                     guard += 1;
                     if guard > 1_000_000 {
+                        if std::env::var("SF_DEBUG_LOOP").is_ok() {
+                            eprintln!("LOOP-LIMIT while test={:?} line={}", test, self.last_call_line);
+                        }
                         return Err(Error::new("loop limit exceeded"));
                     }
                     match self.exec_stmt(body, env)? {
@@ -2061,7 +2205,12 @@ impl<'a> Interpreter<'a> {
                 let mut guard = 0;
                 loop {
                     guard += 1;
-                    if guard > 1_000_000 { return Err(Error::new("loop limit exceeded")); }
+                    if guard > 1_000_000 {
+                        if std::env::var("SF_DEBUG_LOOP").is_ok() {
+                            eprintln!("LOOP-LIMIT dowhile test={:?} line={}", test, self.last_call_line);
+                        }
+                        return Err(Error::new("loop limit exceeded"));
+                    }
                     match self.exec_stmt(body, env)? {
                         Completion::Normal | Completion::Continue => {}
                         Completion::Break => break,
@@ -2385,6 +2534,7 @@ impl<'a> Interpreter<'a> {
             }
             Expr::Call { callee, args, line } => {
                 self.last_call_line = *line;
+                self.last_call_offset = callee_offset(callee);
                 // Optional chaining call: obj?.method(...) short-circuits to
                 // undefined when obj is null/undefined.
                 if let Expr::OptionalChain {
@@ -2417,6 +2567,9 @@ impl<'a> Interpreter<'a> {
                 {
                     let this = self.eval(object, env)?;
                     let key = self.member_key(property, *computed, env)?;
+                    if matches!(this, Value::Undefined) && std::env::var("SF_DEBUG_UNDEF").is_ok() {
+                        eprintln!("UNDEF-OBJECT key={} objexpr={:?} line={}", key, object, self.last_call_line);
+                    }
                     let mut argv = Vec::new();
                     for a in args {
                         self.eval_arg(a, env, &mut argv)?;
@@ -3316,26 +3469,34 @@ impl<'a> Interpreter<'a> {
                         move |_i, _t, _a| Ok(Value::string(format!("[object {class}]"))),
                     )))));
                 }
-                if key == "hasOwnProperty" && obj_ref.get(key).is_none() {
+                if key == "hasOwnProperty" && obj_ref.get(key).is_none() && obj_ref.get_accessor(key).is_none() {
                     let src = obj.clone();
                     drop(obj_ref);
                     return Ok(Value::Function(Rc::new(Function::Native(Box::new(
                         move |_i, _t, a| {
                             let k = a.first().map(|v| v.to_string()).unwrap_or_default();
-                            Ok(Value::Bool(src.borrow().get(&k).is_some()))
+                            let b = src.borrow();
+                            Ok(Value::Bool(b.get(&k).is_some() || b.get_accessor(&k).is_some()))
                         },
                     )))));
                 }
-                if key == "propertyIsEnumerable" && obj_ref.get(key).is_none() {
+                if key == "propertyIsEnumerable" && obj_ref.get(key).is_none() && obj_ref.get_accessor(key).is_none() {
                     let src = obj.clone();
                     drop(obj_ref);
                     return Ok(Value::Function(Rc::new(Function::Native(Box::new(
                         move |_i, _t, a| {
                             let k = a.first().map(|v| v.to_string()).unwrap_or_default();
-                            Ok(Value::Bool(src.borrow().get(&k).is_some()))
+                            let b = src.borrow();
+                            Ok(Value::Bool(b.get(&k).is_some() || b.get_accessor(&k).is_some()))
                         },
                     )))));
                 }
+                // End the first borrow before re-borrowing: the getter
+                // invocation below drops `obj_ref` and calls user code, which
+                // may re-enter and `borrow_mut` this same object (e.g.
+                // `Object.defineProperty` inside a getter). Holding the first
+                // borrow across that call would panic.
+                drop(obj_ref);
                 let obj_ref = obj.borrow();
                 let is_regexp = matches!(obj_ref.get("__isRegExp"), Some(Value::Bool(true)));
                 if is_regexp && key == "test" {
@@ -3791,14 +3952,40 @@ impl<'a> Interpreter<'a> {
                     }
                 }
                 self.profile.ic_misses += 1;
-                let val = obj_ref.get(key).cloned();
-                // Walk the prototype chain if not found on the instance.
-                let val = match val {
-                    Some(v) => Some(v),
-                    None => walk_proto(&obj_ref, key),
-                };
+                // Own accessor (getter) property.
+                if let Some(g) = obj_ref.get_accessor(key).cloned() {
+                    drop(obj_ref);
+                    return self.invoke(o.clone(), g, Vec::new());
+                }
+                let own = obj_ref.get(key).cloned();
+                // Walk the prototype chain for a data property, else an accessor.
+                let mut found: Option<Value> = own;
+                let mut getter: Option<Value> = None;
+                if found.is_none() {
+                    let mut cur = obj_ref.proto.clone();
+                    while let Some(pv) = cur {
+                        if let Value::Object(po) = &pv {
+                            let pb = po.borrow();
+                            if let Some(v) = pb.get(key).cloned() {
+                                found = Some(v);
+                                break;
+                            }
+                            if let Some(g) = pb.get_accessor(key).cloned() {
+                                getter = Some(g);
+                                break;
+                            }
+                            cur = pb.proto.clone();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                if let Some(g) = getter {
+                    drop(obj_ref);
+                    return self.invoke(o.clone(), g, Vec::new());
+                }
                 drop(obj_ref);
-                let val = val.unwrap_or(Value::Undefined);
+                let val = found.unwrap_or(Value::Undefined);
                 self.ic = Some((ptr, key.to_string(), val.clone()));
                 Ok(val)
             }
@@ -3970,13 +4157,15 @@ impl<'a> Interpreter<'a> {
                 }
                 let module = self.current_module.clone().unwrap_or_default();
                 let line = self.last_call_line;
+                let off = self.last_call_offset;
                 let stack = self.call_stack.iter().rev().take(8).cloned().collect::<Vec<_>>().join(" <- ");
                 // Maybe a host object with a call trap; otherwise error.
                 Err(Error::new(format!(
-                    "TypeError: {} is not a function (module {} line {} stack [{}])",
+                    "TypeError: {} is not a function (module {} line {} offset {} stack [{}])",
                     f.to_string(),
                     module,
                     line,
+                    off,
                     stack
                 )))
             }
@@ -4317,6 +4506,16 @@ impl<'a> Interpreter<'a> {
             if std::env::var("SF_MODDBG").is_ok() { eprintln!("EXPORT {} = {}", name, v.to_string()); }
             exp.as_object().borrow_mut().set(&name, v);
         }
+    }
+}
+
+/// The byte offset carried by a call's callee expression, for error reporting.
+fn callee_offset(callee: &Expr) -> usize {
+    match callee {
+        Expr::IdentAt(_, off) => *off,
+        Expr::Member { object, .. } => callee_offset(object),
+        Expr::OptionalChain { object, .. } => callee_offset(object),
+        _ => 0,
     }
 }
 

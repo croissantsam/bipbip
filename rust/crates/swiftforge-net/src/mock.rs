@@ -7,7 +7,7 @@ use crate::response::Response;
 
 /// An in-memory fetcher mapping URLs to responses. Supports a simple
 /// redirect form: a response with status 3xx and a `location` header.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct MockFetcher {
     routes: HashMap<String, Response>,
 }

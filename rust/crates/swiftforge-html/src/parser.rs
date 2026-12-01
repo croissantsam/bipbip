@@ -17,16 +17,40 @@ pub fn parse(input: &str) -> Document {
     TreeBuilder::new().build(tokens)
 }
 
+/// Elements that belong in `<head>`; seeing one keeps us in the head phase.
+const HEAD_ELEMENTS: &[&str] = &[
+    "base", "link", "meta", "style", "title", "script", "noscript", "template",
+];
+
 struct TreeBuilder {
     doc: Document,
     stack: Vec<NodeId>,
+    /// The implied `<html>` element.
+    html: NodeId,
+    /// The implied `<head>` element (children land here during the head phase).
+    head: NodeId,
+    /// The implied `<body>` element.
+    body: NodeId,
+    /// Whether we are still collecting head content.
+    in_head: bool,
 }
 
 impl TreeBuilder {
     fn new() -> Self {
+        let mut doc = Document::new();
+        let html = doc.create_element("html");
+        doc.append(doc.root(), html);
+        let head = doc.create_element("head");
+        doc.append(html, head);
+        let body = doc.create_element("body");
+        doc.append(html, body);
         TreeBuilder {
-            doc: Document::new(),
-            stack: Vec::new(),
+            doc,
+            stack: vec![html],
+            html,
+            head,
+            body,
+            in_head: true,
         }
     }
 
@@ -35,23 +59,10 @@ impl TreeBuilder {
     }
 
     fn build(mut self, tokens: Vec<Token>) -> Document {
-        // Ensure a minimal html/head/body skeleton exists.
-        let html = self.doc.create_element("html");
-        self.doc.append(self.doc.root(), html);
-        self.stack.push(html);
-
-        let head = self.doc.create_element("head");
-        self.doc.append(html, head);
-        self.stack.push(head);
-
-        let body = self.doc.create_element("body");
-        self.doc.append(html, body);
-        // Leave head on the stack below body? No: pop head, push body.
-        self.stack.pop();
-        self.stack.push(body);
-
-        let mut saw_body_content = false;
-
+        // The skeleton (html/head/body) is created in `new()`; head stays on
+        // the stack until `</head>` (or the first body-only element) so the
+        // source's own head content lands in *the* head — not in a duplicate
+        // `<head>` nested inside `<body>`.
         for token in tokens {
             match token.kind {
                 TokenKind::Eof => break,
@@ -65,18 +76,25 @@ impl TreeBuilder {
                     if text.is_empty() {
                         continue;
                     }
-                    // Route leading whitespace-only text in head to head.
+                    // Whitespace in head is ignorable; real text switches to
+                    // body — unless we're inside an open head element such as
+                    // `<script>`/`<style>`, whose text belongs to that element.
+                    if self.in_head && text.trim().is_empty() {
+                        continue;
+                    }
+                    if self.in_head && self.current() == self.head {
+                        self.enter_body();
+                    }
                     let parent = self.current();
                     let t = self.doc.create_text(&text);
                     self.doc.append(parent, t);
-                    saw_body_content = true;
                 }
                 TokenKind::StartTag {
                     name,
                     attributes,
                     self_closing,
                 } => {
-                    self.start_tag(name, attributes, self_closing, &mut saw_body_content);
+                    self.start_tag(name, attributes, self_closing);
                 }
                 TokenKind::EndTag { name } => {
                     self.end_tag(&name);
@@ -84,8 +102,19 @@ impl TreeBuilder {
             }
         }
 
-        let _ = saw_body_content;
+        // Anything still open in head phase: close it so body exists on stack.
+        if self.in_head {
+            self.enter_body();
+        }
         self.doc
+    }
+
+    /// Close `<head>` and make `<body>` the current insertion point.
+    fn enter_body(&mut self) {
+        self.in_head = false;
+        self.stack.clear();
+        self.stack.push(self.html);
+        self.stack.push(self.body);
     }
 
     fn start_tag(
@@ -93,20 +122,42 @@ impl TreeBuilder {
         name: String,
         attributes: Vec<(String, String)>,
         self_closing: bool,
-        _saw_body: &mut bool,
     ) {
-        // A few structural tags map onto the implied skeleton.
+        // Structural tags map onto the implied skeleton: merge attributes,
+        // never create a duplicate element.
         match name.as_str() {
-            "html" | "head" | "body" => {
-                // Merge attributes onto the existing implied element if present.
-                if let Some(existing) = self.find_in_stack(&name) {
-                    for (k, v) in attributes {
-                        self.doc.node_mut(existing).attributes_mut().set(k, v);
-                    }
-                    return;
+            "html" => {
+                for (k, v) in attributes {
+                    self.doc.node_mut(self.html).attributes_mut().set(k, v);
                 }
+                return;
+            }
+            "head" => {
+                for (k, v) in attributes {
+                    self.doc.node_mut(self.head).attributes_mut().set(k, v);
+                }
+                // An explicit `<head>` (re)opens the head phase.
+                self.in_head = true;
+                self.stack.clear();
+                self.stack.push(self.html);
+                self.stack.push(self.head);
+                return;
+            }
+            "body" => {
+                for (k, v) in attributes {
+                    self.doc.node_mut(self.body).attributes_mut().set(k, v);
+                }
+                if self.in_head {
+                    self.enter_body();
+                }
+                return;
             }
             _ => {}
+        }
+
+        // A non-head element while in head phase closes `<head>` implicitly.
+        if self.in_head && !HEAD_ELEMENTS.contains(&name.as_str()) {
+            self.enter_body();
         }
 
         let node = self.doc.create_element(&name);
@@ -123,6 +174,18 @@ impl TreeBuilder {
     }
 
     fn end_tag(&mut self, name: &str) {
+        match name {
+            // Never pop past the skeleton: `</body>`/`</html>` leave the body
+            // current so trailing content still lands in the body.
+            "body" | "html" => return,
+            "head" => {
+                if self.in_head {
+                    self.enter_body();
+                }
+                return;
+            }
+            _ => {}
+        }
         // Pop to the nearest matching open element (basic recovery).
         if let Some(pos) = self.stack.iter().rposition(|&id| {
             self.doc.node(id).tag() == Some(name)
@@ -130,13 +193,5 @@ impl TreeBuilder {
             self.stack.truncate(pos);
         }
         // Unmatched end tags are ignored.
-    }
-
-    fn find_in_stack(&self, name: &str) -> Option<NodeId> {
-        self.stack
-            .iter()
-            .rev()
-            .find(|&&id| self.doc.node(id).tag() == Some(name))
-            .copied()
     }
 }

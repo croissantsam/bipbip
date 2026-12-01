@@ -165,7 +165,10 @@ impl InteractivePage {
         let program = swiftforge_js::parse(&source).map_err(|e| e.to_string())?;
         let prev = self.interp.current_module_url();
         self.interp.set_current_module(Some(spec.to_string()));
-        let r = self.interp.run(&program);
+        // Use the event loop (not a bare `interp.run`) so timers scheduled by
+        // the module — e.g. React's scheduler defers rendering through
+        // `setTimeout` when `MessageChannel` is unavailable — actually fire.
+        let r = EventLoop::run(&mut self.interp, &self.ctx, &program);
         self.interp.set_current_module(prev);
         r.map_err(|e| e.to_string())
     }
