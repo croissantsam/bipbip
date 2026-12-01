@@ -247,7 +247,13 @@ impl<'a> Interpreter<'a> {
                     let obj = Value::object();
                     if let Value::Object(o) = &obj {
                         o.borrow_mut().set("name", Value::string(error_name.clone()));
-                        o.borrow_mut().set("message", Value::string(message));
+                        o.borrow_mut().set("message", Value::string(message.clone()));
+                        // V8-style `stack` string (React's error formatter reads
+                        // `error.stack.trim()`); a name+message line suffices.
+                        o.borrow_mut().set(
+                            "stack",
+                            Value::string(format!("{}: {}", error_name, message)),
+                        );
                     }
                     Ok(obj)
                 },
@@ -2645,6 +2651,9 @@ impl<'a> Interpreter<'a> {
             Expr::Call { callee, args, line } => {
                 self.last_call_line = *line;
                 self.last_call_offset = callee_offset(callee);
+                if std::env::var("SF_DEBUG_CALL").is_ok() {
+                    LAST_CALLEE.with(|c| *c.borrow_mut() = format!("{:?}", callee));
+                }
                 // Optional chaining call: obj?.method(...) short-circuits to
                 // undefined when obj is null/undefined.
                 if let Expr::OptionalChain {
@@ -4269,6 +4278,10 @@ impl<'a> Interpreter<'a> {
                 let line = self.last_call_line;
                 let off = self.last_call_offset;
                 let stack = self.call_stack.iter().rev().take(8).cloned().collect::<Vec<_>>().join(" <- ");
+                if std::env::var("SF_DEBUG_CALL").is_ok() {
+                    let ce = LAST_CALLEE.with(|c| c.borrow().clone());
+                    eprintln!("NOTFN f={} off={} line={} callee={}", f.to_string(), off, line, ce);
+                }
                 // Maybe a host object with a call trap; otherwise error.
                 Err(Error::new(format!(
                     "TypeError: {} is not a function (module {} line {} offset {} stack [{}])",
@@ -4691,6 +4704,10 @@ fn callee_offset(callee: &Expr) -> usize {
         Expr::OptionalChain { object, .. } => callee_offset(object),
         _ => 0,
     }
+}
+
+thread_local! {
+    static LAST_CALLEE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
 /// Resolve a relative specifier against a base URL (RFC 3986-ish join).
@@ -5686,8 +5703,9 @@ fn error_as_value(e: &Error) -> Value {
         _ => ("Error".to_string(), e.message.clone()),
     };
     let o = Value::object();
-    o.as_object().borrow_mut().set("name", Value::string(name));
-    o.as_object().borrow_mut().set("message", Value::string(message));
+    o.as_object().borrow_mut().set("name", Value::string(name.clone()));
+    o.as_object().borrow_mut().set("message", Value::string(message.clone()));
+    o.as_object().borrow_mut().set("stack", Value::string(format!("{}: {}", name, message)));
     o.as_object().borrow_mut().set("class", Value::string("Error"));
     o
 }
