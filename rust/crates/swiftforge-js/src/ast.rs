@@ -92,7 +92,7 @@ pub enum ExportKind {
     /// `export function f(){}` / `export let x = ...`.
     Decl(Box<Stmt>),
     /// `export { a, b as c }`.
-    Named(Vec<(String, String)>),
+    Named(Vec<(String, String, usize)>),
     /// `export default <expr>`.
     Default(Expr),
 }

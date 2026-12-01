@@ -4227,7 +4227,7 @@ impl<'a> Interpreter<'a> {
                 Ok(())
             }
             ExportKind::Named(list) => {
-                for (local, exported) in list {
+                for (local, exported, _off) in list {
                     let v = env.borrow().get(local).unwrap_or(Value::Undefined);
                     self.record_export(exported.clone(), v);
                 }

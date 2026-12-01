@@ -600,19 +600,21 @@ impl Parser {
             self.advance();
             let mut named = Vec::new();
             while *self.peek() != TokenKind::RBrace {
+                let local_off = self.tokens.get(self.pos).map(|t| t.offset).unwrap_or(0);
                 let local = match self.advance() {
                     TokenKind::Identifier(s) => s,
                     _ => return Err(syntax("expected export name")),
                 };
-                let exported = if self.eat_ident("as") {
+                let (exported, exp_off) = if self.eat_ident("as") {
+                    let o = self.tokens.get(self.pos).map(|t| t.offset).unwrap_or(0);
                     match self.advance() {
-                        TokenKind::Identifier(s) => s,
+                        TokenKind::Identifier(s) => (s, o),
                         _ => return Err(syntax("expected exported name")),
                     }
                 } else {
-                    local.clone()
+                    (local.clone(), local_off)
                 };
-                named.push((local, exported));
+                named.push((local, exported, exp_off));
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
