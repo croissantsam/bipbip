@@ -36,3 +36,12 @@ fn color_mix_blends() {
     let v = Value::Raw("color-mix(in srgb, red, blue)".into());
     assert_eq!(v.to_rgb(), Some((128, 0, 128)));
 }
+
+#[test]
+fn nesting_descendant() {
+    let doc = swiftforge_html::parse("<div class='a'><span class='b'>x</span></div>");
+    let sheet = parse_stylesheet(".a { .b { color: green } }");
+    let styles = cascade(&doc, &sheet);
+    let b = doc.descendants(doc.root()).into_iter().find(|&i| doc.node(i).attributes().get("class")==Some("b")).unwrap();
+    assert_eq!(format!("{:?}", styles.get(&b).unwrap().get("color")), "Some(NamedColor(Green))");
+}

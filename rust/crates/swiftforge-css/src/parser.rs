@@ -44,6 +44,55 @@ fn parse_keyframes(tokens: &[CssToken], i: &mut usize, name: String, out: &mut s
 }
 
 /// Parse a run of rules until EOF or a closing brace (when inside a block).
+/// Parse a declaration block that may contain nested rules.
+fn parse_block_body(tokens: &[CssToken], parent: &[Selector], media: Option<crate::stylesheet::MediaQuery>, rules: &mut Vec<Rule>, keyframes: &mut std::collections::HashMap<String, Vec<(f32, Vec<Declaration>)>>, layer: u32) {
+    // Split top-level by ';' into segments; a segment containing '{' is a nested rule.
+    let mut seg: Vec<CssToken> = Vec::new();
+    let mut segs: Vec<Vec<CssToken>> = Vec::new();
+    let mut depth = 0i32;
+    for t in tokens {
+        match t {
+            CssToken::Delim('{') => { depth += 1; seg.push(t.clone()); }
+            CssToken::Delim('}') => { depth -= 1; seg.push(t.clone()); }
+            CssToken::Delim(';') if depth == 0 => { segs.push(std::mem::take(&mut seg)); }
+            _ => seg.push(t.clone()),
+        }
+    }
+    if !seg.is_empty() { segs.push(seg); }
+    let mut decl_tokens: Vec<CssToken> = Vec::new();
+    for seg in segs {
+        if seg.iter().any(|t| *t == CssToken::Delim('{')) {
+            // nested rule: prelude up to '{', body inside
+            let mut prelude = String::new();
+            let mut k = 0;
+            while k < seg.len() && seg[k] != CssToken::Delim('{') { push_token_text(&mut prelude, &seg[k]); k += 1; }
+            // inner body (strip outer braces)
+            let inner: Vec<CssToken> = seg[k+1..].iter().filter(|t| **t != CssToken::Delim('}')).cloned().collect();
+            let nested_sel = parse_selector_list(&prelude);
+            // prepend parent selectors (descendant)
+            let mut combined = Vec::new();
+            for p in parent {
+                for n in &nested_sel {
+                    let mut comps = p.compounds.clone();
+                    comps.extend(n.compounds.clone());
+                    let mut combs = p.combinators.clone();
+                    if !combs.is_empty() { combs.push(Combinator::Descendant); }
+                    while combs.len() + 1 < comps.len() { combs.push(Combinator::Descendant); }
+                    combined.push(Selector { compounds: comps, combinators: combs });
+                }
+            }
+            parse_block_body(&inner, &combined, media.clone(), rules, keyframes, layer);
+        } else {
+            decl_tokens.extend(seg);
+            decl_tokens.push(CssToken::Delim(';'));
+        }
+    }
+    let declarations = parse_declarations(&decl_tokens);
+    if !parent.is_empty() && !declarations.is_empty() {
+        rules.push(Rule { selectors: parent.to_vec(), declarations, media, layer });
+    }
+}
+
 fn parse_rules(
     tokens: &[CssToken],
     i: &mut usize,
@@ -114,28 +163,25 @@ fn parse_rules(
         }
         *i += 1; // consume '{'
 
-        let mut decl_tokens: Vec<CssToken> = Vec::new();
-        while *i < tokens.len() && tokens[*i] != CssToken::Delim('}') {
-            if tokens[*i] == CssToken::Eof {
-                break;
+        // Read the block body with balanced braces (supports nesting).
+        let mut body_tokens: Vec<CssToken> = Vec::new();
+        let mut depth = 0i32;
+        while *i < tokens.len() {
+            if tokens[*i] == CssToken::Delim('{') { depth += 1; if depth > 0 { body_tokens.push(tokens[*i].clone()); *i += 1; continue; } }
+            if tokens[*i] == CssToken::Delim('}') {
+                if depth == 0 { *i += 1; break; }
+                depth -= 1;
+                body_tokens.push(tokens[*i].clone());
+                *i += 1;
+                continue;
             }
-            decl_tokens.push(tokens[*i].clone());
-            *i += 1;
-        }
-        if *i < tokens.len() && tokens[*i] == CssToken::Delim('}') {
+            if tokens[*i] == CssToken::Eof { break; }
+            body_tokens.push(tokens[*i].clone());
             *i += 1;
         }
 
         let selectors = parse_selector_list(&selector_text);
-        let declarations = parse_declarations(&decl_tokens);
-        if !selectors.is_empty() && !declarations.is_empty() {
-            rules.push(Rule {
-                selectors,
-                declarations,
-                media: media.clone(),
-                layer,
-            });
-        }
+        parse_block_body(&body_tokens, &selectors, media.clone(), rules, keyframes, layer);
     }
 }
 
