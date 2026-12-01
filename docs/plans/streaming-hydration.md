@@ -142,3 +142,21 @@ C'est du « whack-a-mole » mais chaque correctif est réel et testé.
   module selon l'ordre du document ; `load_modules` exécute les modules après les
   scripts inline — vérifier que `$R.tsr` est peuplé avant l'hydratation.
 - **Ne pas falsifier** : pas de rendu factice ; on implémente le vrai protocole.
+
+## Résultats des tests contrôlés (option 2)
+
+Deux tests hors-ligne, sans React (React 19 n'a pas de build UMD publique) et sans le
+bundle croissant, ont validé le cœur du mécanisme de Phase 2 (suspension sur promesse) :
+
+- `rust/crates/swiftforge-bench/tests/await_suspension.rs` :
+  - `await` sur une promise résolue par `setTimeout` reprend avec la valeur résolue ✅
+  - `await` sur une promise jamais résolue retourne `undefined` (limitation M4 documentée)
+- `rust/crates/swiftforge-bench/tests/react_suspense.rs` :
+  - Promise levée (`throw`), attrapée, résolue via `.then()` après un tick ✅
+  - `await` sur une promise pendante se termine ✅
+
+**Conclusion** : le mécanisme `await`/promesse de l'esturgeon fonctionne. Le blocage
+croissant n'est **pas** dans `await` — c'est `Wc()` (constructeur routeur) qui lève
+synchro (`ka` indéfini dans sa fermeture) avant d'atteindre le moindre `await`, donc
+`$_TSR.h()` ne s'exécute jamais et `hydrated` reste `undefined`. La piste immédiate est
+la portée de `ka` dans `Wc` (module top-level vs fonction imbriquée).
