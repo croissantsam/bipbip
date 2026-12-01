@@ -1,0 +1,291 @@
+//! Promise / microtask machinery.
+//!
+//! Split out of runtime.rs. `Interpreter` methods; `pub(crate)` so sibling
+//! submodules and the parent can call them. Access the parent's private free
+//! helpers, thread_locals, and `Interpreter` fields via `use crate::runtime::*`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use crate::ast::*;
+use crate::error::*;
+use crate::value::*;
+use crate::runtime::*;
+
+impl<'a> Interpreter<'a> {
+
+    pub fn drain_microtasks(&mut self) -> Result<()> {
+        // Bounded to avoid infinite microtask loops.
+        let mut guard = 0;
+        while !self.microtasks.is_empty() {
+            guard += 1;
+            if guard > 1_000_000 {
+                return Err(Error::new("microtask limit exceeded"));
+            }
+            let task = self.microtasks.remove(0);
+            task(self)?;
+        }
+        Ok(())
+    }
+
+    pub(crate)     fn enqueue(&mut self, task: Microtask) {
+        self.microtasks.push(task);
+    }
+
+    pub fn new_promise(&self) -> Rc<RefCell<Promise>> {
+        Rc::new(RefCell::new(Promise::pending()))
+    }
+
+    pub fn resolve_promise(&mut self, promise: Rc<RefCell<Promise>>, value: Value) -> Result<()> {
+        // Already settled?
+        if promise.borrow().state != PromiseState::Pending {
+            return Ok(());
+        }
+        // Adopt a thenable. Register a reaction on the inner promise so the
+        // adoption resumes when it settles — checking once in a microtask left
+        // async functions that `return anotherPromise` pending forever.
+        if let Value::Promise(inner) = &value {
+            let inner = inner.clone();
+            if Rc::ptr_eq(&promise, &inner) {
+                // Self-resolution; reject with a TypeError-like error.
+                promise.borrow_mut().state = PromiseState::Rejected;
+                promise.borrow_mut().value = Value::string("TypeError: chained cycle");
+                return self.notify(promise);
+            }
+            let (state, val) = {
+                let p = inner.borrow();
+                (p.state, p.value.clone())
+            };
+            match state {
+                PromiseState::Fulfilled => return self.resolve_promise(promise, val),
+                PromiseState::Rejected => {
+                    promise.borrow_mut().state = PromiseState::Rejected;
+                    promise.borrow_mut().value = val;
+                    return self.notify(promise);
+                }
+                PromiseState::Pending => {
+                    let p_ok = promise.clone();
+                    let on_fulfilled = Value::Function(Rc::new(Function::Native(Box::new(
+                        move |it, _t, a| {
+                            let v = a.first().cloned().unwrap_or(Value::Undefined);
+                            it.resolve_promise(p_ok.clone(), v).map(|_| Value::Undefined)
+                        },
+                    ))));
+                    let p_err = promise.clone();
+                    let on_rejected = Value::Function(Rc::new(Function::Native(Box::new(
+                        move |it, _t, a| {
+                            let v = a.first().cloned().unwrap_or(Value::Undefined);
+                            it.reject_promise(p_err.clone(), v).map(|_| Value::Undefined)
+                        },
+                    ))));
+                    inner
+                        .borrow_mut()
+                        .reactions
+                        .push((on_fulfilled, on_rejected, None));
+                }
+            }
+            return Ok(());
+        }
+        promise.borrow_mut().state = PromiseState::Fulfilled;
+        promise.borrow_mut().value = value;
+        self.notify(promise)
+    }
+
+    pub fn reject_promise(&mut self, promise: Rc<RefCell<Promise>>, value: Value) -> Result<()> {
+        if promise.borrow().state != PromiseState::Pending {
+            return Ok(());
+        }
+        promise.borrow_mut().state = PromiseState::Rejected;
+        promise.borrow_mut().value = value;
+        self.notify(promise)
+    }
+
+    pub(crate)     fn attach_reaction(
+        &mut self,
+        promise: Rc<RefCell<Promise>>,
+        on_fulfilled: Value,
+        on_rejected: Value,
+    ) {
+        let (state, value) = {
+            let p = promise.borrow();
+            (p.state, p.value.clone())
+        };
+        match state {
+            PromiseState::Pending => promise
+                .borrow_mut()
+                .reactions
+                .push((on_fulfilled, on_rejected, None)),
+            PromiseState::Fulfilled | PromiseState::Rejected => {
+                let handler = if state == PromiseState::Fulfilled {
+                    on_fulfilled
+                } else {
+                    on_rejected
+                };
+                self.enqueue(Box::new(move |it| {
+                    it.invoke(Value::Undefined, handler, vec![value])?;
+                    Ok(())
+                }));
+            }
+        }
+    }
+
+    pub(crate)     fn notify(&mut self, promise: Rc<RefCell<Promise>>) -> Result<()> {
+        let (state, value, reactions) = {
+            let mut p = promise.borrow_mut();
+            (
+                p.state,
+                p.value.clone(),
+                std::mem::take(&mut p.reactions),
+            )
+        };
+        for (on_fulfilled, on_rejected, chained) in reactions {
+            let handler = match state {
+                PromiseState::Fulfilled => on_fulfilled,
+                PromiseState::Rejected => on_rejected,
+                PromiseState::Pending => continue,
+            };
+            let value = value.clone();
+            self.enqueue(Box::new(move |it| {
+                // Settle the chained promise (if any) based on the handler.
+                let chained = chained.clone().filter(|c| matches!(c, Value::Promise(_)));
+                if matches!(handler, Value::Undefined) {
+                    // Pass-through: propagate settlement to chained.
+                    if let Some(Value::Promise(ch)) = chained {
+                        return match state {
+                            PromiseState::Fulfilled => it.resolve_promise(ch, value),
+                            PromiseState::Rejected => it.reject_promise(ch, value),
+                            PromiseState::Pending => Ok(()),
+                        };
+                    }
+                    return Ok(());
+                }
+                let target = chained.and_then(|c| match c {
+                    Value::Promise(p) => Some(p),
+                    _ => None,
+                });
+                match it.invoke(value.clone(), handler, vec![value]) {
+                    Ok(result) => match target {
+                        Some(ch) => it.resolve_promise(ch, result),
+                        None => Ok(()),
+                    },
+                    Err(e) => match target {
+                        Some(ch) => it.reject_promise(ch, Value::string(e.to_string())),
+                        None => Ok(()),
+                    },
+                }
+            }));
+        }
+        Ok(())
+    }
+
+    pub(crate)     fn promise_member(&mut self, p: &Rc<RefCell<Promise>>, key: &str) -> Result<Value> {
+        let p = p.clone();
+        match key {
+            "then" => Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                move |it, _this, args| {
+                    let on_f = args.first().cloned().unwrap_or(Value::Undefined);
+                    let on_r = args.get(1).cloned().unwrap_or(Value::Undefined);
+                    let chained = it.new_promise();
+                    it.promise_then_chain(p.clone(), on_f, on_r, chained.clone());
+                    Ok(Value::Promise(chained))
+                },
+            ))))),
+            "catch" => Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                move |it, _this, args| {
+                    let on_r = args.first().cloned().unwrap_or(Value::Undefined);
+                    let chained = it.new_promise();
+                    it.promise_then_chain(p.clone(), Value::Undefined, on_r, chained.clone());
+                    Ok(Value::Promise(chained))
+                },
+            ))))),
+            _ => Ok(Value::Undefined),
+        }
+    }
+
+    pub(crate)     fn promise_then_chain(
+        &mut self,
+        p: Rc<RefCell<Promise>>,
+        on_f: Value,
+        on_r: Value,
+        chained: Rc<RefCell<Promise>>,
+    ) {
+        let state = p.borrow().state;
+        let chained_val = Value::Promise(chained.clone());
+        match state {
+            PromiseState::Pending => {
+                p.borrow_mut()
+                    .reactions
+                    .push((on_f, on_r, Some(chained_val)));
+            }
+            PromiseState::Fulfilled | PromiseState::Rejected => {
+                let value = p.borrow().value.clone();
+                let handler = if state == PromiseState::Fulfilled {
+                    on_f
+                } else {
+                    on_r
+                };
+                self.enqueue(Box::new(move |it| {
+                    it.run_reaction(handler, value, chained);
+                    Ok(())
+                }));
+            }
+        }
+    }
+
+    pub(crate)     fn run_reaction(&mut self, handler: Value, value: Value, chained: Rc<RefCell<Promise>>) {
+        if matches!(handler, Value::Undefined) {
+            // Pass-through: propagate value/rejection.
+            return;
+        }
+        match self.invoke(value.clone(), handler, vec![value]) {
+            Ok(result) => {
+                let _ = self.resolve_promise(chained, result);
+            }
+            Err(e) => {
+                let _ = self.reject_promise(chained, Value::string(e.to_string()));
+            }
+        }
+    }
+
+    pub(crate)     fn await_value(&mut self, v: Value) -> Result<Value> {
+        match v {
+            Value::Promise(p) => {
+                let mut guard = 0;
+                loop {
+                    self.drain_microtasks()?;
+                    let state = p.borrow().state;
+                    let inner = p.borrow().value.clone();
+                    match state {
+                        PromiseState::Fulfilled => return Ok(inner),
+                        PromiseState::Rejected => {
+                            // Surface as a JS throw so the enclosing
+                            // try/catch (Promise.race timeouts, etc.) works.
+                            self.pending_throw = Some(inner);
+                            return Ok(Value::Undefined);
+                        }
+                        PromiseState::Pending => {
+                            guard += 1;
+                            if guard > 100_000 {
+                                return Ok(Value::Undefined);
+                            }
+                            // Drive the host loop (timers/rAF) to settle it.
+                            match self.ctx.pump_event_loop() {
+                                Some(cb) => {
+                                    if let Err(e) = self.invoke(Value::Undefined, cb, Vec::new()) {
+                                        // An uncaught error in a pumped timer/rAF
+                                        // callback must not silently break the
+                                        // await chain; surface it as a JS throw.
+                                        if self.pending_throw.is_none() {
+                                            self.pending_throw = Some(Value::string(e.to_string()));
+                                        }
+                                    }
+                                }
+                                None => return Ok(Value::Undefined),
+                            }
+                        }
+                    }
+                }
+            }
+            other => Ok(other),
+        }
+    }
+}

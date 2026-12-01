@@ -1,0 +1,528 @@
+//! Expression evaluation.
+//!
+//! Split out of runtime.rs. `Interpreter` methods; `pub(crate)` so sibling
+//! submodules and the parent can call them. Access the parent's private free
+//! helpers, thread_locals, and `Interpreter` fields via `use crate::runtime::*`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use crate::ast::*;
+use crate::error::*;
+use crate::value::*;
+use crate::runtime::*;
+
+impl<'a> Interpreter<'a> {
+
+    pub(crate)     fn eval(&mut self, expr: &Expr, env: &Env) -> Result<Value> {
+        self.tick()?;
+        self.profile.evals += 1;
+        match expr {
+            Expr::Number(n) => Ok(Value::Number(*n)),
+            Expr::String(s) => Ok(Value::string(s.clone())),
+            Expr::Bool(b) => Ok(Value::Bool(*b)),
+            Expr::Null => Ok(Value::Null),
+            Expr::Undefined => Ok(Value::Undefined),
+            Expr::This => Ok(self.this.clone().unwrap_or(Value::Undefined)),
+            Expr::Ident(name) => self.eval_ident(name, 0, env),
+            Expr::IdentAt(name, off) => self.eval_ident(name, *off, env),
+            Expr::Array(elems) => {
+                let mut out = Vec::new();
+                for e in elems {
+                    match e {
+                        Some(Expr::Spread(inner)) => {
+                            let v = self.eval(inner, env)?;
+                            if let Value::Object(o) = &v {
+                                if o.borrow().is_array {
+                                    out.extend(o.borrow().elements.clone());
+                                    continue;
+                                }
+                            }
+                            out.push(v);
+                        }
+                        Some(e) => out.push(self.eval(e, env)?),
+                        None => out.push(Value::Undefined),
+                    }
+                }
+                Ok(Value::array(out))
+            }
+            Expr::Object(props) => {
+                let obj = Value::object();
+                for (k, v) in props {
+                    let val = self.eval(v, env)?;
+                    if k == "\u{0}spread" {
+                        // Object spread: merge source properties.
+                        if let Value::Object(src) = &val {
+                            let src = src.borrow();
+                            let mut dst = obj.as_object().borrow_mut();
+                            for (sk, sv) in src.ordered() {
+                                dst.set(&sk, sv);
+                            }
+                            if src.is_array {
+                                for (i, el) in src.elements.iter().enumerate() {
+                                    dst.set(&i.to_string(), el.clone());
+                                }
+                            }
+                        }
+                    } else if k == "\u{0}computed" {
+                        if let Value::Object(pair) = &val {
+                            let elems = pair.borrow().elements.clone();
+                            if elems.len() == 2 {
+                                let key = crate::value::to_property_key(&elems[0]);
+                                obj.as_object().borrow_mut().set(&key, elems[1].clone());
+                            }
+                        }
+                    } else if k == "__proto__" {
+                        obj.as_object().borrow_mut().proto = if matches!(val, Value::Null | Value::Undefined) { None } else { Some(val) };
+                    } else {
+                        obj.as_object().borrow_mut().set(k, val);
+                    }
+                }
+                Ok(obj)
+            }
+            Expr::Function {
+                name,
+                params,
+                body,
+                async_,
+            } => Ok(Value::Function(Rc::new(Function::User {
+                name: name.clone(),
+                params: params.clone(),
+                body: Rc::new(body.clone()),
+                closure: env.clone(),
+                // Regular function expressions have dynamic `this` (determined
+                // by the call site), like declarations. Only arrows capture
+                // lexical `this`.
+                this: None,
+                async_: *async_,
+            }))),
+            Expr::Arrow {
+                params,
+                body,
+                async_,
+            } => {
+                let body_stmts = match body.as_ref() {
+                    ArrowBody::Expr(e) => vec![Stmt::Return(Some(e.clone()))],
+                    ArrowBody::Block(b) => b.clone(),
+                };
+                Ok(Value::Function(Rc::new(Function::User {
+                    name: None,
+                    params: params.clone(),
+                    body: Rc::new(body_stmts),
+                    closure: env.clone(),
+                    this: self.this.clone(),
+                    async_: *async_,
+                })))
+            }
+            Expr::Yield(inner) => self.eval(inner, env),
+            Expr::Await(inner) => {
+                let v = self.eval(inner, env)?;
+                self.await_value(v)
+            }
+            Expr::Template(parts) => {
+                let mut s = String::new();
+                for part in parts {
+                    match part {
+                        TemplatePart::Literal(t) => s.push_str(t),
+                        TemplatePart::Expr(e) => {
+                            let v = self.eval(e, env)?;
+                            s.push_str(&v.to_string());
+                        }
+                    }
+                }
+                Ok(Value::string(s))
+            }
+            Expr::Spread(_) => Ok(Value::Undefined),
+            Expr::Unary { op, expr } => {
+                // typeof must not throw on undefined identifiers.
+                if *op == UnaryOp::Typeof {
+                    let v = match expr.as_ref() {
+                        Expr::Ident(name) | Expr::IdentAt(name, _) => env
+                            .borrow()
+                            .get(name)
+                            .or_else(|| self.ctx.get_global(name))
+                            .unwrap_or(Value::Undefined),
+                        other => self.eval(other, env)?,
+                    };
+                    return Ok(Value::string(v.type_of()));
+                }
+                // `delete obj.prop` / `delete obj[key]` must actually remove
+                // the property; deleting anything else is a no-op returning true.
+                if *op == UnaryOp::Delete {
+                    if let Expr::Member { object, property, computed } = expr.as_ref() {
+                        let o = self.eval(object, env)?;
+                        let key = self.member_key(property, *computed, env)?;
+                        if let Value::Object(obj) = &o {
+                            obj.borrow_mut().delete(&key);
+                        }
+                        return Ok(Value::Bool(true));
+                    }
+                    return Ok(Value::Bool(true));
+                }
+                let v = self.eval(expr, env)?;
+                apply_unary(*op, &v)
+            }
+            Expr::Update { op, prefix, expr } => self.eval_update(*op, *prefix, expr, env),
+            Expr::Binary { op, left, right } => {
+                let l = self.eval(left, env)?;
+                let r = self.eval(right, env)?;
+                if *op == BinaryOp::InstanceOf {
+                    return Ok(Value::Bool(self.instanceof_value(&l, &r)));
+                }
+                Ok(apply_binary(*op, &l, &r))
+            }
+            Expr::Comma(left, right) => {
+                self.eval(left, env)?;
+                self.eval(right, env)
+            }
+            Expr::Logical { op, left, right } => {
+                let l = self.eval(left, env)?;
+                match op {
+                    LogicalOp::And => {
+                        if l.is_truthy() {
+                            self.eval(right, env)
+                        } else {
+                            Ok(l)
+                        }
+                    }
+                    LogicalOp::Or => {
+                        if l.is_truthy() {
+                            Ok(l)
+                        } else {
+                            self.eval(right, env)
+                        }
+                    }
+                    LogicalOp::Coalesce => {
+                        if matches!(l, Value::Undefined | Value::Null) {
+                            self.eval(right, env)
+                        } else {
+                            Ok(l)
+                        }
+                    }
+                }
+            }
+            Expr::Assign { op, target, value } => self.eval_assign(*op, target, value, env),
+            Expr::Conditional {
+                test,
+                consequent,
+                alternate,
+            } => {
+                if self.eval(test, env)?.is_truthy() {
+                    self.eval(consequent, env)
+                } else {
+                    self.eval(alternate, env)
+                }
+            }
+            Expr::Call { callee, args, line } => {
+                self.last_call_line = *line;
+                self.last_call_offset = callee_offset(callee);
+                if std::env::var("SF_DEBUG_CALL").is_ok() {
+                    LAST_CALLEE.with(|c| *c.borrow_mut() = format!("{:?}", callee));
+                }
+                // Optional chaining call: obj?.method(...) short-circuits to
+                // undefined when obj is null/undefined.
+                if let Expr::OptionalChain {
+                    object,
+                    property,
+                    computed,
+                } = callee.as_ref()
+                {
+                    let base = self.eval(object, env)?;
+                    if matches!(base, Value::Undefined | Value::Null) {
+                        return Ok(Value::Undefined);
+                    }
+                    let key = self.member_key(property, *computed, env)?;
+                    let mut argv = Vec::new();
+                    for a in args {
+                        self.eval_arg(a, env, &mut argv)?;
+                    }
+                    let f = self.get_member(&base, &key)?;
+                    if matches!(f, Value::Undefined | Value::Null) {
+                        return Ok(Value::Undefined);
+                    }
+                    return self.call_with_this(base, f, argv);
+                }
+                // Method call: obj.method(...) binds `this` to obj.
+                if let Expr::Member {
+                    object,
+                    property,
+                    computed,
+                } = callee.as_ref()
+                {
+                    let this = self.eval(object, env)?;
+                    let key = self.member_key(property, *computed, env)?;
+                    if matches!(this, Value::Undefined) && std::env::var("SF_DEBUG_UNDEF").is_ok() {
+                        eprintln!("UNDEF-OBJECT key={} objexpr={:?} line={}", key, object, self.last_call_line);
+                    }
+                    let mut argv = Vec::new();
+                    for a in args {
+                        self.eval_arg(a, env, &mut argv)?;
+                    }
+                    // dispatchEvent on a *host DOM node*: run registered
+                    // handlers synchronously. Plain JS objects (e.g. a
+                    // PageElement wrapper with its own dispatchEvent method)
+                    // must still use their JS method.
+                    if key == "dispatchEvent" && self.ctx.get_prop(&this, "__nodeId").is_some() {
+                        let ev = argv.first().cloned().unwrap_or(Value::Undefined);
+                        let ty = self
+                            .ctx
+                            .get_prop(&ev, "type")
+                            .map(|v| v.to_string())
+                            .or_else(|| match &ev {
+                                Value::Object(o) => o.borrow().get("type").map(|v| v.to_string()),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        // event.target = dispatch target; currentTarget set per handler.
+                        if let Value::Object(o) = &ev {
+                            o.borrow_mut().set("target", this.clone());
+                        }
+                        for h in self.ctx.node_event_handlers(&this, &ty) {
+                            if let Value::Object(o) = &ev { o.borrow_mut().set("currentTarget", this.clone()); }
+                            let _ = self.invoke(this.clone(), h, vec![ev.clone()]);
+                        }
+                        return Ok(Value::Bool(true));
+                    }
+                    // `.click()` on a host node: run the host side effect
+                    // (checkbox toggle) and dispatch a bubbling `click` event
+                    // to registered listeners / delegated handlers.
+                    if key == "click" && self.ctx.get_prop(&this, "__nodeId").is_some() {
+                        let _ = self.ctx.call_method(&this, "click", argv.clone());
+                        let ev = Value::object();
+                        if let Value::Object(o) = &ev {
+                            o.borrow_mut().set("type", Value::string("click"));
+                            o.borrow_mut().set("bubbles", Value::Bool(true));
+                            o.borrow_mut().set("cancelable", Value::Bool(true));
+                            o.borrow_mut().set("target", this.clone());
+                        }
+                        for h in self.ctx.node_event_handlers(&this, "click") {
+                            if let Value::Object(o) = &ev { o.borrow_mut().set("currentTarget", this.clone()); }
+                            let _ = self.invoke(this.clone(), h, vec![ev.clone()]);
+                        }
+                        return Ok(Value::Undefined);
+                    }
+                    // attachShadow: expose the host shadow root as the
+                    // standard `shadowRoot` property too.
+                    if key == "attachShadow" && self.ctx.get_prop(&this, "__nodeId").is_some() {
+                        let r = self.ctx.call_method(&this, &key, argv.clone());
+                        if let Some(Ok(shadow)) = &r {
+                            let _ = self.set_member(&this, "shadowRoot", shadow.clone());
+                        }
+                        return r.unwrap_or(Ok(Value::Undefined));
+                    }
+                    // Host method fast path.
+                    if let Some(r) = self.ctx.call_method(&this, &key, argv.clone()) {
+                        // Passe 2: run queued mutation callbacks.
+                        self.drain_mutation_callbacks();
+                        return r;
+                    }
+                    let f = self.get_member(&this, &key)?;
+                    if std::env::var("SF_DEBUG_CALL").is_ok() { eprintln!("CALL key={} argc={} this_is_obj={}", key, argv.len(), matches!(this, Value::Object(_))); }
+                    if matches!(f, Value::Undefined) && std::env::var("SF_DEBUG_UNDEF").is_ok() {
+                        let stack = self.call_stack.iter().rev().take(6).cloned().collect::<Vec<_>>().join(" <- ");
+                        let keys = if let Value::Object(o) = &this { o.borrow().keys().join(",") } else { String::new() };
+                        eprintln!("UNDEF-MEMBER key={} this={} keys=[{}] argc={} line={} stack=[{}]", key, this.to_string(), keys, argv.len(), self.last_call_line, stack);
+                    }
+                    return self.call_with_this(this, f, argv);
+                }
+                let f = self.eval(callee, env)?;
+                if matches!(f, Value::Undefined) && std::env::var("SF_DEBUG_UNDEF").is_ok() {
+                    eprintln!("UNDEF-CALLEE argc={}", args.len());
+                }
+                let mut argv = Vec::new();
+                for a in args {
+                    self.eval_arg(a, env, &mut argv)?;
+                }
+                self.call(f, argv)
+            }
+            Expr::Member {
+                object,
+                property,
+                computed,
+            } => {
+                let o = self.eval(object, env)?;
+                let key = self.member_key(property, *computed, env)?;
+                self.get_member(&o, &key)
+            }
+            Expr::OptionalChain {
+                object,
+                property,
+                computed,
+            } => {
+                let o = self.eval(object, env)?;
+                if matches!(o, Value::Undefined | Value::Null) {
+                    return Ok(Value::Undefined);
+                }
+                let key = self.member_key(property, *computed, env)?;
+                let v = self.get_member(&o, &key);
+                v
+            }
+            Expr::OptionalCall { callee, args, .. } => {
+                let f = self.eval(callee, env)?;
+                if matches!(f, Value::Undefined | Value::Null) {
+                    return Ok(Value::Undefined);
+                }
+                let mut argv = Vec::new();
+                for a in args { self.eval_arg(a, env, &mut argv)?; }
+                self.call(f, argv)
+            }
+            Expr::New { callee, args } => {
+                let f = self.eval(callee, env)?;
+                let mut argv = Vec::new();
+                for a in args {
+                    argv.push(self.eval(a, env)?);
+                }
+                self.construct(f, argv)
+            }
+        }
+    }
+
+    pub(crate)     fn eval_ident(&mut self, name: &str, off: usize, env: &Env) -> Result<Value> {
+        if let Some(v) = env.borrow().get(name) {
+            return Ok(v);
+        }
+        if let Some(v) = self.ctx.get_global(name) {
+            return Ok(v);
+        }
+        // `window` is the global object: a property set on it is also a global
+        // binding (browser semantics).
+        if let Some(win) = self.global.borrow().get("window") {
+            if let Value::Object(wo) = &win {
+                if let Some(v) = wo.borrow().get(name) {
+                    return Ok(v.clone());
+                }
+            }
+        }
+        if off > 0 {
+            Err(Error::new(format!("ReferenceError: {name} is not defined (offset {off})")))
+        } else {
+            Err(Error::new(format!("ReferenceError: {name} is not defined")))
+        }
+    }
+
+    pub(crate)     fn eval_arg(&mut self, a: &Expr, env: &Env, out: &mut Vec<Value>) -> Result<()> {
+        if let Expr::Spread(inner) = a {
+            let v = self.eval(inner, env)?;
+            if let Value::Object(o) = &v {
+                if o.borrow().is_array {
+                    out.extend(o.borrow().elements.iter().cloned());
+                    return Ok(());
+                }
+            }
+            out.push(v);
+        } else {
+            out.push(self.eval(a, env)?);
+        }
+        Ok(())
+    }
+
+    pub(crate)     fn member_key(&mut self, property: &Expr, computed: bool, env: &Env) -> Result<String> {
+        if computed {
+            let p = self.eval(property, env)?;
+            Ok(to_property_key(&p))
+        } else {
+            match property {
+                Expr::String(s) => Ok(s.clone()),
+                _ => Ok(self.eval(property, env)?.to_string()),
+            }
+        }
+    }
+
+    pub(crate)     fn eval_update(&mut self, op: UpdateOp, prefix: bool, target: &Expr, env: &Env) -> Result<Value> {
+        let old = self.eval(target, env)?;
+        let n = old.to_number();
+        let new = match op {
+            UpdateOp::Inc => n + 1.0,
+            UpdateOp::Dec => n - 1.0,
+        };
+        self.assign_to(target, Value::Number(new), env)?;
+        Ok(if prefix { Value::Number(new) } else { Value::Number(n) })
+    }
+
+    pub(crate)     fn instanceof_value(&self, l: &Value, r: &Value) -> bool {
+        let target = match r {
+            Value::Function(f) => fn_proto_get_or_create(f),
+            other => other.clone(),
+        };
+        let Value::Object(obj) = l else { return false };
+        let mut cur = obj.borrow().proto.clone();
+        while let Some(Value::Object(p)) = cur {
+            if Value::Object(p.clone()).strict_eq(&target) { return true; }
+            cur = p.borrow().proto.clone();
+        }
+        false
+    }
+
+    pub(crate)     fn eval_assign(&mut self, op: AssignOp, target: &Expr, value: &Expr, env: &Env) -> Result<Value> {
+        let rhs = self.eval(value, env)?;
+        let new = match op {
+            AssignOp::Assign => rhs,
+            AssignOp::Add => {
+                let cur = self.eval(target, env)?;
+                apply_binary(BinaryOp::Add, &cur, &rhs)
+            }
+            AssignOp::Sub => {
+                let cur = self.eval(target, env)?;
+                apply_binary(BinaryOp::Sub, &cur, &rhs)
+            }
+            AssignOp::Mul => {
+                let cur = self.eval(target, env)?;
+                apply_binary(BinaryOp::Mul, &cur, &rhs)
+            }
+            AssignOp::Xor => {
+                let cur = self.eval(target, env)?;
+                apply_binary(BinaryOp::BitXor, &cur, &rhs)
+            }
+            AssignOp::BitOr | AssignOp::BitAnd | AssignOp::Shl | AssignOp::Shr | AssignOp::UShr
+            | AssignOp::Div | AssignOp::Mod | AssignOp::Pow => {
+                let cur = self.eval(target, env)?;
+                let bop = match op {
+                    AssignOp::BitOr => BinaryOp::BitOr,
+                    AssignOp::BitAnd => BinaryOp::BitAnd,
+                    AssignOp::Shl => BinaryOp::Shl,
+                    AssignOp::Shr => BinaryOp::Shr,
+                    AssignOp::UShr => BinaryOp::UShr,
+                    AssignOp::Div => BinaryOp::Div,
+                    AssignOp::Mod => BinaryOp::Mod,
+                    _ => BinaryOp::Pow,
+                };
+                apply_binary(bop, &cur, &rhs)
+            }
+            AssignOp::Coalesce => {
+                let cur = self.eval(target, env)?;
+                if matches!(cur, Value::Null | Value::Undefined) { rhs } else { cur }
+            }
+            AssignOp::Or => {
+                let cur = self.eval(target, env)?;
+                if cur.is_truthy() { cur } else { rhs }
+            }
+            AssignOp::And => {
+                let cur = self.eval(target, env)?;
+                if cur.is_truthy() { rhs } else { cur }
+            }
+        };
+        self.assign_to(target, new.clone(), env)?;
+        Ok(new)
+    }
+
+    pub(crate)     fn assign_to(&mut self, target: &Expr, v: Value, env: &Env) -> Result<()> {
+        match target {
+            Expr::Ident(name) | Expr::IdentAt(name, _) => {
+                if !env.borrow_mut().assign(name, v.clone()) {
+                    // Define on global if missing (sloppy mode).
+                    env.borrow_mut().define(name.clone(), v);
+                }
+                Ok(())
+            }
+            Expr::Member {
+                object,
+                property,
+                computed,
+            } => {
+                let o = self.eval(object, env)?;
+                let key = self.member_key(property, *computed, env)?;
+                self.set_member(&o, &key, v)
+            }
+            _ => Err(Error::new("Invalid assignment target")),
+        }
+    }
+}

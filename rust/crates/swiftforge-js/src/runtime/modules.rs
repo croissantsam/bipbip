@@ -1,0 +1,138 @@
+//! ES module import/export evaluation.
+//!
+//! Split out of runtime.rs. `Interpreter` methods; `pub(crate)` so sibling
+//! submodules and the parent can call them. Access the parent's private free
+//! helpers, thread_locals, and `Interpreter` fields via `use crate::runtime::*`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use crate::ast::*;
+use crate::error::*;
+use crate::value::*;
+use crate::runtime::*;
+
+impl<'a> Interpreter<'a> {
+
+    pub(crate)     fn exec_import(&mut self, spec: &str, bindings: &ImportBindings, env: &Env) -> Result<()> {
+        // Resolve relative specifiers against the current module URL.
+        let resolved = self.resolve_specifier(spec);
+        let source = self
+            .ctx
+            .get_module_source(&resolved)
+            .or_else(|| self.ctx.get_module_source(spec))
+            .ok_or_else(|| Error::new(format!("module not found: {spec} (resolved {resolved})")))?;
+        // Evaluate the imported module with its own URL as the base so its
+        // relative imports resolve correctly.
+        let prev = self.current_module.replace(resolved.clone());
+        let exports = self.eval_module(&source);
+        self.current_module = prev;
+        let exports = exports?;
+        match bindings {
+            ImportBindings::None => {}
+            ImportBindings::Default(name) => {
+                let def = module_get(&exports, "default");
+                env.borrow_mut().define(name.clone(), def);
+            }
+            ImportBindings::Namespace(ns) => {
+                env.borrow_mut().define(ns.clone(), exports);
+            }
+            ImportBindings::Named(list) => {
+                for (imported, local) in list {
+                    let v = module_get(&exports, imported);
+                    env.borrow_mut().define(local.clone(), v);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate)     fn exec_export(&mut self, kind: &ExportKind, env: &Env) -> Result<()> {
+        match kind {
+            ExportKind::Decl(stmt) => {
+                // Execute the declaration, then export its binding name.
+                self.exec_stmt(stmt, env)?;
+                let name = match stmt.as_ref() {
+                    Stmt::FunctionDecl { name, .. } => Some(name.clone()),
+                    Stmt::VarDecl { name, .. } => Some(name.clone()),
+                    // A class with static members desugars to a NoScopeBlock
+                    // whose first statement is the class FunctionDecl.
+                    Stmt::NoScopeBlock(stmts) => stmts.iter().find_map(|s| match s {
+                        Stmt::FunctionDecl { name, .. } => Some(name.clone()),
+                        Stmt::VarDecl { name, .. } => Some(name.clone()),
+                        _ => None,
+                    }),
+                    _ => None,
+                };
+                if let Some(name) = name {
+                    let v = env.borrow().get(&name).unwrap_or(Value::Undefined);
+                    self.record_export(name, v);
+                }
+                Ok(())
+            }
+            ExportKind::Named(list) => {
+                let module_url = self.current_module.clone().unwrap_or_default();
+                for (local, exported, off) in list {
+                    let v = env.borrow().get(local).unwrap_or(Value::Undefined);
+                    self.record_export(exported.clone(), v.clone());
+                    // Link minified export name -> original name via source map.
+                    if let Some(orig) = self.ctx.get_original_name(&module_url, *off) {
+                        if orig != *exported {
+                            self.record_export(orig, v);
+                        }
+                    }
+                }
+                Ok(())
+            }
+            ExportKind::Default(expr) => {
+                let v = self.eval(expr, env)?;
+                self.record_export("default".to_string(), v);
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate)     fn eval_module(&mut self, source: &str) -> Result<Value> {
+        let program = crate::parser::parse(source)?;
+        let exports = Value::object();
+        let prev = self.module_exports.replace(exports.clone());
+        let env = Scope::new(Some(self.global.clone()));
+        self.hoist(&program.body, &env);
+        for stmt in &program.body {
+            self.exec_stmt(stmt, &env)?;
+        }
+        self.module_exports = prev;
+        Ok(exports)
+    }
+
+    pub fn eval_module_at(&mut self, source: &str, url: &str) -> Result<Value> {
+        let prev = self.current_module.replace(url.to_string());
+        let r = self.eval_module(source);
+        self.current_module = prev;
+        r
+    }
+
+    pub(crate)     fn resolve_specifier(&self, spec: &str) -> String {
+        if spec.starts_with("http") || spec.starts_with("file:") || !spec.starts_with('.') {
+            return spec.to_string();
+        }
+        match &self.current_module {
+            Some(base) => resolve_url(base, spec),
+            None => spec.to_string(),
+        }
+    }
+
+    pub fn set_current_module(&mut self, url: Option<String>) {
+        self.current_module = url;
+    }
+
+    pub fn current_module_url(&self) -> Option<String> {
+        self.current_module.clone()
+    }
+
+    pub(crate)     fn record_export(&mut self, name: String, v: Value) {
+        if let Some(exp) = &self.module_exports {
+            if std::env::var("SF_MODDBG").is_ok() { eprintln!("EXPORT {} = {}", name, v.to_string()); }
+            exp.as_object().borrow_mut().set(&name, v);
+        }
+    }
+}

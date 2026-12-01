@@ -1,0 +1,550 @@
+//! Statement execution, hoisting, and the run loop.
+//!
+//! Split out of runtime.rs. `Interpreter` methods; `pub(crate)` so sibling
+//! submodules and the parent can call them. Access the parent's private free
+//! helpers, thread_locals, and `Interpreter` fields via `use crate::runtime::*`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use crate::ast::*;
+use crate::error::*;
+use crate::value::*;
+use crate::runtime::*;
+
+impl<'a> Interpreter<'a> {
+
+    pub fn global(&self) -> Env {
+        self.global.clone()
+    }
+
+    pub fn profile(&self) -> &Profile {
+        &self.profile
+    }
+
+    pub fn invoke(&mut self, this: Value, f: Value, args: Vec<Value>) -> Result<Value> {
+        self.call_with_this(this, f, args)
+    }
+
+    pub fn run(&mut self, program: &Program) -> Result<Value> {
+        let env = self.global.clone();
+        // Hoist top-level function declarations (and var bindings) so code
+        // that references them before their textual position resolves — as it
+        // must per JS semantics.
+        self.hoist(&program.body, &env);
+        let mut last: Option<&Expr> = None;
+        let mut last_val = Value::Undefined;
+        for stmt in &program.body {
+            match self.exec_stmt(stmt, &env)? {
+                Completion::Normal => {}
+                Completion::Return(v) => return Ok(v),
+                Completion::Throw(v) => return Err(self.throw_to_error(v)),
+                Completion::Break(_) | Completion::Continue(_) => {}
+            }
+            if let Some(v) = Self::LAST.with(|l| l.borrow().clone()) {
+                last_val = v;
+            }
+            last = match stmt {
+                Stmt::Expr(e) => Some(e),
+                _ => None,
+            };
+        }
+        self.drain_microtasks()?;
+        // Re-read a trailing *pure* expression (identifier/member) so `run`
+        // observes post-microtask state without re-running side effects.
+        if let Some(e @ (Expr::Ident(_) | Expr::IdentAt(_, _) | Expr::Member { .. })) = last {
+            return self.eval(e, &env);
+        }
+        Ok(last_val)
+    }
+
+    pub(crate)     fn throw_to_error(&self, v: Value) -> Error {
+        if let Value::Object(o) = &v {
+            if let Some(Value::String(m)) = o.borrow().get("message") {
+                return Error::new(m.to_string());
+            }
+        }
+        Error::new(v.to_string())
+    }
+
+    pub(crate)     fn exec_stmt(&mut self, stmt: &Stmt, env: &Env) -> Result<Completion> {
+        self.tick()?;
+        if let Some(v) = self.pending_throw.take() {
+            return Ok(Completion::Throw(v));
+        }
+        match stmt {
+            Stmt::Empty => Ok(Completion::Normal),
+            Stmt::Expr(e) => {
+                let v = self.eval(e, env)?;
+                if let Some(v) = self.pending_throw.take() {
+                    return Ok(Completion::Throw(v));
+                }
+                self.set_last(v);
+                Ok(Completion::Normal)
+            }
+            Stmt::VarDecl { name, init } => {
+                let v = match init {
+                    Some(e) => self.eval(e, env)?,
+                    None => Value::Undefined,
+                };
+                if let Some(v) = self.pending_throw.take() {
+                    return Ok(Completion::Throw(v));
+                }
+                // `var` is function-scoped and was hoisted into the function
+                // scope; assign that binding rather than creating a new one in
+                // the current block scope (which would shadow it and let an
+                // inner assignment leak to an outer closure of the same name).
+                let mut e = env.borrow_mut();
+                if !e.assign(name, v.clone()) {
+                    e.define(name.clone(), v);
+                }
+                Ok(Completion::Normal)
+            }
+            Stmt::Block(body) => {
+                let scope = Scope::new(Some(env.clone()));
+                for s in body {
+                    match self.exec_stmt(s, &scope)? {
+                        Completion::Normal => {}
+                        other => return Ok(other),
+                    }
+                }
+                Ok(Completion::Normal)
+            }
+            Stmt::NoScopeBlock(body) => {
+                // Desugared for-loop update lives after the body here; a
+                // `continue` in the body must still run the update, so keep
+                // executing the remaining statements and propagate it up.
+                // A labeled continue only runs the update when its label names
+                // *this* loop (current_loop_label); otherwise it targets an
+                // outer loop and must skip the update.
+                let mut pending: Option<Option<String>> = None;
+                for s in body {
+                    match self.exec_stmt(s, env)? {
+                        Completion::Normal => {}
+                        Completion::Continue(l) => {
+                            let targets_this = l.is_none()
+                                || l.as_ref() == self.current_loop_label.as_ref();
+                            if targets_this {
+                                pending = Some(l);
+                            } else {
+                                return Ok(Completion::Continue(l));
+                            }
+                        }
+                        other => return Ok(other),
+                    }
+                }
+                match pending {
+                    Some(l) => Ok(Completion::Continue(l)),
+                    None => Ok(Completion::Normal),
+                }
+            }
+            Stmt::Return(e) => {
+                let v = match e {
+                    Some(e) => self.eval(e, env)?,
+                    None => Value::Undefined,
+                };
+                if let Some(v) = self.pending_throw.take() {
+                    return Ok(Completion::Throw(v));
+                }
+                Ok(Completion::Return(v))
+            }
+            Stmt::Throw(e) => {
+                let v = self.eval(e, env)?;
+                Ok(Completion::Throw(v))
+            }
+            Stmt::Break(label) => Ok(Completion::Break(label.clone())),
+            Stmt::Continue(label) => Ok(Completion::Continue(label.clone())),
+            Stmt::Labeled(label, body) => {
+                if is_loop_stmt(body) {
+                    // Bind the label to the loop so `break label` /
+                    // `continue label` target it (the for-desugar wraps the
+                    // loop in a NoScopeBlock, so look through that).
+                    let old = self.bound_label.replace(label.clone());
+                    let r = self.exec_stmt(body, env);
+                    self.bound_label = old;
+                    r
+                } else {
+                    // A labeled non-loop statement: only `break label` is
+                    // meaningful here (consume it); propagate anything else.
+                    match self.exec_stmt(body, env)? {
+                        Completion::Break(Some(l)) if l == *label => Ok(Completion::Normal),
+                        other => Ok(other),
+                    }
+                }
+            }
+            Stmt::Try {
+                try_block,
+                catch_param,
+                catch_block,
+                finally_block,
+            } => {
+                // Execute try block. Native (Rust) errors surface as catchable
+                // JS errors rather than aborting the whole script.
+                let mut result: Completion = Completion::Normal;
+                let mut thrown: Option<Value> = None;
+                for s in try_block {
+                    match self.exec_stmt(s, env) {
+                        Ok(Completion::Normal) => {}
+                        Ok(Completion::Return(v)) => { result = Completion::Return(v); break; }
+                        Ok(Completion::Throw(v)) => { thrown = Some(v); break; }
+                        // `break`/`continue` must escape the try — they target
+                        // an enclosing loop, not this statement. Swallowing
+                        // them here turns `do { break } while(1)` into an
+                        // infinite loop.
+                        Ok(Completion::Break(l)) => { result = Completion::Break(l); break; }
+                        Ok(Completion::Continue(l)) => { result = Completion::Continue(l); break; }
+                        Err(e) => { thrown = Some(error_as_value(&e)); break; }
+                    }
+                }
+                // If thrown, run catch.
+                if let Some(v) = thrown.take() {
+                    if let Some(cb) = catch_block {
+                        // Create scope with catch param bound.
+                        let scope = Scope::new(Some(env.clone()));
+                        if let Some(p) = catch_param {
+                            scope.borrow_mut().define(p.clone(), v.clone());
+                        }
+                        let mut catch_result: Completion = Completion::Normal;
+                        for s in cb {
+                            match self.exec_stmt(s, &scope) {
+                                Ok(Completion::Normal) => {}
+                                Ok(Completion::Return(rv)) => { catch_result = Completion::Return(rv); break; }
+                                Ok(Completion::Throw(rv)) => { catch_result = Completion::Throw(rv); break; }
+                                // Propagate to the enclosing loop, as in `try`.
+                                Ok(Completion::Break(l)) => { catch_result = Completion::Break(l); break; }
+                                Ok(Completion::Continue(l)) => { catch_result = Completion::Continue(l); break; }
+                                Err(e) => { catch_result = Completion::Throw(error_as_value(&e)); break; }
+                            }
+                        }
+                        // A `break`/`continue`/`return` from the try block is
+                        // superseded only if the catch block itself completes
+                        // with one; otherwise keep the try's completion.
+                        if !matches!(catch_result, Completion::Normal) {
+                            result = catch_result;
+                        }
+                    } else {
+                        // No catch: rethrow.
+                        result = Completion::Throw(v);
+                    }
+                }
+                // Finally. A completion from `finally` (`break`/`continue`/
+                // `return`/`throw`) overrides whatever the try/catch produced;
+                // otherwise the pending completion is preserved.
+                if let Some(fb) = finally_block {
+                    for s in fb {
+                        match self.exec_stmt(s, env).unwrap_or_else(|e| Completion::Throw(error_as_value(&e))) {
+                            Completion::Normal => {}
+                            Completion::Return(rv) => { result = Completion::Return(rv); break; }
+                            Completion::Throw(rv) => { result = Completion::Throw(rv); break; }
+                            Completion::Break(l) => { result = Completion::Break(l); break; }
+                            Completion::Continue(l) => { result = Completion::Continue(l); break; }
+                        }
+                    }
+                }
+                Ok(result)
+            }
+            Stmt::If {
+                test,
+                consequent,
+                alternate,
+            } => {
+                let t = self.eval(test, env)?;
+                if t.is_truthy() {
+                    self.exec_stmt(consequent, env)
+                } else if let Some(alt) = alternate {
+                    self.exec_stmt(alt, env)
+                } else {
+                    Ok(Completion::Normal)
+                }
+            }
+            Stmt::While { test, body } => {
+                let mut guard = 0;
+                let my_label = self.bound_label.take();
+                while self.eval(test, env)?.is_truthy() {
+                    guard += 1;
+                    if guard > 1_000_000 {
+                        if std::env::var("SF_DEBUG_LOOP").is_ok() {
+                            eprintln!("LOOP-LIMIT while test={:?} line={}", test, self.last_call_line);
+                        }
+                        return Err(Error::new("loop limit exceeded"));
+                    }
+                    let old_cll = std::mem::replace(&mut self.current_loop_label, my_label.clone());
+                    let r = self.exec_stmt(body, env);
+                    self.current_loop_label = old_cll;
+                    match r? {
+                        Completion::Normal | Completion::Continue(None) => {}
+                        // A labeled break/continue matching this loop's label is
+                        // consumed; otherwise it targets an outer statement.
+                        Completion::Continue(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) { continue; }
+                            return Ok(Completion::Continue(Some(l)));
+                        }
+                        Completion::Break(None) => break,
+                        Completion::Break(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) { break; }
+                            return Ok(Completion::Break(Some(l)));
+                        }
+                        Completion::Return(v) => return Ok(Completion::Return(v)),
+                        Completion::Throw(v) => return Ok(Completion::Throw(v)),
+                    }
+                }
+                Ok(Completion::Normal)
+            }
+            Stmt::DoWhile { body, test } => {
+                let mut guard = 0;
+                let my_label = self.bound_label.take();
+                loop {
+                    guard += 1;
+                    if guard > 1_000_000 {
+                        if std::env::var("SF_DEBUG_LOOP").is_ok() {
+                            eprintln!("LOOP-LIMIT dowhile test={:?} line={}", test, self.last_call_line);
+                        }
+                        return Err(Error::new("loop limit exceeded"));
+                    }
+                    let old_cll = std::mem::replace(&mut self.current_loop_label, my_label.clone());
+                    let r = self.exec_stmt(body, env);
+                    self.current_loop_label = old_cll;
+                    match r? {
+                        Completion::Normal | Completion::Continue(None) => {}
+                        Completion::Break(None) => break,
+                        Completion::Continue(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) {
+                                if !self.eval(test, env)?.is_truthy() { break; }
+                                continue;
+                            }
+                            return Ok(Completion::Continue(Some(l)));
+                        }
+                        Completion::Break(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) { break; }
+                            return Ok(Completion::Break(Some(l)));
+                        }
+                        other => return Ok(other),
+                    }
+                    if !self.eval(test, env)?.is_truthy() { break; }
+                }
+                Ok(Completion::Normal)
+            }
+            Stmt::Switch { discriminant, cases } => {
+                let value = self.eval(discriminant, env)?;
+                let mut start = None;
+                for (i, (label, _)) in cases.iter().enumerate() {
+                    if let Some(e) = label {
+                        if self.eval(e, env)?.strict_eq(&value) {
+                            start = Some(i);
+                            break;
+                        }
+                    }
+                }
+                if start.is_none() {
+                    start = cases.iter().position(|(label, _)| label.is_none());
+                }
+                if let Some(i) = start {
+                    for (_, body) in cases.iter().skip(i) {
+                        for s in body {
+                            match self.exec_stmt(s, env)? {
+                                Completion::Normal => {}
+                                // Unlabeled `break` exits the switch; a labeled
+                                // break targets an outer statement.
+                                Completion::Break(None) => return Ok(Completion::Normal),
+                                other => return Ok(other),
+                            }
+                        }
+                    }
+                }
+                Ok(Completion::Normal)
+            }
+            Stmt::FunctionDecl {
+                name,
+                params,
+                body,
+                async_,
+            } => {
+                let f = Value::Function(Rc::new(Function::User {
+                    name: Some(name.clone()),
+                    params: params.clone(),
+                    body: Rc::new(body.clone()),
+                    closure: env.clone(),
+                    this: None,
+                    async_: *async_,
+                }));
+                env.borrow_mut().define(name.clone(), f);
+                Ok(Completion::Normal)
+            }
+            Stmt::ForOf { var, iterable, body } => {
+                let it = self.eval(iterable, env)?;
+                let items: Vec<Value> = match &it {
+                    Value::Object(o) if o.borrow().is_array => o.borrow().elements.clone(),
+                    Value::String(s) => s.chars().map(|c| Value::string(c.to_string())).collect(),
+                    _ => Vec::new(),
+                };
+                let my_label = self.bound_label.take();
+                for item in items {
+                    let scope = Scope::new(Some(env.clone()));
+                    scope.borrow_mut().define(var.clone(), item);
+                    let old_cll = std::mem::replace(&mut self.current_loop_label, my_label.clone());
+                    let r = self.exec_stmt(body, &scope);
+                    self.current_loop_label = old_cll;
+                    match r? {
+                        Completion::Normal | Completion::Continue(None) => {}
+                        Completion::Continue(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) { continue; }
+                            return Ok(Completion::Continue(Some(l)));
+                        }
+                        Completion::Break(None) => break,
+                        Completion::Break(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) { break; }
+                            return Ok(Completion::Break(Some(l)));
+                        }
+                        Completion::Return(v) => return Ok(Completion::Return(v)),
+                        Completion::Throw(v) => return Ok(Completion::Throw(v)),
+                    }
+                }
+                Ok(Completion::Normal)
+            }
+            Stmt::ForIn { var, object, body } => {
+                let obj = self.eval(object, env)?;
+                let keys: Vec<String> = match &obj {
+                    Value::Object(o) => {
+                        let o = o.borrow();
+                        if o.is_array {
+                            (0..o.elements.len()).map(|i| i.to_string()).collect()
+                        } else {
+                            o.keys()
+                        }
+                    }
+                    _ => Vec::new(),
+                };
+                let my_label = self.bound_label.take();
+                for k in keys {
+                    let scope = Scope::new(Some(env.clone()));
+                    scope.borrow_mut().define(var.clone(), Value::string(k));
+                    let old_cll = std::mem::replace(&mut self.current_loop_label, my_label.clone());
+                    let r = self.exec_stmt(body, &scope);
+                    self.current_loop_label = old_cll;
+                    match r? {
+                        Completion::Normal | Completion::Continue(None) => {}
+                        Completion::Continue(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) { continue; }
+                            return Ok(Completion::Continue(Some(l)));
+                        }
+                        Completion::Break(None) => break,
+                        Completion::Break(Some(l)) => {
+                            if my_label.as_deref() == Some(l.as_str()) { break; }
+                            return Ok(Completion::Break(Some(l)));
+                        }
+                        Completion::Return(v) => return Ok(Completion::Return(v)),
+                        Completion::Throw(v) => return Ok(Completion::Throw(v)),
+                    }
+                }
+                Ok(Completion::Normal)
+            }
+            Stmt::Import { spec, bindings } => {
+                self.exec_import(spec, bindings, env)?;
+                Ok(Completion::Normal)
+            }
+            Stmt::Export(kind) => {
+                self.exec_export(kind, env)?;
+                Ok(Completion::Normal)
+            }
+        }
+    }
+
+    pub fn set_step_budget(&mut self, budget: u64) {
+        self.step_budget = budget;
+    }
+
+    pub(crate)     fn tick(&mut self) -> Result<()> {
+        if self.step_budget == 0 {
+            return Err(Error::new("StepLimit: script exceeded its execution budget"));
+        }
+        self.step_budget -= 1;
+        Ok(())
+    }
+
+    pub(crate)     fn hoist(&mut self, body: &[Stmt], env: &Env) {
+        for stmt in body {
+            self.hoist_stmt(stmt, env);
+        }
+    }
+
+    pub(crate)     fn hoist_stmt(&mut self, stmt: &Stmt, env: &Env) {
+        match stmt {
+            Stmt::FunctionDecl { name, params, body, async_ } => {
+                let f = Value::Function(Rc::new(Function::User {
+                    name: Some(name.clone()),
+                    params: params.clone(),
+                    body: Rc::new(body.clone()),
+                    closure: env.clone(),
+                    this: None,
+                    async_: *async_,
+                }));
+                env.borrow_mut().define(name.clone(), f);
+                // Do not recurse into the body: its `var`s belong to the
+                // function's own scope, hoisted when it is called.
+            }
+            Stmt::VarDecl { name, .. } => {
+                // Only check this scope: a `var` always creates a local binding
+                // here even if an outer scope has the same name (shadowing).
+                if !env.borrow().has_own(name) {
+                    env.borrow_mut().define(name.clone(), Value::Undefined);
+                }
+            }
+            Stmt::Block(inner) | Stmt::NoScopeBlock(inner) => {
+                for s in inner {
+                    self.hoist_stmt(s, env);
+                }
+            }
+            Stmt::Labeled(_, inner) => self.hoist_stmt(inner, env),
+            Stmt::If { consequent, alternate, .. } => {
+                self.hoist_stmt(consequent, env);
+                if let Some(a) = alternate {
+                    self.hoist_stmt(a, env);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => self.hoist_stmt(body, env),
+            Stmt::ForOf { var, body, .. } | Stmt::ForIn { var, body, .. } => {
+                if !env.borrow().has_own(var) {
+                    env.borrow_mut().define(var.clone(), Value::Undefined);
+                }
+                self.hoist_stmt(body, env);
+            }
+            Stmt::Try { try_block, catch_block, finally_block, .. } => {
+                for s in try_block {
+                    self.hoist_stmt(s, env);
+                }
+                if let Some(cb) = catch_block {
+                    for s in cb {
+                        self.hoist_stmt(s, env);
+                    }
+                }
+                if let Some(fb) = finally_block {
+                    for s in fb {
+                        self.hoist_stmt(s, env);
+                    }
+                }
+            }
+            Stmt::Switch { cases, .. } => {
+                for (_, body) in cases {
+                    for s in body {
+                        self.hoist_stmt(s, env);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate)     fn exec_body(&mut self, body: &[Stmt], env: &Env) -> Result<Completion> {
+        self.hoist(body, env);
+        for s in body {
+            match self.exec_stmt(s, env)? {
+                Completion::Normal => {}
+                other => return Ok(other),
+            }
+        }
+        Ok(Completion::Normal)
+    }
+
+    pub(crate)     fn set_last(&self, v: Value) {
+        Self::LAST.with(|l| *l.borrow_mut() = Some(v));
+    }
+}
