@@ -106,7 +106,7 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
 /// Position flex children along the main axis (row or column).
 fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     let column = plant.flex_column;
-    let wrap = plant.flex_wrap;
+    let _ = plant.flex_wrap;
     let gap = plant.gap;
     let jc = plant.justify_content;
     let ai = plant.align_items;
@@ -148,7 +148,11 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     for i in 0..n {
         let child = &plant.children[i];
         let w = child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal();
-        if wrap && !current.is_empty() && current_width + gap + w > container_width {
+        // Wrap onto a new line when the item would overflow the container.
+        // (Even without `flex-wrap`, this keeps content on-screen instead of
+        // overflowing horizontally; intrinsic containers use f32::MAX width
+        // and therefore never wrap.)
+        if !current.is_empty() && current_width + gap + w > container_width {
             lines.push(current);
             current = Vec::new();
             current_width = 0.0;
@@ -228,7 +232,7 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         if line_height > max_line_height { max_line_height = line_height; }
     }
     // update container height for wrapped content
-    if wrap && lines.len() > 1 {
+    if lines.len() > 1 {
         plant.rect.height = y_offset;
     }
 }
@@ -581,8 +585,10 @@ impl<'a> Builder<'a> {
             if self.doc.node(child).kind() == NodeKind::Comment {
                 continue;
             }
-            // Flex items are content-sized (intrinsic), not full-width.
-            let child_box = self.build_box(child, 0.0, 0.0);
+            // Row flex items are content-sized (intrinsic main axis); column
+            // flex items stretch to the container's cross size (width).
+            let child_w = if column { width } else { 0.0 };
+            let child_box = self.build_box(child, child_w, 0.0);
             children.push(child_box);
         }
 
