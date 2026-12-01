@@ -600,3 +600,16 @@ fn function_to_string_and_object_proto_methods() {
     assert_eq!(eval("var o = {x: 1}; o.hasOwnProperty('x')").to_string(), "true");
     assert_eq!(eval("({}).toString()").to_string(), "[object Object]");
 }
+
+#[test]
+fn date_statics_and_string_concat() {
+    // Date is a function with static methods.
+    assert_eq!(eval("typeof Date").to_string(), "function");
+    assert_eq!(eval("typeof Date.now").to_string(), "function");
+    assert!(eval("Date.now() > 0").to_string() == "true");
+    assert_eq!(eval("typeof Date.parse").to_string(), "function");
+    assert_eq!(eval("typeof Date.UTC").to_string(), "function");
+    // String.prototype.concat.
+    assert_eq!(eval("'a'.concat('b', 'c')").to_string(), "abc");
+    assert_eq!(eval("'x'.concat(1, 2)").to_string(), "x12");
+}

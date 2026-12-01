@@ -720,8 +720,9 @@ impl<'a> Interpreter<'a> {
 
         // Static methods on Date constructor
         // Date.now()
-        if let Value::Object(o) = &date_ctor {
-            o.borrow_mut().set("now", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+        // Static methods on Date constructor: Date.now / Date.parse / Date.UTC.
+        if let Value::Function(f) = &date_ctor {
+            set_fn_prop(f, "now", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -729,12 +730,12 @@ impl<'a> Interpreter<'a> {
                 Ok(Value::Number(now))
             })))));
             // Date.parse(dateString)
-            o.borrow_mut().set("parse", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            set_fn_prop(f, "parse", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
                 let s = a.first().map(|v| v.to_string()).unwrap_or_default();
                 Ok(Value::Number(parse_date_string(&s)))
             })))));
             // Date.UTC(year, month, day, hours, minutes, seconds, ms)
-            o.borrow_mut().set("UTC", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            set_fn_prop(f, "UTC", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
                 let year = a.get(0).map(|v| v.to_number()).unwrap_or(0.0);
                 let month = a.get(1).map(|v| v.to_number()).unwrap_or(0.0);
                 let day = a.get(2).map(|v| v.to_number()).unwrap_or(1.0);
@@ -1236,9 +1237,9 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(0.0))
         })))));
 
-        // Link prototype to constructor
-        if let Value::Object(o) = &date_ctor {
-            o.borrow_mut().set("prototype", proto.clone());
+        // Link prototype to constructor (function statics live in FN_PROPS).
+        if let Value::Function(f) = &date_ctor {
+            set_fn_prop(f, "prototype", proto.clone());
         }
 
         // Register prototype for fn_proto_get_or_create
@@ -2683,6 +2684,7 @@ impl<'a> Interpreter<'a> {
                 if key == "includes" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| Ok(Value::Bool(s.contains(&a.first().map(|v|v.to_string()).unwrap_or_default())))))))); }
                 if key == "toUpperCase" { let s = s.to_uppercase(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
                 if key == "toLowerCase" { let s = s.to_lowercase(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
+                if key == "concat" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let mut out = s.to_string(); for x in a { out.push_str(&x.to_string()); } Ok(Value::string(out)) }))))); }
                 if key == "charAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); let ch=s.chars().nth(i).map(|c|c.to_string()).unwrap_or_default(); Ok(Value::string(ch)) }))))); }
                 if key == "charCodeAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); match s.chars().nth(i) { Some(c) => Ok(Value::Number(c as u32 as f64)), None => Ok(Value::Number(f64::NAN)) } }))))); }
                 if key == "codePointAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); match s.chars().nth(i) { Some(c) => Ok(Value::Number(c as u32 as f64)), None => Ok(Value::Undefined) } }))))); }
@@ -4147,6 +4149,15 @@ fn fn_proto_get(f: &Value) -> Option<Value> {
         return FN_PROTOS.with(|m| m.borrow().get(&ptr).cloned());
     }
     None
+}
+
+/// Set a static property on a function value (stored in `FN_PROPS`, which
+/// `get_member` consults for functions).
+fn set_fn_prop(f: &Rc<Function>, key: &str, v: Value) {
+    let ptr = Rc::as_ptr(f) as usize;
+    FN_PROPS.with(|m| {
+        m.borrow_mut().entry(ptr).or_default().borrow_mut().insert(key.to_string(), v);
+    });
 }
 
 fn fn_proto_get_or_create(f: &Rc<Function>) -> Value {
