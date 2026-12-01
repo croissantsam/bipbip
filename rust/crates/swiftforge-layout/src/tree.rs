@@ -119,6 +119,11 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     if column {
         let mut offset = 0.0;
         for (i, child) in plant.children.iter_mut().enumerate() {
+            // Default align-items:stretch — a column flex item fills the cross
+            // (width) axis unless it has an explicit cross size.
+            if ai == 0 && child.rect.width <= 0.0 {
+                child.rect.width = (plant.rect.width - child.margin.horizontal() - child.padding.horizontal() - child.border.horizontal()).max(0.0);
+            }
             let cross_free = (plant.rect.width - (child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal())).max(0.0);
             let cross_offset = match ai {
                 1 => 0.0,
@@ -604,6 +609,11 @@ impl<'a> Builder<'a> {
             .filter(|h| *h > 0.0)
             .unwrap_or(cursor_y);
         layout.rect.height = content_h;
+        // Explicit width overrides content/intrinsic width (e.g. width:100%).
+        let explicit_w = style.get("width").map(|v| v.to_px(font_size, avail_width)).filter(|w| *w > 0.0);
+        if let Some(w) = explicit_w {
+            layout.rect.width = w;
+        }
         // Form controls with no text content still need a visible box.
         if layout.rect.height <= 0.0 {
             if matches!(node.tag(), Some("input") | Some("button") | Some("textarea") | Some("select")) {
@@ -668,19 +678,26 @@ impl<'a> Builder<'a> {
             })
             .unwrap_or(false);
 
-        let justify_content = match style.get("justify-content") {
-            Some(swiftforge_css::Value::Ident(s)) if s == "center" => 1,
-            Some(swiftforge_css::Value::Ident(s)) if s == "flex-end" || s == "end" => 2,
-            Some(swiftforge_css::Value::Ident(s)) if s == "space-between" => 3,
-            Some(swiftforge_css::Value::Ident(s)) if s == "space-around" => 4,
-            Some(swiftforge_css::Value::Ident(s)) if s == "space-evenly" => 5,
+        let ident = |name: &str| -> Option<String> {
+            match style.get(name) {
+                Some(swiftforge_css::Value::Ident(s)) => Some(s.trim().to_string()),
+                Some(swiftforge_css::Value::Raw(s)) => Some(s.trim().to_string()),
+                _ => None,
+            }
+        };
+        let justify_content = match ident("justify-content").as_deref() {
+            Some("center") => 1,
+            Some("flex-end") | Some("end") => 2,
+            Some("space-between") => 3,
+            Some("space-around") => 4,
+            Some("space-evenly") => 5,
             _ => 0,
         };
 
-        let align_items = match style.get("align-items") {
-            Some(swiftforge_css::Value::Ident(s)) if s == "flex-start" || s == "start" => 1,
-            Some(swiftforge_css::Value::Ident(s)) if s == "center" => 2,
-            Some(swiftforge_css::Value::Ident(s)) if s == "flex-end" || s == "end" => 3,
+        let align_items = match ident("align-items").as_deref() {
+            Some("flex-start") | Some("start") => 1,
+            Some("center") => 2,
+            Some("flex-end") | Some("end") => 3,
             _ => 0,
         };
 
