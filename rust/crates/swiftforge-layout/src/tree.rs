@@ -555,7 +555,9 @@ impl<'a> Builder<'a> {
             let ph = node
                 .attributes()
                 .get("placeholder")
-                .map(|s| s.to_string());
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| node.attributes().get("aria-label").map(|s| s.to_string()));
             if let Some(t) = ph {
                 if !t.is_empty() {
                     let avail = (layout.rect.width - 12.0).max(10.0);
