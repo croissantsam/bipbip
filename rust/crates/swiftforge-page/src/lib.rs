@@ -5,6 +5,7 @@
 mod interactive;
 mod navigation;
 mod pipeline;
+pub mod sourcemap;
 
 pub use interactive::InteractivePage;
 pub use navigation::{navigate, load_module_graph, NavigationReport};
