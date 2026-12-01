@@ -30,6 +30,8 @@ pub struct InteractivePage {
     text_runs: Vec<TextRun>,
     /// Page creation time (animation clock origin).
     created: std::time::Instant,
+    /// Source maps by module URL (for minified name linking).
+    pub sourcemaps: RefCell<std::collections::HashMap<String, crate::sourcemap::SourceMap>>,
 }
 
 impl InteractivePage {
@@ -57,6 +59,7 @@ impl InteractivePage {
             max_nodes: 100_000,
             text_runs: Vec::new(),
             created: std::time::Instant::now(),
+            sourcemaps: RefCell::new(std::collections::HashMap::new()),
         }
     }
 
@@ -315,6 +318,11 @@ impl InteractivePage {
         self.ctx.state.modules.borrow().len()
     }
     /// Set resource root for loading iframe `src` through `Fetcher`.
+    /// The original (pre-minification) name at a module's generated position.
+    pub fn original_name(&self, module_url: &str, line: usize, col: usize) -> Option<String> {
+        self.sourcemaps.borrow().get(module_url).and_then(|sm| sm.original_name(line, col).map(|s| s.to_string()))
+    }
+
     /// Set the fetcher for on-demand module loading (dynamic import).
     pub fn set_fetcher(&mut self, f: Rc<dyn swiftforge_net::Fetcher>) {
         self.ctx.set_fetcher(f);

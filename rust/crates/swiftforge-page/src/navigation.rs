@@ -296,6 +296,16 @@ pub fn load_module_graph<F: Fetcher>(
         let source = res.text();
         // Register under absolute URL and root-relative path.
         page.register_module(&url, &source);
+        // Load the source map (for minified name linking).
+        if let Some(map_url) = extract_sourcemap_url(&source) {
+            let abs = resolve(&url, &map_url);
+            if let Ok(r) = fetcher.fetch(&abs, RedirectPolicy::default()) {
+                let map_json = r.into_resource().text();
+                if let Some(sm) = crate::sourcemap::SourceMap::parse(&map_json) {
+                    page.sourcemaps.borrow_mut().insert(url.clone(), sm);
+                }
+            }
+        }
         if let Some(rel) = url.strip_prefix(root_prefix) {
             page.register_module(rel, &source);
         }
@@ -309,6 +319,19 @@ pub fn load_module_graph<F: Fetcher>(
         }
     }
     Ok(())
+}
+
+/// Extract the sourceMappingURL from a //# or /*# comment.
+fn extract_sourcemap_url(src: &str) -> Option<String> {
+    for pat in ["//# sourceMappingURL=", "/*# sourceMappingURL="] {
+        if let Some(i) = src.find(pat) {
+            let rest = &src[i + pat.len()..];
+            let end = rest.find(['\n', ' ', '*', '\r']).unwrap_or(rest.len());
+            let u = rest[..end].trim();
+            if !u.is_empty() { return Some(u.to_string()); }
+        }
+    }
+    None
 }
 
 /// Extract static import/export-from/dynamic-import specifiers from source.
