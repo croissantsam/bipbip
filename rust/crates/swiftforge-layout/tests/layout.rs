@@ -170,3 +170,27 @@ fn absolute_positioning_offsets() {
     assert!((a.rect.x - 20.0).abs() < 1.0, "x={}", a.rect.x);
     assert!((a.rect.y - 10.0).abs() < 1.0, "y={}", a.rect.y);
 }
+
+#[test]
+fn transform_translate_offsets() {
+    let (doc, root) = layout(
+        "<div class='p'><span class='a'>a</span></div>",
+        ".p{width:200px;height:100px}.a{display:block;width:50px;height:20px;transform:translate(30px, 15px)}",
+        800.0,
+    );
+    let a = find(&root, "span", &doc).unwrap();
+    assert!((a.rect.x - 30.0).abs() < 1.0, "x={}", a.rect.x);
+    assert!((a.rect.y - 15.0).abs() < 1.0, "y={}", a.rect.y);
+}
+
+#[test]
+fn transform_scale_scales_box() {
+    let (doc, root) = layout(
+        "<div class='p'><span class='a'>a</span></div>",
+        ".p{width:200px;height:100px}.a{display:block;width:50px;height:20px;transform:scale(2)}",
+        800.0,
+    );
+    let a = find(&root, "span", &doc).unwrap();
+    assert!((a.rect.width - 100.0).abs() < 1.0, "w={}", a.rect.width);
+    assert!((a.rect.height - 40.0).abs() < 1.0, "h={}", a.rect.height);
+}

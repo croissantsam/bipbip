@@ -96,6 +96,11 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         let child_content_x = child.rect.x;
         let child_content_y = child.rect.y;
         position_children(child, child_content_x, child_content_y);
+        // transform (translate/scale) applies to the rendered box.
+        child.rect.x += child.tx;
+        child.rect.y += child.ty;
+        child.rect.width *= child.sx;
+        child.rect.height *= child.sy;
         // relative offset
         if child.position == 1 || child.position == 4 {
             if !child.off_top.is_nan() { child.rect.y += child.off_top; }
@@ -148,6 +153,10 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             let cx = child.rect.x;
             let cy = child.rect.y;
             position_children(child, cx, cy);
+            child.rect.x += child.tx;
+            child.rect.y += child.ty;
+            child.rect.width *= child.sx;
+                child.rect.height *= child.sy;
             offset += child.margin.top + child.border.top + child.padding.top
                 + child.rect.height + child.padding.bottom + child.border.bottom + child.margin.bottom;
             if i + 1 < n { offset += gap; }
@@ -368,6 +377,11 @@ impl<'a> Builder<'a> {
                     lines: Vec::new(),
                     children: Vec::new(),
                     hidden: false,
+                    tx: 0.0,
+                    ty: 0.0,
+                    sx: 1.0,
+                    sy: 1.0,
+                    opacity: 1.0,
                 };
             }
         }
@@ -504,6 +518,11 @@ impl<'a> Builder<'a> {
                 lines: Vec::new(),
                 children: Vec::new(),
                 hidden: false,
+                tx: 0.0,
+                ty: 0.0,
+                sx: 1.0,
+                sy: 1.0,
+                opacity: 1.0,
             };
         }
 
@@ -564,6 +583,11 @@ impl<'a> Builder<'a> {
             lines: Vec::new(),
             children: Vec::new(),
             hidden: false,
+            tx: 0.0,
+            ty: 0.0,
+            sx: 1.0,
+            sy: 1.0,
+            opacity: 1.0,
         };
 
         if is_text {
@@ -660,6 +684,9 @@ impl<'a> Builder<'a> {
         layout.hidden = matches!(style.get("visibility"), Some(swiftforge_css::Value::Ident(s)) if s.trim() == "hidden");
         // Resolve grid-template-columns into track sizes (px; negative = fr units, 0 = auto).
         layout.grid_tracks = parse_grid_tracks(style.get("grid-template-columns"), font_size, pct_basis);
+        let (tx, ty, tsx, tsy) = parse_transform(style.get("transform"), font_size, pct_basis);
+        layout.tx = tx; layout.ty = ty; layout.sx = tsx; layout.sy = tsy;
+        layout.opacity = match style.get("opacity") { Some(swiftforge_css::Value::Number(n)) => *n, _ => 1.0 };
         // Form controls with no text content still need a visible box.
         if layout.rect.height <= 0.0 {
             if matches!(node.tag(), Some("input") | Some("button") | Some("textarea") | Some("select")) {
@@ -936,6 +963,52 @@ fn split_keep_space(text: &str) -> Vec<String> {
     }
     out
 }
+/// Parse a transform string into (tx, ty, sx, sy). Supports translate/translateX/Y/scale.
+fn parse_transform(value: Option<&swiftforge_css::Value>, font_size: f32, basis: f32) -> (f32, f32, f32, f32) {
+    let s = match value {
+        Some(swiftforge_css::Value::Ident(s)) => s.clone(),
+        Some(swiftforge_css::Value::Raw(s)) => s.clone(),
+        _ => return (0.0, 0.0, 1.0, 1.0),
+    };
+    let s = s.trim();
+    if s.is_empty() || s == "none" { return (0.0, 0.0, 1.0, 1.0); }
+    let (mut tx, mut ty, mut sx, mut sy) = (0.0f32, 0.0f32, 1.0f32, 1.0f32);
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_alphabetic() {
+            let mut name = String::from(c);
+            while let Some(&n) = chars.peek() {
+                if n.is_ascii_alphabetic() { name.push(n); chars.next(); } else { break; }
+            }
+            // skip to '('
+            while let Some(&n) = chars.peek() { if n=='(' { chars.next(); break; } else { chars.next(); } }
+            let mut args = String::new();
+            let mut depth = 1;
+            while let Some(n) = chars.next() {
+                if n=='(' { depth+=1; }
+                if n==')' { depth-=1; if depth==0 { break; } }
+                args.push(n);
+            }
+            let nums: Vec<f32> = args.split(',').map(|t| {
+                let t = t.trim();
+                let t = t.strip_suffix("px").or_else(|| t.strip_suffix("deg")).unwrap_or(t);
+                t.parse().unwrap_or(0.0)
+            }).collect();
+            match name.as_str() {
+                "translate" => { tx += nums.first().copied().unwrap_or(0.0); ty += nums.get(1).copied().unwrap_or(0.0); }
+                "translateX" => { tx += nums.first().copied().unwrap_or(0.0); }
+                "translateY" => { ty += nums.first().copied().unwrap_or(0.0); }
+                "scale" => { let v=nums.first().copied().unwrap_or(1.0); sx*=v; sy*=nums.get(1).copied().unwrap_or(v); }
+                "scaleX" => { sx*=nums.first().copied().unwrap_or(1.0); }
+                "scaleY" => { sy*=nums.first().copied().unwrap_or(1.0); }
+                _ => {}
+            }
+        }
+    }
+    let _ = (font_size, basis);
+    (tx, ty, sx, sy)
+}
+
 /// Parse `grid-template-columns` into track sizes. Positive = px, negative = -fr, 0 = auto.
 fn parse_grid_tracks(value: Option<&swiftforge_css::Value>, font_size: f32, basis: f32) -> Vec<f32> {
     let s = match value {

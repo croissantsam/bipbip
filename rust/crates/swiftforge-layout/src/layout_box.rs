@@ -87,6 +87,13 @@ pub struct LayoutBox {
     pub children: Vec<LayoutBox>,
     /// visibility:hidden — skip painting this box (children may override).
     pub hidden: bool,
+    /// transform: translate/scale offsets (px) and scale factors.
+    pub tx: f32,
+    pub ty: f32,
+    pub sx: f32,
+    pub sy: f32,
+    /// opacity (0..1), 1 = opaque.
+    pub opacity: f32,
 }
 
 /// A single line of text within a text box.
