@@ -223,6 +223,22 @@ fn compute_subtree(
         style.set(&name, value);
     }
 
+    // Apply the final (100%/to) keyframe state for elements with animation-name.
+    let anim_name = match style.get("animation-name") {
+        Some(Value::Ident(s)) => Some(s.clone()),
+        Some(Value::Raw(s)) => Some(s.clone()),
+        _ => None,
+    };
+    if let Some(name) = anim_name {
+        if let Some(frames) = sheet.keyframes.get(&name) {
+            if let Some((_, decls)) = frames.iter().max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)) {
+                for d in decls {
+                    style.set(&d.name, d.value.clone());
+                }
+            }
+        }
+    }
+
     // Resolve var() references against custom properties on this element.
     style.resolve_vars();
 

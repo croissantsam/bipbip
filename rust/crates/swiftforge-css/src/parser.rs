@@ -10,9 +10,37 @@ use crate::value::parse_value;
 pub fn parse_stylesheet(input: &str) -> Stylesheet {
     let tokens = tokenize(input);
     let mut rules = Vec::new();
+    let mut keyframes = std::collections::HashMap::new();
     let mut i = 0;
-    parse_rules(&tokens, &mut i, None, &mut rules);
-    Stylesheet { rules }
+    parse_rules(&tokens, &mut i, None, &mut rules, &mut keyframes);
+    Stylesheet { rules, keyframes }
+}
+
+/// Parse a @keyframes block body into (offset%, declarations).
+fn parse_keyframes(tokens: &[CssToken], i: &mut usize, name: String, out: &mut std::collections::HashMap<String, Vec<(f32, Vec<Declaration>)>>) {
+    let mut frames = Vec::new();
+    while *i < tokens.len() && tokens[*i] != CssToken::Delim('}') {
+        // frame selector: "0%", "from", "to", "50%"
+        let mut sel = String::new();
+        while *i < tokens.len() && tokens[*i] != CssToken::Delim('{') {
+            push_token_text(&mut sel, &tokens[*i]);
+            *i += 1;
+        }
+        if *i >= tokens.len() || tokens[*i] != CssToken::Delim('{') { break; }
+        *i += 1; // '{'
+        let mut decl_tokens = Vec::new();
+        while *i < tokens.len() && tokens[*i] != CssToken::Delim('}') {
+            decl_tokens.push(tokens[*i].clone());
+            *i += 1;
+        }
+        if *i < tokens.len() && tokens[*i] == CssToken::Delim('}') { *i += 1; }
+        let offset = if sel.trim().eq_ignore_ascii_case("from") { 0.0 }
+            else if sel.trim().eq_ignore_ascii_case("to") { 100.0 }
+            else { sel.trim().strip_suffix('%').unwrap_or("0").parse().unwrap_or(0.0) };
+        let decls = parse_declarations(&decl_tokens);
+        frames.push((offset, decls));
+    }
+    if !name.is_empty() { out.insert(name, frames); }
 }
 
 /// Parse a run of rules until EOF or a closing brace (when inside a block).
@@ -21,6 +49,7 @@ fn parse_rules(
     i: &mut usize,
     media: Option<crate::stylesheet::MediaQuery>,
     rules: &mut Vec<Rule>,
+    keyframes: &mut std::collections::HashMap<String, Vec<(f32, Vec<Declaration>)>>,
 ) {
     while *i < tokens.len() && tokens[*i] != CssToken::Eof {
         // Skip leading whitespace between rules.
@@ -41,9 +70,13 @@ fn parse_rules(
             }
             if *i < tokens.len() && tokens[*i] == CssToken::Delim('{') {
                 *i += 1; // consume '{'
-                if prelude.trim().eq_ignore_ascii_case("media") || prelude.to_ascii_lowercase().starts_with("media") {
+                let pl = prelude.trim().to_ascii_lowercase();
+                if pl == "media" || pl.starts_with("media") {
                     let mq = parse_media_query(&prelude);
-                    parse_rules(tokens, i, Some(mq), rules);
+                    parse_rules(tokens, i, Some(mq), rules, keyframes);
+                } else if pl.starts_with("keyframes") || pl.starts_with("-webkit-keyframes") {
+                    let name = prelude.trim().splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim().to_string();
+                    parse_keyframes(tokens, i, name, keyframes);
                 } else {
                     // Unsupported at-rule: skip its block.
                     skip_block(tokens, i);

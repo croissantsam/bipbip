@@ -48,4 +48,6 @@ pub struct Rule {
 #[derive(Debug, Clone, Default)]
 pub struct Stylesheet {
     pub rules: Vec<Rule>,
+    /// @keyframes: name -> (offset%, declarations). Final (100%/to) state applied statically.
+    pub keyframes: std::collections::HashMap<String, Vec<(f32, Vec<Declaration>)>>,
 }
