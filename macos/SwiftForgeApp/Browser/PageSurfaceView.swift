@@ -84,14 +84,10 @@ final class PageSurfaceView: NSView {
         guard !runs.isEmpty else { return }
         let sx = bounds.width / CGFloat(engineSize.w)
         let sy = bounds.height / CGFloat(engineSize.h)
+        let scale = max(sx, sy)
         for run in runs {
-            // Skip whitespace-only runs: they are invisible and (with a
-            // fallback font) can render as overlapping boxes.
-            if run.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                continue
-            }
             let attr = TextRunAttrs.make(text: run.text,
-                                         size: CGFloat(run.size) * sy,
+                                         size: CGFloat(run.size) * scale,
                                          color: NSColor(red: CGFloat(run.r)/255.0,
                                                         green: CGFloat(run.g)/255.0,
                                                         blue: CGFloat(run.b)/255.0,
@@ -113,12 +109,14 @@ final class PageSurfaceView: NSView {
             return []
         }
         return arr.compactMap { d in
-            guard let x = d["x"] as? Float, let y = d["y"] as? Float,
-                  let size = d["size"] as? Float, let text = d["text"] as? String else { return nil }
+            guard let x = (d["x"] as? NSNumber)?.floatValue,
+                  let y = (d["y"] as? NSNumber)?.floatValue,
+                  let size = (d["size"] as? NSNumber)?.floatValue,
+                  let text = d["text"] as? String else { return nil }
             return TextRun(x: x, y: y, size: size,
-                           r: UInt8(d["r"] as? Int ?? 0),
-                           g: UInt8(d["g"] as? Int ?? 0),
-                           b: UInt8(d["b"] as? Int ?? 0),
+                           r: UInt8((d["r"] as? NSNumber)?.intValue ?? 0),
+                           g: UInt8((d["g"] as? NSNumber)?.intValue ?? 0),
+                           b: UInt8((d["b"] as? NSNumber)?.intValue ?? 0),
                            text: text)
         }
     }
