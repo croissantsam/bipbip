@@ -29,6 +29,11 @@ impl Scope {
         self.vars.insert(name, v);
     }
 
+    /// Whether `name` is bound in *this* scope (not an ancestor).
+    pub fn has_own(&self, name: &str) -> bool {
+        self.vars.contains_key(name)
+    }
+
     pub fn get(&self, name: &str) -> Option<Value> {
         if let Some(v) = self.vars.get(name) {
             return Some(v.clone());
@@ -2054,7 +2059,14 @@ impl<'a> Interpreter<'a> {
                 if let Some(v) = self.pending_throw.take() {
                     return Ok(Completion::Throw(v));
                 }
-                env.borrow_mut().define(name.clone(), v);
+                // `var` is function-scoped and was hoisted into the function
+                // scope; assign that binding rather than creating a new one in
+                // the current block scope (which would shadow it and let an
+                // inner assignment leak to an outer closure of the same name).
+                let mut e = env.borrow_mut();
+                if !e.assign(name, v.clone()) {
+                    e.define(name.clone(), v);
+                }
                 Ok(Completion::Normal)
             }
             Stmt::Block(body) => {
@@ -4173,28 +4185,81 @@ impl<'a> Interpreter<'a> {
     }
 
     /// Hoist function declarations and `var` names to the top of a scope.
+    ///
+    /// `var` is function-scoped, so a `var x` nested inside any block, `if`,
+    /// loop, `try` or `switch` within the body still belongs to *this* scope.
+    /// Missing that lets an inner `x = ...` assignment write through to an
+    /// outer closure binding of the same name (which is how a minified React
+    /// helper silently clobbered a module-level function).
     fn hoist(&mut self, body: &[Stmt], env: &Env) {
         for stmt in body {
-            match stmt {
-                Stmt::FunctionDecl { name, params, body, async_ } => {
-                    let f = Value::Function(Rc::new(Function::User {
-                        name: Some(name.clone()),
-                        params: params.clone(),
-                        body: Rc::new(body.clone()),
-                        closure: env.clone(),
-                        this: None,
-                        async_: *async_,
-                    }));
-                    env.borrow_mut().define(name.clone(), f);
+            self.hoist_stmt(stmt, env);
+        }
+    }
+
+    fn hoist_stmt(&mut self, stmt: &Stmt, env: &Env) {
+        match stmt {
+            Stmt::FunctionDecl { name, params, body, async_ } => {
+                let f = Value::Function(Rc::new(Function::User {
+                    name: Some(name.clone()),
+                    params: params.clone(),
+                    body: Rc::new(body.clone()),
+                    closure: env.clone(),
+                    this: None,
+                    async_: *async_,
+                }));
+                env.borrow_mut().define(name.clone(), f);
+                // Do not recurse into the body: its `var`s belong to the
+                // function's own scope, hoisted when it is called.
+            }
+            Stmt::VarDecl { name, .. } => {
+                // Only check this scope: a `var` always creates a local binding
+                // here even if an outer scope has the same name (shadowing).
+                if !env.borrow().has_own(name) {
+                    env.borrow_mut().define(name.clone(), Value::Undefined);
                 }
-                Stmt::VarDecl { name, .. } => {
-                    if env.borrow().get(name).is_none() {
-                        env.borrow_mut().define(name.clone(), Value::Undefined);
+            }
+            Stmt::Block(inner) | Stmt::NoScopeBlock(inner) => {
+                for s in inner {
+                    self.hoist_stmt(s, env);
+                }
+            }
+            Stmt::If { consequent, alternate, .. } => {
+                self.hoist_stmt(consequent, env);
+                if let Some(a) = alternate {
+                    self.hoist_stmt(a, env);
+                }
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => self.hoist_stmt(body, env),
+            Stmt::ForOf { var, body, .. } | Stmt::ForIn { var, body, .. } => {
+                if !env.borrow().has_own(var) {
+                    env.borrow_mut().define(var.clone(), Value::Undefined);
+                }
+                self.hoist_stmt(body, env);
+            }
+            Stmt::Try { try_block, catch_block, finally_block, .. } => {
+                for s in try_block {
+                    self.hoist_stmt(s, env);
+                }
+                if let Some(cb) = catch_block {
+                    for s in cb {
+                        self.hoist_stmt(s, env);
                     }
                 }
-                Stmt::NoScopeBlock(inner) => self.hoist(inner, env),
-                _ => {}
+                if let Some(fb) = finally_block {
+                    for s in fb {
+                        self.hoist_stmt(s, env);
+                    }
+                }
             }
+            Stmt::Switch { cases, .. } => {
+                for (_, body) in cases {
+                    for s in body {
+                        self.hoist_stmt(s, env);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
