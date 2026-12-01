@@ -120,9 +120,13 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         let mut offset = 0.0;
         for (i, child) in plant.children.iter_mut().enumerate() {
             // Default align-items:stretch — a column flex item fills the cross
-            // (width) axis unless it has an explicit cross size.
-            if ai == 0 && child.rect.width <= 0.0 {
-                child.rect.width = (plant.rect.width - child.margin.horizontal() - child.padding.horizontal() - child.border.horizontal()).max(0.0);
+            // (width) axis (the pct_basis-derived explicit width already set on
+            // the box is preserved by taking the max).
+            if ai == 0 {
+                let stretched = (plant.rect.width - child.margin.horizontal() - child.padding.horizontal() - child.border.horizontal()).max(0.0);
+                if stretched > child.rect.width {
+                    child.rect.width = stretched;
+                }
             }
             let cross_free = (plant.rect.width - (child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal())).max(0.0);
             let cross_offset = match ai {
@@ -187,9 +191,27 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
                 line_main += gap;
             }
         }
+        // flex-shrink: when the line overflows, shrink items proportionally to
+        // their flex-shrink factor so they fit the container (e.g. a width:100%
+        // input sharing a row with buttons).
+        if line_main > container_width {
+            let total_shrink: f32 = line.iter().map(|&idx| plant.children[idx].flex_shrink).sum();
+            if total_shrink > 0.0 {
+                let overflow = line_main - container_width;
+                for &idx in line {
+                    let s = plant.children[idx].flex_shrink;
+                    if s > 0.0 {
+                        let reduce = overflow * (s / total_shrink);
+                        let w = plant.children[idx].rect.width - reduce;
+                        plant.children[idx].rect.width = w.max(0.0);
+                    }
+                }
+                line_main = container_width;
+            }
+        }
         let free = (container_width - line_main).max(0.0);
         // flex-basis overrides the main size, then flex-grow shares positive free
-        // space proportionally (flex-shrink on overflow is handled by wrapping).
+        // space proportionally.
         let mut grew = false;
         if !column {
             for &idx in line {
