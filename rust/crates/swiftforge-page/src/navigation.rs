@@ -138,6 +138,22 @@ pub fn navigate<F: Fetcher>(
     // ES modules.
     load_modules(&mut page, &doc, &base, fetcher, &mut seen, &mut report);
 
+    // Modulepreload links: register their sources so dynamic import() resolves.
+    let preload_srcs: Vec<String> = doc
+        .descendants(doc.root())
+        .into_iter()
+        .filter(|&id| {
+            doc.node(id).tag() == Some("link")
+                && doc.node(id).attributes().get("rel")
+                    .map(|r| r.eq_ignore_ascii_case("modulepreload")).unwrap_or(false)
+        })
+        .filter_map(|id| doc.node(id).attributes().get("href").map(|s| resolve(&base, s)))
+        .collect();
+    for src in preload_srcs {
+        if !seen.insert(src.clone()) { continue; }
+        let _ = load_module_graph(&mut page, fetcher, &src, &base);
+    }
+
     // Images (fetched, decoded, cached; rendered as Paint::Image).
     let img_srcs: Vec<(String, String)> = doc
         .descendants(doc.root())
