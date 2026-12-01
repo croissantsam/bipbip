@@ -4377,7 +4377,13 @@ fn walk_proto(o: &Object, key: &str) -> Option<Value> {
 
 fn module_get(exports: &Value, name: &str) -> Value {
     if let Value::Object(o) = exports {
-        return o.borrow().get(name).cloned().unwrap_or(Value::Undefined);
+        if let Some(v) = o.borrow().get(name) {
+            return v.clone();
+        }
+        // CJS interop: `import X from '...'` with no default -> the namespace.
+        if name == "default" {
+            return exports.clone();
+        }
     }
     Value::Undefined
 }
