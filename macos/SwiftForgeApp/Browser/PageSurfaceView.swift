@@ -84,10 +84,14 @@ final class PageSurfaceView: NSView {
         guard !runs.isEmpty else { return }
         let sx = bounds.width / CGFloat(engineSize.w)
         let sy = bounds.height / CGFloat(engineSize.h)
-        let scale = max(sx, sy)
         for run in runs {
+            // Skip whitespace-only runs: they are invisible and (with a
+            // fallback font) can render as overlapping boxes.
+            if run.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                continue
+            }
             let attr = TextRunAttrs.make(text: run.text,
-                                         size: CGFloat(run.size) * scale,
+                                         size: CGFloat(run.size) * sy,
                                          color: NSColor(red: CGFloat(run.r)/255.0,
                                                         green: CGFloat(run.g)/255.0,
                                                         blue: CGFloat(run.b)/255.0,
