@@ -61,9 +61,13 @@ C'est du « whack-a-mole » mais chaque correctif est réel et testé.
 - [ ] `insertBefore`/`removeChild`/`replaceChild`/`cloneNode` fiables (parent pointers).
 - [ ] `nodeType`/`nodeName`/`textContent`/`childNodes`/`firstChild`/`nextSibling` (déjà OK).
 - [ ] `ownerDocument`, `isConnected`, `parentElement` (vérifier).
-- [ ] Erreur `Ae` (offset 14228) : identifier la fonction module écrasée (même classe que
-      `i`/`v` — vérifier un `var Ae` dans une construction non couverte par `hoist_stmt`,
-      p.ex. un `for(var Ae…)` dans un `switch`, ou une affectation `Ae = …` sans `var`).
+- [x] Erreur `Ae` (offset 14228) : **résolu** — ce n'était pas `Ae`. Capture
+      non-invasive (console.error) → `s.endsWith` indéfini dans `he` de
+      **i18n-BovaS906.js** offset 14228 : `s=t.fullPath??t.from; … s.endsWith('/')`.
+      `s` est indéfini car `t` (match routeur) est incomplet. Cause racine en
+      Phase 2 (await ne suspend pas). Note : le libellé `module …index…` de
+      l'erreur est périmé (le module courant n'est pas mis à jour aux frontières
+      de module async) — à corriger pour la lisibilité des offsets.
 
 ## Phase 1 — Consommer le tableau de flux `$R`
 
@@ -77,6 +81,12 @@ C'est du « whack-a-mole » mais chaque correctif est réel et testé.
       puis les rejouer (les scripts de révélation appellent `$_TSR.p(...)`).
 
 ## Phase 2 — Protocole de ping d'hydratation
+
+> **Constat clé (capture non-invasive)** : le blocage n'est pas un bug DOM mais
+> que `await` sur une promesse pending retourne `undefined` (M4 ne suspend pas).
+> `aa` reçoit donc un routeur indéfini et rend `he` avec un match incomplet →
+> `s.endsWith` sur indéfini (i18n offset 14228). Tant que l'`await` ne suspend
+> pas réellement (ou que le ping ne résout pas `Gc`), React ne commit jamais.
 
 - [ ] Comprendre pourquoi `Kc` n'est pas rendu : le root finit `child=null, pending=0`.
       Instrumenter `Kc`/`Wc`/`Hc` (compteurs) et le `renderRootSync`/`performWorkOnRoot`.

@@ -467,6 +467,18 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate)     fn hoist_stmt(&mut self, stmt: &Stmt, env: &Env) {
+        if let Ok(watch) = std::env::var("SF_DEBUG_HOIST") {
+            let dbg = |what: &str, name: &str| {
+                if name == watch {
+                    eprintln!("HOIST {what} {name} env={:p} own={}", Rc::as_ptr(env), env.borrow().has_own(name));
+                }
+            };
+            match stmt {
+                Stmt::FunctionDecl { name, .. } => dbg("fn", name),
+                Stmt::VarDecl { name, .. } => dbg("var", name),
+                _ => {}
+            }
+        }
         match stmt {
             Stmt::FunctionDecl { name, params, body, async_ } => {
                 let f = Value::Function(Rc::new(Function::User {
