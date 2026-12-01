@@ -1903,7 +1903,7 @@ impl Parser {
                     let async_ = if *self.peek() == TokenKind::Async
                         && matches!(
                             self.tokens.get(self.pos + 1).map(|t| &t.kind),
-                            Some(TokenKind::Identifier(_)) | Some(TokenKind::String(_)) | Some(TokenKind::Number(_)) | Some(TokenKind::From)
+                            Some(TokenKind::Identifier(_)) | Some(TokenKind::String(_)) | Some(TokenKind::Number(_)) | Some(TokenKind::From) | Some(TokenKind::Async)
                         ) {
                         self.advance();
                         true
