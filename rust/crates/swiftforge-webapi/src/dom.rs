@@ -196,6 +196,19 @@ impl DOMHandle {
             "checked" => Some(Value::Bool(attr(&d, node, "checked") == "true" || d.node(node).attributes().get("checked").is_some() && attr(&d, node, "checked") != "false")),
             "id" => Some(Value::string(attr(&d, node, "id"))),
             "className" => Some(Value::string(attr(&d, node, "class"))),
+            // String IDL attributes: reflect the content attribute, defaulting
+            // to "" (per the HTML spec) rather than undefined — React's
+            // hydration reads e.g. `link.rel.toLowerCase()`.
+            "rel" => Some(Value::string(attr(&d, node, "rel"))),
+            "media" => Some(Value::string(attr(&d, node, "media"))),
+            "as" => Some(Value::string(attr(&d, node, "as"))),
+            "type" => Some(Value::string(attr(&d, node, "type"))),
+            "charset" => Some(Value::string(attr(&d, node, "charset"))),
+            "crossOrigin" => Some(Value::string(attr(&d, node, "crossorigin"))),
+            "integrity" => Some(Value::string(attr(&d, node, "integrity"))),
+            "referrerPolicy" => Some(Value::string(attr(&d, node, "referrerpolicy"))),
+            "target" => Some(Value::string(attr(&d, node, "target"))),
+            "alt" => Some(Value::string(attr(&d, node, "alt"))),
             "innerHTML" => Some(Value::string(inner_html(&d, node))),
             "outerHTML" => Some(Value::string(outer_html(&d, node))),
             "length" => Some(Value::Number(n.children().len() as f64)),
