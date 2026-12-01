@@ -358,6 +358,7 @@ impl<'a> Builder<'a> {
                     text: String::new(),
                     lines: Vec::new(),
                     children: Vec::new(),
+                    hidden: false,
                 };
             }
         }
@@ -492,6 +493,7 @@ impl<'a> Builder<'a> {
                 text: String::new(),
                 lines: Vec::new(),
                 children: Vec::new(),
+                hidden: false,
             };
         }
 
@@ -550,6 +552,7 @@ impl<'a> Builder<'a> {
             text: String::new(),
             lines: Vec::new(),
             children: Vec::new(),
+            hidden: false,
         };
 
         if is_text {
@@ -642,6 +645,8 @@ impl<'a> Builder<'a> {
                 layout.rect.width = mw;
             }
         }
+        // visibility:hidden — skip painting this box (children may override).
+        layout.hidden = matches!(style.get("visibility"), Some(swiftforge_css::Value::Ident(s)) if s.trim() == "hidden");
         // Form controls with no text content still need a visible box.
         if layout.rect.height <= 0.0 {
             if matches!(node.tag(), Some("input") | Some("button") | Some("textarea") | Some("select")) {

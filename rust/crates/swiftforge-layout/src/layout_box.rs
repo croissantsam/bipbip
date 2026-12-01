@@ -83,6 +83,8 @@ pub struct LayoutBox {
     /// Line boxes: (y_offset_from_rect_top, width) for text boxes.
     pub lines: Vec<LineBox>,
     pub children: Vec<LayoutBox>,
+    /// visibility:hidden — skip painting this box (children may override).
+    pub hidden: bool,
 }
 
 /// A single line of text within a text box.

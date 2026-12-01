@@ -59,7 +59,7 @@ pub fn build_display_list(root: &LayoutBox) -> DisplayList {
 
 fn collect(b: &LayoutBox, list: &mut DisplayList) {
     // Background first (if any).
-    if let Some(bg) = b.background {
+    if let Some(bg) = b.background.filter(|_| !b.hidden) {
         let br = b.border_rect();
         list.items.push(DisplayItem {
             node: b.node.0,
@@ -77,7 +77,7 @@ fn collect(b: &LayoutBox, list: &mut DisplayList) {
     }
 
     // Text lines.
-    if b.kind == BoxKind::Text || !b.lines.is_empty() {
+    if (b.kind == BoxKind::Text || !b.lines.is_empty()) && !b.hidden {
         let line_height = if b.line_height > 0.0 { b.line_height } else { b.font_size * 1.2 };
         for line in &b.lines {
             let baseline = b.rect.y + line.y + b.font_size * 0.8;
