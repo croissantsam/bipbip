@@ -572,7 +572,7 @@ impl<'a> Builder<'a> {
             // M1: treat all children as block for stacking simplicity,
             // except text which becomes a line in the parent.
             if child_display == "block" || self.doc.node(child).kind() == NodeKind::Element {
-                let child_box = self.build_box(child, width, cursor_y, width);
+                let child_box = self.build_box(child, width, cursor_y, pct_basis);
                 let child_outer_h = child_box.rect.height
                     + child_box.padding.vertical()
                     + child_box.border.vertical()
@@ -705,7 +705,7 @@ impl<'a> Builder<'a> {
             // Row flex items are content-sized (intrinsic main axis); column
             // flex items stretch to the container's cross size (width).
             let child_w = if column { width } else { 0.0 };
-            let mut child_box = self.build_box(child, child_w, 0.0, width);
+            let mut child_box = self.build_box(child, child_w, 0.0, pct_basis);
             // Flex items are blockified: their display becomes block-level
             // (inline/inline-block -> block). This is required for nested
             // flex/grid layouts to size and position correctly.
