@@ -122,7 +122,7 @@ final class PageSurfaceView: NSView {
 
 private enum TextRunAttrs {
     static func make(text: String, size: CGFloat, color: NSColor) -> NSAttributedString {
-        let font = CTFontCreateWithName("SFNS-Regular" as CFString, size, nil)
+        let font = CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
         return NSAttributedString(
             string: text,
             attributes: [.font: font, .foregroundColor: color]

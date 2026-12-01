@@ -307,8 +307,8 @@ impl<'a> Builder<'a> {
         // Default chrome for form controls so they are visible without author CSS.
         if background.is_none() {
             match self.doc.node(id).tag() {
-                Some("input") | Some("textarea") | Some("select") => background = Some((0xFF, 0xFF, 0xFF)),
-                Some("button") => background = Some((0xF1, 0xF3, 0xF4)),
+                Some("input") | Some("textarea") | Some("select") => background = Some((0xF1, 0xF3, 0xF4)),
+                Some("button") => background = Some((0xE8, 0xEA, 0xED)),
                 _ => {}
             }
         }

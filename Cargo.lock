@@ -1038,7 +1038,6 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "serde_json",
- "swiftforge-js",
  "swiftforge-net",
  "swiftforge-page",
 ]
