@@ -151,6 +151,23 @@ pub fn navigate<F: Fetcher>(
         if !seen.insert(abs.clone()) {
             continue;
         }
+        // Inline `data:` images (e.g. base64 PNG) are decoded directly.
+        if let Some(rest) = raw.strip_prefix("data:") {
+            if let Some(comma) = rest.find(',') {
+                let meta = &rest[..comma];
+                let payload = &rest[comma + 1..];
+                let bytes = if meta.contains(";base64") {
+                    base64_decode(payload)
+                } else {
+                    percent_decode_bytes(payload)
+                };
+                if !bytes.is_empty() {
+                    let _ = swiftforge_render::cache_image(&raw, &bytes);
+                    report.images += 1;
+                }
+            }
+            continue;
+        }
         match fetcher.fetch(&abs, RedirectPolicy::default()) {
             Ok(r) => {
                 let res = r.into_resource();
@@ -313,6 +330,51 @@ fn extract_imports(src: &str) -> Vec<String> {
             }
         }
         i += 1;
+    }
+    out
+}
+
+/// Decode standard base64 (with optional padding) into bytes.
+fn base64_decode(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => continue,
+        } as u32;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    out
+}
+
+/// Decode a percent-encoded `data:` payload (non-base64) into bytes.
+fn percent_decode_bytes(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' if i + 2 < b.len() => {
+                let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(hex, 16) {
+                    Ok(v) => { out.push(v); i += 3; }
+                    Err(_) => { out.push(b[i]); i += 1; }
+                }
+            }
+            c => { out.push(c); i += 1; }
+        }
     }
     out
 }

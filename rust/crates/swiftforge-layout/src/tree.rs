@@ -302,8 +302,16 @@ impl<'a> Builder<'a> {
             .get("color")
             .and_then(|v| v.to_rgb())
             .unwrap_or((0, 0, 0));
-        let background = style.get("background-color").and_then(|v| v.to_rgb())
+        let mut background = style.get("background-color").and_then(|v| v.to_rgb())
             .or_else(|| style.get("background").and_then(|v| v.to_rgb()));
+        // Default chrome for form controls so they are visible without author CSS.
+        if background.is_none() {
+            match self.doc.node(id).tag() {
+                Some("input") | Some("textarea") | Some("select") => background = Some((0xFF, 0xFF, 0xFF)),
+                Some("button") => background = Some((0xF1, 0xF3, 0xF4)),
+                _ => {}
+            }
+        }
         let border_radius = style.get("border-radius").map(|v| v.to_px(font_size, avail_width)).unwrap_or(0.0);
 
         let margin = self.spacing(&style, "margin", avail_width);
@@ -531,6 +539,12 @@ impl<'a> Builder<'a> {
             .filter(|h| *h > 0.0)
             .unwrap_or(cursor_y);
         layout.rect.height = content_h;
+        // Form controls with no text content still need a visible box.
+        if layout.rect.height <= 0.0 {
+            if matches!(node.tag(), Some("input") | Some("button") | Some("textarea") | Some("select")) {
+                layout.rect.height = font_size * 1.6;
+            }
+        }
         let _ = node;
         layout
     }
