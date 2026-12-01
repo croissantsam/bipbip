@@ -106,6 +106,8 @@ pub enum Expr {
     Null,
     Undefined,
     Ident(String),
+    /// Identifier with its source byte offset (for diagnostics).
+    IdentAt(String, usize),
     This,
     Array(Vec<Option<Expr>>),
     Object(Vec<(String, Expr)>),

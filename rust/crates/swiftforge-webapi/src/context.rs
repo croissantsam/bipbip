@@ -206,6 +206,8 @@ impl WebContext {
         *self.state.window.borrow_mut() = Some(window.clone());
         global.borrow_mut().define("window".to_string(), window.clone());
         global.borrow_mut().define("globalThis".to_string(), window.clone());
+        // `global` is a non-standard alias many bundles expect (Node-style).
+        global.borrow_mut().define("global".to_string(), window.clone());
 
         // fetch: minimal synchronous fetch returning a resolved Promise.
         let state = self.state.clone();

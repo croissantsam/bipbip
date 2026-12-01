@@ -1841,10 +1841,10 @@ impl Parser {
                     other => Ok(Expr::Object(vec![("__class".to_string(), Expr::String(format!("{other:?}")))])),
                 }
             }
-            TokenKind::Identifier(s) => Ok(Expr::Ident(s)),
+            TokenKind::Identifier(s) => Ok(Expr::IdentAt(s, self.tokens.get(self.pos.wrapping_sub(1)).map(|t| t.offset).unwrap_or(0))),
             // `from` is only a keyword inside import/export; elsewhere it is a
             // perfectly ordinary identifier (e.g. `replace(from, to, text)`).
-            TokenKind::From => Ok(Expr::Ident("from".to_string())),
+            TokenKind::From => Ok(Expr::IdentAt("from".to_string(), self.tokens.get(self.pos.wrapping_sub(1)).map(|t| t.offset).unwrap_or(0))),
             TokenKind::LParen => {
                 let mut e = self.parse_assign()?;
                 while *self.peek() == TokenKind::Comma {

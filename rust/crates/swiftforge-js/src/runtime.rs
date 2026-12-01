@@ -279,6 +279,13 @@ impl<'a> Interpreter<'a> {
         self.global.borrow_mut().define("decodeURI".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
             Ok(Value::string(uri_decode(&a.first().map(|v| v.to_string()).unwrap_or_default(), false)))
         })))));
+        self.global.borrow_mut().define("btoa".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Ok(Value::string(b64_encode(&a.first().map(|v| v.to_string()).unwrap_or_default().into_bytes())))
+        })))));
+        self.global.borrow_mut().define("atob".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            let s = a.first().map(|v| v.to_string()).unwrap_or_default();
+            Ok(Value::string(String::from_utf8_lossy(&b64_decode(&s)).into_owned()))
+        })))));
         // queueMicrotask: queues a microtask to run after the current script.
         self.global.borrow_mut().define("queueMicrotask".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
             let cb = a.first().cloned().unwrap_or(Value::Undefined);
@@ -1579,6 +1586,27 @@ impl<'a> Interpreter<'a> {
             Ok(buf)
         })))));
         self.global.borrow_mut().define("DataView".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| Ok(Value::object()))))));
+        // TextEncoder / TextDecoder (UTF-8, minimal).
+        self.global.borrow_mut().define("TextEncoder".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| {
+            let enc = Value::object();
+            enc.as_object().borrow_mut().set("encode", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| {
+                let s = a.first().map(|v| v.to_string()).unwrap_or_default();
+                let bytes: Vec<Value> = s.bytes().map(|b| Value::Number(b as f64)).collect();
+                Ok(Value::array(bytes))
+            })))));
+            Ok(enc)
+        })))));
+        self.global.borrow_mut().define("TextDecoder".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| {
+            let dec = Value::object();
+            dec.as_object().borrow_mut().set("decode", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| {
+                let src = a.first().cloned().unwrap_or(Value::Undefined);
+                let bytes: Vec<u8> = if let Value::Object(o) = &src {
+                    o.borrow().elements.iter().map(|v| v.to_number() as u8).collect()
+                } else { Vec::new() };
+                Ok(Value::string(String::from_utf8_lossy(&bytes).into_owned()))
+            })))));
+            Ok(dec)
+        })))));
 
         self.global.borrow_mut().define("Number".to_string(), primitive_ctor("Number"));
         self.global.borrow_mut().define("Boolean".to_string(), primitive_ctor("Boolean"));
@@ -1852,7 +1880,7 @@ impl<'a> Interpreter<'a> {
         self.drain_microtasks()?;
         // Re-read a trailing *pure* expression (identifier/member) so `run`
         // observes post-microtask state without re-running side effects.
-        if let Some(e @ (Expr::Ident(_) | Expr::Member { .. })) = last {
+        if let Some(e @ (Expr::Ident(_) | Expr::IdentAt(_, _) | Expr::Member { .. })) = last {
             return self.eval(e, &env);
         }
         Ok(last_val)
@@ -2160,24 +2188,8 @@ impl<'a> Interpreter<'a> {
             Expr::Null => Ok(Value::Null),
             Expr::Undefined => Ok(Value::Undefined),
             Expr::This => Ok(self.this.clone().unwrap_or(Value::Undefined)),
-            Expr::Ident(name) => {
-                if let Some(v) = env.borrow().get(name) {
-                    return Ok(v);
-                }
-                if let Some(v) = self.ctx.get_global(name) {
-                    return Ok(v);
-                }
-                // `window` is the global object: a property set on it is also a
-                // global binding (browser semantics).
-                if let Some(win) = self.global.borrow().get("window") {
-                    if let Value::Object(wo) = &win {
-                        if let Some(v) = wo.borrow().get(name) {
-                            return Ok(v.clone());
-                        }
-                    }
-                }
-                Err(Error::new(format!("ReferenceError: {name} is not defined")))
-            }
+            Expr::Ident(name) => self.eval_ident(name, 0, env),
+            Expr::IdentAt(name, off) => self.eval_ident(name, *off, env),
             Expr::Array(elems) => {
                 let mut out = Vec::new();
                 for e in elems {
@@ -2289,7 +2301,7 @@ impl<'a> Interpreter<'a> {
                 // typeof must not throw on undefined identifiers.
                 if *op == UnaryOp::Typeof {
                     let v = match expr.as_ref() {
-                        Expr::Ident(name) => env
+                        Expr::Ident(name) | Expr::IdentAt(name, _) => env
                             .borrow()
                             .get(name)
                             .or_else(|| self.ctx.get_global(name))
@@ -2521,6 +2533,29 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    fn eval_ident(&mut self, name: &str, off: usize, env: &Env) -> Result<Value> {
+        if let Some(v) = env.borrow().get(name) {
+            return Ok(v);
+        }
+        if let Some(v) = self.ctx.get_global(name) {
+            return Ok(v);
+        }
+        // `window` is the global object: a property set on it is also a global
+        // binding (browser semantics).
+        if let Some(win) = self.global.borrow().get("window") {
+            if let Value::Object(wo) = &win {
+                if let Some(v) = wo.borrow().get(name) {
+                    return Ok(v.clone());
+                }
+            }
+        }
+        if off > 0 {
+            Err(Error::new(format!("ReferenceError: {name} is not defined (offset {off})")))
+        } else {
+            Err(Error::new(format!("ReferenceError: {name} is not defined")))
+        }
+    }
+
     /// Evaluate a call argument, expanding spread of arrays into the arg list.
     fn eval_arg(&mut self, a: &Expr, env: &Env, out: &mut Vec<Value>) -> Result<()> {
         if let Expr::Spread(inner) = a {
@@ -2629,7 +2664,7 @@ impl<'a> Interpreter<'a> {
 
     fn assign_to(&mut self, target: &Expr, v: Value, env: &Env) -> Result<()> {
         match target {
-            Expr::Ident(name) => {
+            Expr::Ident(name) | Expr::IdentAt(name, _) => {
                 if !env.borrow_mut().assign(name, v.clone()) {
                     // Define on global if missing (sloppy mode).
                     env.borrow_mut().define(name.clone(), v);
@@ -5295,4 +5330,40 @@ fn uri_decode(s: &str, component: bool) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn b64_encode(data: &[u8]) -> String {
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(B64[(n >> 18 & 63) as usize] as char);
+        out.push(B64[(n >> 12 & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { B64[(n >> 6 & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { B64[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn b64_decode(s: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = 0u32;
+    let mut bits = 0;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => continue,
+        } as u32;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 { bits -= 8; out.push((buf >> bits) as u8); }
+    }
+    out
 }
