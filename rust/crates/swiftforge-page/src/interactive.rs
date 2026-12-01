@@ -187,6 +187,30 @@ impl InteractivePage {
                 }
             }
         }
+        // Give <img> elements their intrinsic decoded size when the author did
+        // not specify width/height, so a small icon is not stretched to the
+        // container width (which produced a large black square).
+        {
+            let cache = swiftforge_render::image_cache();
+            let cache = cache.lock().unwrap();
+            let mut d = self.dom.borrow_mut();
+            let ids: Vec<_> = d.descendants(d.root());
+            for id in ids {
+                if d.node(id).tag() != Some("img") { continue; }
+                let (src, has_w, has_h) = {
+                    let n = d.node(id);
+                    let a = n.attributes();
+                    (a.get("src").map(|s| s.to_string()), a.contains("width"), a.contains("height"))
+                };
+                let src = match src { Some(s) => s, None => continue };
+                if has_w && has_h { continue; }
+                if let Some((w, h, _)) = cache.get(&src) {
+                    let n = d.node_mut(id);
+                    if !has_w { n.attributes_mut().set("width".to_string(), w.to_string()); }
+                    if !has_h { n.attributes_mut().set("height".to_string(), h.to_string()); }
+                }
+            }
+        }
         let root = {
             let d = self.dom.borrow();
             layout_document(&d, &styles, self.viewport.width)
