@@ -63,6 +63,10 @@ final class BrowserViewController: NSViewController {
         let w = max(1, UInt32(contentView.bounds.width))
         let h = max(1, UInt32(contentView.bounds.height))
         page.setViewport(width: w, height: h, scale: Float(NSScreen.main?.backingScaleFactor ?? 1))
+        if ProcessInfo.processInfo.environment["SF_DUMP"] != nil, page.displayItems >= 0 {
+            let dump = "viewport=\(w)x\(h) display_items=\(page.displayItems) nodes=\(page.nodeCount)\n" + (page.textRunsJSON() ?? "")
+            try? dump.write(to: URL(fileURLWithPath: "/tmp/sf_dump.txt"), atomically: true, encoding: .utf8)
+        }
         if let pixels = page.copyPixels() {
             contentView.present(pixels: pixels, width: page.pixelWidth, height: page.pixelHeight, textRunsJSON: page.textRunsJSON())
         }
