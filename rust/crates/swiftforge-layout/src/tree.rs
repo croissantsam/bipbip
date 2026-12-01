@@ -545,6 +545,27 @@ impl<'a> Builder<'a> {
                 layout.rect.height = font_size * 1.6;
             }
         }
+        // Render an <input>'s placeholder (or value) as muted text inside the box.
+        if node.tag() == Some("input") {
+            let ph = node
+                .attributes()
+                .get("placeholder")
+                .map(|s| s.to_string())
+                .or_else(|| node.attributes().get("value").map(|s| s.to_string()));
+            if let Some(t) = ph {
+                if !t.is_empty() {
+                    let avail = (layout.rect.width - 12.0).max(10.0);
+                    layout.lines = self.line_break(&t, font_size, avail);
+                    layout.text = t;
+                    layout.color = (0x80, 0x80, 0x80);
+                    let lh = font_size * 1.2;
+                    let off = ((layout.rect.height - lh) / 2.0).max(0.0);
+                    for l in layout.lines.iter_mut() {
+                        l.y += off;
+                    }
+                }
+            }
+        }
         let _ = node;
         layout
     }

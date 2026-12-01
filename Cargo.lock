@@ -1038,13 +1038,8 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "serde_json",
- "swiftforge-css",
- "swiftforge-display",
- "swiftforge-html",
- "swiftforge-layout",
  "swiftforge-net",
  "swiftforge-page",
- "swiftforge-render",
 ]
 
 [[package]]
