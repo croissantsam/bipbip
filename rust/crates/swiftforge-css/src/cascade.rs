@@ -195,7 +195,7 @@ fn compute_subtree(
     }
 
     // Apply matching declarations in cascade order (specificity, then source).
-    let mut winners: Vec<(usize, (u32, u32, u32), String, Value)> = Vec::new();
+    let mut winners: Vec<(usize, (u32, u32, u32), bool, String, Value)> = Vec::new();
     let subject_tag = doc.node(id).tag();
     for rule_idx in index.candidates(subject_tag) {
         let rule = &sheet.rules[rule_idx];
@@ -208,18 +208,19 @@ fn compute_subtree(
             if selector.matches(doc, id) {
                 let spec = selector.specificity();
                 for decl in &rule.declarations {
-                    winners.push((rule_idx, spec, decl.name.clone(), decl.value.clone()));
+                    winners.push((rule_idx, spec, decl.important, decl.name.clone(), decl.value.clone()));
                 }
                 break; // one matching selector per rule is enough
             }
         }
     }
-    // Stable sort: lower specificity first, later source order wins (>=).
+    // Cascade order: !important first, then specificity, then source order (later wins).
     winners.sort_by(|a, b| {
-        a.1.cmp(&b.1)
+        a.2.cmp(&b.2) // important (true) sorts last -> wins
+            .then(a.1.cmp(&b.1))
             .then(a.0.cmp(&b.0))
     });
-    for (_, _, name, value) in winners {
+    for (_, _, _, name, value) in winners {
         style.set(&name, value);
     }
 

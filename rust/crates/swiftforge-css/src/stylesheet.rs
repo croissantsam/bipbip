@@ -8,6 +8,8 @@ use crate::value::Value;
 pub struct Declaration {
     pub name: String,
     pub value: Value,
+    /// !important — wins over non-important regardless of specificity.
+    pub important: bool,
 }
 
 /// A media query condition (M5 subset: min-width / max-width in px).

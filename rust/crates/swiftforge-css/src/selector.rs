@@ -75,8 +75,38 @@ fn matches_pseudo(doc: &Document, id: NodeId, pseudo: &str) -> bool {
                 false
             }
         }
-        // Unsupported pseudo-classes never match (documented gap).
-        _ => false,
+        "hover" | "focus" | "active" | "visited" | "checked" | "disabled" | "enabled" => false,
+        _ => {
+            // :nth-child(N) — 1-based index among element siblings.
+            if let Some(rest) = pseudo.strip_prefix("nth-child(") {
+                if let Some(num) = rest.strip_suffix(')') {
+                    if let Ok(want) = num.trim().parse::<usize>() {
+                        if let Some(p) = doc.node(id).parent() {
+                            let elems: Vec<NodeId> = doc.node(p).children().iter().copied()
+                                .filter(|&c| doc.node(c).kind() == NodeKind::Element).collect();
+                            return elems.iter().position(|&c| c == id).map(|i| i + 1) == Some(want);
+                        }
+                    }
+                }
+                return false;
+            }
+            // :not(simple-selector) — negate a tag/class/id match.
+            if let Some(rest) = pseudo.strip_prefix("not(") {
+                if let Some(inner) = rest.strip_suffix(')') {
+                    let mut comp = Compound::default();
+                    let tok = inner.trim();
+                    if let Some(cls) = tok.strip_prefix('.') {
+                        comp.classes.push(cls.to_string());
+                    } else if let Some(idv) = tok.strip_prefix('#') {
+                        comp.id = Some(idv.to_string());
+                    } else {
+                        comp.tag = Some(tok.to_ascii_lowercase());
+                    }
+                    return !comp.matches(doc, id);
+                }
+            }
+            false
+        }
     }
 }
 

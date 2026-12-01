@@ -77,6 +77,9 @@ fn parse_rules(
                 } else if pl.starts_with("keyframes") || pl.starts_with("-webkit-keyframes") {
                     let name = prelude.trim().splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim().to_string();
                     parse_keyframes(tokens, i, name, keyframes);
+                } else if pl == "supports" || pl.starts_with("supports") {
+                    // @supports: assume the condition holds, apply its rules.
+                    parse_rules(tokens, i, media.clone(), rules, keyframes);
                 } else {
                     // Unsupported at-rule: skip its block.
                     skip_block(tokens, i);
@@ -375,13 +378,20 @@ fn parse_one_declaration(tokens: &[CssToken]) -> Option<Declaration> {
     let colon = tokens.iter().position(|t| *t == CssToken::Delim(':'))?;
     let name_tokens = &tokens[..colon];
     let value_tokens = &tokens[colon + 1..];
-    let value_str = tokens_to_value_string(value_tokens);
+    let mut value_str = tokens_to_value_string(value_tokens);
+    // Detect trailing !important.
+    let mut important = false;
+    if let Some(idx) = value_str.to_ascii_lowercase().rfind("!important") {
+        important = true;
+        value_str.truncate(idx);
+    }
     // Custom property? name is an identifier starting with "--".
     if let Some(CssToken::Ident(ident)) = name_tokens.iter().find(|t| matches!(t, CssToken::Ident(_))) {
         if ident.starts_with("--") {
             return Some(Declaration {
                 name: ident.clone(),
                 value: crate::value::Value::Raw(value_str.trim().to_string()),
+                important,
             });
         }
     }
@@ -392,7 +402,7 @@ fn parse_one_declaration(tokens: &[CssToken]) -> Option<Declaration> {
             _ => None,
         })?;
     let value = parse_value(&value_str)?;
-    Some(Declaration { name, value })
+    Some(Declaration { name, value, important })
 }
 
 fn tokens_to_value_string(tokens: &[CssToken]) -> String {
