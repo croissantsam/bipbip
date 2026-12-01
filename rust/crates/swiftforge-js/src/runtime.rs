@@ -2167,6 +2167,15 @@ impl<'a> Interpreter<'a> {
                 if let Some(v) = self.ctx.get_global(name) {
                     return Ok(v);
                 }
+                // `window` is the global object: a property set on it is also a
+                // global binding (browser semantics).
+                if let Some(win) = self.global.borrow().get("window") {
+                    if let Value::Object(wo) = &win {
+                        if let Some(v) = wo.borrow().get(name) {
+                            return Ok(v.clone());
+                        }
+                    }
+                }
                 Err(Error::new(format!("ReferenceError: {name} is not defined")))
             }
             Expr::Array(elems) => {
