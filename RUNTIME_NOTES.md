@@ -141,3 +141,23 @@ These remaining failures are in the DOM layer (`document.querySelector`, `docume
 - `keywords_are_valid_property_names`, `new_target_and_computed_destructuring_parse`,
   `static_class_members_are_attached_to_the_constructor`,
   `regexp_exec_and_test`, `string_char_code_at` in `tests/m4.rs`.
+
+## Destructuring-assignment expressions
+
+### What was added
+- `({ a, b: c, d = 1, opts: { e }, ...rest } = rhs)` and `([a, , b] = rhs)`
+  now parse and evaluate as expressions.
+- `rhs` is evaluated **once** into a synthetic temp (IIFE), each target is
+  assigned, and the whole expression yields `rhs`.
+- Defaults are preserved: shorthand `{ a = 1 }` and rename `{ b: c = 1 }`
+  apply the default via `??` when the source property is null/undefined.
+- Object-literal parsing now tolerates the destructuring-only shorthand
+  `key = default` (encoded as an `Assign` marker consumed by the destructuring
+  layer).
+
+### Effect
+- `Charts-chartjs` and `Charts-observable-plot` are unblocked at parse time
+  (they now run; slow under software rendering / 10 iterations).
+
+### Tests
+- `destructuring_assignment_expression` in `tests/m4.rs`.

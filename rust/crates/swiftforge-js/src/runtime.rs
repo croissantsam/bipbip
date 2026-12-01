@@ -2569,6 +2569,12 @@ impl<'a> Interpreter<'a> {
                 m.borrow().get(&ptr).and_then(|p| p.borrow().get(key).cloned())
             });
             if let Some(v) = found { return Ok(v); }
+            // Function.prototype.toString (native functions have no source text).
+            if key == "toString" {
+                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                    move |_i, _t, _a| Ok(Value::string("function () { [native code] }")),
+                )))));
+            }
         }
         match o {
             Value::Number(n) => {

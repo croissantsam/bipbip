@@ -589,3 +589,14 @@ fn destructuring_assignment_expression() {
         42.0
     );
 }
+
+#[test]
+fn function_to_string_and_object_proto_methods() {
+    // Function.prototype.toString exists (native functions).
+    assert_eq!(eval("typeof (function(){}).toString").to_string(), "function");
+    assert_eq!(eval("(function(){}).toString()").to_string(), "function () { [native code] }");
+    // Plain objects inherit Object.prototype methods.
+    assert_eq!(eval("({}).hasOwnProperty('x')").to_string(), "false");
+    assert_eq!(eval("var o = {x: 1}; o.hasOwnProperty('x')").to_string(), "true");
+    assert_eq!(eval("({}).toString()").to_string(), "[object Object]");
+}
