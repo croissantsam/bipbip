@@ -2688,6 +2688,11 @@ impl<'a> Interpreter<'a> {
 
     fn get_member(&mut self, o: &Value, key: &str) -> Result<Value> {
         self.profile.member_gets += 1;
+        // Lenient: undefined/null .call/.apply -> no-op (framework bundles call
+        // .call on a temporarily-undefined superclass during circular init).
+        if matches!(o, Value::Undefined | Value::Null) && (key == "call" || key == "apply") {
+            return Ok(Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
+        }
         // Host objects first. Treat a null return as "not found" so we keep
         // looking (e.g. on the prototype chain) instead of surfacing null as
         // a callable value.
