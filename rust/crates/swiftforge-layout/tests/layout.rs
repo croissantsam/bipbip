@@ -143,3 +143,30 @@ fn flex_grow_proportional() {
     assert!((a.rect.width - 100.0).abs() < 1.0, "a width={}", a.rect.width);
     assert!((b.rect.width - 300.0).abs() < 1.0, "b width={}", b.rect.width);
 }
+
+#[test]
+fn grid_template_columns_fr() {
+    let (doc, root) = layout(
+        "<div class='g'><span class='a'>a</span><span class='b'>b</span></div>",
+        ".g{display:grid;grid-template-columns:1fr 2fr;width:300px}.a{}.b{}",
+        800.0,
+    );
+    let g = find(&root, "div", &doc).unwrap();
+    assert_eq!(g.children.len(), 2);
+    // 1fr 2fr of 300px -> 100px and 200px
+    assert!((g.children[0].rect.width - 100.0).abs() < 1.0, "a width={}", g.children[0].rect.width);
+    assert!((g.children[1].rect.width - 200.0).abs() < 1.0, "b width={}", g.children[1].rect.width);
+    assert!(g.children[1].rect.x >= g.children[0].rect.x + g.children[0].rect.width - 1.0, "b after a");
+}
+
+#[test]
+fn absolute_positioning_offsets() {
+    let (doc, root) = layout(
+        "<div class='p'><span class='a'>a</span></div>",
+        ".p{position:relative;width:200px;height:200px}.a{position:absolute;top:10px;left:20px}",
+        800.0,
+    );
+    let a = find(&root, "span", &doc).unwrap();
+    assert!((a.rect.x - 20.0).abs() < 1.0, "x={}", a.rect.x);
+    assert!((a.rect.y - 10.0).abs() < 1.0, "y={}", a.rect.y);
+}

@@ -48,8 +48,12 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         // handle absolute children inside flex
         for child in &mut plant.children {
             if child.position == 2 || child.position == 3 {
-                let top = if child.off_top.is_nan() { 0.0 } else { child.off_top };
-                let left = if child.off_left.is_nan() { 0.0 } else { child.off_left };
+                let top = if !child.off_top.is_nan() { child.off_top }
+                    else if !child.off_bottom.is_nan() { (plant.rect.height - child.off_bottom - child.rect.height).max(0.0) }
+                    else { 0.0 };
+                let left = if !child.off_left.is_nan() { child.off_left }
+                    else if !child.off_right.is_nan() { (plant.rect.width - child.off_right - child.rect.width).max(0.0) }
+                    else { 0.0 };
                 child.rect.x = content_x + left;
                 child.rect.y = content_y + top;
                 let cx = child.rect.x;
@@ -63,8 +67,12 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     for child in &mut plant.children {
         if child.position == 2 || child.position == 3 {
             // absolute/fixed: remove from flow
-            let top = if child.off_top.is_nan() { 0.0 } else { child.off_top };
-            let left = if child.off_left.is_nan() { 0.0 } else { child.off_left };
+            let top = if !child.off_top.is_nan() { child.off_top }
+                else if !child.off_bottom.is_nan() { (plant.rect.height - child.off_bottom - child.rect.height).max(0.0) }
+                else { 0.0 };
+            let left = if !child.off_left.is_nan() { child.off_left }
+                else if !child.off_right.is_nan() { (plant.rect.width - child.off_right - child.rect.width).max(0.0) }
+                else { 0.0 };
             child.rect.x = content_x + left;
             child.rect.y = content_y + top;
             let cx = child.rect.x;
@@ -89,7 +97,7 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         let child_content_y = child.rect.y;
         position_children(child, child_content_x, child_content_y);
         // relative offset
-        if child.position == 1 {
+        if child.position == 1 || child.position == 4 {
             if !child.off_top.is_nan() { child.rect.y += child.off_top; }
             if !child.off_left.is_nan() { child.rect.x += child.off_left; }
         }
@@ -347,6 +355,7 @@ impl<'a> Builder<'a> {
                     margin_auto_right: false,
                     text_decoration: false,
                     grid_columns: 1,
+            grid_tracks: Vec::new(),
                     grid_col_gap: 0.0,
                     grid_row_gap: 0.0,
                     image_src: String::new(),
@@ -482,6 +491,7 @@ impl<'a> Builder<'a> {
                 margin_auto_right: false,
                 text_decoration: false,
                 grid_columns: 1,
+            grid_tracks: Vec::new(),
                 grid_col_gap: 0.0,
                 grid_row_gap: 0.0,
                 image_src: String::new(),
@@ -541,6 +551,7 @@ impl<'a> Builder<'a> {
             margin_auto_right,
             text_decoration,
             grid_columns,
+            grid_tracks: Vec::new(),
             grid_col_gap,
             grid_row_gap,
             image_src,
@@ -647,6 +658,8 @@ impl<'a> Builder<'a> {
         }
         // visibility:hidden — skip painting this box (children may override).
         layout.hidden = matches!(style.get("visibility"), Some(swiftforge_css::Value::Ident(s)) if s.trim() == "hidden");
+        // Resolve grid-template-columns into track sizes (px; negative = fr units, 0 = auto).
+        layout.grid_tracks = parse_grid_tracks(style.get("grid-template-columns"), font_size, pct_basis);
         // Form controls with no text content still need a visible box.
         if layout.rect.height <= 0.0 {
             if matches!(node.tag(), Some("input") | Some("button") | Some("textarea") | Some("select")) {
@@ -923,6 +936,45 @@ fn split_keep_space(text: &str) -> Vec<String> {
     }
     out
 }
+/// Parse `grid-template-columns` into track sizes. Positive = px, negative = -fr, 0 = auto.
+fn parse_grid_tracks(value: Option<&swiftforge_css::Value>, font_size: f32, basis: f32) -> Vec<f32> {
+    let s = match value {
+        Some(swiftforge_css::Value::Ident(s)) => s.clone(),
+        Some(swiftforge_css::Value::Raw(s)) => s.clone(),
+        _ => return Vec::new(),
+    };
+    let s = s.trim();
+    if s.is_empty() { return Vec::new(); }
+    // expand repeat(N, ...)
+    let mut tokens: Vec<String> = Vec::new();
+    if s.starts_with("repeat(") && s.ends_with(')') {
+        let inner = &s[7..s.len()-1];
+        if let Some(comma) = inner.find(',') {
+            let n: usize = inner[..comma].trim().parse().unwrap_or(1);
+            let rest = inner[comma+1..].trim();
+            for _ in 0..n { tokens.push(rest.to_string()); }
+        }
+    } else {
+        for t in s.split_whitespace() { tokens.push(t.to_string()); }
+    }
+    let mut out = Vec::new();
+    for t in tokens {
+        if let Some(fr) = t.strip_suffix("fr") {
+            let v: f32 = fr.trim().parse().unwrap_or(1.0);
+            out.push(-v); // negative = fr
+        } else if let Some(px) = t.strip_suffix("px") {
+            out.push(px.trim().parse().unwrap_or(0.0));
+        } else if let Some(pc) = t.strip_suffix('%') {
+            out.push(pc.trim().parse::<f32>().unwrap_or(0.0) / 100.0 * basis);
+        } else if t == "auto" {
+            out.push(0.0);
+        } else {
+            out.push(t.parse().unwrap_or(0.0));
+        }
+    }
+    out
+}
+
 /// Parse `grid-template-columns` into a column count (basic subset).
 fn parse_grid_columns(value: Option<&swiftforge_css::Value>) -> u32 {
     let Some(v) = value else { return 1; };
@@ -960,52 +1012,56 @@ fn parse_grid_columns(value: Option<&swiftforge_css::Value>) -> u32 {
     count.max(1)
 }
 
-/// Position grid children into a uniform column track grid.
+/// Position grid children into resolved column tracks (auto-placement row-major).
 fn position_grid(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
-    let cols = plant.grid_columns.max(1) as usize;
-    let col_gap = plant.grid_col_gap;
-    let row_gap = plant.grid_row_gap;
+    let cols = if !plant.grid_tracks.is_empty() { plant.grid_tracks.len() } else { plant.grid_columns.max(1) as usize };
+    let cols = cols.max(1);
+    let gap = plant.grid_col_gap;
+    let container_w = plant.rect.width.max(0.0);
+    // Resolve track sizes: negative = fr, 0 = auto.
+    let mut sizes: Vec<f32> = if !plant.grid_tracks.is_empty() { plant.grid_tracks.clone() } else { vec![0.0; cols] };
+    let fixed: f32 = sizes.iter().filter(|&&s| s > 0.0).sum();
+    let fr_total: f32 = sizes.iter().filter(|&&s| s < 0.0).map(|s| -s).sum();
+    let free = (container_w - fixed - gap * (cols as f32 - 1.0)).max(0.0);
+    let auto_share = if fr_total > 0.0 { 0.0 } else { free / cols as f32 };
+    for s in sizes.iter_mut() {
+        if *s < 0.0 {
+            *s = if fr_total > 0.0 { free * (-*s) / fr_total } else { 0.0 };
+        } else if *s == 0.0 {
+            *s = auto_share;
+        }
+    }
     let n = plant.children.len();
     if n == 0 { return; }
-    let container_width = plant.rect.width.max(0.0);
-    let total_col_gap = col_gap * (cols as f32 - 1.0).max(0.0);
-    let col_width = ((container_width - total_col_gap) / cols as f32).max(0.0);
-
-    // Measure max child height per row.
-    let mut row_heights: Vec<f32> = Vec::new();
+    let rows = (n + cols - 1) / cols;
+    // row heights
+    let mut row_heights = vec![0.0f32; rows];
     for i in 0..n {
-        let row = i / cols;
-        let h = plant.children[i].rect.height
-            + plant.children[i].margin.vertical()
-            + plant.children[i].padding.vertical()
-            + plant.children[i].border.vertical();
-        if row_heights.len() <= row { row_heights.push(0.0); }
-        if h > row_heights[row] { row_heights[row] = h; }
+        let r = i / cols;
+        let c = &plant.children[i];
+        let h = c.rect.height + c.margin.vertical() + c.padding.vertical() + c.border.vertical();
+        if h > row_heights[r] { row_heights[r] = h; }
     }
-    let mut row_y = Vec::new();
+    // y offsets
+    let mut row_y = Vec::with_capacity(rows);
     let mut acc = 0.0;
-    for h in &row_heights {
-        row_y.push(acc);
-        acc += h + row_gap;
-    }
-
+    for h in &row_heights { row_y.push(acc); acc += h + gap; }
+    // x offsets per column
+    let mut col_x = Vec::with_capacity(cols);
+    let mut xacc = 0.0;
+    for s in &sizes { col_x.push(xacc); xacc += s + gap; }
     for i in 0..n {
-        let row = i / cols;
-        let col = i % cols;
+        let r = i / cols;
+        let c = i % cols;
         let child = &mut plant.children[i];
-        let child_x = content_x + col as f32 * (col_width + col_gap) + child.margin.left + child.padding.left + child.border.left;
-        let child_y = content_y + row_y[row] + child.margin.top + child.padding.top + child.border.top;
-        child.rect.x = child_x;
-        child.rect.y = child_y;
-        // sized to track width if not explicitly set
-        if child.rect.width <= 0.0 || child.rect.width > col_width {
-            // leave content sizing; just position. (Do not force width.)
-        }
+        // size the item to its grid track (content-box).
+        child.rect.width = (sizes[c] - child.margin.horizontal() - child.padding.horizontal() - child.border.horizontal()).max(0.0);
+        child.rect.x = content_x + col_x[c] + child.margin.left + child.padding.left + child.border.left;
+        child.rect.y = content_y + row_y[r] + child.margin.top + child.padding.top + child.border.top;
         let cx = child.rect.x;
         let cy = child.rect.y;
         position_children(child, cx, cy);
     }
-    // update container height
     let total_height = row_y.last().copied().unwrap_or(0.0) + row_heights.last().copied().unwrap_or(0.0);
     plant.rect.height = total_height.max(plant.rect.height);
 }

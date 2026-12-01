@@ -65,6 +65,8 @@ pub struct LayoutBox {
     pub text_decoration: bool,
     /// For grid containers: number of columns.
     pub grid_columns: u32,
+    /// Resolved grid-template-columns track sizes (px). Empty = use grid_columns.
+    pub grid_tracks: Vec<f32>,
     /// For grid containers: column gap px.
     pub grid_col_gap: f32,
     /// For grid containers: row gap px.
