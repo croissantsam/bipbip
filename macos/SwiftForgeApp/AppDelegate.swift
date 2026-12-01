@@ -10,7 +10,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         engine = Engine(userAgent: "SwiftForge/0.1 (Macintosh; Apple Silicon)", diagnostics: true)
 
-        let contentRect = NSRect(x: 0, y: 0, width: 1280, height: 800)
+        // Size the window to the main screen's visible area (so the whole
+        // page fits without being clipped on smaller displays).
+        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let w = min(1280.0, visible.width - 20.0)
+        let h = min(800.0, visible.height - 20.0)
+        let contentRect = NSRect(x: 0, y: 0, width: w, height: h)
         window = NSWindow(
             contentRect: contentRect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
