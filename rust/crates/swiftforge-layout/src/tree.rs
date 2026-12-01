@@ -183,14 +183,36 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             }
         }
         let free = (container_width - line_main).max(0.0);
+        // flex-basis overrides the main size, then flex-grow shares positive free
+        // space proportionally (flex-shrink on overflow is handled by wrapping).
+        let mut grew = false;
+        if !column {
+            for &idx in line {
+                let b = plant.children[idx].flex_basis;
+                if b > 0.0 {
+                    plant.children[idx].rect.width = b;
+                }
+            }
+            let total_grow: f32 = line.iter().map(|&idx| plant.children[idx].flex_grow).sum();
+            if free > 0.0 && total_grow > 0.0 {
+                for &idx in line {
+                    let g = plant.children[idx].flex_grow;
+                    if g > 0.0 {
+                        plant.children[idx].rect.width += free * (g / total_grow);
+                    }
+                }
+                grew = true;
+            }
+        }
         // Auto margins on flex items absorb free space (e.g. `margin-left:auto`
         // pushes an item to the right). They take precedence over justify-content.
         let has_auto = line.iter().any(|&idx| {
             let c = &plant.children[idx];
             c.margin_auto_left || c.margin_auto_right
         });
+        let free = if grew { 0.0 } else { free };
         let mut remaining_free = if has_auto { free } else { 0.0 };
-        let (mut offset, extra_gap) = if has_auto {
+        let (mut offset, extra_gap) = if has_auto || grew {
             (0.0, 0.0)
         } else { match jc {
             1 => (free / 2.0, 0.0),
@@ -289,6 +311,9 @@ impl<'a> Builder<'a> {
                     justify_content: 0,
                     align_items: 0,
                     gap: 0.0,
+                    flex_grow: 0.0,
+                    flex_shrink: 1.0,
+                    flex_basis: 0.0,
                     text_align: 0,
                     line_height: 0.0,
                     margin_auto_left: false,
@@ -337,6 +362,18 @@ impl<'a> Builder<'a> {
         let is_auto = |v: Option<&swiftforge_css::Value>| matches!(v, Some(swiftforge_css::Value::Ident(s)) if s == "auto");
         let margin_auto_left = is_auto(style.get("margin-left")) || is_auto(style.get("margin"));
         let margin_auto_right = is_auto(style.get("margin-right")) || is_auto(style.get("margin"));
+        // flex item properties (used when this box is a child of a flex container).
+        let css_num = |v: Option<&swiftforge_css::Value>| -> Option<f32> {
+            match v {
+                Some(swiftforge_css::Value::Number(n)) => Some(*n),
+                Some(swiftforge_css::Value::Length(n, _)) => Some(*n),
+                Some(swiftforge_css::Value::Raw(s)) => s.trim().parse::<f32>().ok(),
+                _ => None,
+            }
+        };
+        let flex_grow = css_num(style.get("flex-grow")).unwrap_or(0.0);
+        let flex_shrink = css_num(style.get("flex-shrink")).unwrap_or(1.0);
+        let flex_basis = style.get("flex-basis").map(|v| v.to_px(font_size, avail_width)).unwrap_or(0.0);
         let padding = self.spacing(&style, "padding", avail_width);
         let border = self.spacing(&style, "border", avail_width);
 
@@ -408,6 +445,9 @@ impl<'a> Builder<'a> {
                 justify_content: 0,
                 align_items: 0,
                 gap: 0.0,
+                flex_grow: 0.0,
+                flex_shrink: 1.0,
+                flex_basis: 0.0,
                 text_align: 0,
                 line_height: 0.0,
                 margin_auto_left: false,
@@ -463,6 +503,9 @@ impl<'a> Builder<'a> {
             justify_content: 0,
             align_items: 0,
             gap: 0.0,
+            flex_grow,
+            flex_shrink,
+            flex_basis,
             text_align,
             line_height,
             margin_auto_left,

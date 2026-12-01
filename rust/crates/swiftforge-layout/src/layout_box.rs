@@ -47,6 +47,12 @@ pub struct LayoutBox {
     pub align_items: u8,
     /// Gap between flex children (px).
     pub gap: f32,
+    /// flex-grow (default 0): share of positive free space.
+    pub flex_grow: f32,
+    /// flex-shrink (default 1): share of negative free space (overflow).
+    pub flex_shrink: f32,
+    /// flex-basis main size in px; 0 = auto (use content size).
+    pub flex_basis: f32,
     /// Text alignment: 0=left,1=center,2=right.
     pub text_align: u8,
     /// Line height in px; 0 = default (1.2em).

@@ -111,3 +111,35 @@ fn display_none_zero_size() {
     // First p is display:none -> zero height.
     assert_eq!(div.children[0].rect.height, 0.0);
 }
+
+#[test]
+fn flex_grow_distributes_free_space() {
+    // Two items with flex-grow:1 share the container width equally.
+    let (doc, root) = layout(
+        "<div class='c'><span class='a'>a</span><span class='b'>b</span></div>",
+        ".c{display:flex;width:300px}.a{flex-grow:1}.b{flex-grow:1}",
+        800.0,
+    );
+    let c = find(&root, "div", &doc).unwrap();
+    assert_eq!(c.children.len(), 2);
+    let a = &c.children[0];
+    let b = &c.children[1];
+    assert!((a.rect.width - 150.0).abs() < 1.0, "a width={}", a.rect.width);
+    assert!((b.rect.width - 150.0).abs() < 1.0, "b width={}", b.rect.width);
+    assert!(b.rect.x >= a.rect.x + a.rect.width - 1.0, "b should be after a");
+}
+
+#[test]
+fn flex_grow_proportional() {
+    // grow 1 and 3 -> 1/4 and 3/4 of free space.
+    let (doc, root) = layout(
+        "<div class='c'><span class='a'></span><span class='b'></span></div>",
+        ".c{display:flex;width:400px}.a{flex-grow:1}.b{flex-grow:3}",
+        800.0,
+    );
+    let c = find(&root, "div", &doc).unwrap();
+    let a = &c.children[0];
+    let b = &c.children[1];
+    assert!((a.rect.width - 100.0).abs() < 1.0, "a width={}", a.rect.width);
+    assert!((b.rect.width - 300.0).abs() < 1.0, "b width={}", b.rect.width);
+}
