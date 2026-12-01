@@ -4322,6 +4322,7 @@ impl<'a> Interpreter<'a> {
                     self.hoist_stmt(s, env);
                 }
             }
+            Stmt::Labeled(_, inner) => self.hoist_stmt(inner, env),
             Stmt::If { consequent, alternate, .. } => {
                 self.hoist_stmt(consequent, env);
                 if let Some(a) = alternate {

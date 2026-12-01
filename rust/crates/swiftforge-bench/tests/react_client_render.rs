@@ -1,14 +1,10 @@
-//! End-to-end render-pipeline milestone on a client-rendered React 18 app
+//! End-to-end render-pipeline validation on a client-rendered React 18 app
 //! (`ReactDOM.createRoot(...).render(...)`), fully offline.
 //!
-//! STATUS: the pipeline executes end to end — script execution → React
-//! scheduler (setTimeout) → render → commit → layout → paint (display items
-//! are produced). React 18 mounts a root but the initial commit then throws
-//! "Minified React error #160" (commitDeletionEffects cannot find the
-//! container for an empty text node React appended to the container), so the
-//! real children never paint. This test is `#[ignore]`d to document that exact
-//! blocker; it asserts only what works today (the pipeline runs and produces
-//! display items) and should be tightened once #160 is fixed.
+//! Exercises the whole pipeline: script execution → React scheduler
+//! (setTimeout) → render → commit → DOM mutation → layout → paint. Asserts
+//! that the actual UI text ("Hello SwiftForge", the paragraph, the button)
+//! is painted as text runs.
 //!
 //! Serve React/ReactDOM UMD from /tmp/sfreact (see scripts/fetch-react.sh).
 
@@ -54,8 +50,7 @@ impl Fetcher for Local {
 }
 
 #[test]
-#[ignore = "React 18 commit throws #160 (container not found) before children paint"]
-fn client_rendered_react_pipeline_runs() {
+fn client_rendered_react_paints_text() {
     let (mut page, report) = navigate(&Local, "http://local.test/", Viewport { width: 1000.0, height: 700.0 }).expect("nav");
     eprintln!("failed={} scripts={}", report.failed.len(), report.scripts);
     for e in report.failed.iter().take(5) { eprintln!("FAIL: {}", e); }
@@ -64,16 +59,13 @@ fn client_rendered_react_pipeline_runs() {
     for _ in 0..60 { let _ = page.run_script("0"); }
     let _ = page.render();
 
-    // The pipeline ran: layout + paint produced display items.
     eprintln!("display_items={} text_runs={}", page.display_items(), page.text_runs().len());
-    assert!(page.display_items() > 0, "render pipeline produced no display items");
+    let mut texts: Vec<String> = page.text_runs().iter().map(|r| r.text.clone()).collect();
+    texts.sort();
+    texts.dedup();
+    for t in &texts { eprintln!("  TEXT {:?}", t); }
 
-    // React mounted a root and scheduled work.
-    assert!(page.eval_for_test("!!document.getElementById('root')") == "true");
-
-    // Diagnostics for the #160 blocker.
-    eprintln!("createElement('div').nodeName={:?}", page.eval_for_test("document.createElement('div').nodeName"));
-    eprintln!("createTextNode('x').nodeName={:?}", page.eval_for_test("document.createTextNode('x').nodeName"));
-    eprintln!("root.childNodes.length={:?}", page.eval_for_test("document.getElementById('root').childNodes.length"));
-    eprintln!("root.childNodes[0].nodeName={:?}", page.eval_for_test("var c=document.getElementById('root').childNodes[0]; c?c.nodeName:'none'"));
+    assert!(texts.iter().any(|t| t.contains("Hello SwiftForge")), "h1 missing: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("client-rendered")), "p missing: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("Click me")), "button missing: {texts:?}");
 }
