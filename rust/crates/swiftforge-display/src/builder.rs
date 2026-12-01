@@ -19,6 +19,7 @@ pub enum Paint {
         rect: Rect,
         color: (u8, u8, u8),
         border_radius: f32,
+        opacity: f32,
     },
     /// Draw an RGBA image scaled into rect.
     Image {
@@ -72,6 +73,7 @@ fn collect(b: &LayoutBox, list: &mut DisplayList) {
                 },
                 color: bg,
                 border_radius: b.border_radius,
+                opacity: b.opacity,
             },
         });
     }
@@ -104,6 +106,7 @@ fn collect(b: &LayoutBox, list: &mut DisplayList) {
                         rect: Rect { x, y: baseline + 1.0, width: uw, height: 1.0 },
                         color: b.color,
                         border_radius: 0.0,
+                        opacity: b.opacity,
                     },
                 });
             }

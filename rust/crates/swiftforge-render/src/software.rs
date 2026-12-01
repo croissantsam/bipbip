@@ -26,7 +26,7 @@ impl Canvas {
         }
     }
 
-    fn fill_rect(&mut self, rect: &Rect, color: Color) {
+    fn fill_rect(&mut self, rect: &Rect, color: Color, alpha: f32) {
         let x0 = rect.x.max(0.0) as usize;
         let y0 = rect.y.max(0.0) as usize;
         let x1 = (rect.x + rect.width).max(0.0) as usize;
@@ -36,17 +36,18 @@ impl Canvas {
         for y in y0..y1 {
             for x in x0..x1 {
                 let idx = (y * self.width + x) * 4;
-                self.pixels[idx] = color.r;
-                self.pixels[idx + 1] = color.g;
-                self.pixels[idx + 2] = color.b;
+                let a = alpha.clamp(0.0, 1.0);
+                self.pixels[idx] = (color.r as f32 * a + self.pixels[idx] as f32 * (1.0 - a)) as u8;
+                self.pixels[idx + 1] = (color.g as f32 * a + self.pixels[idx + 1] as f32 * (1.0 - a)) as u8;
+                self.pixels[idx + 2] = (color.b as f32 * a + self.pixels[idx + 2] as f32 * (1.0 - a)) as u8;
                 self.pixels[idx + 3] = 255;
             }
         }
     }
 
-    fn fill_rect_rounded(&mut self, rect: &Rect, color: Color, radius: f32) {
+    fn fill_rect_rounded(&mut self, rect: &Rect, color: Color, radius: f32, alpha: f32) {
         if radius <= 0.0 {
-            self.fill_rect(rect, color);
+            self.fill_rect(rect, color, alpha);
             return;
         }
         let r = radius.max(0.0);
@@ -109,8 +110,8 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
     let mut canvas = Canvas::new(width, height);
     for item in &list.items {
         match &item.paint {
-            Paint::FillRect { rect, color, border_radius } => {
-                canvas.fill_rect_rounded(rect, Color { r: color.0, g: color.1, b: color.2 }, *border_radius);
+            Paint::FillRect { rect, color, border_radius, opacity } => {
+                canvas.fill_rect_rounded(rect, Color { r: color.0, g: color.1, b: color.2 }, *border_radius, *opacity);
             }
             Paint::Image { rect, pixels, img_width, img_height } => {
                 canvas.draw_image(rect, pixels, *img_width, *img_height);
@@ -135,7 +136,7 @@ pub fn render_without_text(list: &DisplayList, width: usize, height: usize) -> C
     let mut canvas = Canvas::new(width, height);
     for item in &list.items {
         match &item.paint {
-            Paint::FillRect { rect, color, .. } => canvas.fill_rect(rect, Color { r: color.0, g: color.1, b: color.2 }),
+            Paint::FillRect { rect, color, opacity, .. } => canvas.fill_rect(rect, Color { r: color.0, g: color.1, b: color.2 }, *opacity),
             Paint::Image { rect, pixels, img_width, img_height } => canvas.draw_image(rect, pixels, *img_width, *img_height),
             _ => {}
         }
@@ -201,7 +202,7 @@ fn draw_text(
             width: glyph_w,
             height: font_size * 0.8,
         };
-        canvas.fill_rect(&rect, c);
+        canvas.fill_rect(&rect, c, 1.0);
         cx += advance;
     }
 }
