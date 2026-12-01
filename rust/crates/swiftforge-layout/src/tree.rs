@@ -25,7 +25,7 @@ pub fn layout_document(
     let root = doc.root();
 
     // The document root behaves as a block spanning the viewport.
-    let mut root_box = builder.build_box(root, viewport_width, 0.0);
+    let mut root_box = builder.build_box(root, viewport_width, 0.0, viewport_width);
     root_box.kind = BoxKind::Block;
     root_box.rect.x = 0.0;
     root_box.rect.y = 0.0;
@@ -295,7 +295,7 @@ impl<'a> Builder<'a> {
     /// Build a layout box for `id` with the given available content width.
     /// Returns the box with its content rect positioned at (0,0) relative to
     /// its own top-left; the parent positions it.
-    fn build_box(&mut self, id: NodeId, avail_width: f32, _y: f32) -> LayoutBox {
+    fn build_box(&mut self, id: NodeId, avail_width: f32, _y: f32, pct_basis: f32) -> LayoutBox {
         // Hide non-visual elements so their (raw) text content is not rendered.
         if let Some(tag) = self.doc.node(id).tag() {
             if matches!(tag, "script" | "style" | "noscript" | "head" | "meta" | "link" | "title" | "template") {
@@ -555,7 +555,7 @@ impl<'a> Builder<'a> {
 
         // Flex container: lay out children in a row/column.
         if display == "flex" || display == "inline-flex" {
-            return self.build_flex(id, &style, width, font_size, &layout);
+            return self.build_flex(id, &style, width, font_size, &layout, pct_basis);
         }
 
         // Element: recurse into children, building block/inline children.
@@ -572,7 +572,7 @@ impl<'a> Builder<'a> {
             // M1: treat all children as block for stacking simplicity,
             // except text which becomes a line in the parent.
             if child_display == "block" || self.doc.node(child).kind() == NodeKind::Element {
-                let child_box = self.build_box(child, width, cursor_y);
+                let child_box = self.build_box(child, width, cursor_y, width);
                 let child_outer_h = child_box.rect.height
                     + child_box.padding.vertical()
                     + child_box.border.vertical()
@@ -610,7 +610,7 @@ impl<'a> Builder<'a> {
             .unwrap_or(cursor_y);
         layout.rect.height = content_h;
         // Explicit width overrides content/intrinsic width (e.g. width:100%).
-        let explicit_w = style.get("width").map(|v| v.to_px(font_size, avail_width)).filter(|w| *w > 0.0);
+        let explicit_w = style.get("width").map(|v| v.to_px(font_size, pct_basis)).filter(|w| *w > 0.0);
         if let Some(w) = explicit_w {
             layout.rect.width = w;
         }
@@ -661,31 +661,25 @@ impl<'a> Builder<'a> {
         width: f32,
         font_size: f32,
         base: &LayoutBox,
+        pct_basis: f32,
     ) -> LayoutBox {
-        let column = style
-            .get("flex-direction")
-            .and_then(|v| match v {
-                swiftforge_css::Value::Ident(s) => Some(s == "column" || s == "column-reverse"),
-                _ => None,
-            })
-            .unwrap_or(false);
-
-        let flex_wrap = style
-            .get("flex-wrap")
-            .and_then(|v| match v {
-                swiftforge_css::Value::Ident(s) => Some(s == "wrap" || s == "wrap-reverse"),
-                _ => None,
-            })
-            .unwrap_or(false);
-
-        let ident = |name: &str| -> Option<String> {
+        let ident_str = |name: &str| -> Option<String> {
             match style.get(name) {
                 Some(swiftforge_css::Value::Ident(s)) => Some(s.trim().to_string()),
                 Some(swiftforge_css::Value::Raw(s)) => Some(s.trim().to_string()),
                 _ => None,
             }
         };
-        let justify_content = match ident("justify-content").as_deref() {
+        let column = match ident_str("flex-direction").as_deref() {
+            Some("column") | Some("column-reverse") => true,
+            _ => false,
+        };
+        let flex_wrap = match ident_str("flex-wrap").as_deref() {
+            Some("wrap") | Some("wrap-reverse") => true,
+            _ => false,
+        };
+
+        let justify_content = match ident_str("justify-content").as_deref() {
             Some("center") => 1,
             Some("flex-end") | Some("end") => 2,
             Some("space-between") => 3,
@@ -694,7 +688,7 @@ impl<'a> Builder<'a> {
             _ => 0,
         };
 
-        let align_items = match ident("align-items").as_deref() {
+        let align_items = match ident_str("align-items").as_deref() {
             Some("flex-start") | Some("start") => 1,
             Some("center") => 2,
             Some("flex-end") | Some("end") => 3,
@@ -711,7 +705,7 @@ impl<'a> Builder<'a> {
             // Row flex items are content-sized (intrinsic main axis); column
             // flex items stretch to the container's cross size (width).
             let child_w = if column { width } else { 0.0 };
-            let mut child_box = self.build_box(child, child_w, 0.0);
+            let mut child_box = self.build_box(child, child_w, 0.0, width);
             // Flex items are blockified: their display becomes block-level
             // (inline/inline-block -> block). This is required for nested
             // flex/grid layouts to size and position correctly.
@@ -753,6 +747,10 @@ impl<'a> Builder<'a> {
             } else {
                 layout.rect.width = main_extent;
             }
+        }
+        // Explicit width (e.g. width:100%) resolves against the container basis.
+        if let Some(w) = style.get("width").map(|v| v.to_px(font_size, pct_basis)).filter(|w| *w > 0.0) {
+            layout.rect.width = w;
         }
         layout
     }
