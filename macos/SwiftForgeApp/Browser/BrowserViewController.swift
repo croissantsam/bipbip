@@ -64,12 +64,20 @@ final class BrowserViewController: NSViewController {
 
     private func setupSearch() {
         guard let page else { return }
-        searchNode = UInt32(page.evalNumber("document.querySelector('textarea.gLFyf, input[name=q], input.gLFyf, .gLFyf')?.__nodeId || 0"))
+        let _ = page.evalString("window.__sfSearch = document.querySelector('.gLFyf') || document.querySelector('textarea') || document.querySelector('input[name=q]')")
+        searchNode = UInt32(page.evalNumber("window.__sfSearch ? window.__sfSearch.__nodeId : 0"))
+        NSLog("SF searchNode=\(searchNode) tag=\(page.evalString("window.__sfSearch ? window.__sfSearch.tagName : 'none'") ?? "?")")
         contentView.onKey = { [weak self] event in self?.handleKey(event) }
+        NSLog("SF searchNode=\(searchNode)")
         if searchNode > 0 {
             page.dispatch(nodeId: searchNode, type: "focus")
-            contentView.window?.makeFirstResponder(contentView)
         }
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        // Make the page surface first responder so it receives key events.
+        view.window?.makeFirstResponder(contentView)
     }
 
     private func handleKey(_ event: NSEvent) {
@@ -193,6 +201,7 @@ final class BrowserViewController: NSViewController {
     }
 
     @objc private func contentClicked() {
+        view.window?.makeFirstResponder(contentView)
         simulateClick()
     }
 
