@@ -332,6 +332,11 @@ impl<'a> Builder<'a> {
         let border_radius = style.get("border-radius").map(|v| v.to_px(font_size, avail_width)).unwrap_or(0.0);
 
         let margin = self.spacing(&style, "margin", avail_width);
+        // Detect `auto` margins (longhand or shorthand) so flex/block layout can
+        // absorb free space with them.
+        let is_auto = |v: Option<&swiftforge_css::Value>| matches!(v, Some(swiftforge_css::Value::Ident(s)) if s == "auto");
+        let margin_auto_left = is_auto(style.get("margin-left")) || is_auto(style.get("margin"));
+        let margin_auto_right = is_auto(style.get("margin-right")) || is_auto(style.get("margin"));
         let padding = self.spacing(&style, "padding", avail_width);
         let border = self.spacing(&style, "border", avail_width);
 
