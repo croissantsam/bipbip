@@ -646,7 +646,13 @@ impl<'a> Builder<'a> {
             // Row flex items are content-sized (intrinsic main axis); column
             // flex items stretch to the container's cross size (width).
             let child_w = if column { width } else { 0.0 };
-            let child_box = self.build_box(child, child_w, 0.0);
+            let mut child_box = self.build_box(child, child_w, 0.0);
+            // Flex items are blockified: their display becomes block-level
+            // (inline/inline-block -> block). This is required for nested
+            // flex/grid layouts to size and position correctly.
+            if child_box.kind == BoxKind::Inline {
+                child_box.kind = BoxKind::Block;
+            }
             children.push(child_box);
         }
 
