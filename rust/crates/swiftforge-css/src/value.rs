@@ -50,8 +50,27 @@ impl Value {
                 LengthUnit::Percent => n / 100.0 * container,
             },
             Value::Number(n) => *n,
+            Value::Raw(s) | Value::Ident(s) => Self::eval_calc(s, font_size, container).unwrap_or(0.0),
             _ => 0.0,
         }
+    }
+
+    /// Evaluate a calc()/clamp() expression to px (best-effort).
+    fn eval_calc(s: &str, font_size: f32, container: f32) -> Option<f32> {
+        let s = s.trim();
+        if let Some(inner) = s.strip_prefix("calc(").and_then(|x| x.strip_suffix(')')) {
+            return eval_sum(inner, font_size, container);
+        }
+        if let Some(inner) = s.strip_prefix("clamp(").and_then(|x| x.strip_suffix(')')) {
+            let parts: Vec<&str> = inner.split(',').collect();
+            if parts.len() == 3 {
+                let lo = eval_sum(parts[0], font_size, container)?;
+                let v = eval_sum(parts[1], font_size, container)?;
+                let hi = eval_sum(parts[2], font_size, container)?;
+                return Some(v.max(lo).min(hi));
+            }
+        }
+        None
     }
 
     /// Resolve to an RGB color, if this is a color value.
@@ -152,4 +171,59 @@ fn named_color(s: &str) -> Option<NamedColor> {
         "transparent" => NamedColor::Transparent,
         _ => return None,
     })
+}
+
+/// Evaluate a sum of terms (a + b - c) to px.
+fn eval_sum(s: &str, fs: f32, c: f32) -> Option<f32> {
+    let mut total = 0.0;
+    let mut sign = 1.0;
+    for part in s.split(['+', '-']) {
+        let _ = part;
+    }
+    // simple split on + and - (no nested parens)
+    let mut tokens: Vec<(f32, f32)> = Vec::new(); // (sign, value)
+    let bytes: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    let mut cur = String::new();
+    let mut ops: Vec<f32> = vec![1.0];
+    while i < bytes.len() {
+        let ch = bytes[i];
+        if ch == '+' || ch == '-' {
+            if !cur.trim().is_empty() {
+                let v = eval_term(cur.trim(), fs, c)?;
+                tokens.push((ops[ops.len()-1], v));
+                cur.clear();
+            }
+            ops.push(if ch=='+' {1.0} else {-1.0});
+        } else {
+            cur.push(ch);
+        }
+        i += 1;
+    }
+    if !cur.trim().is_empty() {
+        let v = eval_term(cur.trim(), fs, c)?;
+        tokens.push((ops[ops.len()-1], v));
+    }
+    for (s2, v) in tokens { total += s2 * v; }
+    let _ = sign;
+    Some(total)
+}
+
+/// Evaluate a single term (number/unit, number*number, number/number).
+fn eval_term(s: &str, fs: f32, c: f32) -> Option<f32> {
+    let s = s.trim();
+    if let Some(v) = parse_value(s) {
+        if !matches!(v, Value::Raw(_) | Value::Ident(_)) {
+            return Some(v.to_px(fs, c));
+        }
+    }
+    // a * b or a / b
+    for op in ['*', '/'] {
+        if let Some(idx) = s.find(op) {
+            let a = eval_term(&s[..idx], fs, c)?;
+            let b = eval_term(&s[idx+1..], fs, c)?;
+            return Some(if op=='*' { a*b } else { if b==0.0 {0.0} else {a/b} });
+        }
+    }
+    parse_value(s).and_then(|v| if matches!(v, Value::Raw(_)|Value::Ident(_)) { None } else { Some(v.to_px(fs,c)) })
 }

@@ -20,3 +20,12 @@ fn nth_child_matches() {
     let span = doc.descendants(doc.root()).into_iter().find(|&i| doc.node(i).attributes().get("class")==Some("b")).unwrap();
     assert_eq!(format!("{:?}", styles.get(&span).unwrap().get("color")), "Some(NamedColor(Green))");
 }
+
+#[test]
+fn calc_and_clamp() {
+    use swiftforge_css::Value;
+    assert_eq!(Value::Raw("calc(100% - 20px)".into()).to_px(16.0, 200.0), 180.0);
+    assert_eq!(Value::Raw("calc(10px + 5px)".into()).to_px(16.0, 200.0), 15.0);
+    assert_eq!(Value::Raw("clamp(10px, 50px, 100px)".into()).to_px(16.0, 200.0), 50.0);
+    assert_eq!(Value::Raw("clamp(10px, 5px, 100px)".into()).to_px(16.0, 200.0), 10.0);
+}
