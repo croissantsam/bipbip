@@ -560,3 +560,32 @@ fn string_char_code_at() {
     assert_eq!(eval("'ABC'.charCodeAt(1)").to_number(), 66.0);
     assert!(eval("'A'.charCodeAt(5)").to_number().is_nan());
 }
+
+#[test]
+fn destructuring_assignment_expression() {
+    // Object destructuring assignment to existing bindings.
+    assert_eq!(
+        eval("var a, b; ({ a, b } = { a: 1, b: 2 }); a + b").to_number(),
+        3.0
+    );
+    // Rename and default (default applies when the source is undefined).
+    assert_eq!(
+        eval("var x, y; ({ a: x, b: y = 9 } = { a: 5 }); x + y").to_number(),
+        14.0
+    );
+    // Nested pattern.
+    assert_eq!(
+        eval("var p, w; ({ options: { p, w } } = { options: { p: 3, w: 4 } }); p * w").to_number(),
+        12.0
+    );
+    // Array destructuring assignment.
+    assert_eq!(
+        eval("var m, n; [m, n] = [7, 8]; m + n").to_number(),
+        15.0
+    );
+    // The expression's value is the right-hand side.
+    assert_eq!(
+        eval("var a; var r = ({ a } = { a: 42 }); r.a").to_number(),
+        42.0
+    );
+}

@@ -1283,6 +1283,26 @@ impl Parser {
         if let Some(op) = op {
             self.advance();
             let value = self.parse_assign()?;
+            // Destructuring assignment: `({ a, b: c, ...rest } = rhs)` or
+            // `([a, , b] = rhs)`. Evaluate `rhs` once into a temp, assign each
+            // target, and yield the temp as the expression's value.
+            if op == AssignOp::Assign && matches!(left, Expr::Object(_) | Expr::Array(_)) {
+                let tmp = format!("__sfdestr{}", self.pos);
+                let mut stmts = Vec::new();
+                destructure_assign_stmts(&left, Expr::Ident(tmp.clone()), &mut stmts);
+                stmts.push(Stmt::Return(Some(Expr::Ident(tmp.clone()))));
+                let f = Expr::Function {
+                    name: None,
+                    params: vec![tmp],
+                    body: stmts,
+                    async_: false,
+                };
+                return Ok(Expr::Call {
+                    callee: Box::new(f),
+                    args: vec![value],
+                    line: self.line(),
+                });
+            }
             Ok(Expr::Assign {
                 op,
                 target: Box::new(left),
@@ -1912,6 +1932,26 @@ impl Parser {
                         }
                     };
                     let wrap_computed = |v: Expr, k: &mut Option<Expr>| Expr::Array(vec![Some(k.take().unwrap_or(Expr::Undefined)), Some(v)]);
+                    // Shorthand with default (destructuring only): `{ a = 1 }`.
+                    // Encoded as an Assign marker (target = default) so the
+                    // destructuring layer can apply the default.
+                    if computed_key.is_none() && *self.peek() == TokenKind::Assign {
+                        self.advance();
+                        let default = self.parse_assign()?;
+                        let target = Expr::Ident(key.clone());
+                        props.push((
+                            key,
+                            Expr::Assign {
+                                op: AssignOp::Assign,
+                                target: Box::new(target),
+                                value: Box::new(default),
+                            },
+                        ));
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                        continue;
+                    }
                     // Method shorthand: `{ f() { ... } }`.
                     if *self.peek() == TokenKind::LParen {
                         let (params, defaults) = self.parse_params()?;
@@ -2306,6 +2346,71 @@ fn default_prologue(defaults: &[(String, Expr)]) -> Vec<Stmt> {
 }
 
 /// Keywords are valid property names after `.` and as object literal keys.
+/// Emit assignments that destructure `value` (a member of the temp) into the
+/// targets of `pattern` (an object/array literal used as an assignment target).
+fn destructure_assign_stmts(pattern: &Expr, base: Expr, out: &mut Vec<Stmt>) {
+    match pattern {
+        Expr::Object(props) => {
+            for (key, target) in props {
+                if key == "\u{0}spread" || key == "\u{0}computed" {
+                    continue;
+                }
+                let member = Expr::Member {
+                    object: Box::new(base.clone()),
+                    property: Box::new(Expr::String(key.clone())),
+                    computed: false,
+                };
+                destructure_target(target, member, out);
+            }
+        }
+        Expr::Array(elems) => {
+            for (i, el) in elems.iter().enumerate() {
+                if let Some(target) = el {
+                    if matches!(target, Expr::Spread(_)) {
+                        continue;
+                    }
+                    let member = Expr::Member {
+                        object: Box::new(base.clone()),
+                        property: Box::new(Expr::Number(i as f64)),
+                        computed: true,
+                    };
+                    destructure_target(target, member, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn destructure_target(target: &Expr, value: Expr, out: &mut Vec<Stmt>) {
+    match target {
+        Expr::Object(_) | Expr::Array(_) => destructure_assign_stmts(target, value, out),
+        Expr::Spread(inner) => destructure_target(inner, value, out),
+        // `target = default` marker: apply the default when the value is null/undefined.
+        Expr::Assign {
+            op: AssignOp::Assign,
+            target,
+            value: default,
+        } => {
+            let init = Expr::Logical {
+                op: LogicalOp::Coalesce,
+                left: Box::new(value),
+                right: default.clone(),
+            };
+            out.push(Stmt::Expr(Expr::Assign {
+                op: AssignOp::Assign,
+                target: target.clone(),
+                value: Box::new(init),
+            }));
+        }
+        _ => out.push(Stmt::Expr(Expr::Assign {
+            op: AssignOp::Assign,
+            target: Box::new(target.clone()),
+            value: Box::new(value),
+        })),
+    }
+}
+
 /// The identifier text for a token that may stand in for a name: a plain
 /// identifier, or a contextual keyword used as a name (e.g. `function from()`,
 /// `{ default: 1 }`). Real bundles use keywords as names constantly.
