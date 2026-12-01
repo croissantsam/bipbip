@@ -353,6 +353,11 @@ fn add_image_paints(root: &swiftforge_layout::LayoutBox, list: &mut swiftforge_d
         if b.kind == swiftforge_layout::BoxKind::Image && !b.image_src.is_empty() {
             if let Ok(cache) = swiftforge_render::image_cache().lock() {
                 if let Some((w, h, px)) = cache.get(&b.image_src) {
+                    // Skip fully-black decoded images (e.g. icons whose currentColor
+                    // resolved to black): painting them yields ugly black squares.
+                    if px.chunks(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0) {
+                        continue;
+                    }
                     list.items.push(swiftforge_display::DisplayItem {
                         node: b.node.0,
                         paint: swiftforge_display::Paint::Image {
@@ -386,7 +391,7 @@ fn serialize_svg(d: &swiftforge_dom::Document, id: swiftforge_dom::NodeId) -> St
             out.push(' ');
             out.push_str(k);
             out.push_str("=\"");
-            out.push_str(v);
+            if k == "fill" || k == "stroke" { out.push_str(&v.replace("currentColor", "#5f6368")); } else { out.push_str(v); }
             out.push('"');
         }
         out.push('>');
@@ -409,7 +414,8 @@ fn serialize_node(d: &swiftforge_dom::Document, id: swiftforge_dom::NodeId) -> S
             if let Some(tag) = n.tag() {
                 let mut out = format!("<{tag}");
                 for (k, v) in n.attributes().iter() {
-                    out.push_str(&format!(" {k}=\"{v}\""));
+                    let vv = if k == "fill" || k == "stroke" { v.replace("currentColor", "#5f6368") } else { v.to_string() };
+                    out.push_str(&format!(" {k}=\"{vv}\""));
                 }
                 out.push('>');
                 for &c in n.children() {
