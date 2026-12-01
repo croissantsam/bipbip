@@ -210,9 +210,21 @@ final class BrowserViewController: NSViewController {
         guard let page else { return }
         let urlString = addressBar.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !urlString.isEmpty else { return }
-        let result = urlString.hasPrefix("file://")
-            ? page.loadURL(urlString)
-            : page.loadFile(urlString)
+        let result: SFResult
+        if urlString.hasPrefix("file://") {
+            result = page.loadFile(urlString)
+        } else if urlString.hasPrefix("http://") || urlString.hasPrefix("https://") {
+            result = page.loadURL(urlString)
+        } else if urlString.contains(" ") {
+            // No scheme and contains spaces -> treat as a search query.
+            let q = urlString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? urlString
+            addressBar.stringValue = "https://www.google.com/search?q=\(q)"
+            result = page.loadURL("https://www.google.com/search?q=\(q)")
+        } else {
+            // Looks like a domain -> https.
+            addressBar.stringValue = "https://\(urlString)"
+            result = page.loadURL("https://\(urlString)")
+        }
         if !result.ok {
             let msg = SFResult.lastError() ?? "navigation failed"
             statusLabel.stringValue = "Cannot load yet: \(msg)"
