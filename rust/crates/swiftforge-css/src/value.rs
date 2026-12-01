@@ -76,6 +76,9 @@ impl Value {
     /// Resolve to an RGB color, if this is a color value.
     pub fn to_rgb(&self) -> Option<(u8, u8, u8)> {
         match self {
+            Value::Raw(s) | Value::Ident(s) => {
+                s.strip_prefix("color-mix(").and_then(|x| x.strip_suffix(')')).and_then(parse_color_mix).and_then(|v| v.to_rgb())
+            }
             Value::Color(r, g, b) => Some((*r, *g, *b)),
             Value::NamedColor(c) => Some(match c {
                 NamedColor::Black => (0, 0, 0),
@@ -99,6 +102,11 @@ pub fn parse_value(input: &str) -> Option<Value> {
     }
     if let Some(hex) = s.strip_prefix('#') {
         return parse_hex(hex);
+    }
+    if let Some(rest) = s.strip_prefix("color-mix(").and_then(|x| x.strip_suffix(')')) {
+        if let Some(v) = parse_color_mix(rest) {
+            return Some(v);
+        }
     }
     if let Some(v) = parse_var(s) {
         return Some(v);
@@ -226,4 +234,28 @@ fn eval_term(s: &str, fs: f32, c: f32) -> Option<f32> {
         }
     }
     parse_value(s).and_then(|v| if matches!(v, Value::Raw(_)|Value::Ident(_)) { None } else { Some(v.to_px(fs,c)) })
+}
+
+/// Parse `color-mix(in <space>, <c1> <p1>%, <c2> <p2>%)` → blended Color.
+fn parse_color_mix(s: &str) -> Option<Value> {
+    // drop "in <space>,"
+    let s = s.splitn(2, ',').nth(1).unwrap_or(s);
+    let parts: Vec<&str> = s.split(',').map(|x| x.trim()).collect();
+    if parts.len() < 2 { return None; }
+    let parse_color = |t: &str| -> Option<(u8,u8,u8)> {
+        let t = t.split_whitespace().next().unwrap_or(t);
+        parse_value(t).and_then(|v| v.to_rgb())
+    };
+    let c1 = parse_color(parts[0])?;
+    let c2 = parse_color(parts[1])?;
+    // weights (default 50/50)
+    let w1 = parts[0].split_whitespace().nth(1).and_then(|x| x.strip_suffix('%')).and_then(|x| x.parse::<f32>().ok()).unwrap_or(50.0);
+    let w2 = parts[1].split_whitespace().nth(1).and_then(|x| x.strip_suffix('%')).and_then(|x| x.parse::<f32>().ok()).unwrap_or(50.0);
+    let total = (w1 + w2).max(1.0);
+    let a = w1 / total;
+    let b = w2 / total;
+    let r = (c1.0 as f32 * a + c2.0 as f32 * b).round() as u8;
+    let g = (c1.1 as f32 * a + c2.1 as f32 * b).round() as u8;
+    let bl = (c1.2 as f32 * a + c2.2 as f32 * b).round() as u8;
+    Some(Value::Color(r, g, bl))
 }

@@ -44,6 +44,8 @@ pub struct Rule {
     pub declarations: Vec<Declaration>,
     /// If set, the rule only applies when the media query matches.
     pub media: Option<MediaQuery>,
+    /// Cascade layer index (higher = later layer = wins). 0 = unlayered.
+    pub layer: u32,
 }
 
 /// A parsed stylesheet: an ordered list of rules.

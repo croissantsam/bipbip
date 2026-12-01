@@ -12,7 +12,7 @@ pub fn parse_stylesheet(input: &str) -> Stylesheet {
     let mut rules = Vec::new();
     let mut keyframes = std::collections::HashMap::new();
     let mut i = 0;
-    parse_rules(&tokens, &mut i, None, &mut rules, &mut keyframes);
+    parse_rules(&tokens, &mut i, None, &mut rules, &mut keyframes, 0);
     Stylesheet { rules, keyframes }
 }
 
@@ -50,6 +50,7 @@ fn parse_rules(
     media: Option<crate::stylesheet::MediaQuery>,
     rules: &mut Vec<Rule>,
     keyframes: &mut std::collections::HashMap<String, Vec<(f32, Vec<Declaration>)>>,
+    layer: u32,
 ) {
     while *i < tokens.len() && tokens[*i] != CssToken::Eof {
         // Skip leading whitespace between rules.
@@ -73,13 +74,21 @@ fn parse_rules(
                 let pl = prelude.trim().to_ascii_lowercase();
                 if pl == "media" || pl.starts_with("media") {
                     let mq = parse_media_query(&prelude);
-                    parse_rules(tokens, i, Some(mq), rules, keyframes);
+                    parse_rules(tokens, i, Some(mq), rules, keyframes, layer);
                 } else if pl.starts_with("keyframes") || pl.starts_with("-webkit-keyframes") {
                     let name = prelude.trim().splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim().to_string();
                     parse_keyframes(tokens, i, name, keyframes);
+                } else if pl == "layer" || pl.starts_with("layer") {
+                    let mut next = layer + 1;
+                    if pl.starts_with("layer") && prelude.trim().len() > 5 {
+                        // named layer; still just a new layer index
+                    }
+                    parse_rules(tokens, i, media.clone(), rules, keyframes, next);
+                    next = layer;
+                    let _ = next;
                 } else if pl == "supports" || pl.starts_with("supports") {
                     // @supports: assume the condition holds, apply its rules.
-                    parse_rules(tokens, i, media.clone(), rules, keyframes);
+                    parse_rules(tokens, i, media.clone(), rules, keyframes, layer);
                 } else {
                     // Unsupported at-rule: skip its block.
                     skip_block(tokens, i);
@@ -124,6 +133,7 @@ fn parse_rules(
                 selectors,
                 declarations,
                 media: media.clone(),
+                layer,
             });
         }
     }

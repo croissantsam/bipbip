@@ -29,3 +29,10 @@ fn calc_and_clamp() {
     assert_eq!(Value::Raw("clamp(10px, 50px, 100px)".into()).to_px(16.0, 200.0), 50.0);
     assert_eq!(Value::Raw("clamp(10px, 5px, 100px)".into()).to_px(16.0, 200.0), 10.0);
 }
+
+#[test]
+fn color_mix_blends() {
+    use swiftforge_css::Value;
+    let v = Value::Raw("color-mix(in srgb, red, blue)".into());
+    assert_eq!(v.to_rgb(), Some((128, 0, 128)));
+}

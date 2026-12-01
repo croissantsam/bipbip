@@ -224,7 +224,8 @@ fn compute_subtree(
     }
     // Cascade order: !important first, then specificity, then source order (later wins).
     winners.sort_by(|a, b| {
-        a.2.cmp(&b.2) // important (true) sorts last -> wins
+        sheet.rules[a.0].layer.cmp(&sheet.rules[b.0].layer) // later layer wins
+            .then(a.2.cmp(&b.2)) // important (true) sorts last -> wins
             .then(a.1.cmp(&b.1))
             .then(a.0.cmp(&b.0))
     });
