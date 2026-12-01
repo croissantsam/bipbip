@@ -271,7 +271,7 @@ impl<'a> Lexer<'a> {
             None => true,
             Some(t) => matches!(t.kind,
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace
-                | TokenKind::Comma | TokenKind::Assign | TokenKind::Colon
+                | TokenKind::Comma | TokenKind::Semicolon | TokenKind::Assign | TokenKind::Colon
                 | TokenKind::Return | TokenKind::Plus | TokenKind::Minus
                 | TokenKind::Star | TokenKind::Slash | TokenKind::EqEq
                 | TokenKind::EqEqEq | TokenKind::NotEq | TokenKind::NotEqEq
@@ -279,9 +279,7 @@ impl<'a> Lexer<'a> {
                 | TokenKind::Question | TokenKind::Arrow
                 | TokenKind::Typeof | TokenKind::Void | TokenKind::Delete
                 | TokenKind::Case | TokenKind::Throw | TokenKind::Not
-                | TokenKind::BitNot
-                | TokenKind::PlusPlus | TokenKind::MinusMinus | TokenKind::NullKw
-                | TokenKind::Undefined | TokenKind::True | TokenKind::False),
+                | TokenKind::BitNot),
         }
     }
 

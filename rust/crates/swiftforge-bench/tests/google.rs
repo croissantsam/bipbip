@@ -34,6 +34,9 @@ fn google_home_loads_and_renders() {
     } else {
         (Vec::new(), 0)
     };
+    for (i, e) in script_errors.iter().take(12).enumerate() {
+        eprintln!("script_err[{i}]: {e}");
+    }
 
     // Paint, reading the canvas dimensions, then release the borrow.
     let (canvas_w, canvas_h) = {

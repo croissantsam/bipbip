@@ -2684,6 +2684,12 @@ impl<'a> Interpreter<'a> {
                 if key == "includes" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| Ok(Value::Bool(s.contains(&a.first().map(|v|v.to_string()).unwrap_or_default())))))))); }
                 if key == "toUpperCase" { let s = s.to_uppercase(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
                 if key == "toLowerCase" { let s = s.to_lowercase(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
+                if key == "search" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+                    let pat = a.first().cloned().unwrap_or(Value::Undefined);
+                    let src = if let Value::Object(o) = &pat { o.borrow().get("source").map(|v| v.to_string()).unwrap_or_default() } else { pat.to_string() };
+                    let idx = crate::regex::find_matches(&src, &s).into_iter().next().map(|(i,_)| i as f64).unwrap_or(-1.0);
+                    Ok(Value::Number(idx))
+                }))))); }
                 if key == "concat" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let mut out = s.to_string(); for x in a { out.push_str(&x.to_string()); } Ok(Value::string(out)) }))))); }
                 if key == "charAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); let ch=s.chars().nth(i).map(|c|c.to_string()).unwrap_or_default(); Ok(Value::string(ch)) }))))); }
                 if key == "charCodeAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); match s.chars().nth(i) { Some(c) => Ok(Value::Number(c as u32 as f64)), None => Ok(Value::Number(f64::NAN)) } }))))); }
@@ -4382,12 +4388,10 @@ fn array_ctor() -> Value {
         })))),
     );
     let f = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::array(Vec::new()))))));
-    if let Value::Object(o) = &f {
-        o.borrow_mut().set("prototype", proto.clone());
-    }
-    // Array.from(iterable)
-    if let Value::Object(o) = &f {
-        o.borrow_mut().set("from", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+    if let Value::Function(fun) = &f {
+        set_fn_prop(fun, "prototype", proto.clone());
+        // Array.from(iterable)
+        set_fn_prop(fun, "from", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
             let src = a.first().cloned().unwrap_or(Value::Undefined);
             if let Value::Object(o) = &src {
                 let o = o.borrow();
@@ -4397,7 +4401,7 @@ fn array_ctor() -> Value {
             }
             Ok(Value::array(Vec::new()))
         })))));
-        o.borrow_mut().set("isArray", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        set_fn_prop(fun, "isArray", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
             let is_array = matches!(a.first(), Some(Value::Object(o)) if o.borrow().is_array);
             Ok(Value::Bool(is_array))
         })))));
