@@ -183,7 +183,16 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             }
         }
         let free = (container_width - line_main).max(0.0);
-        let (mut offset, extra_gap) = match jc {
+        // Auto margins on flex items absorb free space (e.g. `margin-left:auto`
+        // pushes an item to the right). They take precedence over justify-content.
+        let has_auto = line.iter().any(|&idx| {
+            let c = &plant.children[idx];
+            c.margin_auto_left || c.margin_auto_right
+        });
+        let mut remaining_free = if has_auto { free } else { 0.0 };
+        let (mut offset, extra_gap) = if has_auto {
+            (0.0, 0.0)
+        } else { match jc {
             1 => (free / 2.0, 0.0),
             2 => (free, 0.0),
             3 => {
@@ -198,7 +207,7 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
                 (g, g)
             }
             _ => (0.0, 0.0),
-        };
+        } };
 
         // line height
         let mut line_height: f32 = 0.0;
@@ -210,6 +219,10 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
 
         for (j, &idx) in line.iter().enumerate() {
             let child = &mut plant.children[idx];
+            if child.margin_auto_left {
+                offset += remaining_free;
+                remaining_free = 0.0;
+            }
             let cross_free = (line_height - (child.rect.height + child.margin.vertical() + child.padding.vertical() + child.border.vertical())).max(0.0);
             let cross_offset = match ai {
                 1 => 0.0,
@@ -224,6 +237,10 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             position_children(child, cx, cy);
             let w = child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal();
             offset += w;
+            if child.margin_auto_right {
+                offset += remaining_free;
+                remaining_free = 0.0;
+            }
             if j + 1 < line_count {
                 offset += gap + extra_gap;
             }
