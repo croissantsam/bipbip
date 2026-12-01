@@ -315,6 +315,11 @@ impl InteractivePage {
         self.ctx.state.modules.borrow().len()
     }
     /// Set resource root for loading iframe `src` through `Fetcher`.
+    /// Set the fetcher for on-demand module loading (dynamic import).
+    pub fn set_fetcher(&mut self, f: Rc<dyn swiftforge_net::Fetcher>) {
+        self.ctx.set_fetcher(f);
+    }
+
     pub fn set_mirror_root(&mut self, root: &str) {
         self.ctx.state.mirror_root.borrow_mut().clone_from(&root.to_string());
     }

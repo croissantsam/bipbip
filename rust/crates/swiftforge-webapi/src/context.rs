@@ -36,6 +36,8 @@ pub struct WebState {
     pub console: RefCell<Vec<String>>,
     /// Module sources for ES imports: specifier -> source text.
     pub modules: RefCell<std::collections::HashMap<String, String>>,
+    /// Optional network fetcher for on-demand module loading (dynamic import).
+    pub fetcher: RefCell<Option<Rc<dyn swiftforge_net::Fetcher>>>,
     /// window event handlers: (type, callback).
     pub window_handlers: RefCell<Vec<(String, swiftforge_js::Value)>>,
     /// docKey -> document registry (0 = main; >0 nested iframes).
@@ -76,6 +78,11 @@ pub struct WebContext {
 }
 
 impl WebContext {
+    /// Set the network fetcher used for on-demand module loading.
+    pub fn set_fetcher(&self, f: Rc<dyn swiftforge_net::Fetcher>) {
+        *self.state.fetcher.borrow_mut() = Some(f);
+    }
+
     /// Create a new context over an empty document.
     pub fn new() -> (WebContext, Value) {
         let dom = Rc::new(RefCell::new(Document::new()));
@@ -99,6 +106,7 @@ impl WebContext {
             active_doc: std::cell::Cell::new(0),
             console: RefCell::new(Vec::new()),
             modules: RefCell::new(std::collections::HashMap::new()),
+            fetcher: RefCell::new(None),
             window_handlers: RefCell::new(Vec::new()),
             documents: documents.clone(),
             frames: RefCell::new(std::collections::HashMap::new()),
@@ -1178,6 +1186,16 @@ impl Context for WebContext {
     fn get_module_source(&self, spec: &str) -> Option<String> {
         if let Some(src) = self.state.modules.borrow().get(spec) {
             return Some(src.clone());
+        }
+        // On-demand fetch (dynamic import of an absolute http(s) URL).
+        if let Some(f) = self.state.fetcher.borrow().clone() {
+            if spec.starts_with("http") {
+                if let Ok(r) = f.fetch(spec, swiftforge_net::RedirectPolicy::default()) {
+                    let src = r.into_resource().text();
+                    self.state.modules.borrow_mut().insert(spec.to_string(), src.clone());
+                    return Some(src);
+                }
+            }
         }
         // Resolve relative imports of nested-frame scripts from the mirror.
         let root = self.state.mirror_root.borrow().clone();

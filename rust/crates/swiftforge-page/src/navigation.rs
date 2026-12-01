@@ -3,6 +3,7 @@
 //! interactive page. Relative URLs are resolved against the document URL.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use swiftforge_html::parse;
 use swiftforge_net::{Fetcher, RedirectPolicy};
@@ -22,7 +23,7 @@ pub struct NavigationReport {
 
 /// Navigate to `url`, loading the document and its subresources, and return a
 /// ready-to-render interactive page plus a report.
-pub fn navigate<F: Fetcher>(
+pub fn navigate<F: Fetcher + Clone + 'static>(
     fetcher: &F,
     url: &str,
     viewport: Viewport,
@@ -80,6 +81,7 @@ pub fn navigate<F: Fetcher>(
     }
 
     let mut page = InteractivePage::new(&html, viewport);
+    page.set_fetcher(Rc::new(fetcher.clone()));
     if !css.is_empty() {
         page.add_author_css(&css);
     }
