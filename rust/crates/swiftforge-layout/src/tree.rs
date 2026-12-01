@@ -636,6 +636,12 @@ impl<'a> Builder<'a> {
         if let Some(w) = explicit_w {
             layout.rect.width = w;
         }
+        // max-width caps the used width (e.g. a centered search box).
+        if let Some(mw) = style.get("max-width").map(|v| v.to_px(font_size, pct_basis)).filter(|w| *w > 0.0) {
+            if layout.rect.width > mw {
+                layout.rect.width = mw;
+            }
+        }
         // Form controls with no text content still need a visible box.
         if layout.rect.height <= 0.0 {
             if matches!(node.tag(), Some("input") | Some("button") | Some("textarea") | Some("select")) {
