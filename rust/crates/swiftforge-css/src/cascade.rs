@@ -207,8 +207,16 @@ fn compute_subtree(
         for selector in &rule.selectors {
             if selector.matches(doc, id) {
                 let spec = selector.specificity();
+                // Detect ::before / ::after on the subject compound.
+                let pseudo = selector.compounds.last()
+                    .and_then(|c| c.pseudos.iter().find(|p| *p=="before" || *p=="after"));
+                let prefix = match pseudo.map(|s| s.as_str()) {
+                    Some("before") => "__before:",
+                    Some("after") => "__after:",
+                    _ => "",
+                };
                 for decl in &rule.declarations {
-                    winners.push((rule_idx, spec, decl.important, decl.name.clone(), decl.value.clone()));
+                    winners.push((rule_idx, spec, decl.important, format!("{prefix}{}", decl.name), decl.value.clone()));
                 }
                 break; // one matching selector per rule is enough
             }
