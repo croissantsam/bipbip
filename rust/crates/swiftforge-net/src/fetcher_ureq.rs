@@ -47,7 +47,12 @@ impl Fetcher for UreqFetcher {
             let request = self
                 .agent
                 .get(current.clone())
-                .header("user-agent", "SwiftForge/0.1");
+                .header(
+                    "user-agent",
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+                )
+                .header("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("accept-language", "fr-FR,fr;q=0.9,en;q=0.8");
 
             let http_resp = match request.call() {
                 Ok(r) => r,
