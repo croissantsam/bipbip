@@ -247,6 +247,11 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate)     fn await_value(&mut self, v: Value) -> Result<Value> {
+        if std::env::var("SF_DEBUG_AWAIT").is_ok() {
+            if let Value::Promise(p) = &v {
+                eprintln!("AWAIT enter state={:?} off={}", p.borrow().state, self.last_call_offset);
+            }
+        }
         match v {
             Value::Promise(p) => {
                 let mut guard = 0;
@@ -255,7 +260,12 @@ impl<'a> Interpreter<'a> {
                     let state = p.borrow().state;
                     let inner = p.borrow().value.clone();
                     match state {
-                        PromiseState::Fulfilled => return Ok(inner),
+                        PromiseState::Fulfilled => {
+                            if std::env::var("SF_DEBUG_AWAIT").is_ok() {
+                                eprintln!("AWAIT fulfilled off={}", self.last_call_offset);
+                            }
+                            return Ok(inner);
+                        }
                         PromiseState::Rejected => {
                             // Surface as a JS throw so the enclosing
                             // try/catch (Promise.race timeouts, etc.) works.
@@ -265,6 +275,9 @@ impl<'a> Interpreter<'a> {
                         PromiseState::Pending => {
                             guard += 1;
                             if guard > 100_000 {
+                                if std::env::var("SF_DEBUG_AWAIT").is_ok() {
+                                    eprintln!("AWAIT give-up (guard) off={}", self.last_call_offset);
+                                }
                                 return Ok(Value::Undefined);
                             }
                             // Drive the host loop (timers/rAF) to settle it.
@@ -279,7 +292,12 @@ impl<'a> Interpreter<'a> {
                                         }
                                     }
                                 }
-                                None => return Ok(Value::Undefined),
+                                None => {
+                                    if std::env::var("SF_DEBUG_AWAIT").is_ok() {
+                                        eprintln!("AWAIT give-up (no events) off={}", self.last_call_offset);
+                                    }
+                                    return Ok(Value::Undefined);
+                                }
                             }
                         }
                     }

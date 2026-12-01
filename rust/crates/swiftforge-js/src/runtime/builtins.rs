@@ -573,6 +573,42 @@ impl<'a> Interpreter<'a> {
             Ok(obj)
         }))));
         self.global.borrow_mut().define("URLSearchParams".to_string(), ctor);
+
+        // Dynamic import(spec): returns a Promise that resolves to the module
+        // namespace. The module source is resolved against the current module
+        // URL and fetched on demand (modulepreload / http). This is what lets
+        // code-split chunks (e.g. TanStack route chunks) load at runtime, which
+        // streaming hydration depends on to resolve the router promise.
+        let import_fn = Value::Function(Rc::new(Function::Native(Box::new(
+            |it, _this, args| {
+                let spec = args.first().map(|v| v.to_string()).unwrap_or_default();
+                let resolved = it.resolve_specifier(&spec);
+                let promise = it.new_promise();
+                let source = it
+                    .ctx
+                    .get_module_source(&resolved)
+                    .or_else(|| it.ctx.get_module_source(&spec));
+                match source {
+                    Some(src) => {
+                        let prev = it.current_module.replace(resolved.clone());
+                        let r = it.eval_module_cached(&src, &resolved);
+                        it.current_module = prev;
+                        match r {
+                            Ok(exports) => it.resolve_promise(promise.clone(), exports)?,
+                            Err(e) => it.reject_promise(promise.clone(), Value::string(e.to_string()))?,
+                        }
+                    }
+                    None => {
+                        it.reject_promise(
+                            promise.clone(),
+                            Value::string(format!("TypeError: module not found: {spec}")),
+                        )?;
+                    }
+                }
+                Ok(Value::Promise(promise))
+            },
+        ))));
+        self.global.borrow_mut().define("import".to_string(), import_fn);
     }
 
     pub(crate)     fn install_math(&mut self) {

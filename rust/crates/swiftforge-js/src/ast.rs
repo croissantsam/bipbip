@@ -6,6 +6,15 @@ pub struct Program {
     pub body: Vec<Stmt>,
 }
 
+/// Declaration kind: `var` (function-scoped, hoisted) vs `let`/`const`
+/// (block-scoped, not hoisted).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VarKind {
+    Var,
+    Let,
+    Const,
+}
+
 /// Statements.
 #[derive(Debug, Clone)]
 pub enum Stmt {
@@ -14,6 +23,7 @@ pub enum Stmt {
     VarDecl {
         name: String,
         init: Option<Expr>,
+        kind: VarKind,
     },
     Return(Option<Expr>),
     If {

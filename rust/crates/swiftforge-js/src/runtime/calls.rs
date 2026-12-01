@@ -33,6 +33,21 @@ impl<'a> Interpreter<'a> {
                     ..
                 } => {
                     if std::env::var("SF_DEBUG_CALL").is_ok() { eprintln!("USERCALL2 name={:?} async={:?} argc={} this={}", name, async_, params.len(), this.to_string()); }
+                    if let Ok(watch) = std::env::var("SF_DEBUG_ENTER") {
+                        if name.as_deref() == Some(watch.as_str()) {
+                            let argv: Vec<String> = args
+                                .iter()
+                                .map(|v| match v {
+                                    Value::Object(o) => {
+                                        let b = o.borrow();
+                                        format!("obj{{{}}}", b.keys().join(","))
+                                    }
+                                    other => other.to_string(),
+                                })
+                                .collect();
+                            eprintln!("ENTER {watch} argc={} args=[{}]", args.len(), argv.join(", "));
+                        }
+                    }
                     self.depth += 1;
                     if self.depth > MAX_DEPTH {
                         self.depth -= 1;
@@ -94,7 +109,13 @@ impl<'a> Interpreter<'a> {
                 let module = self.current_module.clone().unwrap_or_default();
                 let line = self.last_call_line;
                 let off = self.last_call_offset;
-                let stack = self.call_stack.iter().rev().take(8).cloned().collect::<Vec<_>>().join(" <- ");
+                let stack = {
+                    let depth = std::env::var("SF_STACK_DEPTH")
+                        .ok()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .unwrap_or(8);
+                    self.call_stack.iter().rev().take(depth).cloned().collect::<Vec<_>>().join(" <- ")
+                };
                 if std::env::var("SF_DEBUG_CALL").is_ok() {
                     let ce = LAST_CALLEE.with(|c| c.borrow().clone());
                     eprintln!("NOTFN f={} off={} line={} callee={}", f.to_string(), off, line, ce);

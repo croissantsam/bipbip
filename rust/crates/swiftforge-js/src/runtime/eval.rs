@@ -73,6 +73,18 @@ impl<'a> Interpreter<'a> {
                         }
                     } else if k == "__proto__" {
                         obj.as_object().borrow_mut().proto = if matches!(val, Value::Null | Value::Undefined) { None } else { Some(val) };
+                    } else if k == "\u{0}getter" || k == "\u{0}setter" {
+                        // Accessor sentinel: val is [key, fn].
+                        if let Value::Object(pair) = &val {
+                            let elems = pair.borrow().elements.clone();
+                            if elems.len() == 2 {
+                                let key = crate::value::to_property_key(&elems[0]);
+                                if k == "\u{0}getter" {
+                                    obj.as_object().borrow_mut().set_accessor(&key, elems[1].clone());
+                                }
+                                // Setters aren't modeled; ignore (documented gap).
+                            }
+                        }
                     } else {
                         obj.as_object().borrow_mut().set(k, val);
                     }

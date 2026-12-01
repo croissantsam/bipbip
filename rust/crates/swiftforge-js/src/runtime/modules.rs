@@ -22,9 +22,10 @@ impl<'a> Interpreter<'a> {
             .or_else(|| self.ctx.get_module_source(spec))
             .ok_or_else(|| Error::new(format!("module not found: {spec} (resolved {resolved})")))?;
         // Evaluate the imported module with its own URL as the base so its
-        // relative imports resolve correctly.
+        // relative imports resolve correctly. Cached by URL so circular
+        // imports terminate.
         let prev = self.current_module.replace(resolved.clone());
-        let exports = self.eval_module(&source);
+        let exports = self.eval_module_cached(&source, &resolved);
         self.current_module = prev;
         let exports = exports?;
         match bindings {
@@ -102,6 +103,33 @@ impl<'a> Interpreter<'a> {
         }
         self.module_exports = prev;
         Ok(exports)
+    }
+
+    /// Evaluate a module once, caching its exports by URL. The cache entry is
+    /// inserted before the body executes so that circular imports resolve to
+    /// the (possibly still-empty) namespace rather than recursing forever.
+    pub(crate)     fn eval_module_cached(&mut self, source: &str, url: &str) -> Result<Value> {
+        if let Some(v) = MODULE_CACHE.with(|c| c.borrow().get(url).cloned()) {
+            return Ok(v);
+        }
+        let exports = Value::object();
+        MODULE_CACHE.with(|c| c.borrow_mut().insert(url.to_string(), exports.clone()));
+        let prev = self.module_exports.replace(exports.clone());
+        let env = Scope::new(Some(self.global.clone()));
+        let program = crate::parser::parse(source)?;
+        self.hoist(&program.body, &env);
+        let mut err = None;
+        for stmt in &program.body {
+            if let Err(e) = self.exec_stmt(stmt, &env) {
+                err = Some(e);
+                break;
+            }
+        }
+        self.module_exports = prev;
+        match err {
+            Some(e) => Err(e),
+            None => Ok(exports),
+        }
     }
 
     pub fn eval_module_at(&mut self, source: &str, url: &str) -> Result<Value> {

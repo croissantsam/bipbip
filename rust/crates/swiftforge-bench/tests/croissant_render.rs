@@ -57,7 +57,17 @@ fn croissant_streaming_hydration_probe() {
         eprintln!("SKIP: {DIR}/index.html missing; run scripts/fetch-croissant.sh");
         return;
     }
+    // The minified bundle has deeply nested expressions; run on a thread with a
+    // large stack so the recursive evaluator doesn't overflow the default.
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(run_probe)
+        .unwrap()
+        .join()
+        .unwrap();
+}
 
+fn run_probe() {
     let (mut page, report) =
         navigate(&Local, "http://local.test/", Viewport { width: 1280.0, height: 900.0 })
             .expect("navigate");

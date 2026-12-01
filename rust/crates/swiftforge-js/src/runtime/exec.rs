@@ -81,7 +81,7 @@ impl<'a> Interpreter<'a> {
                 self.set_last(v);
                 Ok(Completion::Normal)
             }
-            Stmt::VarDecl { name, init } => {
+            Stmt::VarDecl { name, init, kind } => {
                 let v = match init {
                     Some(e) => self.eval(e, env)?,
                     None => Value::Undefined,
@@ -89,13 +89,21 @@ impl<'a> Interpreter<'a> {
                 if let Some(v) = self.pending_throw.take() {
                     return Ok(Completion::Throw(v));
                 }
-                // `var` is function-scoped and was hoisted into the function
-                // scope; assign that binding rather than creating a new one in
-                // the current block scope (which would shadow it and let an
-                // inner assignment leak to an outer closure of the same name).
-                let mut e = env.borrow_mut();
-                if !e.assign(name, v.clone()) {
-                    e.define(name.clone(), v);
+                if *kind == VarKind::Var {
+                    // `var` is function-scoped and was hoisted into the function
+                    // scope; assign that binding rather than creating a new one
+                    // in the current block scope (which would shadow it and let
+                    // an inner assignment leak to an outer closure of the same
+                    // name).
+                    let mut e = env.borrow_mut();
+                    if !e.assign(name, v.clone()) {
+                        e.define(name.clone(), v);
+                    }
+                } else {
+                    // `let`/`const` are block-scoped and not hoisted: define the
+                    // binding in the current (block) scope, shadowing any outer
+                    // binding of the same name.
+                    env.borrow_mut().define(name.clone(), v);
                 }
                 Ok(Completion::Normal)
             }
@@ -493,11 +501,15 @@ impl<'a> Interpreter<'a> {
                 // Do not recurse into the body: its `var`s belong to the
                 // function's own scope, hoisted when it is called.
             }
-            Stmt::VarDecl { name, .. } => {
-                // Only check this scope: a `var` always creates a local binding
-                // here even if an outer scope has the same name (shadowing).
-                if !env.borrow().has_own(name) {
-                    env.borrow_mut().define(name.clone(), Value::Undefined);
+            Stmt::VarDecl { name, kind, .. } => {
+                // Only `var` is hoisted (function-scoped). `let`/`const` are
+                // block-scoped and defined when their statement executes, so
+                // hoisting them here would wrongly shadow an outer binding of
+                // the same name for the whole function.
+                if *kind == VarKind::Var {
+                    if !env.borrow().has_own(name) {
+                        env.borrow_mut().define(name.clone(), Value::Undefined);
+                    }
                 }
             }
             Stmt::Block(inner) | Stmt::NoScopeBlock(inner) => {

@@ -125,7 +125,19 @@ impl<'a> Interpreter<'a> {
                     return Ok(Value::Function(Rc::new(Function::Native(Box::new(
                         move |_it, _t, args| {
                             let needle = args.first().map(|v| v.to_string()).unwrap_or_default();
-                            let idx: i64 = s.find(&needle).map(|i| s[..i].chars().count() as i64).unwrap_or(-1);
+                            let from: i64 = args.get(1).map(|v| v.to_number() as i64).unwrap_or(0);
+                            let chars: Vec<char> = s.chars().collect();
+                            let len = chars.len() as i64;
+                            // Clamp fromIndex: negative counts from the end, > len pins to len.
+                            let start = if from < 0 { (len + from).max(0) } else { from.min(len) } as usize;
+                            if needle.is_empty() {
+                                return Ok(Value::Number(start as f64));
+                            }
+                            let hay: String = chars[start..].iter().collect();
+                            let idx = hay
+                                .find(&needle)
+                                .map(|i| hay[..i].chars().count() as i64 + start as i64)
+                                .unwrap_or(-1);
                             Ok(Value::Number(idx as f64))
                         },
                     )))));
@@ -1122,7 +1134,7 @@ impl<'a> Interpreter<'a> {
                 // Own accessor (getter) property.
                 if let Some(g) = obj_ref.get_accessor(key).cloned() {
                     drop(obj_ref);
-                    return self.invoke(o.clone(), g, Vec::new());
+                    return self.invoke_getter(o.clone(), g, key);
                 }
                 let own = obj_ref.get(key).cloned();
                 // Walk the prototype chain for a data property, else an accessor.
@@ -1149,7 +1161,7 @@ impl<'a> Interpreter<'a> {
                 }
                 if let Some(g) = getter {
                     drop(obj_ref);
-                    return self.invoke(o.clone(), g, Vec::new());
+                    return self.invoke_getter(o.clone(), g, key);
                 }
                 drop(obj_ref);
                 let val = found.unwrap_or(Value::Undefined);
@@ -1158,6 +1170,27 @@ impl<'a> Interpreter<'a> {
             }
             _ => Ok(Value::Undefined),
         }
+    }
+
+    /// Invoke a getter with a recursion guard. A getter that (directly or via a
+    /// chain) re-enters itself would otherwise exhaust the native stack; bail
+    /// with a catchable RangeError instead, naming the offending key.
+    pub(crate)     fn invoke_getter(&mut self, this: Value, g: Value, key: &str) -> Result<Value> {
+        let depth = GETTER_DEPTH.with(|c| {
+            let d = c.get() + 1;
+            c.set(d);
+            d
+        });
+        if depth > 64 {
+            GETTER_DEPTH.with(|c| c.set(c.get() - 1));
+            if std::env::var("SF_DEBUG_GETTER").is_ok() {
+                eprintln!("GETTER-RECURSION key={key} depth={depth}");
+            }
+            return Err(Error::new(format!("RangeError: getter '{key}' recursion")));
+        }
+        let r = self.invoke(this, g, Vec::new());
+        GETTER_DEPTH.with(|c| c.set(c.get() - 1));
+        r
     }
 
     pub(crate)     fn drain_mutation_callbacks(&mut self) {

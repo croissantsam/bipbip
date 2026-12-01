@@ -176,6 +176,12 @@ thread_local! {
     static PENDING_MUTATION_OBSERVERS: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
     static SYMBOL_COUNTER: std::cell::Cell<u64> = std::cell::Cell::new(0);
     static SYMBOL_CTOR: std::cell::Cell<usize> = std::cell::Cell::new(0);
+    pub(crate) static GETTER_DEPTH: std::cell::Cell<u32> = std::cell::Cell::new(0);
+    /// Module evaluation cache: url -> exports object. Inserted *before* the
+    /// body runs so circular imports see the (partial) namespace instead of
+    /// recursing forever.
+    pub(crate) static MODULE_CACHE: std::cell::RefCell<std::collections::HashMap<String, Value>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 const MAX_DEPTH: usize = 32;
