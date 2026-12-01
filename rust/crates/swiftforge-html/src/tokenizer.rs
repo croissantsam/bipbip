@@ -62,6 +62,13 @@ impl<'a> Tokenizer<'a> {
         self.rest().starts_with(s)
     }
 
+    /// Case-insensitive `starts_with` that does not allocate a copy of the
+    /// remaining input (critical for large rawtext blocks).
+    fn starts_with_ignore_ascii_case(&self, s: &str) -> bool {
+        let rest = self.rest();
+        rest.len() >= s.len() && rest.as_bytes()[..s.len()].eq_ignore_ascii_case(s.as_bytes())
+    }
+
     fn run(mut self) -> Vec<Token> {
         while self.pos < self.input.len() {
             if self.starts_with("<!--") {
@@ -165,7 +172,7 @@ impl<'a> Tokenizer<'a> {
     fn consume_rawtext(&mut self, name: &str) {
         let start = self.pos;
         let end_pat = format!("</{name}");
-        while self.pos < self.input.len() && !self.rest().to_ascii_lowercase().starts_with(&end_pat) {
+        while self.pos < self.input.len() && !self.starts_with_ignore_ascii_case(&end_pat) {
             self.bump();
         }
         if self.pos > start {
@@ -173,7 +180,7 @@ impl<'a> Tokenizer<'a> {
                 kind: TokenKind::Text(self.input[start..self.pos].to_string()),
             });
         }
-        if self.starts_with("</") || self.rest().to_ascii_lowercase().starts_with(&end_pat) {
+        if self.starts_with("</") || self.starts_with_ignore_ascii_case(&end_pat) {
             self.consume_end_tag();
         }
     }
