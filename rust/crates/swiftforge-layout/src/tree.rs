@@ -452,8 +452,14 @@ impl<'a> Builder<'a> {
             layout.kind = BoxKind::Text;
             let text = node.text().unwrap_or("").to_string();
             layout.text = text.clone();
-            layout.lines = self.line_break(&text, font_size, width);
+            // width <= 0 means "intrinsic" (e.g. a flex item): measure without
+            // wrapping and shrink to the widest line.
+            let measure_w = if width <= 0.0 { f32::MAX } else { width };
+            layout.lines = self.line_break(&text, font_size, measure_w);
             layout.rect.height = self.text_height(&layout.lines, font_size);
+            if width <= 0.0 {
+                layout.rect.width = layout.lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
+            }
             return layout;
         }
         if node.tag() == Some("img") || node.tag() == Some("svg") {
@@ -495,13 +501,23 @@ impl<'a> Builder<'a> {
                 // Inline/text child: fold into this box as a text line.
                 let text = self.inline_text(child);
                 if !text.is_empty() {
-                    let lines = self.line_break(&text, font_size, width);
+                    let lw = if width <= 0.0 { f32::MAX } else { width };
+                    let lines = self.line_break(&text, font_size, lw);
                     let h = self.text_height(&lines, font_size);
                     layout.text.push_str(&text);
                     layout.lines.extend(lines);
                     cursor_y += h;
                 }
             }
+        }
+
+        // Intrinsic (max-content) width for flex/grid items built with width<=0.
+        if width <= 0.0 {
+            let child_w = layout.children.iter()
+                .map(|c| c.rect.width + c.padding.horizontal() + c.border.horizontal() + c.margin.horizontal())
+                .fold(0.0f32, f32::max);
+            let text_w = layout.lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
+            layout.rect.width = child_w.max(text_w);
         }
 
         // Explicit height overrides content height.
@@ -565,7 +581,8 @@ impl<'a> Builder<'a> {
             if self.doc.node(child).kind() == NodeKind::Comment {
                 continue;
             }
-            let child_box = self.build_box(child, width, 0.0);
+            // Flex items are content-sized (intrinsic), not full-width.
+            let child_box = self.build_box(child, 0.0, 0.0);
             children.push(child_box);
         }
 
