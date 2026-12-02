@@ -869,7 +869,11 @@ impl<'a> Interpreter<'a> {
     pub(crate)     fn install_date(&mut self) {
         // Date constructor: new Date() | new Date(value) | new Date(year, month, day, hours, minutes, seconds, ms)
         // Date() as function returns string representation of current time
-        let date_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _this, args| {
+        // Shared cell so the constructor can link instances to Date.prototype
+        // (which is created below).
+        let date_proto: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
+        let date_proto_ctor = date_proto.clone();
+        let date_ctor = Value::Function(Rc::new(Function::Native(Box::new(move |_it, _this, args| {
             // When called as a function (without new), return current date string
             if _this.type_of() != "object" || !matches!(_this, Value::Object(_)) {
                 // Called as Date() - return string
@@ -907,6 +911,7 @@ impl<'a> Interpreter<'a> {
             if let Value::Object(o) = &obj {
                 o.borrow_mut().set("__timeValue", Value::Number(time_ms));
                 o.borrow_mut().class = "Date".to_string();
+                o.borrow_mut().proto = date_proto_ctor.borrow().clone();
             }
             Ok(obj)
         }))));
@@ -943,6 +948,7 @@ impl<'a> Interpreter<'a> {
         // Date.prototype methods
         let proto = Value::object();
         proto.as_object().borrow_mut().set("constructor", date_ctor.clone());
+        *date_proto.borrow_mut() = Some(proto.clone());
 
         // getTime() - returns the time value in milliseconds
         proto.as_object().borrow_mut().set("getTime", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {

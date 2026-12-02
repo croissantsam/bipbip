@@ -211,6 +211,15 @@ impl<'a> Interpreter<'a> {
                 });
             }
         }
-        self.call(f, args)
+        // Native constructor (e.g. new Date()): create a fresh `this` object so
+        // the constructor can distinguish `new` from a plain call and so the
+        // result follows the [[Construct]] rule (use the returned object, else
+        // the freshly created one).
+        let obj = Value::object();
+        let r = self.call_with_this(obj.clone(), f, args)?;
+        Ok(match r {
+            Value::Object(_) | Value::Promise(_) => r,
+            _ => obj,
+        })
     }
 }

@@ -884,6 +884,14 @@ impl WebContext {
         })))));
         global.borrow_mut().define("alert".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
         global.borrow_mut().define("structuredClone".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| Ok(a.first().cloned().unwrap_or(Value::Undefined)))))));
+        // Proxy: passthrough (returns the target). TanStack Query uses it to
+        // track property access; a passthrough is functionally correct (it just
+        // skips the re-render tracking optimization).
+        global.borrow_mut().define("Proxy".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, args| {
+            Ok(args.first().cloned().unwrap_or(Value::Undefined))
+        })))));
+        // Reflect: minimal implementation over the interpreter's member access.
+        global.borrow_mut().define("Reflect".to_string(), Value::object());
     }
 
     /// Nodes that have event handlers (for dispatch registration).

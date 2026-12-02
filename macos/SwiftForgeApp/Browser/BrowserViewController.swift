@@ -50,7 +50,7 @@ final class BrowserViewController: NSViewController {
     /// Load Google as the default home page, then render.
     private func loadFixture() {
         guard let page else { return }
-        let home = "https://www.croissantlabs.com/"
+        let home = "https://www.croissantlabs.com/en"
         let r = page.loadURL(home)
         if !r.ok {
             statusLabel.stringValue = "Load failed: \(SFResult.lastError() ?? "?")"
