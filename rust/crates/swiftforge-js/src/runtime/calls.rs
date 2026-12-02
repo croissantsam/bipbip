@@ -32,8 +32,8 @@ impl<'a> Interpreter<'a> {
                     async_,
                     ..
                 } => {
-                    if std::env::var("SF_DEBUG_CALL").is_ok() { eprintln!("USERCALL2 name={:?} async={:?} argc={} this={}", name, async_, params.len(), this.to_string()); }
-                    if name.as_deref() == Some("Oe") && std::env::var("SF_DEBUG_OE").is_ok() {
+                    if crate::debug_flag!("SF_DEBUG_CALL") { eprintln!("USERCALL2 name={:?} async={:?} argc={} this={}", name, async_, params.len(), this.to_string()); }
+                    if name.as_deref() == Some("Oe") && crate::debug_flag!("SF_DEBUG_OE") {
                         match args.first() {
                             Some(Value::Object(o)) => {
                                 let b = o.borrow();
@@ -43,19 +43,19 @@ impl<'a> Interpreter<'a> {
                             other => eprintln!("OE arg0={:?}", other.map(|v| v.to_string())),
                         }
                     }
-                    if name.as_deref() == Some("Eo") && std::env::var("SF_DEBUG_ICON").is_ok() {
+                    if name.as_deref() == Some("Eo") && crate::debug_flag!("SF_DEBUG_ICON") {
                         let d3 = match args.get(3) { Some(Value::Object(o)) => { let b=o.borrow(); format!("obj[{}]", b.keys().join(",")) } other => format!("{:?}", other.map(|v| v.to_string())) };
                         let d4 = match args.get(4) { Some(Value::Object(o)) => { let b=o.borrow(); format!("obj[{}]", b.keys().join(",")) } other => format!("{:?}", other.map(|v| v.to_string())) };
                         eprintln!("EO props={} second={}", d3, d4);
                     }
-                    if std::env::var("SF_DEBUG_ICON").is_ok() && params.len() == 2 {
+                    if crate::debug_flag!("SF_DEBUG_ICON") && params.len() == 2 {
                         let d0 = match args.first() { Some(Value::Object(o)) => { let b=o.borrow(); format!("obj[{}]", b.keys().join(",")) } other => format!("{:?}", other.map(|v| v.to_string())) };
                         let d1 = match args.get(1) { Some(Value::Object(o)) => { let b=o.borrow(); format!("obj[{}]", b.keys().join(",")) } other => format!("{:?}", other.map(|v| v.to_string())) };
                         if d0.contains("iconNode") || d1.contains("iconNode") || d0 == "Some(\"function\")" {
                             eprintln!("ICON3 name={:?} arg0={} arg1={}", name, d0, d1);
                         }
                     }
-                    if name.as_deref() == Some("getDerivedStateFromError") && std::env::var("SF_DEBUG_GDSFE").is_ok() {
+                    if name.as_deref() == Some("getDerivedStateFromError") && crate::debug_flag!("SF_DEBUG_GDSFE") {
                         let arg = args.first().cloned().unwrap_or(Value::Undefined);
                         let stack = self.call_stack.iter().rev().take(12).cloned().collect::<Vec<_>>().join(" <- ");
                         let desc = if let Value::Object(o) = &arg { let b = o.borrow(); format!("obj{{message={:?}}}", b.get("message").map(|m| m.to_string())) } else { arg.to_string() };
@@ -102,7 +102,7 @@ impl<'a> Interpreter<'a> {
                     self.call_stack.push(format!("{}@{}", name.clone().unwrap_or_else(|| "<anon>".into()), self.current_module.clone().unwrap_or_default()));
                     let result = self.exec_body(body, &call_env);
                     if let Ok(Completion::Throw(v)) = &result {
-                        if std::env::var("SF_DEBUG_THROW").is_ok() {
+                        if crate::debug_flag!("SF_DEBUG_THROW") {
                             let stack = self.call_stack.iter().rev().take(10).cloned().collect::<Vec<_>>().join(" <- ");
                             eprintln!("THROW name={:?} async={} off={} value={} stack=[{}]", name, async_, self.last_call_offset, v.to_string(), stack);
                         }
@@ -122,7 +122,7 @@ impl<'a> Interpreter<'a> {
                         }
                         Completion::Normal | Completion::Break(_) | Completion::Continue(_) => Value::Undefined,
                     };
-                    if std::env::var("SF_DEBUG_RETUNDEF").is_ok() {
+                    if crate::debug_flag!("SF_DEBUG_RETUNDEF") {
                         if matches!(value, Value::Undefined) && !*async_ {
                             let stack = self.call_stack.iter().rev().take(6).cloned().collect::<Vec<_>>().join(" <- ");
                             eprintln!("RETUNDEF name={:?} off={} stack=[{}]", name, self.last_call_offset, stack);
@@ -160,13 +160,10 @@ impl<'a> Interpreter<'a> {
                 let line = self.last_call_line;
                 let off = self.last_call_offset;
                 let stack = {
-                    let depth = std::env::var("SF_STACK_DEPTH")
-                        .ok()
-                        .and_then(|s| s.parse::<usize>().ok())
-                        .unwrap_or(8);
+                    let depth = crate::debug_num!("SF_STACK_DEPTH", 8) as usize;
                     self.call_stack.iter().rev().take(depth).cloned().collect::<Vec<_>>().join(" <- ")
                 };
-                if std::env::var("SF_DEBUG_CALL").is_ok() {
+                if crate::debug_flag!("SF_DEBUG_CALL") {
                     let ce = CURRENT_CALLEE.with(|c| c.borrow().clone()).unwrap_or_else(|| LAST_CALLEE.with(|c| c.borrow().clone()));
                     let stack = self.call_stack.iter().rev().take(12).cloned().collect::<Vec<_>>().join(" <- ");
                     eprintln!("NOTFN f={:?} off={} line={} callee={} stack=[{}]", f, off, line, ce, stack);

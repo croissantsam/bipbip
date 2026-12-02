@@ -10,6 +10,32 @@ use crate::error::{Error, Result};
 /// A property key (string, number-ish, or encoded symbol key).
 pub type PropertyKey = String;
 
+/// A multiply-rotate hasher (the one rustc uses). Object property maps are
+/// looked up millions of times while a page's scripts run; SipHash over short
+/// property names was a measurable part of that.
+#[derive(Default)]
+pub struct FxHasher {
+    hash: u64,
+}
+
+impl std::hash::Hasher for FxHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.hash = (self.hash.rotate_left(5) ^ *b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+}
+
+/// Property storage: `HashMap` with the cheap hasher above.
+pub type PropMap = std::collections::HashMap<
+    PropertyKey,
+    Value,
+    std::hash::BuildHasherDefault<FxHasher>,
+>;
+
 /// Internal prefix used to store Symbol-keyed properties in `Object` maps
 /// without colliding with string property names.
 pub const SYMBOL_KEY_PREFIX: &str = "\u{0}sym:";
@@ -51,7 +77,7 @@ pub struct Promise {
     /// Reactions: (on_fulfilled, on_rejected, chained_promise).
     pub reactions: Vec<(Value, Value, Option<Value>)>,
     /// Own properties attached to the promise object (e.g. React 19 `status`/`value`/`reason`).
-    pub props: HashMap<PropertyKey, Value>,
+    pub props: PropMap,
 }
 
 impl Promise {
@@ -60,17 +86,17 @@ impl Promise {
             state: PromiseState::Pending,
             value: Value::Undefined,
             reactions: Vec::new(),
-            props: HashMap::new(),
+            props: PropMap::default(),
         }
     }
 }
 
 /// An object with insertion-ordered properties and an optional prototype reference.
 pub struct Object {
-    pub props: HashMap<PropertyKey, Value>,
+    pub props: PropMap,
     /// Accessor properties: an own `get` function keyed by property name.
     /// Populated by `Object.defineProperty(obj, k, { get: fn })`.
-    pub getters: HashMap<PropertyKey, Value>,
+    pub getters: PropMap,
     /// Property keys in insertion order (the order `Object.keys` /
     /// `for..in` / `JSON.stringify` must enumerate them in).
     pub order: Vec<PropertyKey>,
@@ -90,8 +116,8 @@ pub struct Object {
 impl Object {
     pub fn new(class: &str) -> Self {
         Object {
-            props: HashMap::new(),
-            getters: HashMap::new(),
+            props: PropMap::default(),
+            getters: PropMap::default(),
             order: Vec::new(),
             class: class.to_string(),
             proto: None,
@@ -103,8 +129,8 @@ impl Object {
 
     pub fn array() -> Self {
         Object {
-            props: HashMap::new(),
-            getters: HashMap::new(),
+            props: PropMap::default(),
+            getters: PropMap::default(),
             order: Vec::new(),
             class: "Array".to_string(),
             proto: None,
@@ -233,8 +259,8 @@ impl Value {
 
     pub fn array(elements: Vec<Value>) -> Value {
         Value::Object(Rc::new(RefCell::new(Object {
-            props: HashMap::new(),
-            getters: HashMap::new(),
+            props: PropMap::default(),
+            getters: PropMap::default(),
             order: Vec::new(),
             class: "Array".to_string(),
             proto: None,

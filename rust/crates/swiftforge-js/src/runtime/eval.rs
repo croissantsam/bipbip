@@ -227,7 +227,7 @@ impl<'a> Interpreter<'a> {
             Expr::Call { callee, args, line } => {
                 self.last_call_line = *line;
                 self.last_call_offset = callee_offset(callee);
-                if std::env::var("SF_DEBUG_CALL").is_ok() {
+                if crate::debug_flag!("SF_DEBUG_CALL") {
                     LAST_CALLEE.with(|c| *c.borrow_mut() = format!("{:?}", callee));
                     CURRENT_CALLEE.with(|c| *c.borrow_mut() = Some(format!("{:?}", callee)));
                 }
@@ -263,7 +263,7 @@ impl<'a> Interpreter<'a> {
                 {
                     let this = self.eval(object, env)?;
                     let key = self.member_key(property, *computed, env)?;
-                    if matches!(this, Value::Undefined) && std::env::var("SF_DEBUG_UNDEF").is_ok() {
+                    if matches!(this, Value::Undefined) && crate::debug_flag!("SF_DEBUG_UNDEF") {
                         eprintln!("UNDEF-OBJECT key={} objexpr={:?} line={}", key, object, self.last_call_line);
                     }
                     let mut argv = Vec::new();
@@ -329,14 +329,14 @@ impl<'a> Interpreter<'a> {
                         return r;
                     }
                     let f = self.get_member(&this, &key)?;
-                    if key == "getDerivedStateFromError" && std::env::var("SF_DEBUG_GDSFE").is_ok() {
+                    if key == "getDerivedStateFromError" && crate::debug_flag!("SF_DEBUG_GDSFE") {
                         let arg = argv.first().cloned().unwrap_or(Value::Undefined);
                         let stack = self.call_stack.iter().rev().take(12).cloned().collect::<Vec<_>>().join(" <- ");
                         let desc = if let Value::Object(o) = &arg { let b = o.borrow(); format!("obj{{message={:?}}}", b.get("message").map(|m| m.to_string())) } else { arg.to_string() };
                         eprintln!("GDSFE arg={} stack=[{}]", desc, stack);
                     }
-                    if std::env::var("SF_DEBUG_CALL").is_ok() { eprintln!("CALL key={} argc={} this_is_obj={}", key, argv.len(), matches!(this, Value::Object(_))); }
-                    if matches!(f, Value::Undefined) && std::env::var("SF_DEBUG_UNDEF").is_ok() {
+                    if crate::debug_flag!("SF_DEBUG_CALL") { eprintln!("CALL key={} argc={} this_is_obj={}", key, argv.len(), matches!(this, Value::Object(_))); }
+                    if matches!(f, Value::Undefined) && crate::debug_flag!("SF_DEBUG_UNDEF") {
                         let stack = self.call_stack.iter().rev().take(6).cloned().collect::<Vec<_>>().join(" <- ");
                         let keys = if let Value::Object(o) = &this { o.borrow().keys().join(",") } else { String::new() };
                         eprintln!("UNDEF-MEMBER key={} this={} keys=[{}] argc={} line={} stack=[{}]", key, this.to_string(), keys, argv.len(), self.last_call_line, stack);
@@ -344,7 +344,7 @@ impl<'a> Interpreter<'a> {
                     return self.call_with_this(this, f, argv);
                 }
                 let f = self.eval(callee, env)?;
-                if matches!(f, Value::Undefined) && std::env::var("SF_DEBUG_UNDEF").is_ok() {
+                if matches!(f, Value::Undefined) && crate::debug_flag!("SF_DEBUG_UNDEF") {
                     eprintln!("UNDEF-CALLEE argc={}", args.len());
                 }
                 let mut argv = Vec::new();
@@ -434,14 +434,21 @@ impl<'a> Interpreter<'a> {
         Ok(())
     }
 
-    pub(crate)     fn member_key(&mut self, property: &Expr, computed: bool, env: &Env) -> Result<String> {
+    pub(crate)     fn member_key<'k>(
+        &mut self,
+        property: &'k Expr,
+        computed: bool,
+        env: &Env,
+    ) -> Result<std::borrow::Cow<'k, str>> {
         if computed {
             let p = self.eval(property, env)?;
-            Ok(to_property_key(&p))
+            Ok(std::borrow::Cow::Owned(to_property_key(&p)))
         } else {
             match property {
-                Expr::String(s) => Ok(s.clone()),
-                _ => Ok(self.eval(property, env)?.to_string()),
+                // Borrow the AST's own property name: member access must not
+                // allocate, it is the single most frequent expression.
+                Expr::String(s) => Ok(std::borrow::Cow::Borrowed(s.as_str())),
+                _ => Ok(std::borrow::Cow::Owned(self.eval(property, env)?.to_string())),
             }
         }
     }

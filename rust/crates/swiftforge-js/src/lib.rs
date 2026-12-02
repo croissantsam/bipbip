@@ -7,6 +7,7 @@
 //! in docs/standards/js.md.
 
 pub mod ast;
+pub mod dbgflag;
 pub mod error;
 pub mod lexer;
 pub mod parser;

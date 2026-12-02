@@ -23,13 +23,13 @@ pub type Env = Rc<RefCell<Scope>>;
 
 /// A single scope.
 pub struct Scope {
-    vars: HashMap<String, Value>,
+    vars: crate::value::PropMap,
     parent: Option<Env>,
 }
 
 impl Scope {
     pub fn new(parent: Option<Env>) -> Env {
-        Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent }))
+        Rc::new(RefCell::new(Scope { vars: crate::value::PropMap::default(), parent }))
     }
 
     pub fn define(&mut self, name: String, v: Value) {
@@ -52,8 +52,8 @@ impl Scope {
     }
 
     pub fn assign(&mut self, name: &str, v: Value) -> bool {
-        if self.vars.contains_key(name) {
-            self.vars.insert(name.to_string(), v);
+        if let Some(slot) = self.vars.get_mut(name) {
+            *slot = v;
             return true;
         }
         match &self.parent {

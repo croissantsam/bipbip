@@ -99,7 +99,7 @@ impl<'a> Interpreter<'a> {
         if promise.borrow().state != PromiseState::Pending {
             return Ok(());
         }
-        if std::env::var("SF_DEBUG_REJECT").is_ok() && matches!(value, Value::Undefined | Value::Null) {
+        if crate::debug_flag!("SF_DEBUG_REJECT") && matches!(value, Value::Undefined | Value::Null) {
             let stack = self.call_stack.iter().rev().take(12).cloned().collect::<Vec<_>>().join(" <- ");
             eprintln!("REJECT value={} stack=[{}]", value.to_string(), stack);
         }
@@ -312,7 +312,7 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate)     fn await_value(&mut self, v: Value) -> Result<Value> {
-        let dbg = std::env::var("SF_DEBUG_AWAIT").is_ok();
+        let dbg = crate::debug_flag!("SF_DEBUG_AWAIT");
         let await_id = if dbg {
             let id = AWAIT_ID.with(|c| {
                 let n = c.get() + 1;

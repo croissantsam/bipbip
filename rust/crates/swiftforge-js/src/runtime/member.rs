@@ -1331,7 +1331,7 @@ impl<'a> Interpreter<'a> {
         });
         if depth > 64 {
             GETTER_DEPTH.with(|c| c.set(c.get() - 1));
-            if std::env::var("SF_DEBUG_GETTER").is_ok() {
+            if crate::debug_flag!("SF_DEBUG_GETTER") {
                 eprintln!("GETTER-RECURSION key={key} depth={depth}");
             }
             return Err(Error::new(format!("RangeError: getter '{key}' recursion")));

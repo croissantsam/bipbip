@@ -110,10 +110,10 @@ impl<'a> Interpreter<'a> {
     /// the (possibly still-empty) namespace rather than recursing forever.
     pub(crate)     fn eval_module_cached(&mut self, source: &str, url: &str) -> Result<Value> {
         if let Some(v) = MODULE_CACHE.with(|c| c.borrow().get(url).cloned()) {
-            if std::env::var("SF_DEBUG_MODLOG").is_ok() { eprintln!("MODCACHE hit {url}"); }
+            if crate::debug_flag!("SF_DEBUG_MODLOG") { eprintln!("MODCACHE hit {url}"); }
             return Ok(v);
         }
-        if std::env::var("SF_DEBUG_MODLOG").is_ok() { eprintln!("MODCACHE eval {url}"); }
+        if crate::debug_flag!("SF_DEBUG_MODLOG") { eprintln!("MODCACHE eval {url}"); }
         self.last_module = Some(url.to_string());
         let exports = Value::object();
         MODULE_CACHE.with(|c| c.borrow_mut().insert(url.to_string(), exports.clone()));
@@ -192,7 +192,7 @@ impl<'a> Interpreter<'a> {
 
     pub(crate)     fn record_export(&mut self, name: String, v: Value) {
         if let Some(exp) = &self.module_exports {
-            if std::env::var("SF_MODDBG").is_ok() { eprintln!("EXPORT {} = {}", name, v.to_string()); }
+            if crate::debug_flag!("SF_MODDBG") { eprintln!("EXPORT {} = {}", name, v.to_string()); }
             exp.as_object().borrow_mut().set(&name, v);
         }
     }

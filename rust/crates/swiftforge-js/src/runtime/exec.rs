@@ -172,7 +172,7 @@ impl<'a> Interpreter<'a> {
             }
             Stmt::Throw(e) => {
                 let v = self.eval(e, env)?;
-                if std::env::var("SF_DEBUG_THROW2").is_ok() && matches!(v, Value::Undefined | Value::Null) {
+                if crate::debug_flag!("SF_DEBUG_THROW2") && matches!(v, Value::Undefined | Value::Null) {
                     let stack = self.call_stack.iter().rev().take(10).cloned().collect::<Vec<_>>().join(" <- ");
                     eprintln!("THROW2 value={} mod={:?} off={} stack=[{}]", v.to_string(), self.current_module, self.last_call_offset, stack);
                 }
@@ -224,7 +224,7 @@ impl<'a> Interpreter<'a> {
                 }
                 // If thrown, run catch.
                 if let Some(v) = thrown.take() {
-                    if std::env::var("SF_DEBUG_CATCH").is_ok() && matches!(v, Value::Undefined | Value::Null) {
+                    if crate::debug_flag!("SF_DEBUG_CATCH") && matches!(v, Value::Undefined | Value::Null) {
                         let stack = self.call_stack.iter().rev().take(10).cloned().collect::<Vec<_>>().join(" <- ");
                         eprintln!("CATCH value={} mod={:?} off={} stack=[{}]", v.to_string(), self.current_module, self.last_call_offset, stack);
                     }
@@ -297,7 +297,7 @@ impl<'a> Interpreter<'a> {
                 while self.eval(test, env)?.is_truthy() {
                     guard += 1;
                     if guard > 1_000_000 {
-                        if std::env::var("SF_DEBUG_LOOP").is_ok() {
+                        if crate::debug_flag!("SF_DEBUG_LOOP") {
                             eprintln!("LOOP-LIMIT while test={:?} line={}", test, self.last_call_line);
                         }
                         return Err(Error::new("loop limit exceeded"));
@@ -330,7 +330,7 @@ impl<'a> Interpreter<'a> {
                 loop {
                     guard += 1;
                     if guard > 1_000_000 {
-                        if std::env::var("SF_DEBUG_LOOP").is_ok() {
+                        if crate::debug_flag!("SF_DEBUG_LOOP") {
                             eprintln!("LOOP-LIMIT dowhile test={:?} line={}", test, self.last_call_line);
                         }
                         return Err(Error::new("loop limit exceeded"));

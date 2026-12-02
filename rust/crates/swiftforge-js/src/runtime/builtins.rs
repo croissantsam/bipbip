@@ -87,8 +87,9 @@ impl<'a> Interpreter<'a> {
             let error_ctor = Value::Function(Rc::new(Function::Native(Box::new(
                 move |it, _t, a| {
                     let message = a.first().map(|v| v.to_string()).unwrap_or_default();
-                    let dump = std::env::var("SF_DEBUG_ERRSTACK").is_ok()
-                        && (std::env::var("SF_DEBUG_ERRSTACK").as_deref() == Ok("all")
+                    let errstack = crate::debug_str!("SF_DEBUG_ERRSTACK");
+                    let dump = errstack.is_some()
+                        && (errstack == Some("all")
                             || message.contains("#438")
                             || message.contains("#423")
                             || message.contains("#418"));
@@ -710,7 +711,7 @@ fn set_new(elements: Vec<Value>) -> Value {
                     .ctx
                     .get_module_source(&resolved)
                     .or_else(|| it.ctx.get_module_source(&spec));
-                if std::env::var("SF_DEBUG_IMPORT").is_ok() {
+                if crate::debug_flag!("SF_DEBUG_IMPORT") {
                     eprintln!("IMPORT spec={:?} resolved={:?} curmod={:?} found={}", spec, resolved, it.current_module, source.is_some());
                 }
                 match source {
