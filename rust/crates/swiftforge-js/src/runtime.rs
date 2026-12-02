@@ -900,7 +900,7 @@ fn percent_decode(s: &str) -> String {
     out
 }
 
-fn value_eq(a: &Value, b: &Value) -> bool { a.strict_eq(b) }
+pub(crate) fn value_eq(a: &Value, b: &Value) -> bool { a.strict_eq(b) }
 
 fn store_set_add(store: &Value, v: Value) {
     if let Value::Object(o) = store {
