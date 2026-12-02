@@ -25,11 +25,19 @@ pub type Env = Rc<RefCell<Scope>>;
 pub struct Scope {
     vars: crate::value::PropMap,
     parent: Option<Env>,
+    /// The call's argument list, materialised into an `arguments` array only
+    /// if the function (or a nested arrow) actually reads it. Building that
+    /// array for every call cost an allocation per call for no benefit.
+    args: Option<Vec<Value>>,
 }
 
 impl Scope {
     pub fn new(parent: Option<Env>) -> Env {
-        Rc::new(RefCell::new(Scope { vars: crate::value::PropMap::default(), parent }))
+        Rc::new(RefCell::new(Scope {
+            vars: crate::value::PropMap::default(),
+            parent,
+            args: None,
+        }))
     }
 
     /// A scope pre-sized for `n` bindings (function parameters and locals), so
@@ -41,7 +49,14 @@ impl Scope {
                 std::hash::BuildHasherDefault::default(),
             ),
             parent,
+            args: None,
         }))
+    }
+
+    /// Record this frame's argument list; the `arguments` array is built from
+    /// it only if the program reads that binding.
+    pub fn set_arguments(&mut self, args: Vec<Value>) {
+        self.args = Some(args);
     }
 
     pub fn define(&mut self, name: String, v: Value) {
@@ -57,6 +72,11 @@ impl Scope {
         if let Some(v) = self.vars.get(name) {
             return Some(v.clone());
         }
+        if name == "arguments" {
+            if let Some(args) = &self.args {
+                return Some(Value::array(args.clone()));
+            }
+        }
         match &self.parent {
             Some(p) => p.borrow().get(name),
             None => None,
@@ -67,6 +87,14 @@ impl Scope {
         if let Some(slot) = self.vars.get_mut(name) {
             *slot = v;
             return true;
+        }
+        // `arguments = ...` binds to this frame's implicit binding.
+        if name == "arguments" {
+            if let Some(args) = &self.args {
+                self.vars.insert(name.to_string(), Value::array(args.clone()));
+                self.vars.insert(name.to_string(), v);
+                return true;
+            }
         }
         match &self.parent {
             Some(p) => p.borrow_mut().assign(name, v),

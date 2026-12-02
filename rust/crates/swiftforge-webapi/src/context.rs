@@ -359,6 +359,33 @@ impl WebContext {
         window.as_object().borrow_mut().set("setTimeout", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
         *self.state.window.borrow_mut() = Some(window.clone());
         global.borrow_mut().define("window".to_string(), window.clone());
+
+        // reportError: browsers expose it, and React routes recoverable
+        // hydration errors through it. Without it those errors vanish and the
+        // only trace left is the generic "error #423" fallback.
+        let state = self.state.clone();
+        let report_error = Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+            let v = args.first().cloned().unwrap_or(Value::Undefined);
+            let desc = match &v {
+                Value::Object(o) => {
+                    let b = o.borrow();
+                    let name = b.get("name").map(|x| x.to_string()).unwrap_or_default();
+                    let msg = b.get("message").map(|x| x.to_string()).unwrap_or_default();
+                    let stack = b.get("stack").map(|x| x.to_string()).unwrap_or_default();
+                    drop(b);
+                    if stack.is_empty() {
+                        format!("{name}: {msg}")
+                    } else {
+                        format!("{name}: {msg}\n{stack}")
+                    }
+                }
+                other => other.to_string(),
+            };
+            state.console.borrow_mut().push(format!("[reportError] {desc}"));
+            Ok(Value::Undefined)
+        }))));
+        global.borrow_mut().define("reportError".to_string(), report_error.clone());
+        window.as_object().borrow_mut().set("reportError", report_error);
         global.borrow_mut().define("globalThis".to_string(), window.clone());
         // `global` is a non-standard alias many bundles expect (Node-style).
         global.borrow_mut().define("global".to_string(), window.clone());

@@ -92,15 +92,17 @@ impl<'a> Interpreter<'a> {
                             obj.borrow_mut().proto = Some(proto);
                         }
                     }
-                    let call_env = Scope::with_capacity(params.len() + 1, Some(closure.clone()));
+                    let call_env = Scope::with_capacity(params.len(), Some(closure.clone()));
                     {
-                        // One borrow for every parameter plus `arguments`.
+                        // One borrow for every parameter; the argument list is
+                        // moved into the frame and only turned into an
+                        // `arguments` array if something reads it.
                         let mut scope = call_env.borrow_mut();
                         for (i, p) in params.iter().enumerate() {
                             let v = args.get(i).cloned().unwrap_or(Value::Undefined);
                             scope.define(p.clone(), v);
                         }
-                        scope.define("arguments".to_string(), Value::array(args.clone()));
+                        scope.set_arguments(args);
                     }
                     let prev_this = self.this.replace(bound_this.clone().unwrap_or(this));
                     self.call_stack.push((name.clone(), self.current_module_rc.clone()));
