@@ -1,2 +1,2 @@
-include!("dom_part1.rs");
-include!("dom_part2.rs");
+include!("dom_core.rs");
+include!("dom_helpers.rs");
