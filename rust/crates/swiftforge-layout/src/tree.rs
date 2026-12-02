@@ -368,6 +368,7 @@ impl<'a> Builder<'a> {
                     font_size: 0.0,
                     color: (0, 0, 0),
                     background: None,
+                    background_gradients: Vec::new(),
                     border_radius: 0.0,
                     border_color: None,
                     flex_column: false,
@@ -417,6 +418,7 @@ impl<'a> Builder<'a> {
             .and_then(|v| v.to_rgb())
             .unwrap_or((0, 0, 0));
         let mut background = resolve_background(&style);
+        let background_gradients = resolve_gradients(&style);
         // Default chrome for form controls so they are visible without author CSS.
         if background.is_none() {
             match self.doc.node(id).tag() {
@@ -515,6 +517,7 @@ impl<'a> Builder<'a> {
                 font_size,
                 color,
                 background: None,
+                background_gradients: Vec::new(),
                 border_radius: 0.0,
                 border_color: None,
                 flex_column: false,
@@ -582,6 +585,7 @@ impl<'a> Builder<'a> {
             font_size,
             color,
             background,
+            background_gradients,
             border_radius,
             border_color: resolved_border.1,
             flex_column: false,
@@ -1186,96 +1190,39 @@ impl<'a> Builder<'a> {
 /// Resolve per-side border widths and color from longhands, the
 /// `border-width`/`border-style`/`border-color` shorthands and the `border`
 /// shorthand itself. A side only exists when its style is not `none`.
-/// Resolve a box's background paint. Real gradients are not painted yet, so a
-/// gradient contributes its first color stop (with its alpha) instead of
-/// dropping the background entirely — glass/frosted panels are gradients.
+/// Resolve a box's background paint (the `background-color` layer). Gradient
+/// layers are resolved separately by [`resolve_gradients`] and painted on top.
 fn resolve_background(style: &ComputedStyle) -> Option<(u8, u8, u8, f32)> {
     if let Some(c) = style.get("background-color").and_then(|v| v.to_rgba()) {
         return Some(c);
     }
-    for prop in ["background", "background-image"] {
-        let Some(v) = style.get(prop) else { continue };
-        if let Some(text) = css_text(v) {
-            if text.contains("gradient(") {
-                if let Some(c) = gradient_first_stop(&text) {
-                    return Some(c);
-                }
-                continue;
-            }
-        }
-        if let Some(c) = v.to_rgba() {
-            return Some(c);
-        }
+    let shorthand = style.get("background").and_then(css_text)?;
+    if shorthand.to_ascii_lowercase().contains("gradient(") {
+        return None;
     }
-    None
+    style
+        .get("background")
+        .and_then(|v| v.to_rgba())
+        .or_else(|| {
+            let first = pick_shorthand(&shorthand, 0);
+            swiftforge_css::parse_value(first.trim()).and_then(|v| v.to_rgba())
+        })
 }
 
-/// The first real color stop of a `linear-gradient(...)`/`radial-gradient(...)`.
-fn gradient_first_stop(text: &str) -> Option<(u8, u8, u8, f32)> {
-    let open = text.find("gradient(")? + "gradient(".len();
-    let mut depth = 1usize;
-    let mut end = text.len();
-    for (i, ch) in text[open..].char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = open + i;
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let body = &text[open..end];
-    let mut parts: Vec<&str> = Vec::new();
-    let mut start = 0usize;
-    let mut depth = 0usize;
-    for (i, ch) in body.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                parts.push(&body[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(&body[start..]);
-    for part in parts {
-        let p = part.trim();
-        if p.is_empty() {
+/// Resolve `background-image` (or a gradient in the `background` shorthand) to
+/// its gradient layers, topmost first.
+fn resolve_gradients(style: &ComputedStyle) -> Vec<swiftforge_css::Gradient> {
+    for prop in ["background-image", "background"] {
+        let Some(text) = style.get(prop).and_then(css_text) else { continue };
+        if !swiftforge_css::gradient::has_gradient(&text) {
             continue;
         }
-        // A stop may be `#fff 40%` or `oklab(...) 0%`: take the color token,
-        // which ends at its closing parenthesis when it is a color function.
-        let color_text = if p.contains('(') && !p.starts_with('#') {
-            let mut d = 0usize;
-            let mut e = p.len();
-            for (i, ch) in p.char_indices() {
-                match ch {
-                    '(' => d += 1,
-                    ')' => {
-                        d -= 1;
-                        if d == 0 {
-                            e = i + 1;
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            &p[..e]
-        } else {
-            p.split_whitespace().next().unwrap_or(p)
-        };
-        if let Some(c) = swiftforge_css::parse_value(color_text).and_then(|v| v.to_rgba()) {
-            return Some(c);
+        let layers = swiftforge_css::gradient::parse_background_image(&text);
+        if !layers.is_empty() {
+            return layers;
         }
     }
-    None
+    Vec::new()
 }
 
 fn resolve_border(
@@ -1567,6 +1514,7 @@ fn make_text_box(text: String, lines: Vec<LineBox>, w: f32, h: f32, font_size: f
         font_size,
         color,
         background: None,
+        background_gradients: Vec::new(),
         border_radius: 0.0,
         border_color: None,
         flex_column: false,

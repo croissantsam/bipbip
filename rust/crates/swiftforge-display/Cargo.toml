@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 swiftforge-layout = { path = "../swiftforge-layout" }
+swiftforge-css = { path = "../swiftforge-css" }

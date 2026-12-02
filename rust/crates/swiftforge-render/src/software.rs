@@ -127,6 +127,53 @@ impl Canvas {
         }
     }
 
+    /// Paint a gradient layer: sample every pixel inside the (rounded) rect
+    /// and composite the result over what is already there.
+    fn fill_gradient(
+        &mut self,
+        rect: &Rect,
+        gradient: &swiftforge_css::Gradient,
+        radius: f32,
+        alpha: f32,
+    ) {
+        let a_layer = alpha.clamp(0.0, 1.0);
+        if a_layer <= 0.0 || rect.width <= 0.0 || rect.height <= 0.0 {
+            return;
+        }
+        let x0 = rect.x.max(0.0) as usize;
+        let y0 = rect.y.max(0.0) as usize;
+        let x1 = ((rect.x + rect.width).max(0.0) as usize).min(self.width);
+        let y1 = ((rect.y + rect.height).max(0.0) as usize).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let rad = radius.max(0.0).min(rect.width / 2.0).min(rect.height / 2.0);
+        let inv_w = 1.0 / rect.width;
+        let inv_h = 1.0 / rect.height;
+        for y in y0..y1 {
+            let v = (y as f32 + 0.5 - rect.y) * inv_h;
+            for x in x0..x1 {
+                if rad > 0.0 && !inside_rounded(x as f32 + 0.5, y as f32 + 0.5, rect, rad) {
+                    continue;
+                }
+                let u = (x as f32 + 0.5 - rect.x) * inv_w;
+                let c = gradient.sample(u, v);
+                let a = (c[3] * a_layer).clamp(0.0, 1.0);
+                if a <= 0.001 {
+                    continue;
+                }
+                let idx = (y * self.width + x) * 4;
+                let blend = |src: f32, dst: u8| -> u8 {
+                    (src * a + dst as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8
+                };
+                self.pixels[idx] = blend(c[0], self.pixels[idx]);
+                self.pixels[idx + 1] = blend(c[1], self.pixels[idx + 1]);
+                self.pixels[idx + 2] = blend(c[2], self.pixels[idx + 2]);
+                self.pixels[idx + 3] = 255;
+            }
+        }
+    }
+
     fn draw_image(&mut self, rect: &Rect, pixels: &[u8], img_width: u32, img_height: u32) {
         if img_width == 0 || img_height == 0 || pixels.is_empty() { return; }
         let dst_x0 = rect.x.max(0.0) as usize;
@@ -158,6 +205,9 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
         match &item.paint {
             Paint::FillRect { rect, color, border_radius, opacity } => {
                 canvas.fill_rect_rounded(rect, Color { r: color.0, g: color.1, b: color.2 }, *border_radius, *opacity);
+            }
+            Paint::Gradient { rect, gradient, border_radius, opacity } => {
+                canvas.fill_gradient(rect, gradient, *border_radius, *opacity);
             }
             Paint::BorderRect { rect, color, border_radius, top, right, bottom, left, opacity } => {
                 canvas.draw_border(
@@ -192,6 +242,9 @@ pub fn render_without_text(list: &DisplayList, width: usize, height: usize) -> C
     for item in &list.items {
         match &item.paint {
             Paint::FillRect { rect, color, opacity, .. } => canvas.fill_rect(rect, Color { r: color.0, g: color.1, b: color.2 }, *opacity),
+            Paint::Gradient { rect, gradient, border_radius, opacity } => {
+                canvas.fill_gradient(rect, gradient, *border_radius, *opacity);
+            }
             Paint::BorderRect { rect, color, border_radius, top, right, bottom, left, opacity } => {
                 canvas.draw_border(
                     rect,

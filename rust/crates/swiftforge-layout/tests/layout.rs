@@ -325,14 +325,37 @@ fn link_color_is_inherited_not_black() {
 }
 
 #[test]
-fn gradient_background_uses_first_stop() {
+fn gradient_background_builds_paint_layers() {
     let (doc, root) = layout(
         "<div class='glassish'>x</div>",
         ".glassish{background:linear-gradient(135deg,oklab(100% 0 5.96046e-8/.55),oklab(100% 0 5.96046e-8/.15))}",
         400.0,
     );
     let b = find(&root, "div", &doc).unwrap();
-    let (r, g, bl, a) = b.background.expect("gradient should yield a background");
-    assert_eq!((r, g, bl), (255, 255, 255));
-    assert!((a - 0.55).abs() < 0.01, "alpha={a}");
+    // The gradient is painted as a layer, not approximated by a flat fill.
+    assert!(b.background.is_none(), "gradients must not become a flat background");
+    assert_eq!(b.background_gradients.len(), 1);
+    let g = &b.background_gradients[0];
+    match g.kind {
+        swiftforge_css::GradientKind::Linear { angle } => assert!((angle - 135.0).abs() < 0.01),
+        other => panic!("expected a linear gradient, got {other:?}"),
+    }
+    assert!((g.stops[0].color[3] - 0.55).abs() < 0.01, "alpha={}", g.stops[0].color[3]);
+    assert!((g.stops[1].color[3] - 0.15).abs() < 0.01, "alpha={}", g.stops[1].color[3]);
+}
+
+#[test]
+fn multi_layer_radial_gradient_keeps_every_layer() {
+    let css = ".body{background-image:radial-gradient(at 12% 8%,#f0a 0,#0000 55%),\
+         radial-gradient(at 88% 15%,#0af 0,#0000 55%),\
+         radial-gradient(at 75% 85%,#fa0 0,#0000 55%)}";
+    let (doc, root) = layout("<div class='body'>x</div>", css, 400.0);
+    let b = find(&root, "div", &doc).unwrap();
+    assert_eq!(b.background_gradients.len(), 3, "all layers paint, topmost first");
+    match b.background_gradients[0].kind {
+        swiftforge_css::GradientKind::Radial { cx, cy, .. } => {
+            assert!((cx - 0.12).abs() < 0.01 && (cy - 0.08).abs() < 0.01)
+        }
+        other => panic!("expected radial, got {other:?}"),
+    }
 }

@@ -21,6 +21,13 @@ pub enum Paint {
         border_radius: f32,
         opacity: f32,
     },
+    /// Paint a `background-image` gradient layer over the box's background.
+    Gradient {
+        rect: Rect,
+        gradient: swiftforge_css::Gradient,
+        border_radius: f32,
+        opacity: f32,
+    },
     /// Draw a border ring around the box's border rect.
     BorderRect {
         rect: Rect,
@@ -70,6 +77,7 @@ impl DisplayList {
                 Paint::FillRect { rect, .. } => rect.y += dy,
                 Paint::BorderRect { rect, .. } => rect.y += dy,
                 Paint::Image { rect, .. } => rect.y += dy,
+                Paint::Gradient { rect, .. } => rect.y += dy,
                 Paint::TextRun { baseline_y, .. } => *baseline_y += dy,
             }
         }
@@ -83,6 +91,7 @@ impl DisplayList {
             match &it.paint {
                 Paint::FillRect { rect, .. }
                 | Paint::BorderRect { rect, .. }
+                | Paint::Gradient { rect, .. }
                 | Paint::Image { rect, .. } => {
                     m = m.max(rect.y + rect.height)
                 }
@@ -121,6 +130,28 @@ fn collect(b: &LayoutBox, list: &mut DisplayList) {
                 opacity: b.opacity * alpha,
             },
         });
+    }
+
+    // `background-image` layers paint over the background color; the first
+    // layer in the list is on top, so paint them back to front.
+    if !b.hidden {
+        for gradient in b.background_gradients.iter().rev() {
+            let br = b.border_rect();
+            list.items.push(DisplayItem {
+                node: b.node.0,
+                paint: Paint::Gradient {
+                    rect: Rect {
+                        x: br.x,
+                        y: br.y,
+                        width: br.width,
+                        height: br.height,
+                    },
+                    gradient: gradient.clone(),
+                    border_radius: b.border_radius,
+                    opacity: b.opacity,
+                },
+            });
+        }
     }
 
     // Border ring, above the background and below the content.
