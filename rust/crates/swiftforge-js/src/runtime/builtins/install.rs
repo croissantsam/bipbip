@@ -1,0 +1,411 @@
+use super::*;
+
+impl<'a> Interpreter<'a> {
+
+    pub(crate)     fn install_builtins(&mut self) {
+        // Promise constructor: new Promise(executor); executor(resolve, reject)
+        // is invoked synchronously.
+        let promise_ctor = Value::Function(Rc::new(Function::Native(Box::new(
+            |it, _this, args| {
+                let executor = args.first().cloned().unwrap_or(Value::Undefined);
+                let promise = it.new_promise();
+                let resolve = {
+                    let p = promise.clone();
+                    Value::Function(Rc::new(Function::Native(Box::new(move |it2, _t, a| {
+                        let v = a.first().cloned().unwrap_or(Value::Undefined);
+                        it2.resolve_promise(p.clone(), v).map(|_| Value::Undefined)
+                    }))))
+                };
+                let reject = {
+                    let p = promise.clone();
+                    Value::Function(Rc::new(Function::Native(Box::new(move |it2, _t, a| {
+                        let v = a.first().cloned().unwrap_or(Value::Undefined);
+                        it2.reject_promise(p.clone(), v).map(|_| Value::Undefined)
+                    }))))
+                };
+                if let Err(e) = it.invoke(Value::Undefined, executor, vec![resolve, reject]) {
+                    let ev = it.take_error_value(&e);
+                    let _ = it.reject_promise(promise.clone(), ev);
+                }
+                Ok(Value::Promise(promise))
+            },
+        ))));
+        self.global
+            .borrow_mut()
+            .define("Promise".to_string(), promise_ctor);
+
+        self.install_math();
+        self.install_json();
+        self.install_date();
+        self.install_object();
+        self.install_url_search_params();
+        self.install_set_map();
+        self.install_fetch_primitives();
+        // Error constructors: used by real suite code for validation errors.
+        // Each subclass produces an object with the matching `name`.
+        for name in [
+            "Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError",
+            "EvalError", "URIError",
+        ] {
+            let error_name = name.to_string();
+            let error_ctor = Value::Function(Rc::new(Function::Native(Box::new(
+                move |it, _t, a| {
+                    let message = a.first().map(|v| v.to_string()).unwrap_or_default();
+                    let errstack = crate::debug_str!("SF_DEBUG_ERRSTACK");
+                    let dump = errstack.is_some()
+                        && (errstack == Some("all")
+                            || message.contains("#438")
+                            || message.contains("#423")
+                            || message.contains("#418"));
+                    if dump {
+                        let stack = it.stack_frames(20).join("\n    ");
+                        eprintln!("ERRSTACK [{}] msg={:?}\n    {}", error_name, message, stack);
+                    }
+                    let obj = Value::object();
+                    if let Value::Object(o) = &obj {
+                        o.borrow_mut().set("name", Value::string(error_name.clone()));
+                        o.borrow_mut().set("message", Value::string(message.clone()));
+                        // V8-style `stack` string (React's error formatter reads
+                        // `error.stack.trim()`); a name+message line suffices.
+                        o.borrow_mut().set(
+                            "stack",
+                            Value::string(format!("{}: {}", error_name, message)),
+                        );
+                    }
+                    Ok(obj)
+                },
+            ))));
+            self.global.borrow_mut().define(name.to_string(), error_ctor);
+        }
+        // Symbol: first-class JS symbols (`typeof s === "symbol"`, unique identity,
+        // `Symbol.for` global registry, well-known symbols).
+        let symbol_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            let desc = match a.first() {
+                None | Some(Value::Undefined) => None,
+                Some(v) => Some(v.to_string()),
+            };
+            Ok(make_symbol(desc))
+        }))));
+        if let Value::Function(f) = &symbol_ctor {
+            SYMBOL_CTOR.with(|c| c.set(Rc::as_ptr(f) as usize));
+        }
+        self.global.borrow_mut().define("Symbol".to_string(), symbol_ctor);
+        self.global.borrow_mut().define("parseInt".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            let raw = a.first().map(|v| v.to_string()).unwrap_or_default().trim().to_string();
+            let radix = a.get(1).map(|v| v.to_number() as u32).unwrap_or(10);
+            let (sign, body) = if let Some(rest) = raw.strip_prefix('-') { (-1.0, rest) } else if let Some(rest) = raw.strip_prefix('+') { (1.0, rest) } else { (1.0, raw.as_str()) };
+            let digits = if radix == 16 { body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")).unwrap_or(body) } else { body };
+            let mut value = 0.0;
+            let mut any = false;
+            for c in digits.chars() {
+                if let Some(d) = c.to_digit(radix) { value = value * radix as f64 + d as f64; any = true; }
+                else { break; }
+            }
+            Ok(if any { Value::Number(sign * value) } else { Value::Number(f64::NAN) })
+        })))));
+        self.global.borrow_mut().define("parseFloat".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            let raw = a.first().map(|v| v.to_string()).unwrap_or_default();
+            let mut end = 0;
+            for (i, c) in raw.char_indices() {
+                if c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E') { end = i + c.len_utf8(); }
+                else { break; }
+            }
+            Ok(Value::Number(raw[..end].parse::<f64>().unwrap_or(f64::NAN)))
+        })))));
+        // escape/unescape: legacy percent-encoding globals (still used by some bundles).
+        self.global.borrow_mut().define("escape".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            let s = a.first().map(|v| v.to_string()).unwrap_or_default();
+            let mut out = String::new();
+            for b in s.bytes() {
+                let c = b as char;
+                if c.is_ascii_alphanumeric() || matches!(c, '@' | '*' | '_' | '+' | '-' | '.' | '/') {
+                    out.push(c);
+                } else {
+                    out.push('%');
+                    out.push_str(&format!("{:02X}", b));
+                }
+            }
+            Ok(Value::string(out))
+        })))));
+        self.global.borrow_mut().define("unescape".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            let s = a.first().map(|v| v.to_string()).unwrap_or_default();
+            let bytes = s.as_bytes();
+            let mut out: Vec<u8> = Vec::new();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'%' && i + 5 < bytes.len() && bytes[i + 1] == b'u' {
+                    if let Ok(cp) = u32::from_str_radix(&s[i + 2..i + 6], 16) {
+                        if let Some(ch) = char::from_u32(cp) { let mut buf = [0u8; 4]; out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes()); i += 6; continue; }
+                    }
+                } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+                    if let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16) { out.push(b); i += 3; continue; }
+                }
+                out.push(bytes[i]);
+                i += 1;
+            }
+            Ok(Value::string(String::from_utf8_lossy(&out).into_owned()))
+        })))));
+        self.global.borrow_mut().define("isNaN".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Ok(Value::Bool(a.first().map(|v| v.to_number().is_nan()).unwrap_or(true)))
+        })))));
+        self.global.borrow_mut().define("NaN".to_string(), Value::Number(f64::NAN));
+        self.global.borrow_mut().define("Infinity".to_string(), Value::Number(f64::INFINITY));
+        self.global.borrow_mut().define("undefined".to_string(), Value::Undefined);
+        self.global.borrow_mut().define("isNaN".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| Ok(Value::Bool(a.first().map(|v| v.to_number().is_nan()).unwrap_or(true))))))));
+        self.global.borrow_mut().define("isFinite".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| Ok(Value::Bool(a.first().map(|v| v.to_number().is_finite()).unwrap_or(false))))))));
+        // URI encoding/decoding globals.
+        self.global.borrow_mut().define("encodeURIComponent".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Ok(Value::string(uri_encode(&a.first().map(|v| v.to_string()).unwrap_or_default(), true)))
+        })))));
+        self.global.borrow_mut().define("decodeURIComponent".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Ok(Value::string(uri_decode(&a.first().map(|v| v.to_string()).unwrap_or_default(), true)))
+        })))));
+        self.global.borrow_mut().define("encodeURI".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Ok(Value::string(uri_encode(&a.first().map(|v| v.to_string()).unwrap_or_default(), false)))
+        })))));
+        self.global.borrow_mut().define("decodeURI".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Ok(Value::string(uri_decode(&a.first().map(|v| v.to_string()).unwrap_or_default(), false)))
+        })))));
+        self.global.borrow_mut().define("btoa".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Ok(Value::string(b64_encode(&a.first().map(|v| v.to_string()).unwrap_or_default().into_bytes())))
+        })))));
+        self.global.borrow_mut().define("atob".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            let s = a.first().map(|v| v.to_string()).unwrap_or_default();
+            Ok(Value::string(String::from_utf8_lossy(&b64_decode(&s)).into_owned()))
+        })))));
+        // queueMicrotask: queues a microtask to run after the current script.
+        self.global.borrow_mut().define("queueMicrotask".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            let cb = a.first().cloned().unwrap_or(Value::Undefined);
+            it.enqueue(Box::new(move |i| {
+                i.invoke(Value::Undefined, cb.clone(), Vec::new())?;
+                Ok(())
+            }));
+            Ok(Value::Undefined)
+        })))));
+        // requestIdleCallback: stub that runs the callback immediately.
+        self.global.borrow_mut().define("requestIdleCallback".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            let cb = a.first().cloned().unwrap_or(Value::Undefined);
+            let _ = it.invoke(Value::Undefined, cb.clone(), Vec::new());
+            Ok(Value::Undefined)
+        })))));
+        // TextEncoder: minimal UTF-8 encoder constructor.
+        let te = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, _a| {
+            let inst = Value::object();
+            inst.as_object().borrow_mut().set("encode", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let s = a.first().map(|v| v.to_string()).unwrap_or_default();
+                let bytes: Vec<Value> = s.bytes().map(|b| Value::Number(b as f64)).collect();
+                Ok(Value::array(bytes))
+            })))));
+            Ok(inst)
+        }))));
+        self.global.borrow_mut().define("TextEncoder".to_string(), te);
+        // Streams queuing strategies (react-dom pulls these in transitively).
+        for name in ["ByteLengthQueuingStrategy", "CountQueuingStrategy"] {
+            let is_byte = name == "ByteLengthQueuingStrategy";
+            let ctor = Value::Function(Rc::new(Function::Native(Box::new(
+                move |_i, _t, a| {
+                    let init = a.first().cloned().unwrap_or_else(Value::object);
+                    let hwm = if let Value::Object(o) = &init {
+                        o.borrow()
+                            .get("highWaterMark")
+                            .cloned()
+                            .unwrap_or(Value::Number(0.0))
+                    } else {
+                        Value::Number(0.0)
+                    };
+                    let inst = Value::object();
+                    inst.as_object().borrow_mut().set("highWaterMark", hwm);
+                    // `size`: byte-length uses byteLength, count uses 1.
+                    inst.as_object().borrow_mut().set(
+                        "size",
+                        Value::Function(Rc::new(Function::Native(Box::new(
+                            move |_i2, _t2, b| {
+                                if is_byte {
+                                    let v = b.first().cloned().unwrap_or(Value::Undefined);
+                                    let n = if let Value::Object(o) = &v {
+                                        o.borrow().get("byteLength").cloned().unwrap_or(Value::Number(0.0)).to_number()
+                                    } else {
+                                        0.0
+                                    };
+                                    Ok(Value::Number(n))
+                                } else {
+                                    Ok(Value::Number(1.0))
+                                }
+                            },
+                        )))),
+                    );
+                    Ok(inst)
+                },
+            ))));
+            self.global.borrow_mut().define(name.to_string(), ctor);
+        }
+        crate::url::install(self);
+        // MutationObserver — DOM "Mutation observers" module.
+        let mo_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, a| {
+            let Some(cb) = a.first().cloned() else {
+                return Err(Error::new("TypeError: MutationObserver requires a callback"));
+            };
+            if !matches!(cb, Value::Function(_)) {
+                return Err(Error::new("TypeError: MutationObserver callback must be a function"));
+            }
+            let inst = Value::object();
+            inst.as_object().borrow_mut().set("_records", Value::array(Vec::new()));
+            inst.as_object().borrow_mut().set("_observed", Value::array(Vec::new()));
+            inst.as_object().borrow_mut().set("_cb", cb);
+
+            let inst_cb = inst.clone();
+            let inst_reg = inst.clone();
+            inst.as_object().borrow_mut().set("observe", Value::Function(Rc::new(Function::Native(Box::new(
+                move |_i, _t, a| {
+                    let Some(target) = a.first().cloned() else {
+                        return Err(Error::new("TypeError: MutationObserver.observe requires a target"));
+                    };
+                    let opts = a.get(1).cloned().unwrap_or(Value::Undefined);
+                    let field = |k: &str| match &opts {
+                        Value::Object(o) => o.borrow().get(k).cloned(),
+                        _ => None,
+                    };
+                    let flag = |k: &str| field(k).map(|v| v.is_truthy()).unwrap_or(false);
+
+                    let attr_old = flag("attributeOldValue");
+                    let char_old = flag("characterDataOldValue");
+                    let attr_filter = field("attributeFilter").unwrap_or(Value::Undefined);
+
+                    // Record types default to false; the old-value flags and
+                    // `attributeFilter` imply their corresponding type.
+                    let child_list = flag("childList");
+                    let attributes =
+                        flag("attributes") || attr_old || !matches!(attr_filter, Value::Undefined);
+                    let character_data = flag("characterData") || char_old;
+                    let subtree = flag("subtree");
+                    if !child_list && !attributes && !character_data {
+                        return Err(Error::new(
+                            "TypeError: The options object must set at least one of \
+                             'childList', 'attributes', or 'characterData' to true.",
+                        ));
+                    }
+
+                    let entry = Value::object();
+                    {
+                        let mut e = entry.as_object().borrow_mut();
+                        e.set("target", target);
+                        e.set("subtree", Value::Bool(subtree));
+                        e.set("childList", Value::Bool(child_list));
+                        e.set("attributes", Value::Bool(attributes));
+                        e.set("characterData", Value::Bool(character_data));
+                        e.set("attributeOldValue", Value::Bool(attr_old));
+                        e.set("characterDataOldValue", Value::Bool(char_old));
+                        e.set("attributeFilter", attr_filter);
+                    }
+                    if let Some(Value::Object(observed)) = inst_cb.as_object().borrow_mut().props.get_mut("_observed") {
+                        observed.borrow_mut().elements.push(entry);
+                    }
+                    let ptr = Rc::as_ptr(inst_reg.as_object()) as usize;
+                    MUTATION_OBSERVERS.with(|m| {
+                        let mut m = m.borrow_mut();
+                        let known = m.iter().any(|o| matches!(o, Value::Object(x) if Rc::as_ptr(x) as usize == ptr));
+                        if !known {
+                            m.push(inst_reg.clone());
+                        }
+                    });
+                    Ok(Value::Undefined)
+                },
+            )))));
+
+            let inst_disc = inst.clone();
+            inst.as_object().borrow_mut().set(
+                "disconnect",
+                Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                    // Stop observing and drop any queued (not yet delivered) records.
+                    if let Some(Value::Object(observed)) = inst_disc.as_object().borrow().get("_observed").cloned() {
+                        observed.borrow_mut().elements.clear();
+                    }
+                    if let Some(Value::Object(r)) = inst_disc.as_object().borrow().get("_records").cloned() {
+                        r.borrow_mut().elements.clear();
+                    }
+                    let ptr = Rc::as_ptr(inst_disc.as_object()) as usize;
+                    MUTATION_OBSERVERS.with(|m| {
+                        m.borrow_mut().retain(|o| match o {
+                            Value::Object(x) => Rc::as_ptr(x) as usize != ptr,
+                            _ => true,
+                        });
+                    });
+                    PENDING_MUTATION_OBSERVERS.with(|m| {
+                        m.borrow_mut().retain(|o| match o {
+                            Value::Object(x) => Rc::as_ptr(x) as usize != ptr,
+                            _ => true,
+                        });
+                    });
+                    Ok(Value::Undefined)
+                })))),
+            );
+
+            inst.as_object().borrow_mut().set(
+                "takeRecords",
+                Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+                    if let Value::Object(o) = this {
+                        if let Some(Value::Object(r)) = o.borrow().get("_records").cloned() {
+                            let out = r.borrow_mut().elements.drain(..).collect::<Vec<_>>();
+                            return Ok(Value::array(out));
+                        }
+                    }
+                    Ok(Value::array(Vec::new()))
+                })))),
+            );
+
+            Ok(inst)
+        }))));
+        self.global.borrow_mut().define("MutationObserver".to_string(), mo_ctor);
+
+        // structuredClone: minimal structured clone (deep copy for plain objects/arrays).
+        self.global.borrow_mut().define("structuredClone".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            let v = a.first().cloned().unwrap_or(Value::Undefined);
+            Ok(structured_clone_value(it, &v))
+        })))));
+        // crypto.randomUUID
+        let crypto = Value::object();
+        crypto.as_object().borrow_mut().set("randomUUID", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+            let n = uuid_random_u64();
+            Ok(Value::string(format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", n >> 32, (n >> 16) as u32 as u16 as u64, (n >> 8) as u32 as u16 as u64, n as u16 as u64, n & 0xFFFFFFFFFFFF)))
+        })))));
+        self.global.borrow_mut().define("crypto".to_string(), crypto);
+        // Intl: minimal stub (collator, etc. not needed for framework bundles).
+        let intl = Value::object();
+        for name in ["Collator", "NumberFormat", "DateTimeFormat"] {
+            intl.as_object().borrow_mut().set(name, Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::object()))))));
+        }
+        self.global.borrow_mut().define("Intl".to_string(), intl);
+        // `Error.captureStackTrace` (V8) is not provided; native-function statics
+        // aren't modeled here. Bundles that call it are rare.
+        // `Function` constructor: Function(body) or Function(param, ..., body).
+        // The last argument is the function body; preceding arguments are param names.
+        // `Function()` (no args) yields an empty body.
+        let function_ctor = Value::Function(Rc::new(Function::Native(Box::new(move |it, _this, args| {
+            let src_args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            let (params, body) = if src_args.is_empty() {
+                (Vec::new(), String::new())
+            } else {
+                let last = src_args.len() - 1;
+                (src_args[..last].to_vec(), src_args[last].clone())
+            };
+            let params_src = params.join(", ");
+            let source = format!("function __fn__({params_src}) {{ {body} }}");
+            let program = crate::parse(&source)
+                .map_err(|e| Error::new(format!("Function: {e}")))?;
+            let (params, body) = match program.body.into_iter().next() {
+                Some(Stmt::FunctionDecl { params, body, .. }) => (params, body),
+                _ => return Err(Error::new("Function: failed to parse body")),
+            };
+            let f = Value::Function(Rc::new(Function::User {
+                name: None,
+                params,
+                body,
+                closure: it.global.clone(),
+                this: None,
+                async_: false,
+            }));
+            Ok(f)
+        }))));
+        self.global.borrow_mut().define("Function".to_string(), function_ctor);
+    }
+}

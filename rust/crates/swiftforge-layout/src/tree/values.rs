@@ -1,0 +1,367 @@
+use super::*;
+
+/// Resolve per-side border widths and color from longhands, the
+/// `border-width`/`border-style`/`border-color` shorthands and the `border`
+/// shorthand itself. A side only exists when its style is not `none`.
+/// Resolve a box's background paint (the `background-color` layer). Gradient
+/// layers are resolved separately by [`resolve_gradients`] and painted on top.
+pub(crate) fn resolve_background(style: &ComputedStyle) -> Option<(u8, u8, u8, f32)> {
+    if let Some(c) = style.get("background-color").and_then(|v| v.to_rgba()) {
+        return Some(c);
+    }
+    let shorthand = style.get("background").and_then(css_text)?;
+    if shorthand.to_ascii_lowercase().contains("gradient(") {
+        return None;
+    }
+    style
+        .get("background")
+        .and_then(|v| v.to_rgba())
+        .or_else(|| {
+            let first = pick_shorthand(&shorthand, 0);
+            swiftforge_css::parse_value(first.trim()).and_then(|v| v.to_rgba())
+        })
+}
+
+/// Resolve `background-image` (or a gradient in the `background` shorthand) to
+/// its gradient layers, topmost first.
+pub(crate) fn resolve_gradients(style: &ComputedStyle) -> Vec<swiftforge_css::Gradient> {
+    for prop in ["background-image", "background"] {
+        let Some(text) = style.get(prop).and_then(css_text) else { continue };
+        if !swiftforge_css::gradient::has_gradient(&text) {
+            continue;
+        }
+        let layers = swiftforge_css::gradient::parse_background_image(&text);
+        if !layers.is_empty() {
+            return layers;
+        }
+    }
+    Vec::new()
+}
+
+pub(crate) fn resolve_border(
+    style: &ComputedStyle,
+    font_size: f32,
+    container: f32,
+    current_color: (u8, u8, u8),
+) -> (Spacing, Option<(u8, u8, u8, f32)>) {
+    let shorthand = style.get("border").and_then(css_text);
+    let mut widths = Spacing::default();
+    let mut color: Option<(u8, u8, u8, f32)> = None;
+
+    for (idx, side) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
+        let side_style = style
+            .get(&format!("border-{side}-style"))
+            .and_then(css_text)
+            .or_else(|| {
+                style.get("border-style").map(|v| match css_text(v) {
+                    Some(s) => pick_shorthand(&s, idx),
+                    None => String::new(),
+                })
+            })
+            .or_else(|| shorthand.as_deref().and_then(shorthand_style))
+            .unwrap_or_default();
+        let side_style = side_style.trim().to_ascii_lowercase();
+        if !is_border_style(&side_style) || side_style == "none" || side_style == "hidden" {
+            continue;
+        }
+
+        let side_width = style
+            .get(&format!("border-{side}-width"))
+            .map(|v| v.to_px(font_size, container))
+            .or_else(|| {
+                style.get("border-width").map(|v| match css_text(v) {
+                    Some(s) => length_token_px(&pick_shorthand(&s, idx), font_size, container)
+                        .unwrap_or(0.0),
+                    None => v.to_px(font_size, container),
+                })
+            })
+            .or_else(|| shorthand.as_deref().and_then(|s| shorthand_width(s, font_size, container)))
+            .unwrap_or(0.0);
+        if side_width <= 0.0 {
+            continue;
+        }
+        match side {
+            "top" => widths.top = side_width,
+            "right" => widths.right = side_width,
+            "bottom" => widths.bottom = side_width,
+            _ => widths.left = side_width,
+        }
+
+        let side_color = style
+            .get(&format!("border-{side}-color"))
+            .and_then(|v| v.to_rgba())
+            .or_else(|| {
+                style.get("border-color").and_then(|v| match css_text(v) {
+                    Some(s) => swiftforge_css::Value::Raw(pick_shorthand(&s, idx)).to_rgba(),
+                    None => v.to_rgba(),
+                })
+            })
+            .or_else(|| shorthand.as_deref().and_then(shorthand_color).map(|c| (c.0, c.1, c.2, 1.0)))
+            .unwrap_or((current_color.0, current_color.1, current_color.2, 1.0));
+        color = Some(side_color);
+    }
+    (widths, color)
+}
+
+/// Parse a bare length token (`2px`, `0.125rem`, `50%`) to pixels.
+pub(crate) fn length_token_px(token: &str, font_size: f32, container: f32) -> Option<f32> {
+    let t = token.trim();
+    let (number, unit) = if let Some(n) = t.strip_suffix("px") {
+        (n, "px")
+    } else if let Some(n) = t.strip_suffix("rem") {
+        (n, "rem")
+    } else if let Some(n) = t.strip_suffix("em") {
+        (n, "em")
+    } else if let Some(n) = t.strip_suffix('%') {
+        (n, "%")
+    } else {
+        (t, "")
+    };
+    let value: f32 = number.trim().parse().ok()?;
+    Some(match unit {
+        "px" => value,
+        "rem" => value * 16.0,
+        "em" => value * font_size,
+        "%" => value / 100.0 * container,
+        _ => value,
+    })
+}
+
+pub(crate) fn css_text(v: &swiftforge_css::Value) -> Option<String> {
+    match v {
+        swiftforge_css::Value::Ident(s) | swiftforge_css::Value::Raw(s) => Some(s.trim().to_string()),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_border_style(t: &str) -> bool {
+    matches!(
+        t,
+        "none" | "hidden" | "dotted" | "dashed" | "solid" | "double" | "groove" | "ridge" | "inset" | "outset"
+    )
+}
+
+/// Pick the value for side `idx` out of a 1–4 value CSS shorthand.
+pub(crate) fn pick_shorthand(s: &str, idx: usize) -> String {
+    let s = s.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    // A single functional value (`rgb(...)`, `oklch(...)`, `color-mix(...)`) is
+    // one value even though it contains spaces.
+    if let Some(open) = s.find('(') {
+        if s.ends_with(')') && !s[..open].contains(' ') {
+            return s.to_string();
+        }
+    }
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    match parts.len() {
+        0 => String::new(),
+        1 => parts[0].to_string(),
+        2 => if idx % 2 == 0 { parts[0] } else { parts[1] }.to_string(),
+        3 => match idx {
+            0 => parts[0],
+            2 => parts[2],
+            _ => parts[1],
+        }
+        .to_string(),
+        _ => parts[idx.min(3)].to_string(),
+    }
+}
+
+/// Width token inside a `border` shorthand (`1px solid #ccc`).
+pub(crate) fn shorthand_width(s: &str, font_size: f32, container: f32) -> Option<f32> {
+    for tok in s.split_whitespace() {
+        match tok {
+            "thin" => return Some(1.0),
+            "medium" => return Some(3.0),
+            "thick" => return Some(5.0),
+            "0" => return Some(0.0),
+            _ => {}
+        }
+        if is_border_style(tok) || tok.starts_with('#') || tok.contains('(') {
+            continue;
+        }
+        if let Some(px) = length_token_px(tok, font_size, container) {
+            return Some(px);
+        }
+    }
+    None
+}
+
+/// Style keyword inside a `border` shorthand.
+pub(crate) fn shorthand_style(s: &str) -> Option<String> {
+    s.split_whitespace()
+        .find(|t| is_border_style(t))
+        .map(|t| t.to_string())
+}
+
+/// Color token inside a `border` shorthand.
+pub(crate) fn shorthand_color(s: &str) -> Option<(u8, u8, u8)> {
+    if let Some(open) = s.find('(') {
+        if let Some(close) = s.rfind(')') {
+            let name_start = s[..open]
+                .rfind(|c: char| c.is_whitespace())
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            if let Some(c) = swiftforge_css::Value::Raw(s[name_start..=close].to_string()).to_rgb() {
+                return Some(c);
+            }
+        }
+    }
+    for tok in s.split_whitespace() {
+        if is_border_style(tok) || tok == "0" {
+            continue;
+        }
+        if let Some(c) = swiftforge_css::Value::Raw(tok.to_string()).to_rgb() {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// Mark a box and everything below it as not painted.
+pub(crate) fn hide_subtree(b: &mut LayoutBox) {
+    b.hidden = true;
+    for child in &mut b.children {
+        hide_subtree(child);
+    }
+}
+
+/// Tags that participate in a text flow (as opposed to laying out their own
+/// box), so a parent can fold them into its own wrapped text stream.
+pub(crate) fn is_inline_text_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "span" | "a" | "em" | "strong" | "b" | "i" | "small" | "code" | "mark" | "u"
+            | "s" | "sub" | "sup" | "cite" | "abbr" | "q" | "time" | "del" | "ins" | "kbd"
+            | "samp" | "var" | "label" | "legend" | "figcaption"
+    )
+}
+
+/// Split text into words, keeping trailing spaces attached to the word.
+pub(crate) fn split_keep_space(text: &str) -> Vec<(&str, usize)> {
+    // Group each word with the whitespace that follows it, keeping the byte
+    // offset of every group so lines can carry exact text ranges.
+    let mut marks: Vec<(usize, bool)> = text
+        .char_indices()
+        .map(|(i, c)| (i, c.is_whitespace()))
+        .collect();
+    marks.push((text.len(), false));
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i + 1 < marks.len() {
+        let start = marks[i].0;
+        if marks[i].1 {
+            while i + 1 < marks.len() && marks[i].1 {
+                i += 1;
+            }
+        } else {
+            while i + 1 < marks.len() && !marks[i].1 {
+                i += 1;
+            }
+            while i + 1 < marks.len() && marks[i].1 {
+                i += 1;
+            }
+        }
+        out.push((&text[start..marks[i].0], start));
+    }
+    out
+}
+
+/// Parse a transform string into (tx, ty, sx, sy). Supports translate/translateX/Y/scale.
+pub(crate) fn parse_transform(value: Option<&swiftforge_css::Value>, font_size: f32, basis: f32) -> (f32, f32, f32, f32) {
+    let s = match value {
+        Some(swiftforge_css::Value::Ident(s)) => s.clone(),
+        Some(swiftforge_css::Value::Raw(s)) => s.clone(),
+        _ => return (0.0, 0.0, 1.0, 1.0),
+    };
+    let s = s.trim();
+    if s.is_empty() || s == "none" { return (0.0, 0.0, 1.0, 1.0); }
+    let (mut tx, mut ty, mut sx, mut sy) = (0.0f32, 0.0f32, 1.0f32, 1.0f32);
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_alphabetic() {
+            let mut name = String::from(c);
+            while let Some(&n) = chars.peek() {
+                if n.is_ascii_alphabetic() { name.push(n); chars.next(); } else { break; }
+            }
+            // skip to '('
+            while let Some(&n) = chars.peek() { if n=='(' { chars.next(); break; } else { chars.next(); } }
+            let mut args = String::new();
+            let mut depth = 1;
+            while let Some(n) = chars.next() {
+                if n=='(' { depth+=1; }
+                if n==')' { depth-=1; if depth==0 { break; } }
+                args.push(n);
+            }
+            let nums: Vec<f32> = args.split(',').map(|t| {
+                let t = t.trim();
+                let t = t.strip_suffix("px").or_else(|| t.strip_suffix("deg")).unwrap_or(t);
+                t.parse().unwrap_or(0.0)
+            }).collect();
+            match name.as_str() {
+                "translate" => { tx += nums.first().copied().unwrap_or(0.0); ty += nums.get(1).copied().unwrap_or(0.0); }
+                "translateX" => { tx += nums.first().copied().unwrap_or(0.0); }
+                "translateY" => { ty += nums.first().copied().unwrap_or(0.0); }
+                "scale" => { let v=nums.first().copied().unwrap_or(1.0); sx*=v; sy*=nums.get(1).copied().unwrap_or(v); }
+                "scaleX" => { sx*=nums.first().copied().unwrap_or(1.0); }
+                "scaleY" => { sy*=nums.first().copied().unwrap_or(1.0); }
+                _ => {}
+            }
+        }
+    }
+    let _ = (font_size, basis);
+    (tx, ty, sx, sy)
+}
+
+/// Build a text LayoutBox (for generated ::before/::after content).
+pub(crate) fn make_text_box(text: String, lines: Vec<LineBox>, w: f32, h: f32, font_size: f32, color: (u8,u8,u8)) -> LayoutBox {
+    LayoutBox {
+        node: NodeId(0),
+        kind: BoxKind::Text,
+        rect: crate::geometry::Rect::new(0.0, 0.0, w, h),
+        margin: Spacing::all(0.0),
+        padding: Spacing::all(0.0),
+        border: Spacing::all(0.0),
+        font_size,
+        color,
+        background: None,
+        background_gradients: Vec::new(),
+        border_radius: 0.0,
+        border_color: None,
+        flex_column: false,
+        flex_wrap: false,
+        justify_content: 0,
+        align_items: 0,
+        gap: 0.0,
+        flex_grow: 0.0,
+        flex_shrink: 1.0,
+        flex_basis: None,
+        text_align: 0,
+        line_height: 0.0,
+        margin_auto_left: false,
+        margin_auto_right: false,
+        text_decoration: false,
+        grid_columns: 1,
+        grid_span: 1,
+        grid_tracks: Vec::new(),
+        grid_col_gap: 0.0,
+        grid_row_gap: 0.0,
+        image_src: String::new(),
+        position: 0,
+        off_top: f32::NAN,
+        off_left: f32::NAN,
+        off_right: f32::NAN,
+        off_bottom: f32::NAN,
+        text,
+        lines,
+        children: Vec::new(),
+        hidden: false,
+        tx: 0.0,
+        ty: 0.0,
+        sx: 1.0,
+        sy: 1.0,
+        opacity: 1.0,
+    }
+}

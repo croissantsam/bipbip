@@ -12,6 +12,11 @@ records the current posture and the plan; it is not a security audit.
   renderer with no filesystem/network except via a brokered IPC channel, and a
   privileged browser process. Until then, treat the browser as untrusted-input
   research software.
+- The design for that plan — process roles, IPC, origin/SOP/CORS/CSP policy,
+  cookies/storage/permissions, sandbox, phases and the target profile — is
+  [ADR 0010](../decisions/0010-process-isolation-and-origin-model.md)
+  (status: proposed). Nothing in it is implemented yet; this file remains the
+  description of the *current* posture.
 
 ## Trust boundaries
 
@@ -35,7 +40,8 @@ records the current posture and the plan; it is not a security audit.
 
 ## Known gaps / risks
 
-- No process isolation, no sandbox, no CSP enforcement, no origin model.
+- No process isolation, no sandbox, no CSP enforcement, no origin model
+  (design: ADR 0010; phase 1 has not started).
 - Reference-counted JS memory (no GC) — long-running pages can grow unbounded
   within the node cap; cycles leak.
 - Parsers are subsets; fuzzing is not yet wired (planned: HTML/CSS/JS/URL).

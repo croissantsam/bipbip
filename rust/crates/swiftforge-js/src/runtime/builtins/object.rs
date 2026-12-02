@@ -1,0 +1,434 @@
+use super::*;
+
+impl<'a> Interpreter<'a> {
+    pub(crate)     fn install_object(&mut self) {
+        let object = Value::object();
+        object
+            .as_object()
+            .borrow_mut()
+            .set("prototype", Value::object());
+        object.as_object().borrow_mut().set(
+            "keys",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let v = a.first().cloned().unwrap_or(Value::Undefined);
+                Ok(Value::array(object_keys(&v)))
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "freeze",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                Ok(a.first().cloned().unwrap_or(Value::Undefined))
+            })))),
+        );
+        // Object.isExtensible / preventExtensions / isFrozen / isSealed / seal.
+        // The engine does not enforce extensibility, so these report the
+        // permissive defaults (extensible, not frozen/sealed).
+        object.as_object().borrow_mut().set(
+            "isExtensible",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                Ok(Value::Bool(matches!(a.first(), Some(Value::Object(_)))))
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "preventExtensions",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                Ok(a.first().cloned().unwrap_or(Value::Undefined))
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "seal",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                Ok(a.first().cloned().unwrap_or(Value::Undefined))
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "isFrozen",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(false)))))),
+        );
+        object.as_object().borrow_mut().set(
+            "isSealed",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(false)))))),
+        );
+        object.as_object().borrow_mut().set(
+            "values",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let v = a.first().cloned().unwrap_or(Value::Undefined);
+                Ok(Value::array(object_values(&v)))
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "entries",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let v = a.first().cloned().unwrap_or(Value::Undefined);
+                let mut out = Vec::new();
+                if let Value::Object(o) = &v {
+                    let o = o.borrow();
+                    if o.is_array {
+                        for (i, el) in o.elements.iter().enumerate() {
+                            out.push(Value::array(vec![Value::string(i.to_string()), el.clone()]));
+                        }
+                    } else {
+                        for (k, val) in o.ordered() {
+                            if k.starts_with(crate::value::SYMBOL_KEY_PREFIX) { continue; }
+                            out.push(Value::array(vec![Value::string(k), val]));
+                        }
+                    }
+                }
+                Ok(Value::array(out))
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "fromEntries",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let v = a.first().cloned().unwrap_or(Value::Undefined);
+                let obj = Value::object();
+                if let Value::Object(o) = &v {
+                    let o = o.borrow();
+                    if let Value::Object(dst) = &obj {
+                        let mut dst = dst.borrow_mut();
+                        for entry in o.elements.iter() {
+                            if let Value::Object(pair) = entry {
+                                let p = pair.borrow();
+                                if p.elements.len() >= 2 {
+                                    dst.set(
+                                        &to_property_key(&p.elements[0]),
+                                        p.elements.get(1).cloned().unwrap_or(Value::Undefined),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(obj)
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "assign",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                // Object.assign(target, ...sources)
+                let target = a.first().cloned().unwrap_or_else(Value::object);
+                match &target {
+                    Value::Object(dst) => {
+                        for src in a.iter().skip(1) {
+                            if let Value::Object(s) = src {
+                                let s = s.borrow();
+                                let mut d = dst.borrow_mut();
+                                for (k, v) in s.ordered() { d.set(&k, v); }
+                                if s.is_array {
+                                    for (i, el) in s.elements.iter().enumerate() { d.set(&i.to_string(), el.clone()); }
+                                }
+                            }
+                        }
+                    }
+                    // A function target carries its own properties in FN_PROPS
+                    // (e.g. `Object.assign(queryBuilderFn, { handler })`).
+                    Value::Function(f) => {
+                        for src in a.iter().skip(1) {
+                            if let Value::Object(s) = src {
+                                let s = s.borrow();
+                                for (k, v) in s.ordered() { set_fn_prop(f, &k, v); }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(target)
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "hasOwn",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let target = a.first().cloned().unwrap_or(Value::Undefined);
+                let key = a.get(1).map(to_property_key).unwrap_or_default();
+                if let Value::Object(o) = &target {
+                    let ob = o.borrow();
+                    Ok(Value::Bool(ob.get(&key).is_some() || ob.get_accessor(&key).is_some()))
+                } else {
+                    Ok(Value::Bool(false))
+                }
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "groupBy",
+            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+                let items = a.first().cloned().unwrap_or(Value::Undefined);
+                let cb = a.get(1).cloned().unwrap_or(Value::Undefined);
+                let mut result = Value::object();
+                if let Value::Object(o) = &items {
+                    if o.borrow().is_array {
+                        for (i, v) in o.borrow().elements.clone().into_iter().enumerate() {
+                            let key = it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64)])?.to_string();
+                            let arr = result.as_object().borrow().get(&key).cloned().unwrap_or_else(|| Value::array(Vec::new()));
+                            if let Value::Object(ao) = &arr {
+                                ao.borrow_mut().elements.push(v);
+                            }
+                            result.as_object().borrow_mut().set(&key, arr);
+                        }
+                    }
+                }
+                Ok(result)
+            })))),
+        );
+        for mode in ["getOwnPropertyNames", "keys", "values", "getOwnPropertySymbols"] {
+            let m = mode.to_string();
+            object.as_object().borrow_mut().set(
+                mode,
+                Value::Function(Rc::new(Function::Native(Box::new(move |_it, _t, a| {
+                    let src = a.first().cloned().unwrap_or(Value::Undefined);
+                    if m == "values" {
+                        Ok(Value::array(object_values(&src)))
+                    } else if m == "getOwnPropertySymbols" {
+                        Ok(Value::array(object_symbols(&src)))
+                    } else {
+                        Ok(Value::array(object_keys(&src)))
+                    }
+                })))),
+            );
+        }
+        object.as_object().borrow_mut().set(
+            "__call",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                Ok(match a.first().cloned().unwrap_or(Value::Undefined) {
+                    v @ Value::Object(_) | v @ Value::Function(_) | v @ Value::Promise(_) => v,
+                    v => {
+                        let o = Value::object();
+                        if let Value::Object(oo) = &o {
+                            oo.borrow_mut().set("value", v);
+                        }
+                        o
+                    }
+                })
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "defineProperty",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let obj = a.first().cloned().unwrap_or_else(Value::object);
+                let key = a.get(1).map(to_property_key).unwrap_or_default();
+                let desc = a.get(2).cloned().unwrap_or(Value::Undefined);
+                if let Value::Object(o) = &obj {
+                    let mut o = o.borrow_mut();
+                    if let Value::Object(d) = &desc {
+                        let d = d.borrow();
+                        if let Some(g) = d.get("get") {
+                            if matches!(g, Value::Function(_)) {
+                                o.set_accessor(&key, g.clone());
+                            } else if let Some(v) = d.get("value") {
+                                o.set(&key, v.clone());
+                            }
+                        } else if let Some(v) = d.get("value") {
+                            o.set(&key, v.clone());
+                        } else if let Some(s) = d.get("set") {
+                            // Setters aren't modeled; store as a no-op getter
+                            // so the property at least exists.
+                            if matches!(s, Value::Function(_)) {
+                                o.set_accessor(
+                                    &key,
+                                    Value::Function(Rc::new(Function::Native(Box::new(
+                                        |_i, _t, _a| Ok(Value::Undefined),
+                                    )))),
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(obj)
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "defineProperties",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let obj = a.first().cloned().unwrap_or_else(Value::object);
+                let descs = a.get(1).cloned().unwrap_or(Value::Undefined);
+                if let (Value::Object(o), Value::Object(dmap)) = (&obj, &descs) {
+                    let dmap = dmap.borrow();
+                    for (k, desc) in dmap.ordered() {
+                        if let Value::Object(d) = desc {
+                            let d = d.borrow();
+                            if let Some(v) = d.get("value") { o.borrow_mut().set(&k, v.clone()); }
+                        }
+                    }
+                }
+                Ok(obj)
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "getOwnPropertyDescriptor",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let obj = a.first().cloned().unwrap_or_else(Value::object);
+                let key = a.get(1).map(to_property_key).unwrap_or_default();
+                if let Value::Object(o) = &obj {
+                    let ob = o.borrow();
+                    if let Some(g) = ob.get_accessor(&key).cloned() {
+                        drop(ob);
+                        let d = Value::object();
+                        d.as_object().borrow_mut().set("get", g);
+                        d.as_object().borrow_mut().set("set", Value::Undefined);
+                        d.as_object().borrow_mut().set("enumerable", Value::Bool(true));
+                        d.as_object().borrow_mut().set("configurable", Value::Bool(true));
+                        return Ok(d);
+                    }
+                    if let Some(v) = ob.get(&key).cloned() {
+                        drop(ob);
+                        let d = Value::object();
+                        d.as_object().borrow_mut().set("value", v);
+                        d.as_object().borrow_mut().set("writable", Value::Bool(true));
+                        d.as_object().borrow_mut().set("enumerable", Value::Bool(true));
+                        d.as_object().borrow_mut().set("configurable", Value::Bool(true));
+                        return Ok(d);
+                    }
+                    drop(ob);
+                }
+                Ok(Value::Undefined)
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "create",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let obj = Value::object();
+                if let Some(Value::Object(proto)) = a.first() {
+                    if let Value::Object(o) = &obj { o.borrow_mut().proto = Some(Value::Object(proto.clone())); }
+                }
+                Ok(obj)
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "is",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let x = a.first().cloned().unwrap_or(Value::Undefined);
+                let y = a.get(1).cloned().unwrap_or(Value::Undefined);
+                Ok(Value::Bool(x.strict_eq(&y)))
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "setPrototypeOf",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let obj = a.first().cloned().unwrap_or(Value::Undefined);
+                let proto = a.get(1).cloned().unwrap_or(Value::Null);
+                if let Value::Object(o) = &obj {
+                    o.borrow_mut().proto = if matches!(proto, Value::Null | Value::Undefined) { None } else { Some(proto) };
+                }
+                Ok(obj)
+            })))),
+        );
+        object.as_object().borrow_mut().set(
+            "getPrototypeOf",
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let obj = a.first().cloned().unwrap_or(Value::Undefined);
+                if let Value::Object(o) = &obj {
+                    if let Some(p) = &o.borrow().proto { return Ok(p.clone()); }
+                }
+                Ok(Value::Null)
+            })))),
+        );
+        self.global.borrow_mut().define("Object".to_string(), object);
+
+        // Constructor globals with a prototype object and common statics, so
+        // sloppy-mode scripts using Array.prototype.slice.call etc. work.
+        self.global.borrow_mut().define("Array".to_string(), array_ctor());
+        self.global.borrow_mut().define("String".to_string(), primitive_ctor("String"));
+        // Typed arrays (minimal: backed by a dense number array).
+        for ta in ["Uint8Array","Int8Array","Uint16Array","Int16Array","Uint32Array","Int32Array","Float32Array","Float64Array","Uint8ClampedArray"] {
+            let name = ta.to_string();
+            self.global.borrow_mut().define(name.clone(), Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,args| {
+                let a = args.first().cloned().unwrap_or(Value::Undefined);
+                let elems: Vec<Value> = match &a {
+                    Value::Number(n) => (0..(*n as usize)).map(|_| Value::Number(0.0)).collect(),
+                    Value::Object(o) if o.borrow().is_array => o.borrow().elements.clone(),
+                    Value::Object(o) => o.borrow().elements.iter().map(|v| Value::Number(v.to_number())).collect(),
+                    _ => Vec::new(),
+                };
+                let arr = Value::array(elems);
+                if let Value::Object(o) = &arr { o.borrow_mut().class = name.clone(); }
+                Ok(arr)
+            })))));
+        }
+        self.global.borrow_mut().define("ArrayBuffer".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,args| {
+            let n = args.first().map(|v| v.to_number() as usize).unwrap_or(0);
+            let buf = Value::array((0..n).map(|_| Value::Number(0.0)).collect());
+            if let Value::Object(o) = &buf { o.borrow_mut().class = "ArrayBuffer".to_string(); o.borrow_mut().set("byteLength", Value::Number(n as f64)); }
+            Ok(buf)
+        })))));
+        self.global.borrow_mut().define("DataView".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| Ok(Value::object()))))));
+        // TextEncoder / TextDecoder (UTF-8, minimal).
+        self.global.borrow_mut().define("TextEncoder".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| {
+            let enc = Value::object();
+            enc.as_object().borrow_mut().set("encode", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| {
+                let s = a.first().map(|v| v.to_string()).unwrap_or_default();
+                let bytes: Vec<Value> = s.bytes().map(|b| Value::Number(b as f64)).collect();
+                Ok(Value::array(bytes))
+            })))));
+            Ok(enc)
+        })))));
+        self.global.borrow_mut().define("TextDecoder".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| {
+            let dec = Value::object();
+            dec.as_object().borrow_mut().set("decode", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| {
+                let src = a.first().cloned().unwrap_or(Value::Undefined);
+                let bytes: Vec<u8> = if let Value::Object(o) = &src {
+                    o.borrow().elements.iter().map(|v| v.to_number() as u8).collect()
+                } else { Vec::new() };
+                Ok(Value::string(String::from_utf8_lossy(&bytes).into_owned()))
+            })))));
+            Ok(dec)
+        })))));
+
+        self.global.borrow_mut().define("Number".to_string(), primitive_ctor("Number"));
+        self.global.borrow_mut().define("Boolean".to_string(), primitive_ctor("Boolean"));
+        // Number static methods.
+        let num_ctor = self.global.borrow().get("Number").unwrap_or(Value::Undefined);
+        if let Value::Function(nf) = &num_ctor {
+            let ptr = Rc::as_ptr(nf) as usize;
+            FN_PROPS.with(|m| {
+                let mut m = m.borrow_mut();
+                let entry = m.entry(ptr).or_insert_with(|| Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())));
+                entry.borrow_mut().insert("isInteger".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                    let v = a.first().cloned().unwrap_or(Value::Undefined);
+                    Ok(Value::Bool(if let Value::Number(n) = v { n.is_finite() && n == n.trunc() } else { false }))
+                })))));
+                entry.borrow_mut().insert("isFinite".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                    let v = a.first().cloned().unwrap_or(Value::Undefined);
+                    Ok(Value::Bool(if let Value::Number(n) = v { n.is_finite() } else { false }))
+                })))));
+                entry.borrow_mut().insert("parseFloat".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                    let raw = a.first().map(|v| v.to_string()).unwrap_or_default();
+                    let mut end = 0;
+                    for (i, c) in raw.char_indices() {
+                        if c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | 'e' | 'E') { end = i + c.len_utf8(); }
+                        else { break; }
+                    }
+                    Ok(Value::Number(raw[..end].parse::<f64>().unwrap_or(f64::NAN)))
+                })))));
+                entry.borrow_mut().insert("parseInt".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                    let raw = a.first().map(|v| v.to_string()).unwrap_or_default().trim().to_string();
+                    let radix = a.get(1).map(|v| v.to_number() as u32).unwrap_or(10);
+                    let (sign, body) = if let Some(rest) = raw.strip_prefix('-') { (-1.0, rest) } else if let Some(rest) = raw.strip_prefix('+') { (1.0, rest) } else { (1.0, raw.as_str()) };
+                    let digits = if radix == 16 { body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")).unwrap_or(body) } else { body };
+                    let mut value = 0.0;
+                    let mut any = false;
+                    for c in digits.chars() {
+                        if let Some(d) = c.to_digit(radix) { value = value * radix as f64 + d as f64; any = true; }
+                        else { break; }
+                    }
+                    Ok(if any { Value::Number(sign * value) } else { Value::Number(f64::NAN) })
+                })))));
+                entry.borrow_mut().insert("isSafeInteger".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                    let v = a.first().cloned().unwrap_or(Value::Undefined);
+                    Ok(Value::Bool(if let Value::Number(n) = v { n.is_finite() && n == n.trunc() && n.abs() <= 9007199254740991.0 } else { false }))
+                })))));
+                entry.borrow_mut().insert("isNaN".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                    let v = a.first().cloned().unwrap_or(Value::Undefined);
+                    Ok(Value::Bool(matches!(v, Value::Number(n) if n.is_nan())))
+                })))));
+                let mut e = entry.borrow_mut();
+                e.insert("MIN_SAFE_INTEGER".to_string(), Value::Number(-9007199254740991.0));
+                e.insert("MAX_SAFE_INTEGER".to_string(), Value::Number(9007199254740991.0));
+                e.insert("EPSILON".to_string(), Value::Number(f64::EPSILON));
+                e.insert("MIN_VALUE".to_string(), Value::Number(f64::MIN_POSITIVE));
+                e.insert("MAX_VALUE".to_string(), Value::Number(f64::MAX));
+                e.insert("POSITIVE_INFINITY".to_string(), Value::Number(f64::INFINITY));
+                e.insert("NEGATIVE_INFINITY".to_string(), Value::Number(f64::NEG_INFINITY));
+                e.insert("NaN".to_string(), Value::Number(f64::NAN));
+            });
+        }
+    }
+}

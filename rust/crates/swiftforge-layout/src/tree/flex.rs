@@ -1,0 +1,178 @@
+use super::*;
+
+impl<'a> Builder<'a> {
+    /// Lay out a flex container (single line, row or column). Children are
+    /// sized to their content (or explicit width/height) and positioned along
+    /// the main axis; the container's main size is the sum of children.
+    pub(crate) fn build_flex(
+        &mut self,
+        id: NodeId,
+        style: &swiftforge_css::ComputedStyle,
+        width: f32,
+        font_size: f32,
+        base: &LayoutBox,
+        pct_basis: f32,
+    ) -> LayoutBox {
+        let ident_str = |name: &str| -> Option<String> {
+            match style.get(name) {
+                Some(swiftforge_css::Value::Ident(s)) => Some(s.trim().to_string()),
+                Some(swiftforge_css::Value::Raw(s)) => Some(s.trim().to_string()),
+                _ => None,
+            }
+        };
+        let column = match ident_str("flex-direction").as_deref() {
+            Some("column") | Some("column-reverse") => true,
+            _ => false,
+        };
+        let flex_wrap = match ident_str("flex-wrap").as_deref() {
+            Some("wrap") | Some("wrap-reverse") => true,
+            _ => false,
+        };
+
+        let justify_content = match ident_str("justify-content").as_deref() {
+            Some("center") => 1,
+            Some("flex-end") | Some("end") => 2,
+            Some("space-between") => 3,
+            Some("space-around") => 4,
+            Some("space-evenly") => 5,
+            _ => 0,
+        };
+
+        let align_items = match ident_str("align-items").as_deref() {
+            Some("flex-start") | Some("start") => 1,
+            Some("center") => 2,
+            Some("flex-end") | Some("end") => 3,
+            _ => 0,
+        };
+
+        let gap = style
+            .get("gap")
+            .map(|v| v.to_px(font_size, width))
+            .unwrap_or(0.0);
+
+        let node = self.doc.node(id);
+        let child_ids: Vec<NodeId> = node.children().to_vec();
+        let mut children = Vec::new();
+        // Each built child with its flex-grow factor (0 = fixed size).
+        let mut child_nodes: Vec<(NodeId, f32)> = Vec::new();
+        for child in child_ids {
+            if self.doc.node(child).kind() == NodeKind::Comment {
+                continue;
+            }
+            let grow = self
+                .style(child)
+                .and_then(|s| s.get("flex-grow"))
+                .map(|v| match v {
+                    Value::Number(n) => *n,
+                    Value::Length(n, _) => *n,
+                    _ => 0.0,
+                })
+                .unwrap_or(0.0);
+            // Row items are measured at their intrinsic size first; column items
+            // stretch to the container's cross size (width).
+            let child_w = if column { width } else { 0.0 };
+            let mut child_box = self.build_box(child, child_w, 0.0, pct_basis);
+            // Flex items are blockified: their display becomes block-level
+            // (inline/inline-block -> block). This is required for nested
+            // flex/grid layouts to size and position correctly.
+            if child_box.kind == BoxKind::Inline {
+                child_box.kind = BoxKind::Block;
+            }
+            children.push(child_box);
+            child_nodes.push((child, grow));
+        }
+
+        // Second pass: size growing row items from the space left after fixed
+        // items, then re-build them so their contents wrap at the right width.
+        if !column && width > 0.0 {
+            let total_grow: f32 = child_nodes.iter().map(|(_, g)| *g).sum();
+            if total_grow > 0.0 {
+                let gap_total = gap * children.len().saturating_sub(1) as f32;
+                let fixed: f32 = children
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| child_nodes[*i].1 <= 0.0)
+                    .map(|(_, c)| {
+                        c.rect.width + c.margin.horizontal() + c.padding.horizontal() + c.border.horizontal()
+                    })
+                    .sum();
+                let avail = (width - fixed - gap_total).max(0.0);
+                for (i, (nid, g)) in child_nodes.iter().enumerate() {
+                    if *g > 0.0 {
+                        let w = avail * *g / total_grow;
+                        let mut b = self.build_box(*nid, w, 0.0, pct_basis);
+                        if b.kind == BoxKind::Inline {
+                            b.kind = BoxKind::Block;
+                        }
+                        children[i] = b;
+                    }
+                }
+            }
+        }
+
+        // Measure main-axis extent, including the gaps between items: an
+        // intrinsic (shrink-to-fit) flex container must be wide enough for its
+        // items *and* their gaps, or it lays out a line wider than itself and
+        // wraps content that fits.
+        let gap_total = if children.len() > 1 {
+            gap * (children.len() - 1) as f32
+        } else {
+            0.0
+        };
+        let main_extent: f32 = children
+            .iter()
+            .map(|c| {
+                if column {
+                    c.rect.height + c.margin.vertical() + c.padding.vertical() + c.border.vertical()
+                } else {
+                    c.rect.width + c.margin.horizontal() + c.padding.horizontal() + c.border.horizontal()
+                }
+            })
+            .sum::<f32>()
+            + gap_total;
+
+        let mut layout = base.clone();
+        layout.kind = BoxKind::Flex;
+        layout.flex_column = column;
+        layout.flex_wrap = flex_wrap;
+        layout.justify_content = justify_content;
+        layout.align_items = align_items;
+        layout.gap = gap;
+        // Cross-axis size: a row container is as tall as its tallest item, a
+        // column container as wide as its widest item. Without this every row
+        // flex container had height 0, so its background never painted.
+        let cross_extent: f32 = children
+            .iter()
+            .map(|c| {
+                if column {
+                    c.rect.width + c.margin.horizontal() + c.padding.horizontal() + c.border.horizontal()
+                } else {
+                    c.rect.height + c.margin.vertical() + c.padding.vertical() + c.border.vertical()
+                }
+            })
+            .fold(0.0f32, f32::max);
+        layout.children = children;
+        if column {
+            layout.rect.height = main_extent;
+            if layout.rect.width <= 0.0 {
+                layout.rect.width = cross_extent;
+            }
+        } else {
+            if width > 0.0 {
+                layout.rect.width = width;
+            } else {
+                layout.rect.width = main_extent;
+            }
+            layout.rect.height = cross_extent;
+        }
+        // Explicit width (e.g. width:100%) resolves against the available width.
+        if let Some(w) = style.get("width").map(|v| v.to_px(font_size, width)).filter(|w| *w > 0.0) {
+            layout.rect.width = w;
+        }
+        // Explicit height overrides the content/cross height.
+        if let Some(h) = style.get("height").map(|v| v.to_px(font_size, pct_basis)).filter(|h| *h > 0.0) {
+            layout.rect.height = h;
+        }
+        layout
+    }
+}
