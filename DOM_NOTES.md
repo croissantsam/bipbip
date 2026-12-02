@@ -126,3 +126,8 @@ cargo test -p swiftforge-bench --test speedometer_full -- --nocapture
 2. Fix jQuery initialization by identifying missing feature detection API
 3. Fix event-loop pump to drain microtasks between macrotasks
 4. Investigate Lit `querySelector` failure - likely custom element `renderRoot` timing
+## Update: jQuery global + querySelector regression guard
+
+- Added a minimal `jQuery`/`$` global stub (callable, chainable no-op methods, runs `$(fn)` ready callbacks synchronously) so jQuery/Backbone bundles load instead of `jQuery is not defined`.
+- Added `query_selector_works` test in `primitives.rs` to guard querySelector/getElementById/querySelectorAll exposure.
+- WebAPI tests pass (32+); croissant render probe still green.
