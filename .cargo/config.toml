@@ -1,0 +1,8 @@
+# Test threads get a small stack by default (2 MiB on macOS), which is not
+# enough for the JavaScript interpreter: one call frame costs tens of kilobytes
+# in unoptimized builds. The interpreter guards against overflow by budgeting
+# native stack (see `swiftforge-js/src/runtime/stack.rs`), and this keeps the
+# tests exercising the same recursion depth as the 8 MiB main thread the real
+# engine runs on.
+[env]
+RUST_MIN_STACK = "33554432"

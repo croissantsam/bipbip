@@ -3,12 +3,14 @@
 //! TLS certificate validation is always on (ureq/rustls defaults). Redirects
 //! are followed manually so the engine's [`RedirectPolicy`] is enforced and the
 //! final URL is known. Cookies are handled by the engine's `CookieJar`, not
-//! here, so this fetcher is stateless per call.
+//! here, so this fetcher is stateless per call except for the connection pool.
+//!
+//! Identity headers (`Origin`, `Referer`) come from [`FetchRequest`]; the page
+//! can never set them.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use crate::fetcher::{FetchError, Fetcher, RedirectPolicy};
+use crate::fetcher::{FetchError, FetchRequest, Fetcher, RedirectPolicy};
 use crate::response::Response;
 
 /// A ureq-backed fetcher. Cheap to clone (shares an agent/connection pool).
@@ -27,16 +29,14 @@ impl UreqFetcher {
             agent: config.new_agent(),
         }
     }
-}
 
-impl Default for UreqFetcher {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Fetcher for UreqFetcher {
-    fn fetch(&self, url: &str, policy: RedirectPolicy) -> Result<Response, FetchError> {
+    /// Shared implementation: fetch `url`, adding `extra` headers to every hop.
+    fn fetch_with(
+        &self,
+        url: &str,
+        policy: RedirectPolicy,
+        extra: &[(String, String)],
+    ) -> Result<Response, FetchError> {
         let mut current = url.to_string();
         let mut hops = 0;
         loop {
@@ -44,7 +44,7 @@ impl Fetcher for UreqFetcher {
             if !matches!(parsed.scheme(), "http" | "https") {
                 return Err(FetchError::UnsupportedScheme(parsed.scheme().to_string()));
             }
-            let request = self
+            let mut request = self
                 .agent
                 .get(current.clone())
                 .header(
@@ -53,6 +53,9 @@ impl Fetcher for UreqFetcher {
                 )
                 .header("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("accept-language", "fr-FR,fr;q=0.9,en;q=0.8");
+            for (name, value) in extra {
+                request = request.header(name, value);
+            }
 
             let http_resp = match request.call() {
                 Ok(r) => r,
@@ -116,10 +119,20 @@ impl Fetcher for UreqFetcher {
     }
 }
 
-use std::io::Read as _;
-
-// Keep Arc import used if we later share state.
-#[allow(dead_code)]
-fn _share(a: Arc<()>) -> Arc<()> {
-    a
+impl Default for UreqFetcher {
+    fn default() -> Self {
+        Self::new()
+    }
 }
+
+impl Fetcher for UreqFetcher {
+    fn fetch(&self, url: &str, policy: RedirectPolicy) -> Result<Response, FetchError> {
+        self.fetch_with(url, policy, &[])
+    }
+
+    fn fetch_request(&self, req: &FetchRequest) -> Result<Response, FetchError> {
+        self.fetch_with(&req.url, req.policy, &req.headers())
+    }
+}
+
+use std::io::Read as _;

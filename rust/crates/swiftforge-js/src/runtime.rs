@@ -147,6 +147,8 @@ enum Completion {
     Continue(Option<String>),
 }
 
+pub(crate) mod stack;
+
 /// A microtask: a thunk to run after the current script, before rendering.
 pub type Microtask = Box<dyn FnOnce(&mut Interpreter) -> Result<()>>;
 
@@ -158,6 +160,8 @@ pub struct Interpreter<'a> {
     this: Option<Value>,
     /// Call depth guard against unbounded recursion.
     depth: usize,
+    /// Lowest native stack address a call may occupy (see [`stack`]).
+    stack_floor: usize,
     /// Microtask queue (promises). Drained between tasks.
     microtasks: std::collections::VecDeque<Microtask>,
     /// Current module's export object, when evaluating a module.
@@ -287,6 +291,7 @@ impl<'a> Interpreter<'a> {
             global: Scope::new(None),
             this: None,
             depth: 0,
+            stack_floor: stack::floor(),
             microtasks: std::collections::VecDeque::new(),
             module_exports: None,
             profile: Profile::default(),

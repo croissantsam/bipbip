@@ -1,0 +1,235 @@
+//! The resource broker: one place where network identity is attached to
+//! requests (ADR 0010, phase 2).
+//!
+//! The renderer never talks to the network. It asks for resources; the broker
+//! decides, from the document's origin and the cookie jar it owns, which
+//! `Origin`, `Referer` and `Cookie` headers a request carries and which
+//! `Set-Cookie` responses are stored. Page script cannot forge any of it.
+//!
+//! In phase 2 the broker runs in-process and its jar lives as long as the
+//! broker (`navigate` creates one per navigation). Phase 3 moves ownership to
+//! the browser process, where one jar serves every renderer; the interface
+//! stays the same.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use swiftforge_origin::{referrer_for, Origin, Site};
+use url::Url;
+
+use crate::cookies::CookieJar;
+use crate::fetcher::{FetchError, FetchRequest, Fetcher, RedirectPolicy};
+use crate::response::Response;
+
+/// What a subresource is for. Mirrors `swiftforge_ipc::ResourceKind`; the
+/// broker does not depend on the IPC crate, so the two stay in sync by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceKind {
+    Document,
+    Style,
+    Script,
+    Module,
+    Image,
+    Font,
+    Other,
+}
+
+/// Whether a request may carry and store cookies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Credentials {
+    /// Send cookies and store `Set-Cookie` (same-origin and cross-origin).
+    Include,
+    /// Send no cookies and store none (e.g. a `no-cors` beacon).
+    Omit,
+    /// Cookies only for same-origin requests.
+    SameOrigin,
+}
+
+/// A resource request as the engine describes it.
+#[derive(Debug, Clone)]
+pub struct ResourceRequest {
+    pub url: String,
+    pub kind: ResourceKind,
+    pub credentials: Credentials,
+    pub policy: RedirectPolicy,
+}
+
+impl ResourceRequest {
+    /// A request with credentials included, as subresources default to.
+    pub fn get(url: impl Into<String>, kind: ResourceKind) -> Self {
+        ResourceRequest {
+            url: url.into(),
+            kind,
+            credentials: Credentials::Include,
+            policy: RedirectPolicy::default(),
+        }
+    }
+
+    pub fn with_credentials(mut self, credentials: Credentials) -> Self {
+        self.credentials = credentials;
+        self
+    }
+
+    pub fn with_policy(mut self, policy: RedirectPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+}
+
+/// The document a broker is currently serving. Set with
+/// [`FetcherBroker::set_document`]; shared by clones so a host can hand a clone
+/// to the renderer and keep the original.
+#[derive(Debug, Clone, Default)]
+struct Context {
+    origin: Option<Origin>,
+    url: Option<String>,
+    partition: Option<Site>,
+    /// Overrides the system clock for cookie expiry, for tests.
+    now: Option<i64>,
+}
+
+/// A [`Fetcher`] that enforces the identity rules and owns the cookie jar.
+///
+/// Implementing `Fetcher` (rather than a parallel trait) means every existing
+/// loader goes through the broker just by wrapping its fetcher once.
+#[derive(Clone)]
+pub struct FetcherBroker<F> {
+    fetcher: F,
+    jar: Rc<RefCell<CookieJar>>,
+    context: Rc<RefCell<Context>>,
+}
+
+impl<F: Fetcher> FetcherBroker<F> {
+    pub fn new(fetcher: F) -> Self {
+        FetcherBroker {
+            fetcher,
+            jar: Rc::new(RefCell::new(CookieJar::new())),
+            context: Rc::new(RefCell::new(Context::default())),
+        }
+    }
+
+    /// Make `document_url` the document this broker serves: its origin becomes
+    /// the request `Origin`, its URL the referrer source, and its site the
+    /// cookie partition. Call again after a cross-origin navigation.
+    pub fn set_document(&self, document_url: &str) {
+        let mut ctx = self.context.borrow_mut();
+        ctx.origin = Some(Origin::from_page_url(document_url));
+        ctx.url = Some(document_url.to_string());
+        ctx.partition = Site::from_url_str(document_url);
+    }
+
+    /// Forget the current document (no identity headers will be sent).
+    pub fn clear_document(&self) {
+        let mut ctx = self.context.borrow_mut();
+        ctx.origin = None;
+        ctx.url = None;
+        ctx.partition = None;
+    }
+
+    /// Freeze the clock used to evaluate cookie expiry.
+    pub fn set_now(&self, now: i64) {
+        self.context.borrow_mut().now = Some(now);
+    }
+
+    /// Inspect the jar (tests, diagnostics).
+    pub fn with_jar<R>(&self, f: impl FnOnce(&CookieJar) -> R) -> R {
+        f(&self.jar.borrow())
+    }
+
+    /// Replace the jar's contents (tests that start signed in).
+    pub fn with_jar_mut<R>(&self, f: impl FnOnce(&mut CookieJar) -> R) -> R {
+        f(&mut self.jar.borrow_mut())
+    }
+
+    fn now(&self) -> i64 {
+        if let Some(now) = self.context.borrow().now {
+            return now;
+        }
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+
+    fn may_use_cookies(&self, req: &ResourceRequest, ctx: &Context) -> bool {
+        match req.credentials {
+            Credentials::Include => true,
+            Credentials::Omit => false,
+            Credentials::SameOrigin => match (&ctx.origin, Origin::parse(&req.url).ok()) {
+                (Some(doc), Some(target)) => doc.is_same_origin(&target),
+                _ => false,
+            },
+        }
+    }
+
+    /// Fetch a described resource, attaching and storing identity.
+    pub fn fetch_resource(&self, req: &ResourceRequest) -> Result<Response, FetchError> {
+        let scheme = Url::parse(&req.url)
+            .ok()
+            .map(|u| u.scheme().to_ascii_lowercase());
+        if let Some(scheme) = &scheme {
+            if !matches!(scheme.as_str(), "http" | "https" | "file") {
+                return Err(FetchError::UnsupportedScheme(scheme.clone()));
+            }
+        }
+        // Url::parse failing means a bare path (mirrors, fixtures): pass it
+        // through untouched, as before.
+        let is_network = matches!(scheme.as_deref(), Some("http") | Some("https"));
+
+        let ctx = self.context.borrow().clone();
+        let now = self.now();
+        let mut request = FetchRequest::get(req.url.clone()).with_policy(req.policy);
+
+        let mut store_cookies = false;
+        if is_network {
+            if let Some(origin) = ctx.origin.clone() {
+                request = request.with_origin(origin);
+            }
+            // No referrer for the document request itself (ctx is unset until
+            // the document has landed) or when the initiator is opaque.
+            if let Some(document) = &ctx.url {
+                if let Some(referrer) = referrer_for(document, &req.url) {
+                    request = request.with_referer(referrer);
+                }
+            }
+            store_cookies = self.may_use_cookies(req, &ctx);
+            if store_cookies {
+                if let Some(header) =
+                    self.jar
+                        .borrow()
+                        .request_header(&req.url, ctx.partition.as_ref(), now)
+                {
+                    request = request.with_header("cookie", header);
+                }
+            }
+        }
+
+        let response = self.fetcher.fetch_request(&request)?;
+
+        if store_cookies {
+            if let Ok(final_url) = Url::parse(&response.url) {
+                if matches!(final_url.scheme(), "http" | "https") {
+                    let set_cookies: Vec<String> = response
+                        .headers
+                        .iter()
+                        .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+                        .map(|(_, value)| value.clone())
+                        .collect();
+                    let mut jar = self.jar.borrow_mut();
+                    for value in set_cookies {
+                        // Rejections are silent on the wire, as in browsers.
+                        let _ = jar.store(&value, &req.url, ctx.partition.as_ref(), now);
+                    }
+                }
+            }
+        }
+
+        Ok(response)
+    }
+}
+
+impl<F: Fetcher> Fetcher for FetcherBroker<F> {
+    fn fetch(&self, url: &str, policy: RedirectPolicy) -> Result<Response, FetchError> {
+        self.fetch_resource(&ResourceRequest::get(url, ResourceKind::Other).with_policy(policy))
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "swiftforge-renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+swiftforge-ipc = { path = "../swiftforge-ipc" }
+swiftforge-origin = { path = "../swiftforge-origin" }
+swiftforge-page = { path = "../swiftforge-page" }
+
+[dev-dependencies]
+swiftforge-browser = { path = "../swiftforge-browser" }
+
+[[bin]]
+name = "swiftforge-renderer"
+path = "src/main.rs"

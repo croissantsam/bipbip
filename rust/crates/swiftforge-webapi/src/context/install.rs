@@ -11,6 +11,11 @@ impl WebContext {
     /// `window.location` (href/pathname/search/hash) from it.
     pub fn set_page_url(&self, url: String) {
         *self.state.page_url.borrow_mut() = url.clone();
+        *self.state.document_origin.borrow_mut() = if url.is_empty() {
+            None
+        } else {
+            Some(swiftforge_origin::Origin::from_page_url(&url))
+        };
         if let Some(Value::Object(loc)) = self.state.location_obj.borrow().clone() {
             let mut b = loc.borrow_mut();
             b.set("href", Value::string(url.clone()));
@@ -56,6 +61,7 @@ impl WebContext {
             frames: RefCell::new(std::collections::HashMap::new()),
             mirror_root: RefCell::new(".".to_string()),
             page_url: RefCell::new(String::new()),
+            document_origin: RefCell::new(None),
             location_obj: RefCell::new(None),
             perf_start: std::time::Instant::now(),
             pump_budget: std::cell::Cell::new(u64::MAX),
@@ -211,8 +217,24 @@ impl WebContext {
             };
             if std::env::var("SF_DEBUG_FETCH").is_ok() { eprintln!("FETCH url={:?} resolved={:?}", url, resolved); }
             let (status, text, ok) = if resolved.starts_with("http://") || resolved.starts_with("https://") {
-                let fetcher = swiftforge_net::UreqFetcher::new();
-                match swiftforge_net::Fetcher::fetch(&fetcher, &resolved, swiftforge_net::RedirectPolicy::default()) {
+                // The engine supplies identity headers; page script cannot.
+                let mut req = swiftforge_net::FetchRequest::get(resolved.clone());
+                if let Some(origin) = state.document_origin.borrow().clone() {
+                    req = req.with_origin(origin);
+                }
+                if let Some(referrer) =
+                    swiftforge_origin::referrer_for(&state.page_url.borrow(), &resolved)
+                {
+                    req = req.with_referer(referrer);
+                }
+                // Use the host's fetcher when one was installed (tests, hosts
+                // with a custom transport); otherwise the built-in HTTP client.
+                let fetcher: Rc<dyn swiftforge_net::Fetcher> = state
+                    .fetcher
+                    .borrow()
+                    .clone()
+                    .unwrap_or_else(|| Rc::new(swiftforge_net::UreqFetcher::new()));
+                match swiftforge_net::Fetcher::fetch_request(&*fetcher, &req) {
                     Ok(resp) => {
                         let r = resp.into_resource();
                         (200u16, r.text(), true)
@@ -598,8 +620,11 @@ impl WebContext {
         global.borrow_mut().define("top".to_string(), window.clone());
         global.borrow_mut().define("parent".to_string(), window.clone());
 
-        for storage_name in ["localStorage", "sessionStorage"] {
-            let s = make_storage();
+        for (storage_name, kind) in [
+            ("localStorage", StorageKind::Local),
+            ("sessionStorage", StorageKind::Session),
+        ] {
+            let s = make_storage(self.state.clone(), kind);
             window.as_object().borrow_mut().set(storage_name, s.clone());
             global.borrow_mut().define(storage_name.to_string(), s);
         }

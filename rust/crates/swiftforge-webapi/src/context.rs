@@ -157,6 +157,9 @@ pub struct WebState {
     /// Absolute URL of the loaded document. Used to resolve relative
     /// `fetch()` / dynamic-import specifiers against the page origin.
     pub page_url: RefCell<String>,
+    /// Origin of the current document, updated with the page URL. Storage
+    /// and (later) policy decisions key off it; `None` before any load.
+    pub document_origin: RefCell<Option<swiftforge_origin::Origin>>,
     /// The `window.location` object, kept so `set_page_url` can populate
     /// href/pathname/search/hash once the document URL is known.
     pub location_obj: RefCell<Option<Value>>,

@@ -253,6 +253,126 @@ reverse order produces a false sense of safety.
   executable fixture, which is the main reason to do this before adding
   features.
 
+## Phase 1 status (implemented 2026-12-02)
+
+Landed, each with tests:
+
+- **`swiftforge-origin`** (new crate): `Origin`/`Scheme`/`Site`,
+  normalization (lowercase host, default ports dropped, trailing dot removed,
+  IDN via the `url` crate, IPv6 literals), opaque origins for non-network
+  schemes, `is_same_origin`/`is_same_site` (conservative: exact host), opaque-safe
+  identity keys, and `referrer_for` (a `strict-origin-when-cross-origin` subset).
+- **`swiftforge-net`**: `FetchRequest` with `Origin`/`Referer` computed by the
+  engine, `Fetcher::fetch_request` (default method, overridden by
+  `UreqFetcher`), and a rewritten `CookieJar`: `Secure`, `HttpOnly`, `SameSite`,
+  host-only vs `Domain` (bare-TLD/foreign domains rejected), `Path` scoping,
+  `Max-Age` expiry and deletion, per-top-level-site partitioning, and separate
+  network (`Cookie` header) and script (`document.cookie`) views.
+- **`swiftforge-webapi`**: `WebState::document_origin` maintained with the page
+  URL; Web Storage keyed by origin (local/session separate, opaque origins not
+  shared and not persisted); the `fetch` global uses the host's fetcher when one
+  is installed and sends engine-supplied `Origin`/`Referer`.
+
+Deliberately still open (tracked here, not claimed as done):
+
+- The document/subresource loader in `swiftforge-page` still calls
+  `Fetcher::fetch` directly: it sends no identity headers, never consults the
+  cookie jar, and stores no `Set-Cookie`. That belongs to the broker (phase 2),
+  where the browser process owns the jar.
+- No CORS/SOP enforcement, CSP, permissions, or storage quotas — phase 5.
+- `Expires` date parsing and the public-suffix list remain documented gaps in
+  `rust/crates/swiftforge-net/src/cookies.rs`; site isolation stays exact-host
+  (over-isolating) until the PSL lands.
+
+## Phase 2 status (implemented 2026-12-02)
+
+- **`swiftforge-ipc`** (new crate): the browser ↔ renderer `Message` protocol
+  (document load/navigate/commit, resize, input, resource request/answer/failure,
+  cookies, permissions, console, frame-ready, limits), direction validation so
+  neither side can send the other's verbs, and serde + postcard framing with a
+  `u32` length prefix, a 16 MiB cap enforced *before* allocation, and truncation
+  checks. `FrameReader`/`FrameWriter` carry streams; `pair()` is the in-process
+  transport. Tests cover every message, framing and oversize/truncation errors,
+  direction enforcement, close semantics, and a deterministic random-byte pass
+  (cargo-fuzz needs nightly; the invariant tested is "errors, never a panic").
+- **`swiftforge-net::FetcherBroker`**: the renderer never speaks HTTP itself.
+  The broker owns the `CookieJar`, derives `Origin`/`Referer` from the current
+  document (`strict-origin-when-cross-origin` subset), attaches `Cookie`, stores
+  `Set-Cookie`, and gates both directions with
+  `Credentials::{Include, Omit, SameOrigin}`. Only `http`, `https` and `file`
+  requests pass; partitioned cookies stay scoped to their top-level site. It
+  implements `Fetcher`, so a loader joins the broker path by being wrapped once.
+- **`swiftforge-page::navigate`** wraps its fetcher in a broker per navigation:
+  the document fetch, stylesheets, scripts, modules, source maps and images all
+  travel the broker path, and the JS `fetch` / dynamic-import path shares the
+  same jar and identity rules through `set_fetcher`.
+
+Known issue surfaced while verifying phase 2 (pre-existing, unrelated to the
+broker): `swiftforge_js` guards recursion with `MAX_DEPTH = 256`, but in
+unoptimized builds 256 interpreter frames need more native stack than a test thread has, so `js_recursion_is_bounded` sometimes died with a stack
+overflow instead of returning the RangeError. **Fixed in phase 3** by budgeting
+native stack in the guard — see the phase-3 status below.
+
+Still open (phase 3):
+
+- Broker and renderer are still one process and one object graph: no OS pipe, no
+  sandbox, no per-site renderer. The protocol is exercised by `swiftforge-ipc`
+  tests, not yet by the shell.
+- The jar lives one navigation, so sessions do not survive a page load; the
+  browser process gets the single long-lived jar in phase 3.
+- No CORS/SOP enforcement, storage quotas, or permission prompts (phase 5).
+
+## Phase 3 status (in progress, 2026-12-02)
+
+Landed so far:
+
+- **JS call guard now budgets native stack**, not just depth
+  (`swiftforge-js/src/runtime/stack.rs`). On macOS it reads the thread's real
+  stack bounds (`pthread_get_stackaddr_np`/`pthread_get_stacksize_np`) and
+  refuses a call once the frame would come within 1 MiB of the bottom; other
+  platforms fall back to a fixed budget. Measurement that motivated it: a
+  debug-build call frame costs roughly 35 KB, so 256 frames need ~9 MB — more
+  than the 8 MiB main thread and far more than a 2 MiB test thread. Tests set
+  `RUST_MIN_STACK = 32 MiB` in `.cargo/config.toml` so the suite exercises the
+  same depth the app has. `js_recursion_is_bounded` is now deterministic
+  (3/3 runs) instead of intermittently aborting.
+- **`swiftforge-ipc::PipeTransport`**: OS-handle transport with a framing
+  reader thread, direction validation, and `Disconnected` after the frames
+  already written are delivered. Tested over a real `socketpair`, including the
+  crash case (peer end shut down → queued frame delivered → `Disconnected`).
+
+- **`swiftforge-browser`** (new crate): `Session` owns one renderer process —
+  spawns it, sets its viewport, hands it documents the browser already fetched,
+  collects `Frame`/`DidCommit`/`Console`, and turns a dead pipe or exited child
+  into `SessionState::Crashed(reason)`. `reload()` spawns a fresh renderer and
+  re-sends the last document, which is what a crash page's Reload button does.
+- **`swiftforge-renderer`** (new crate + `swiftforge-renderer` binary): serves
+  the protocol on stdin/stdout, renders `LoadDocument` with the existing engine
+  (`InteractivePage`), and replies `DidCommit` + `FrameReady` + `Frame`
+  (RGBA8). Frames above half the IPC frame cap report `LimitExceeded` instead
+  of trying to send, and are the reason phase 3b needs shared memory.
+
+Evidence (`swiftforge-renderer/tests/process.rs`, driving the real binary):
+
+- `renders_in_a_separate_process` — different PID, 200×150 RGBA frame, the
+  document's `background-color` actually painted, `DidCommit` reported.
+- `killing_the_renderer_is_contained_and_reload_recovers` — after `kill()` the
+  session reports `Crashed`, `reload()` starts a new PID and renders the same
+  document again.
+- `viewport_resize_reaches_the_renderer` — `Resize` produces a frame at the new
+  size.
+
+Still open in phase 3: the shell still drives the in-process engine (the C ABI
+is unchanged, but wiring it to `Session` and shipping the renderer inside the
+app bundle is next); subresource fetches still happen in-process during
+navigation (3c); frames are copied over the pipe (3b). The renderer does not run
+page scripts yet and has no fetcher installed — its socket denial is the
+sandbox's job (phase 4), so no isolation of network authority is claimed here.
+
+A CSS gap surfaced while testing the renderer: `background: #ff0000` (shorthand)
+paints nothing, while `background-color` paints correctly. Recorded in
+`docs/standards/css.md` rather than worked around.
+
 ## Non-goals
 
 Chrome-grade defenses (site isolation for all frame types on day one, CET,

@@ -44,6 +44,12 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
     let final_url = resource.url.clone();
     let html = resource.text();
 
+    // Everything after the document goes through the broker (ADR 0010,
+    // phase 2): it owns the cookie jar for this navigation and attaches the
+    // Origin/Referer that belong to this document. Page script cannot.
+    let broker = swiftforge_net::FetcherBroker::new(fetcher.clone());
+    broker.set_document(&final_url);
+
     let doc = parse(&html);
     let base = final_url.clone();
     let mut report = NavigationReport {
@@ -66,7 +72,7 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
                 if let Some(href) = node.attributes().get("href") {
                     let abs = resolve(&base, href);
                     if seen.insert(abs.clone()) {
-                        match fetcher.fetch(&abs, RedirectPolicy::default()) {
+                        match broker.fetch(&abs, RedirectPolicy::default()) {
                             Ok(r) => {
                                 let res = r.into_resource();
                                 if res.is_css() {
@@ -85,7 +91,7 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
 
     let mut page = InteractivePage::new(&html, viewport);
     if dbg { eprintln!("[time] parse+css {:?}", t0.elapsed()); }
-    page.set_fetcher(Rc::new(fetcher.clone()));
+    page.set_fetcher(Rc::new(broker.clone()));
     page.set_page_url(final_url.clone());
     if !css.is_empty() {
         page.add_author_css(&css);
@@ -111,7 +117,7 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
             continue;
         }
         let ts = std::time::Instant::now();
-        match fetcher.fetch(&src, RedirectPolicy::default()) {
+        match broker.fetch(&src, RedirectPolicy::default()) {
             Ok(r) => {
                 let res = r.into_resource();
                 if dbg { eprintln!("[time]   fetched {} {:?}", src.rsplit('/').next().unwrap_or(&src), ts.elapsed()); }
@@ -149,7 +155,7 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
     }
 
     // ES modules.
-    load_modules(&mut page, &doc, &base, fetcher, &mut seen, &mut report);
+    load_modules(&mut page, &doc, &base, &broker, &mut seen, &mut report);
     if dbg { eprintln!("[time] modules done {:?}", t0.elapsed()); }
 
     // Modulepreload links: register their sources so dynamic import() resolves.
@@ -174,7 +180,7 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
             continue;
         }
         fetched += 1;
-        let _ = load_module_graph(&mut page, fetcher, &src, &base);
+        let _ = load_module_graph(&mut page, &broker, &src, &base);
     }
     if dbg { eprintln!("[time] preloads: already={already} fetched={fetched}"); }
     if dbg { eprintln!("[time] preload fetches counted={}", seen.len()); }
@@ -210,7 +216,7 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
             }
             continue;
         }
-        match fetcher.fetch(&abs, RedirectPolicy::default()) {
+        match broker.fetch(&abs, RedirectPolicy::default()) {
             Ok(r) => {
                 let res = r.into_resource();
                 let _ = swiftforge_render::cache_image(&abs, &res.body);

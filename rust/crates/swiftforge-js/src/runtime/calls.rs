@@ -77,7 +77,10 @@ impl<'a> Interpreter<'a> {
                         }
                     }
                     self.depth += 1;
-                    if self.depth > MAX_DEPTH {
+                    // Depth alone is not enough: in unoptimized builds a frame
+                    // costs tens of kilobytes, so the native stack can run out
+                    // before 256 calls. Budget the real stack as well.
+                    if self.depth > MAX_DEPTH || crate::runtime::stack::below_floor(self.stack_floor) {
                         self.depth -= 1;
                         return Err(Error::new("RangeError: call stack exceeded"));
                     }

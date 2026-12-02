@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 url = "2"
+swiftforge-origin = { path = "../swiftforge-origin" }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [features]

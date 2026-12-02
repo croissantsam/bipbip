@@ -87,6 +87,10 @@ See `docs/architecture/overview.md`. Major design decisions are recorded in
 - `swiftforge-js` — JavaScript lexer, parser, AST, tree-walking interpreter.
 - `swiftforge-webapi` — DOM bindings, events, timers, console, event loop.
 - `swiftforge-net` — HTTP/HTTPS fetcher (trait + mock + ureq), redirects, cookies, cache.
+- `swiftforge-origin` — origin/site identity and normalization (cookies, storage, policy).
+- `swiftforge-ipc` — browser ↔ renderer message protocol, framing, in-process and pipe transports.
+- `swiftforge-browser` — browser-side renderer session: spawn, frames, crash detection, reload.
+- `swiftforge-renderer` — the renderer process binary (engine behind the IPC protocol).
 - `swiftforge-bench` — microbenchmark placeholder.
 
 ## License
