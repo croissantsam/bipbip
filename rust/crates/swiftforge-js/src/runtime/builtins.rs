@@ -154,6 +154,39 @@ impl<'a> Interpreter<'a> {
             }
             Ok(Value::Number(raw[..end].parse::<f64>().unwrap_or(f64::NAN)))
         })))));
+        // escape/unescape: legacy percent-encoding globals (still used by some bundles).
+        self.global.borrow_mut().define("escape".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            let s = a.first().map(|v| v.to_string()).unwrap_or_default();
+            let mut out = String::new();
+            for b in s.bytes() {
+                let c = b as char;
+                if c.is_ascii_alphanumeric() || matches!(c, '@' | '*' | '_' | '+' | '-' | '.' | '/') {
+                    out.push(c);
+                } else {
+                    out.push('%');
+                    out.push_str(&format!("{:02X}", b));
+                }
+            }
+            Ok(Value::string(out))
+        })))));
+        self.global.borrow_mut().define("unescape".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            let s = a.first().map(|v| v.to_string()).unwrap_or_default();
+            let bytes = s.as_bytes();
+            let mut out: Vec<u8> = Vec::new();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'%' && i + 5 < bytes.len() && bytes[i + 1] == b'u' {
+                    if let Ok(cp) = u32::from_str_radix(&s[i + 2..i + 6], 16) {
+                        if let Some(ch) = char::from_u32(cp) { let mut buf = [0u8; 4]; out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes()); i += 6; continue; }
+                    }
+                } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+                    if let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16) { out.push(b); i += 3; continue; }
+                }
+                out.push(bytes[i]);
+                i += 1;
+            }
+            Ok(Value::string(String::from_utf8_lossy(&out).into_owned()))
+        })))));
         self.global.borrow_mut().define("isNaN".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
             Ok(Value::Bool(a.first().map(|v| v.to_number().is_nan()).unwrap_or(true)))
         })))));

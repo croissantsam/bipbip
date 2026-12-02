@@ -94,6 +94,12 @@ impl<'a> Interpreter<'a> {
                         }
                         Completion::Normal | Completion::Break(_) | Completion::Continue(_) => Value::Undefined,
                     };
+                    if std::env::var("SF_DEBUG_RETUNDEF").is_ok() {
+                        if matches!(value, Value::Undefined) && !*async_ {
+                            let stack = self.call_stack.iter().rev().take(6).cloned().collect::<Vec<_>>().join(" <- ");
+                            eprintln!("RETUNDEF name={:?} off={} stack=[{}]", name, self.last_call_offset, stack);
+                        }
+                    }
                     if let Some(watch) = debug_watch() {
                         if name.as_deref() == Some(watch.as_str()) {
                             let desc = match &value {

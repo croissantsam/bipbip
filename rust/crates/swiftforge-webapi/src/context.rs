@@ -56,6 +56,74 @@ fn console_arg(v: &Value) -> String {
     v.to_string()
 }
 
+/// Split an absolute URL into (pathname, search, hash). `search` includes the
+/// leading `?` (or is empty); `hash` includes the leading `#` (or is empty).
+fn split_url(url: &str) -> (String, String, String) {
+    let (before_hash, hash) = match url.find('#') {
+        Some(i) => (&url[..i], &url[i..]),
+        None => (url, ""),
+    };
+    let (path_part, search) = match before_hash.find('?') {
+        Some(i) => (&before_hash[..i], &before_hash[i..]),
+        None => (before_hash, ""),
+    };
+    // Drop scheme://host, keep the path (default "/").
+    let path = match path_part.find("://") {
+        Some(i) => {
+            let after = &path_part[i + 3..];
+            match after.find('/') {
+                Some(j) => after[j..].to_string(),
+                None => "/".to_string(),
+            }
+        }
+        None => path_part.to_string(),
+    };
+    (path, search.to_string(), hash.to_string())
+}
+
+/// Resolve a possibly-relative URL `spec` against a document `base` URL.
+/// Absolute http(s) URLs pass through; root-relative (`/x`) resolves against
+/// the origin; path-relative resolves against the base directory. Non-http
+/// bases (e.g. file mirrors) leave `spec` unchanged.
+fn resolve_against(base: &str, spec: &str) -> String {
+    if spec.starts_with("http://") || spec.starts_with("https://") || spec.starts_with("data:") {
+        return spec.to_string();
+    }
+    if !base.starts_with("http://") && !base.starts_with("https://") {
+        return spec.to_string();
+    }
+    if let Some(rest) = spec.strip_prefix('/') {
+        // Root-relative: keep scheme://host, drop any base path.
+        if let Some(scheme_end) = base.find("://") {
+            let after = &base[scheme_end + 3..];
+            let host_end = after.find('/').unwrap_or(after.len());
+            let origin = &base[..scheme_end + 3 + host_end];
+            return format!("{origin}/{rest}");
+        }
+        return spec.to_string();
+    }
+    if spec.starts_with('?') || spec.starts_with('#') {
+        return format!("{base}{spec}");
+    }
+    // Path-relative: resolve against the base directory, normalising . / ...
+    let dir = match base.rfind('/') {
+        Some(i) => &base[..=i],
+        None => return spec.to_string(),
+    };
+    let joined = format!("{dir}{spec}");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in joined.split('/') {
+        match seg {
+            "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
 /// Shared, reference-counted web state.
 pub struct WebState {
     pub dom: Rc<RefCell<Document>>,
@@ -86,6 +154,12 @@ pub struct WebState {
     pub frames: RefCell<std::collections::HashMap<(usize, NodeId), Frame>>,
     /// Resource root for loading `iframe.src` through a `Fetcher`.
     pub mirror_root: RefCell<String>,
+    /// Absolute URL of the loaded document. Used to resolve relative
+    /// `fetch()` / dynamic-import specifiers against the page origin.
+    pub page_url: RefCell<String>,
+    /// The `window.location` object, kept so `set_page_url` can populate
+    /// href/pathname/search/hash once the document URL is known.
+    pub location_obj: RefCell<Option<Value>>,
     /// Monotonic origin for `performance.now()` (real elapsed wall-clock ms,
     /// independent of the virtual timer/RAF clock).
     pub perf_start: std::time::Instant,
@@ -125,6 +199,21 @@ impl WebContext {
         *self.state.fetcher.borrow_mut() = Some(f);
     }
 
+    /// Set the absolute URL of the loaded document (for resolving relative
+    /// `fetch()` / import specifiers against the page origin) and populate
+    /// `window.location` (href/pathname/search/hash) from it.
+    pub fn set_page_url(&self, url: String) {
+        *self.state.page_url.borrow_mut() = url.clone();
+        if let Some(Value::Object(loc)) = self.state.location_obj.borrow().clone() {
+            let mut b = loc.borrow_mut();
+            b.set("href", Value::string(url.clone()));
+            let (path, search, hash) = split_url(&url);
+            b.set("pathname", Value::string(path));
+            b.set("search", Value::string(search));
+            b.set("hash", Value::string(hash));
+        }
+    }
+
     /// Register a source map for a module URL.
     pub fn set_sourcemap(&self, url: String, sm: crate::sourcemap::SourceMap) {
         self.state.sourcemaps.borrow_mut().insert(url, sm);
@@ -159,6 +248,8 @@ impl WebContext {
             documents: documents.clone(),
             frames: RefCell::new(std::collections::HashMap::new()),
             mirror_root: RefCell::new(".".to_string()),
+            page_url: RefCell::new(String::new()),
+            location_obj: RefCell::new(None),
             perf_start: std::time::Instant::now(),
             pump_budget: std::cell::Cell::new(u64::MAX),
             pump_exhausted: std::cell::Cell::new(false),
@@ -227,6 +318,7 @@ impl WebContext {
         win_loc.as_object().borrow_mut().set("href", Value::string(""));
         win_loc.as_object().borrow_mut().set("pathname", Value::string("/"));
         win_loc.as_object().borrow_mut().set("search", Value::string(""));
+        *self.state.location_obj.borrow_mut() = Some(win_loc.clone());
         window.as_object().borrow_mut().set("location", win_loc);
         window.as_object().borrow_mut().set("defaultView", window.clone());
         window.as_object().borrow_mut().set("document", _document.clone());
@@ -276,10 +368,17 @@ impl WebContext {
         let fetch_fn = Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, args| {
             let url = args.first().map(|v| v.to_string()).unwrap_or_default();
             let state = state.clone();
-            if std::env::var("SF_DEBUG_FETCH").is_ok() { eprintln!("FETCH url={:?}", url); }
-            let (status, text, ok) = if url.starts_with("http://") || url.starts_with("https://") {
+            // Resolve relative specifiers against the document origin so
+            // client-side RPCs (e.g. TanStack Start /_serverFn/...) hit the
+            // real server that served the page.
+            let resolved = {
+                let page = state.page_url.borrow().clone();
+                resolve_against(&page, &url)
+            };
+            if std::env::var("SF_DEBUG_FETCH").is_ok() { eprintln!("FETCH url={:?} resolved={:?}", url, resolved); }
+            let (status, text, ok) = if resolved.starts_with("http://") || resolved.starts_with("https://") {
                 let fetcher = swiftforge_net::UreqFetcher::new();
-                match swiftforge_net::Fetcher::fetch(&fetcher, &url, swiftforge_net::RedirectPolicy::default()) {
+                match swiftforge_net::Fetcher::fetch(&fetcher, &resolved, swiftforge_net::RedirectPolicy::default()) {
                     Ok(resp) => {
                         let r = resp.into_resource();
                         (200u16, r.text(), true)
@@ -289,7 +388,7 @@ impl WebContext {
             } else {
                 let root = state.mirror_root.borrow().clone();
                 let fetcher = swiftforge_net::FileFetcher::new(&root);
-                match swiftforge_net::Fetcher::fetch(&fetcher, &url, swiftforge_net::RedirectPolicy::default()) {
+                match swiftforge_net::Fetcher::fetch(&fetcher, &resolved, swiftforge_net::RedirectPolicy::default()) {
                     Ok(resp) => {
                         let r = resp.into_resource();
                         (200u16, r.text(), true)

@@ -82,6 +82,7 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
 
     let mut page = InteractivePage::new(&html, viewport);
     page.set_fetcher(Rc::new(fetcher.clone()));
+    page.set_page_url(final_url.clone());
     if !css.is_empty() {
         page.add_author_css(&css);
     }

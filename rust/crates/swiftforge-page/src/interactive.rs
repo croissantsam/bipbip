@@ -193,6 +193,11 @@ impl InteractivePage {
             .insert(spec.to_string(), source.to_string());
     }
 
+    /// Set the document's absolute URL (for resolving relative fetch/import).
+    pub fn set_page_url(&mut self, url: String) {
+        self.ctx.set_page_url(url);
+    }
+
     /// Recompute styles, layout, display list and pixels from the current DOM.
     pub fn render(&mut self) -> &Canvas {
         swiftforge_css::set_anim_time(self.created.elapsed().as_secs_f64() as f32 * 1000.0);
