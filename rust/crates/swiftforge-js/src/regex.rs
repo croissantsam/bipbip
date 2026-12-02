@@ -21,6 +21,7 @@ enum Atom {
     Class { neg: bool, items: Vec<ClassItem> },
     Start,
     End,
+    WordBoundary(bool),
 }
 
 #[derive(Clone, Debug)]
@@ -30,10 +31,29 @@ struct Piece {
     max: Option<usize>,
 }
 
-fn class_matches(items: &[ClassItem], c: char) -> bool {
+fn eq_char(a: char, b: char, ignore_case: bool) -> bool {
+    if a == b {
+        return true;
+    }
+    if ignore_case {
+        a.to_ascii_lowercase() == b.to_ascii_lowercase()
+    } else {
+        false
+    }
+}
+
+fn class_matches(items: &[ClassItem], c: char, ignore_case: bool) -> bool {
     items.iter().any(|it| match it {
-        ClassItem::Ch(x) => *x == c,
-        ClassItem::Range(a, b) => *a <= c && c <= *b,
+        ClassItem::Ch(x) => eq_char(*x, c, ignore_case),
+        ClassItem::Range(a, b) => {
+            if !ignore_case {
+                *a <= c && c <= *b
+            } else {
+                let cl = c.to_ascii_lowercase();
+                let cu = c.to_ascii_uppercase();
+                (*a <= cl && cl <= *b) || (*a <= cu && cu <= *b)
+            }
+        }
         ClassItem::Digit => c.is_ascii_digit(),
         ClassItem::Word => c.is_ascii_alphanumeric() || c == '_',
         ClassItem::Space => c.is_whitespace(),
@@ -125,6 +145,8 @@ fn parse_alt(chars: &[char], i: &mut usize) -> Vec<Piece> {
                     'd' | 'w' | 's' | 'D' | 'W' | 'S' => {
                         Atom::Class { neg: false, items: vec![escaped(c)] }
                     }
+                    'b' => Atom::WordBoundary(true),
+                    'B' => Atom::WordBoundary(false),
                     'n' => Atom::Lit('\n'),
                     't' => Atom::Lit('\t'),
                     'r' => Atom::Lit('\r'),
@@ -136,7 +158,7 @@ fn parse_alt(chars: &[char], i: &mut usize) -> Vec<Piece> {
         let (min, max) = if *i >= chars.len() {
             (1, Some(1))
         } else {
-            match chars[*i] {
+            let q = match chars[*i] {
                 '*' => { *i += 1; (0, None) }
                 '+' => { *i += 1; (1, None) }
                 '?' => { *i += 1; (0, Some(1)) }
@@ -155,7 +177,12 @@ fn parse_alt(chars: &[char], i: &mut usize) -> Vec<Piece> {
                     (min, max)
                 }
                 _ => (1, Some(1)),
+            };
+            // Consume optional non-greedy '?' modifier so it isn't parsed as a separate atom.
+            if (q != (1, Some(1))) && *i < chars.len() && chars[*i] == '?' {
+                *i += 1;
             }
+            q
         };
         out.push(Piece { atom, min, max });
     }
@@ -173,29 +200,40 @@ fn parse(pattern: &str) -> Vec<Vec<Piece>> {
     alts
 }
 
-fn atom_consumes(atom: &Atom, c: char, pos: usize, len: usize) -> bool {
+fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn atom_consumes(atom: &Atom, c: char, pos: usize, len: usize, ignore_case: bool) -> bool {
     match atom {
-        Atom::Lit(x) => pos < len && chars_at(pos, c, *x),
+        Atom::Lit(x) => pos < len && eq_char(c, *x, ignore_case),
         Atom::Any => pos < len && c != '\n',
-        Atom::Class { neg, items } => pos < len && (class_matches(items, c) != *neg),
-        Atom::Start | Atom::End => false,
+        Atom::Class { neg, items } => pos < len && (class_matches(items, c, ignore_case) != *neg),
+        Atom::Start | Atom::End | Atom::WordBoundary(_) => false,
     }
 }
 
-fn chars_at(_pos: usize, c: char, x: char) -> bool { c == x }
-
 /// Try to match `pieces` starting at character index `pos`. Returns the end
 /// index on success.
-fn match_pieces(pieces: &[Piece], text: &[char], pos: usize) -> Option<usize> {
-    fn rec(pieces: &[Piece], text: &[char], pos: usize, k: usize) -> Option<usize> {
+fn match_pieces(pieces: &[Piece], text: &[char], pos: usize, ignore_case: bool) -> Option<usize> {
+    fn rec(pieces: &[Piece], text: &[char], pos: usize, k: usize, ignore_case: bool) -> Option<usize> {
         if k == pieces.len() { return Some(pos); }
         let piece = &pieces[k];
         match piece.atom {
             Atom::Start => {
-                if pos == 0 { rec(pieces, text, pos, k + 1) } else { None }
+                if pos == 0 { rec(pieces, text, pos, k + 1, ignore_case) } else { None }
             }
             Atom::End => {
-                if pos == text.len() { rec(pieces, text, pos, k + 1) } else { None }
+                if pos == text.len() { rec(pieces, text, pos, k + 1, ignore_case) } else { None }
+            }
+            Atom::WordBoundary(want_boundary) => {
+                let left = pos > 0 && is_word_char(text[pos - 1]);
+                let right = pos < text.len() && is_word_char(text[pos]);
+                if (left != right) == want_boundary {
+                    rec(pieces, text, pos, k + 1, ignore_case)
+                } else {
+                    None
+                }
             }
             _ => {
                 let limit = piece.max.unwrap_or(text.len() - pos).min(text.len() - pos);
@@ -205,14 +243,14 @@ fn match_pieces(pieces: &[Piece], text: &[char], pos: usize) -> Option<usize> {
                     let mut p = pos;
                     let mut ok = true;
                     for _ in 0..count {
-                        if p >= text.len() || !atom_consumes(&piece.atom, text[p], p, text.len()) {
+                        if p >= text.len() || !atom_consumes(&piece.atom, text[p], p, text.len(), ignore_case) {
                             ok = false;
                             break;
                         }
                         p += 1;
                     }
                     if ok {
-                        if let Some(end) = rec(pieces, text, p, k + 1) { return Some(end); }
+                        if let Some(end) = rec(pieces, text, p, k + 1, ignore_case) { return Some(end); }
                     }
                     if count == piece.min { break; }
                     count -= 1;
@@ -221,21 +259,21 @@ fn match_pieces(pieces: &[Piece], text: &[char], pos: usize) -> Option<usize> {
             }
         }
     }
-    rec(pieces, text, pos, 0)
+    rec(pieces, text, pos, 0, ignore_case)
 }
 
-/// Character-index spans of all (leftmost, non-overlapping) matches.
-pub fn find_matches(pattern: &str, text: &str) -> Vec<(usize, usize)> {
+/// Character-index spans of matches honoring flags (`i`, `g`).
+/// Always finds all non-overlapping matches when `all` is true, or just the first when false.
+pub fn find_matches_with_flags(pattern: &str, flags: &str, text: &str, all: bool) -> Vec<(usize, usize)> {
     let alts = parse(pattern);
     let chars: Vec<char> = text.chars().collect();
+    let ignore_case = flags.contains('i');
     let mut out = Vec::new();
     let mut pos = 0;
     while pos <= chars.len() {
         let mut found = None;
         for alt in &alts {
-            if let Some(end) = match_pieces(alt, &chars, pos) {
-                if end > pos { found = Some(end); break; }
-                // zero-width match: still accept, but don't loop forever
+            if let Some(end) = match_pieces(alt, &chars, pos, ignore_case) {
                 found = Some(end);
                 break;
             }
@@ -243,6 +281,9 @@ pub fn find_matches(pattern: &str, text: &str) -> Vec<(usize, usize)> {
         match found {
             Some(end) => {
                 out.push((pos, end));
+                if !all {
+                    break;
+                }
                 pos = if end > pos { end } else { pos + 1 };
             }
             None => pos += 1,
@@ -251,13 +292,28 @@ pub fn find_matches(pattern: &str, text: &str) -> Vec<(usize, usize)> {
     out
 }
 
-pub fn test(pattern: &str, text: &str) -> bool {
-    !find_matches(pattern, text).is_empty()
+/// Character-index spans of all (leftmost, non-overlapping) matches.
+pub fn find_matches(pattern: &str, text: &str) -> Vec<(usize, usize)> {
+    find_matches_with_flags(pattern, "", text, true)
 }
 
-/// Replace all matches; `replacer` receives the matched substring.
-pub fn replace_with(pattern: &str, text: &str, mut replacer: impl FnMut(&str) -> String) -> String {
-    let spans = find_matches(pattern, text);
+pub fn test(pattern: &str, text: &str) -> bool {
+    !find_matches_with_flags(pattern, "", text, false).is_empty()
+}
+
+pub fn test_with_flags(pattern: &str, flags: &str, text: &str) -> bool {
+    !find_matches_with_flags(pattern, flags, text, false).is_empty()
+}
+
+/// Replace matches (all if `g` flag is set, otherwise first); `replacer` receives the matched substring.
+pub fn replace_with_flags(
+    pattern: &str,
+    flags: &str,
+    text: &str,
+    mut replacer: impl FnMut(&str) -> String,
+) -> String {
+    let global = flags.contains('g');
+    let spans = find_matches_with_flags(pattern, flags, text, global);
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
     let mut last = 0;
@@ -270,4 +326,9 @@ pub fn replace_with(pattern: &str, text: &str, mut replacer: impl FnMut(&str) ->
     }
     out.extend(chars[last..].iter());
     out
+}
+
+/// Replace all matches; `replacer` receives the matched substring.
+pub fn replace_with(pattern: &str, text: &str, replacer: impl FnMut(&str) -> String) -> String {
+    replace_with_flags(pattern, "g", text, replacer)
 }

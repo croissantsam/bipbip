@@ -37,17 +37,21 @@ impl<'a> Interpreter<'a> {
                         Some(Value::String(s)) => s.to_string(),
                         _ => String::new(),
                     };
+                    let flags = match obj.borrow().get("flags") {
+                        Some(Value::String(s)) => s.to_string(),
+                        _ => String::new(),
+                    };
                     let is_test = key == "test";
                     return Ok(Value::Function(Rc::new(Function::Native(Box::new(
                         move |_it, _this, args| {
                             let s = args.first().map(|v| v.to_string()).unwrap_or_default();
-                            let ms = crate::regex::find_matches(&src, &s);
+                            let ms = crate::regex::find_matches_with_flags(&src, &flags, &s, false);
                             if is_test {
                                 return Ok(Value::Bool(!ms.is_empty()));
                             }
                             match ms.into_iter().next() {
                                 Some((start, end)) => {
-                                    let matched = s[start..end].to_string();
+                                    let matched: String = s.chars().skip(start).take(end - start).collect();
                                     let arr = Value::array(vec![Value::string(matched)]);
                                     if let Value::Object(a) = &arr {
                                         let mut a = a.borrow_mut();
@@ -197,8 +201,16 @@ impl<'a> Interpreter<'a> {
                 if key == "toLowerCase" { let s = s.to_lowercase(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
                 if key == "search" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
                     let pat = a.first().cloned().unwrap_or(Value::Undefined);
-                    let src = if let Value::Object(o) = &pat { o.borrow().get("source").map(|v| v.to_string()).unwrap_or_default() } else { pat.to_string() };
-                    let idx = crate::regex::find_matches(&src, &s).into_iter().next().map(|(i,_)| i as f64).unwrap_or(-1.0);
+                    let (src, flags) = if let Value::Object(o) = &pat {
+                        let b = o.borrow();
+                        (
+                            b.get("source").map(|v| v.to_string()).unwrap_or_default(),
+                            b.get("flags").map(|v| v.to_string()).unwrap_or_default(),
+                        )
+                    } else {
+                        (pat.to_string(), String::new())
+                    };
+                    let idx = crate::regex::find_matches_with_flags(&src, &flags, &s, false).into_iter().next().map(|(i,_)| i as f64).unwrap_or(-1.0);
                     Ok(Value::Number(idx))
                 }))))); }
                 if key == "concat" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let mut out = s.to_string(); for x in a { out.push_str(&x.to_string()); } Ok(Value::string(out)) }))))); }
@@ -213,20 +225,28 @@ impl<'a> Interpreter<'a> {
                         let to = a.get(1).cloned().unwrap_or(Value::Undefined);
                         let is_regex = matches!(&pattern, Value::Object(o) if matches!(o.borrow().get("__isRegExp"), Some(Value::Bool(true))));
                         if is_regex {
-                            let src = if let Value::Object(o) = &pattern { o.borrow().get("source").map(|v| v.to_string()).unwrap_or_default() } else { String::new() };
+                            let (src, flags) = if let Value::Object(o) = &pattern {
+                                let b = o.borrow();
+                                (
+                                    b.get("source").map(|v| v.to_string()).unwrap_or_default(),
+                                    b.get("flags").map(|v| v.to_string()).unwrap_or_default(),
+                                )
+                            } else {
+                                (String::new(), String::new())
+                            };
+                            let groups = regex_group_patterns(&src);
                             match &to {
                                 Value::Function(_) => {
-                                    let groups = regex_group_patterns(&src);
-                                    let out = crate::regex::replace_with(&src, &s, |m| {
+                                    let out = crate::regex::replace_with_flags(&src, &flags, &s, |m| {
                                         let mut argv = vec![Value::string(m)];
                                         for g in &groups {
-                                            let span = crate::regex::find_matches(g, m).into_iter().next();
-                                            argv.push(Value::string(match span {
-                                                Some((a, b)) => m.chars().skip(a).take(b - a).collect(),
-                                                None => String::new(),
-                                            }));
+                                            let span = crate::regex::find_matches_with_flags(g, &flags, m, false).into_iter().next();
+                                            argv.push(match span {
+                                                Some((a, b)) => Value::string(m.chars().skip(a).take(b - a).collect::<String>()),
+                                                None => Value::Undefined,
+                                            });
                                         }
-                                        match it.invoke(Value::Undefined, to.clone(), vec![Value::array(argv)]) {
+                                        match it.invoke(Value::Undefined, to.clone(), argv) {
                                             Ok(v) => v.to_string(),
                                             Err(_) => String::new(),
                                         }
@@ -235,7 +255,37 @@ impl<'a> Interpreter<'a> {
                                 }
                                 _ => {
                                     let rep = to.to_string();
-                                    Ok(Value::string(crate::regex::replace_with(&src, &s, |_| rep.clone())))
+                                    let out = crate::regex::replace_with_flags(&src, &flags, &s, |m| {
+                                        if !rep.contains('$') {
+                                            return rep.clone();
+                                        }
+                                        let mut res = String::with_capacity(rep.len());
+                                        let chars: Vec<char> = rep.chars().collect();
+                                        let mut i = 0;
+                                        while i < chars.len() {
+                                            if chars[i] == '$' && i + 1 < chars.len() {
+                                                match chars[i + 1] {
+                                                    '$' => { res.push('$'); i += 2; continue; }
+                                                    '&' => { res.push_str(m); i += 2; continue; }
+                                                    d if d.is_ascii_digit() => {
+                                                        let idx = (d as usize - '0' as usize);
+                                                        if idx >= 1 && idx <= groups.len() {
+                                                            if let Some((a, b)) = crate::regex::find_matches_with_flags(&groups[idx - 1], &flags, m, false).into_iter().next() {
+                                                                res.push_str(&m.chars().skip(a).take(b - a).collect::<String>());
+                                                            }
+                                                            i += 2;
+                                                            continue;
+                                                        }
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                            res.push(chars[i]);
+                                            i += 1;
+                                        }
+                                        res
+                                    });
+                                    Ok(Value::string(out))
                                 }
                             }
                         } else {
@@ -246,21 +296,59 @@ impl<'a> Interpreter<'a> {
                     })))));
                 }
                 if key == "replaceAll" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let from=a.first().map(|v|v.to_string()).unwrap_or_default(); let to=a.get(1).map(|v|v.to_string()).unwrap_or_default(); Ok(Value::string(s.replace(&from,&to))) }))))); }
-                if key == "split" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let sep=a.first().map(|v|v.to_string()).unwrap_or_default(); let parts: Vec<Value> = s.split(&sep).map(|p| Value::string(p.to_string())).collect(); Ok(Value::array(parts)) }))))); }
+                if key == "split" {
+                    let s = s.clone();
+                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+                        let sep_val = a.first().cloned().unwrap_or(Value::Undefined);
+                        if matches!(sep_val, Value::Undefined) {
+                            return Ok(Value::array(vec![Value::string(s.to_string())]));
+                        }
+                        if let Value::Object(o) = &sep_val {
+                            let ob = o.borrow();
+                            if matches!(ob.get("__isRegExp"), Some(Value::Bool(true))) {
+                                let src = ob.get("source").map(|v| v.to_string()).unwrap_or_default();
+                                let flags = ob.get("flags").map(|v| v.to_string()).unwrap_or_default();
+                                let spans = crate::regex::find_matches_with_flags(&src, &flags, &s, true);
+                                let chars: Vec<char> = s.chars().collect();
+                                let mut parts = Vec::new();
+                                let mut last = 0;
+                                for (a, b) in spans {
+                                    if a < last { continue; }
+                                    parts.push(Value::string(chars[last..a].iter().collect::<String>()));
+                                    last = b;
+                                }
+                                parts.push(Value::string(chars[last..].iter().collect::<String>()));
+                                return Ok(Value::array(parts));
+                            }
+                        }
+                        let sep = sep_val.to_string();
+                        let parts: Vec<Value> = if sep.is_empty() {
+                            s.chars().map(|c| Value::string(c.to_string())).collect()
+                        } else {
+                            s.split(&sep).map(|p| Value::string(p.to_string())).collect()
+                        };
+                        Ok(Value::array(parts))
+                    })))));
+                }
                 if key == "match" {
                     let s = s.clone();
                     return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
                         let pattern = a.first().cloned().unwrap_or(Value::Undefined);
-                        let src = if let Value::Object(o) = &pattern {
-                            if matches!(o.borrow().get("__isRegExp"), Some(Value::Bool(true))) {
-                                o.borrow().get("source").map(|v| v.to_string()).unwrap_or_default()
+                        let (src, flags) = if let Value::Object(o) = &pattern {
+                            let ob = o.borrow();
+                            if matches!(ob.get("__isRegExp"), Some(Value::Bool(true))) {
+                                (
+                                    ob.get("source").map(|v| v.to_string()).unwrap_or_default(),
+                                    ob.get("flags").map(|v| v.to_string()).unwrap_or_default(),
+                                )
                             } else {
-                                pattern.to_string()
+                                (pattern.to_string(), String::new())
                             }
                         } else {
-                            pattern.to_string()
+                            (pattern.to_string(), String::new())
                         };
-                        let ms = crate::regex::find_matches(&src, &s);
+                        let global = flags.contains('g');
+                        let ms = crate::regex::find_matches_with_flags(&src, &flags, &s, global);
                         if ms.is_empty() {
                             return Ok(Value::Null);
                         }
@@ -305,12 +393,16 @@ impl<'a> Interpreter<'a> {
                 }))))); }
                 if key == "matchAll" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |it,_t,a| {
                     let pattern = a.first().cloned().unwrap_or(Value::Undefined);
-                    let mut src = if let Value::Object(o) = &pattern { o.borrow().get("source").map(|v| v.to_string()).unwrap_or_default() } else { String::new() };
-                    // The lexer appends flags to the source string; strip trailing flag chars.
-                    while let Some(c) = src.chars().last() {
-                        if matches!(c, 'g' | 'i' | 'm' | 's' | 'u' | 'y') { src.pop(); } else { break; }
-                    }
-                    let matches = crate::regex::find_matches(&src, &s);
+                    let (src, flags) = if let Value::Object(o) = &pattern {
+                        let ob = o.borrow();
+                        (
+                            ob.get("source").map(|v| v.to_string()).unwrap_or_default(),
+                            ob.get("flags").map(|v| v.to_string()).unwrap_or_default(),
+                        )
+                    } else {
+                        (String::new(), String::new())
+                    };
+                    let matches = crate::regex::find_matches_with_flags(&src, &flags, &s, true);
                     let mut out = Vec::new();
                     for (a, b) in matches {
                         let m: String = s.chars().skip(a).take(b - a).collect();
@@ -323,6 +415,20 @@ impl<'a> Interpreter<'a> {
                 Ok(string_prop(s, key))
             }
             Value::Promise(p) => self.promise_member(p, key),
+            Value::Symbol(id, desc) => {
+                let id = *id;
+                let desc = desc.clone();
+                match key {
+                    "description" => Ok(desc.map(Value::String).unwrap_or(Value::Undefined)),
+                    "toString" => Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                        Ok(Value::string(format!("Symbol({})", desc.as_deref().unwrap_or(""))))
+                    }))))),
+                    "valueOf" => Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                        Ok(Value::Symbol(id, desc.clone()))
+                    }))))),
+                    _ => Ok(Value::Undefined),
+                }
+            }
             Value::Function(f) if key == "prototype" => {
                 Ok(fn_proto_get_or_create(&f))
             }
@@ -366,15 +472,21 @@ impl<'a> Interpreter<'a> {
             }
             Value::Function(f) if SYMBOL_CTOR.with(|c| c.get() == Rc::as_ptr(f) as usize) && key == "for" => {
                 Ok(Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
-                    let desc = a.first().map(|v| v.to_string()).unwrap_or_default();
-                    Ok(Value::string(format!("Symbol.for({desc})")))
+                    let desc = a.first().map(|v| v.to_string()).unwrap_or_else(|| "undefined".to_string());
+                    Ok(symbol_for(&desc))
+                })))))
+            }
+            Value::Function(f) if SYMBOL_CTOR.with(|c| c.get() == Rc::as_ptr(f) as usize) && key == "keyFor" => {
+                Ok(Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                    let v = a.first().cloned().unwrap_or(Value::Undefined);
+                    Ok(symbol_key_for(&v))
                 })))))
             }
             Value::Function(f)
                 if SYMBOL_CTOR.with(|c| c.get() == Rc::as_ptr(f) as usize)
-                    && matches!(key, "iterator" | "asyncIterator" | "toStringTag" | "species" | "hasInstance" | "toPrimitive" | "unscopables" | "match" | "replace" | "search" | "split") =>
+                    && matches!(key, "iterator" | "asyncIterator" | "toStringTag" | "species" | "hasInstance" | "toPrimitive" | "unscopables" | "match" | "matchAll" | "replace" | "search" | "split" | "isConcatSpreadable") =>
             {
-                Ok(Value::string(format!("Symbol.{key}")))
+                Ok(well_known_symbol(&format!("Symbol.{key}")))
             }
             Value::Function(f) if key == "call" || key == "apply" => {
                 let f = f.clone();
@@ -417,6 +529,8 @@ impl<'a> Interpreter<'a> {
                         let src = args.first().cloned().unwrap_or(Value::Undefined);
                         if mode == "values" {
                             Ok(Value::array(object_values(&src)))
+                        } else if mode == "getOwnPropertySymbols" {
+                            Ok(Value::array(object_symbols(&src)))
                         } else {
                             Ok(Value::array(object_keys(&src)))
                         }
@@ -653,7 +767,7 @@ impl<'a> Interpreter<'a> {
                     drop(obj_ref);
                     return Ok(Value::Function(Rc::new(Function::Native(Box::new(
                         move |_i, _t, a| {
-                            let k = a.first().map(|v| v.to_string()).unwrap_or_default();
+                            let k = a.first().map(to_property_key).unwrap_or_default();
                             let b = src.borrow();
                             Ok(Value::Bool(b.get(&k).is_some() || b.get_accessor(&k).is_some()))
                         },
@@ -664,7 +778,7 @@ impl<'a> Interpreter<'a> {
                     drop(obj_ref);
                     return Ok(Value::Function(Rc::new(Function::Native(Box::new(
                         move |_i, _t, a| {
-                            let k = a.first().map(|v| v.to_string()).unwrap_or_default();
+                            let k = a.first().map(to_property_key).unwrap_or_default();
                             let b = src.borrow();
                             Ok(Value::Bool(b.get(&k).is_some() || b.get_accessor(&k).is_some()))
                         },
@@ -1218,6 +1332,10 @@ impl<'a> Interpreter<'a> {
         if self.ctx.set_prop(o, key, v.clone()) {
             // Passe 2: property writes can emit mutation records.
             self.drain_mutation_callbacks();
+            return Ok(());
+        }
+        if let Value::Promise(p) = o {
+            p.borrow_mut().props.insert(key.to_string(), v);
             return Ok(());
         }
         if let Value::Function(f) = o {

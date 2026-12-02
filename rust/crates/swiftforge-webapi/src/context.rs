@@ -94,6 +94,8 @@ pub struct WebState {
     pub pump_exhausted: std::cell::Cell<bool>,
     /// Step budget for nested-frame child scripts (watchdog).
     pub child_step_budget: std::cell::Cell<u64>,
+    /// Currently executing classic `<script>` element (`document.currentScript`).
+    pub current_script: std::cell::Cell<Option<NodeId>>,
     /// Main window value.
     pub window: RefCell<Option<Value>>,
 }
@@ -161,6 +163,7 @@ impl WebContext {
             pump_budget: std::cell::Cell::new(u64::MAX),
             pump_exhausted: std::cell::Cell::new(false),
             child_step_budget: std::cell::Cell::new(2_000_000),
+            current_script: std::cell::Cell::new(None),
             window: RefCell::new(None),
         });
         let ctx = WebContext {
@@ -273,6 +276,7 @@ impl WebContext {
         let fetch_fn = Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, args| {
             let url = args.first().map(|v| v.to_string()).unwrap_or_default();
             let state = state.clone();
+            if std::env::var("SF_DEBUG_FETCH").is_ok() { eprintln!("FETCH url={:?}", url); }
             let (status, text, ok) = if url.starts_with("http://") || url.starts_with("https://") {
                 let fetcher = swiftforge_net::UreqFetcher::new();
                 match swiftforge_net::Fetcher::fetch(&fetcher, &url, swiftforge_net::RedirectPolicy::default()) {
@@ -659,6 +663,39 @@ impl WebContext {
         global.borrow_mut().define("self".to_string(), window.clone());
         global.borrow_mut().define("top".to_string(), window.clone());
         global.borrow_mut().define("parent".to_string(), window.clone());
+
+        for storage_name in ["localStorage", "sessionStorage"] {
+            let s = make_storage();
+            window.as_object().borrow_mut().set(storage_name, s.clone());
+            global.borrow_mut().define(storage_name.to_string(), s);
+        }
+        let match_media = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, args| {
+            let query = args.first().map(|v| v.to_string()).unwrap_or_default();
+            let mql = Value::object();
+            if let Value::Object(o) = &mql {
+                let mut m = o.borrow_mut();
+                m.set("matches", Value::Bool(false));
+                m.set("media", Value::string(query));
+                m.set("onchange", Value::Null);
+                let noop = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined)))));
+                m.set("addEventListener", noop.clone());
+                m.set("removeEventListener", noop.clone());
+                m.set("addListener", noop.clone());
+                m.set("removeListener", noop);
+                m.set("dispatchEvent", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(true)))))));
+            }
+            Ok(mql)
+        }))));
+        window.as_object().borrow_mut().set("matchMedia", match_media.clone());
+        global.borrow_mut().define("matchMedia".to_string(), match_media);
+        let noop_scroll = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined)))));
+        for scroll_fn in ["scrollTo", "scrollBy", "scroll"] {
+            window.as_object().borrow_mut().set(scroll_fn, noop_scroll.clone());
+            global.borrow_mut().define(scroll_fn.to_string(), noop_scroll.clone());
+        }
+        for scroll_prop in ["scrollX", "scrollY", "pageXOffset", "pageYOffset"] {
+            window.as_object().borrow_mut().set(scroll_prop, Value::Number(0.0));
+        }
         for name in ["WeakMap", "WeakSet"] {
             let obj = Value::object();
             if let Value::Object(o) = &obj {
@@ -910,6 +947,13 @@ impl Context for WebContext {
                 "body" => { let dom = self.dom_handle.doc(doc_key); let b = find_tag(&dom.borrow(), "body"); return Some(b.map(|n| wrap_node_keyed(&dom, doc_key, n)).unwrap_or(Value::Null)); }
                 "head" => { let dom = self.dom_handle.doc(doc_key); let b = find_tag(&dom.borrow(), "head"); return Some(b.map(|n| wrap_node_keyed(&dom, doc_key, n)).unwrap_or(Value::Null)); }
                 "documentElement" => { let dom = self.dom_handle.doc(doc_key); let b = dom.borrow().descendants(dom.borrow().root()).into_iter().find(|&id| dom.borrow().node(id).kind() == swiftforge_dom::NodeKind::Element); return Some(b.map(|n| wrap_node_keyed(&dom, doc_key, n)).unwrap_or(Value::Null)); }
+                "currentScript" => {
+                    let dom = self.dom_handle.doc(doc_key);
+                    return Some(match self.state.current_script.get() {
+                        Some(id) if doc_key == 0 => wrap_node_keyed(&dom, doc_key, id),
+                        _ => Value::Null,
+                    });
+                }
                 "readyState" => { return Some(Value::string("complete")); }
                 _ => {}
             }
@@ -957,7 +1001,7 @@ impl Context for WebContext {
         // onload/onerror etc: store on object; don't route to DOM attributes.
         if key.starts_with("on") { return false; }
 
-        let content_key = matches!(key, "textContent" | "nodeValue" | "innerHTML" | "innerText");
+        let content_key = matches!(key, "textContent" | "nodeValue" | "data" | "innerHTML" | "innerText");
         let pre = if content_key {
             let dom = self.dom_handle.doc(doc_key);
             let d = dom.borrow();
@@ -1748,6 +1792,51 @@ fn join_url(base_dir: &str, rel: &str) -> String {
         match seg { "" | "." => {}, ".." => { parts.pop(); }, s => parts.push(s) }
     }
     parts.join("/")
+}
+
+/// Create a minimal in-memory `Storage` instance (`localStorage` / `sessionStorage`).
+fn make_storage() -> Value {
+    let store: Rc<RefCell<std::collections::BTreeMap<String, String>>> =
+        Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+    let obj = Value::object();
+    if let Value::Object(o) = &obj {
+        let mut m = o.borrow_mut();
+        let s = store.clone();
+        m.set("getItem", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+            let k = args.first().map(|v| v.to_string()).unwrap_or_default();
+            Ok(match s.borrow().get(&k) {
+                Some(v) => Value::string(v.clone()),
+                None => Value::Null,
+            })
+        })))));
+        let s = store.clone();
+        m.set("setItem", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+            let k = args.first().map(|v| v.to_string()).unwrap_or_default();
+            let v = args.get(1).map(|v| v.to_string()).unwrap_or_default();
+            s.borrow_mut().insert(k, v);
+            Ok(Value::Undefined)
+        })))));
+        let s = store.clone();
+        m.set("removeItem", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+            let k = args.first().map(|v| v.to_string()).unwrap_or_default();
+            s.borrow_mut().remove(&k);
+            Ok(Value::Undefined)
+        })))));
+        let s = store.clone();
+        m.set("clear", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+            s.borrow_mut().clear();
+            Ok(Value::Undefined)
+        })))));
+        let s = store.clone();
+        m.set("key", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+            let idx = args.first().map(|v| v.to_number() as usize).unwrap_or(usize::MAX);
+            Ok(match s.borrow().keys().nth(idx) {
+                Some(k) => Value::string(k.clone()),
+                None => Value::Null,
+            })
+        })))));
+    }
+    obj
 }
 
 /// Convenience re-export.

@@ -26,6 +26,7 @@ impl<'a> Interpreter<'a> {
     }
 
     pub fn run(&mut self, program: &Program) -> Result<Value> {
+        self.thrown_value = None;
         let env = self.global.clone();
         // Hoist top-level function declarations (and var bindings) so code
         // that references them before their textual position resolves — as it
@@ -57,13 +58,27 @@ impl<'a> Interpreter<'a> {
         Ok(last_val)
     }
 
-    pub(crate)     fn throw_to_error(&self, v: Value) -> Error {
-        if let Value::Object(o) = &v {
+    pub(crate) fn throw_to_error(&mut self, v: Value) -> Error {
+        let msg = if let Value::Object(o) = &v {
             if let Some(Value::String(m)) = o.borrow().get("message") {
-                return Error::new(m.to_string());
+                m.to_string()
+            } else {
+                v.to_string()
+            }
+        } else {
+            v.to_string()
+        };
+        self.thrown_value = Some((msg.clone(), v));
+        Error::new(msg)
+    }
+
+    pub(crate) fn take_error_value(&mut self, e: &Error) -> Value {
+        if let Some((msg, val)) = self.thrown_value.take() {
+            if msg == e.message {
+                return val;
             }
         }
-        Error::new(v.to_string())
+        error_as_value(e)
     }
 
     pub(crate)     fn exec_stmt(&mut self, stmt: &Stmt, env: &Env) -> Result<Completion> {
@@ -200,7 +215,7 @@ impl<'a> Interpreter<'a> {
                         // infinite loop.
                         Ok(Completion::Break(l)) => { result = Completion::Break(l); break; }
                         Ok(Completion::Continue(l)) => { result = Completion::Continue(l); break; }
-                        Err(e) => { thrown = Some(error_as_value(&e)); break; }
+                        Err(e) => { thrown = Some(self.take_error_value(&e)); break; }
                     }
                 }
                 // If thrown, run catch.
@@ -220,7 +235,7 @@ impl<'a> Interpreter<'a> {
                                 // Propagate to the enclosing loop, as in `try`.
                                 Ok(Completion::Break(l)) => { catch_result = Completion::Break(l); break; }
                                 Ok(Completion::Continue(l)) => { catch_result = Completion::Continue(l); break; }
-                                Err(e) => { catch_result = Completion::Throw(error_as_value(&e)); break; }
+                                Err(e) => { catch_result = Completion::Throw(self.take_error_value(&e)); break; }
                             }
                         }
                         // A `break`/`continue`/`return` from the try block is
@@ -239,7 +254,11 @@ impl<'a> Interpreter<'a> {
                 // otherwise the pending completion is preserved.
                 if let Some(fb) = finally_block {
                     for s in fb {
-                        match self.exec_stmt(s, env).unwrap_or_else(|e| Completion::Throw(error_as_value(&e))) {
+                        let step = match self.exec_stmt(s, env) {
+                            Ok(c) => c,
+                            Err(e) => Completion::Throw(self.take_error_value(&e)),
+                        };
+                        match step {
                             Completion::Normal => {}
                             Completion::Return(rv) => { result = Completion::Return(rv); break; }
                             Completion::Throw(rv) => { result = Completion::Throw(rv); break; }
@@ -377,7 +396,7 @@ impl<'a> Interpreter<'a> {
                 env.borrow_mut().define(name.clone(), f);
                 Ok(Completion::Normal)
             }
-            Stmt::ForOf { var, iterable, body } => {
+            Stmt::ForOf { var, kind, iterable, body } => {
                 let it = self.eval(iterable, env)?;
                 let items: Vec<Value> = match &it {
                     Value::Object(o) if o.borrow().is_array => o.borrow().elements.clone(),
@@ -385,11 +404,20 @@ impl<'a> Interpreter<'a> {
                     _ => Vec::new(),
                 };
                 let my_label = self.bound_label.take();
+                let is_lexical = matches!(kind, Some(VarKind::Let | VarKind::Const));
                 for item in items {
-                    let scope = Scope::new(Some(env.clone()));
-                    scope.borrow_mut().define(var.clone(), item);
+                    let target_env = if is_lexical {
+                        let scope = Scope::new(Some(env.clone()));
+                        scope.borrow_mut().define(var.clone(), item);
+                        scope
+                    } else {
+                        if !env.borrow_mut().assign(var, item.clone()) {
+                            env.borrow_mut().define(var.clone(), item);
+                        }
+                        env.clone()
+                    };
                     let old_cll = std::mem::replace(&mut self.current_loop_label, my_label.clone());
-                    let r = self.exec_stmt(body, &scope);
+                    let r = self.exec_stmt(body, &target_env);
                     self.current_loop_label = old_cll;
                     match r? {
                         Completion::Normal | Completion::Continue(None) => {}
@@ -408,7 +436,7 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(Completion::Normal)
             }
-            Stmt::ForIn { var, object, body } => {
+            Stmt::ForIn { var, kind, object, body } => {
                 let obj = self.eval(object, env)?;
                 let keys: Vec<String> = match &obj {
                     Value::Object(o) => {
@@ -417,16 +445,29 @@ impl<'a> Interpreter<'a> {
                             (0..o.elements.len()).map(|i| i.to_string()).collect()
                         } else {
                             o.keys()
+                                .into_iter()
+                                .filter(|k| !k.starts_with(crate::value::SYMBOL_KEY_PREFIX))
+                                .collect()
                         }
                     }
                     _ => Vec::new(),
                 };
                 let my_label = self.bound_label.take();
+                let is_lexical = matches!(kind, Some(VarKind::Let | VarKind::Const));
                 for k in keys {
-                    let scope = Scope::new(Some(env.clone()));
-                    scope.borrow_mut().define(var.clone(), Value::string(k));
+                    let val = Value::string(k);
+                    let target_env = if is_lexical {
+                        let scope = Scope::new(Some(env.clone()));
+                        scope.borrow_mut().define(var.clone(), val);
+                        scope
+                    } else {
+                        if !env.borrow_mut().assign(var, val.clone()) {
+                            env.borrow_mut().define(var.clone(), val);
+                        }
+                        env.clone()
+                    };
                     let old_cll = std::mem::replace(&mut self.current_loop_label, my_label.clone());
-                    let r = self.exec_stmt(body, &scope);
+                    let r = self.exec_stmt(body, &target_env);
                     self.current_loop_label = old_cll;
                     match r? {
                         Completion::Normal | Completion::Continue(None) => {}
@@ -525,8 +566,8 @@ impl<'a> Interpreter<'a> {
                 }
             }
             Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => self.hoist_stmt(body, env),
-            Stmt::ForOf { var, body, .. } | Stmt::ForIn { var, body, .. } => {
-                if !env.borrow().has_own(var) {
+            Stmt::ForOf { var, kind, body, .. } | Stmt::ForIn { var, kind, body, .. } => {
+                if matches!(kind, Some(VarKind::Var)) && !env.borrow().has_own(var) {
                     env.borrow_mut().define(var.clone(), Value::Undefined);
                 }
                 self.hoist_stmt(body, env);

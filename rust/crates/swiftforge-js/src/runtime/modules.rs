@@ -110,8 +110,11 @@ impl<'a> Interpreter<'a> {
     /// the (possibly still-empty) namespace rather than recursing forever.
     pub(crate)     fn eval_module_cached(&mut self, source: &str, url: &str) -> Result<Value> {
         if let Some(v) = MODULE_CACHE.with(|c| c.borrow().get(url).cloned()) {
+            if std::env::var("SF_DEBUG_MODLOG").is_ok() { eprintln!("MODCACHE hit {url}"); }
             return Ok(v);
         }
+        if std::env::var("SF_DEBUG_MODLOG").is_ok() { eprintln!("MODCACHE eval {url}"); }
+        self.last_module = Some(url.to_string());
         let exports = Value::object();
         MODULE_CACHE.with(|c| c.borrow_mut().insert(url.to_string(), exports.clone()));
         let prev = self.module_exports.replace(exports.clone());
@@ -139,12 +142,42 @@ impl<'a> Interpreter<'a> {
         r
     }
 
+    /// Evaluate a module once, caching its exports by URL, with `url` as the
+    /// current module base for relative-import resolution. Equivalent to
+    /// `eval_module_cached` but updates `current_module` around the call.
+    ///
+    /// The page loader uses this for top-level `<script type="module">` entry
+    /// points so a later `import` of the same URL (e.g. a route bundle
+    /// importing the entry chunk) reuses the cached namespace instead of
+    /// re-evaluating the module — which would run side effects like
+    /// `hydrateRoot` a second time.
+    pub fn eval_module_cached_url(&mut self, source: &str, url: &str) -> Result<Value> {
+        let prev = self.current_module.replace(url.to_string());
+        let r = self.eval_module_cached(source, url);
+        self.current_module = prev;
+        r
+    }
+
     pub(crate)     fn resolve_specifier(&self, spec: &str) -> String {
-        if spec.starts_with("http") || spec.starts_with("file:") || !spec.starts_with('.') {
+        if spec.starts_with("http") || spec.starts_with("file:") {
             return spec.to_string();
         }
-        match &self.current_module {
-            Some(base) => resolve_url(base, spec),
+        // Fall back to the most recently evaluated module when the current
+        // module has been restored (deferred dynamic import during render).
+        let base = self
+            .current_module
+            .as_ref()
+            .or(self.last_module.as_ref());
+        match base {
+            Some(base) => {
+                if spec.starts_with('.') {
+                    resolve_url(base, spec)
+                } else if spec.starts_with('/') {
+                    resolve_origin(base, spec)
+                } else {
+                    spec.to_string()
+                }
+            }
             None => spec.to_string(),
         }
     }

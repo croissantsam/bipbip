@@ -161,6 +161,9 @@ impl DOMHandle {
             "textContent" => Some(Value::string(d.text_content(node))),
             "tagName" => n.tag().map(|t| Value::string(t.to_ascii_uppercase())),
             "nodeValue" => n.text().map(|t| Value::string(t)).or(if is_doc { Some(Value::Null) } else { None }).or(Some(Value::Null)),
+            "data" if matches!(n.kind(), NodeKind::Text | NodeKind::Comment) => {
+                Some(Value::string(n.text().unwrap_or("")))
+            }
             "children" => {
                 let arr: Vec<Value> = n
                     .children()
@@ -187,6 +190,16 @@ impl DOMHandle {
             "parentElement" => Some(n.parent().filter(|&p| d.node(p).kind() == NodeKind::Element).map(|p| wrap_node_keyed(&dom, doc_key, p)).unwrap_or(Value::Null)),
             "nextSibling" => { let sibs = n.parent().map(|p| d.node(p).children().to_vec()).unwrap_or_default(); let pos = sibs.iter().position(|&c| c == node); Some(pos.and_then(|i| sibs.get(i + 1)).map(|&c| wrap_node_keyed(&dom, doc_key, c)).unwrap_or(Value::Null)) },
             "previousSibling" => { let sibs = n.parent().map(|p| d.node(p).children().to_vec()).unwrap_or_default(); let pos = sibs.iter().position(|&c| c == node); Some(pos.and_then(|i| i.checked_sub(1)).and_then(|i| sibs.get(i)).map(|&c| wrap_node_keyed(&dom, doc_key, c)).unwrap_or(Value::Null)) },
+            "nextElementSibling" => {
+                let sibs = n.parent().map(|p| d.node(p).children().to_vec()).unwrap_or_default();
+                let pos = sibs.iter().position(|&c| c == node);
+                Some(pos.and_then(|i| sibs.get(i + 1..)).and_then(|rest| rest.iter().copied().find(|&c| d.node(c).kind() == NodeKind::Element)).map(|c| wrap_node_keyed(&dom, doc_key, c)).unwrap_or(Value::Null))
+            }
+            "previousElementSibling" => {
+                let sibs = n.parent().map(|p| d.node(p).children().to_vec()).unwrap_or_default();
+                let pos = sibs.iter().position(|&c| c == node);
+                Some(pos.and_then(|i| sibs.get(..i)).and_then(|prev| prev.iter().copied().rev().find(|&c| d.node(c).kind() == NodeKind::Element)).map(|c| wrap_node_keyed(&dom, doc_key, c)).unwrap_or(Value::Null))
+            }
             "style" => Some(style_value(&dom, doc_key, node)),
             "dataset" => { let o = Value::object(); for (k, v) in d.node(node).attributes().iter() { if let Some(rest) = k.strip_prefix("data-") { let camel = camelize(rest); o.as_object().borrow_mut().set(&camel, Value::string(v.to_string())); } } Some(o) },
             "title" => Some(Value::string("")),
@@ -263,7 +276,7 @@ impl DOMHandle {
         match key {
             // Character data writes apply to the node itself when it *is* a
             // text/comment node (elements fall through to "replace all" below).
-            "nodeValue" | "innerText" | "textContent"
+            "nodeValue" | "data" | "innerText" | "textContent"
                 if matches!(d.node(node).kind(), NodeKind::Text | NodeKind::Comment) =>
             {
                 d.node_mut(node).set_text(value.to_string());

@@ -466,27 +466,53 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate)     fn eval_assign(&mut self, op: AssignOp, target: &Expr, value: &Expr, env: &Env) -> Result<Value> {
-        let rhs = self.eval(value, env)?;
         let new = match op {
-            AssignOp::Assign => rhs,
+            AssignOp::Assign => self.eval(value, env)?,
+            AssignOp::Coalesce => {
+                let cur = self.eval(target, env)?;
+                if matches!(cur, Value::Null | Value::Undefined) {
+                    self.eval(value, env)?
+                } else {
+                    return Ok(cur);
+                }
+            }
+            AssignOp::Or => {
+                let cur = self.eval(target, env)?;
+                if cur.is_truthy() {
+                    return Ok(cur);
+                }
+                self.eval(value, env)?
+            }
+            AssignOp::And => {
+                let cur = self.eval(target, env)?;
+                if !cur.is_truthy() {
+                    return Ok(cur);
+                }
+                self.eval(value, env)?
+            }
             AssignOp::Add => {
+                let rhs = self.eval(value, env)?;
                 let cur = self.eval(target, env)?;
                 apply_binary(BinaryOp::Add, &cur, &rhs)
             }
             AssignOp::Sub => {
+                let rhs = self.eval(value, env)?;
                 let cur = self.eval(target, env)?;
                 apply_binary(BinaryOp::Sub, &cur, &rhs)
             }
             AssignOp::Mul => {
+                let rhs = self.eval(value, env)?;
                 let cur = self.eval(target, env)?;
                 apply_binary(BinaryOp::Mul, &cur, &rhs)
             }
             AssignOp::Xor => {
+                let rhs = self.eval(value, env)?;
                 let cur = self.eval(target, env)?;
                 apply_binary(BinaryOp::BitXor, &cur, &rhs)
             }
             AssignOp::BitOr | AssignOp::BitAnd | AssignOp::Shl | AssignOp::Shr | AssignOp::UShr
             | AssignOp::Div | AssignOp::Mod | AssignOp::Pow => {
+                let rhs = self.eval(value, env)?;
                 let cur = self.eval(target, env)?;
                 let bop = match op {
                     AssignOp::BitOr => BinaryOp::BitOr,
@@ -499,18 +525,6 @@ impl<'a> Interpreter<'a> {
                     _ => BinaryOp::Pow,
                 };
                 apply_binary(bop, &cur, &rhs)
-            }
-            AssignOp::Coalesce => {
-                let cur = self.eval(target, env)?;
-                if matches!(cur, Value::Null | Value::Undefined) { rhs } else { cur }
-            }
-            AssignOp::Or => {
-                let cur = self.eval(target, env)?;
-                if cur.is_truthy() { cur } else { rhs }
-            }
-            AssignOp::And => {
-                let cur = self.eval(target, env)?;
-                if cur.is_truthy() { rhs } else { cur }
             }
         };
         self.assign_to(target, new.clone(), env)?;

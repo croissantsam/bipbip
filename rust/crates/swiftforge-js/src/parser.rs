@@ -190,20 +190,34 @@ impl Parser {
     /// Parse a nested `{...}` / `[...]` binding pattern relative to `base`.
     fn parse_binding_pattern(&mut self, base: Expr, kind: VarKind) -> Result<Vec<Stmt>> {
         let mut out = Vec::new();
+        // Ensure `base` is evaluated once if it is not already a plain identifier.
+        let base_ident = match base {
+            Expr::Ident(_) => base,
+            other => {
+                let tmp = format!("__bindBase{}", self.pos);
+                out.push(Stmt::VarDecl {
+                    kind: VarKind::Let,
+                    name: tmp.clone(),
+                    init: Some(other),
+                });
+                Expr::Ident(tmp)
+            }
+        };
         if *self.peek() == TokenKind::LBrace {
             self.advance();
             while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
                 // Handle rest element: ...rest
                 if *self.peek() == TokenKind::Spread {
                     self.advance();
-                    let name = match self.advance() {
-                        TokenKind::Identifier(s) => s,
-                        _ => return Err(syntax("expected identifier after rest in object destructuring")),
+                    let name = match ident_like(&self.advance()) {
+                        Some(s) => s,
+                        None => return Err(syntax("expected identifier after rest in object destructuring")),
                     };
                     // For rest in object destructuring, we use Object.assign to collect remaining properties
                     // This is a simplified desugaring: rest = Object.assign({}, base)
                     // In a real implementation, we'd need to exclude already-destructured properties
-                    out.push(Stmt::VarDecl { kind,
+                    out.push(Stmt::VarDecl {
+                        kind,
                         name,
                         init: Some(Expr::Call {
                             callee: Box::new(Expr::Member {
@@ -211,40 +225,48 @@ impl Parser {
                                 property: Box::new(Expr::String("assign".to_string())),
                                 computed: false,
                             }),
-                            args: vec![Expr::Object(vec![]), base.clone()],
+                            args: vec![Expr::Object(vec![]), base_ident.clone()],
                             line: self.line(),
                         }),
                     });
                     if !self.eat(&TokenKind::Comma) { break; }
                     continue;
                 }
-                let key = match self.advance() {
-                    TokenKind::Identifier(s) => s,
-                    TokenKind::String(s) => s,
-                    other => match keyword_name(&other) {
-                        Some(s) => s.to_string(),
-                        None => return Err(syntax("expected key in binding pattern")),
-                    },
-                };
-                let member = Expr::Member {
-                    object: Box::new(base.clone()),
-                    property: Box::new(Expr::String(key.clone())),
-                    computed: false,
-                };
-                if self.eat(&TokenKind::Colon) {
-                    if matches!(self.peek(), TokenKind::LBrace | TokenKind::LBracket) {
-                        out.extend(self.parse_binding_pattern(member, kind)?);
-                    } else {
-                        let name = match self.advance() {
-                            TokenKind::Identifier(s) => s,
-                            _ => return Err(syntax("expected name in binding pattern")),
-                        };
-                        out.push(Stmt::VarDecl { kind, name, init: Some(member) });
-                    }
+                let (member, default_key_name) = if *self.peek() == TokenKind::LBracket {
+                    self.advance();
+                    let key_expr = self.parse_expr()?;
+                    self.expect(&TokenKind::RBracket, "']' after computed key in binding pattern")?;
+                    self.expect(&TokenKind::Colon, "':' after computed key in binding pattern")?;
+                    let member = Expr::Member {
+                        object: Box::new(base_ident.clone()),
+                        property: Box::new(key_expr),
+                        computed: true,
+                    };
+                    (member, None)
                 } else {
-                    out.push(Stmt::VarDecl { kind, name: key, init: Some(member) });
+                    let key = match self.advance() {
+                        TokenKind::Identifier(s) => s,
+                        TokenKind::String(s) => s,
+                        TokenKind::Number(n) => n.to_string(),
+                        other => match keyword_name(&other) {
+                            Some(s) => s.to_string(),
+                            None => return Err(syntax("expected key in binding pattern")),
+                        },
+                    };
+                    let member = Expr::Member {
+                        object: Box::new(base_ident.clone()),
+                        property: Box::new(Expr::String(key.clone())),
+                        computed: false,
+                    };
+                    (member, Some(key))
+                };
+                if default_key_name.is_none() || self.eat(&TokenKind::Colon) {
+                    self.bind_pattern_target(&mut out, kind, member)?;
+                } else {
+                    let name = default_key_name.unwrap();
+                    let init = self.apply_optional_binding_default(&mut out, member)?;
+                    out.push(Stmt::VarDecl { kind, name, init: Some(init) });
                 }
-                if self.eat(&TokenKind::Assign) { let _ = self.parse_assign()?; }
                 if !self.eat(&TokenKind::Comma) { break; }
             }
             self.expect(&TokenKind::RBrace, "'}'")?;
@@ -258,15 +280,16 @@ impl Parser {
                 // Handle rest element: ...rest
                 if *self.peek() == TokenKind::Spread {
                     self.advance();
-                    let name = match self.advance() {
-                        TokenKind::Identifier(s) => s,
-                        _ => return Err(syntax("expected identifier after rest in array destructuring")),
+                    let name = match ident_like(&self.advance()) {
+                        Some(s) => s,
+                        None => return Err(syntax("expected identifier after rest in array destructuring")),
                     };
-                    out.push(Stmt::VarDecl { kind,
+                    out.push(Stmt::VarDecl {
+                        kind,
                         name,
                         init: Some(Expr::Call {
                             callee: Box::new(Expr::Member {
-                                object: Box::new(base.clone()),
+                                object: Box::new(base_ident.clone()),
                                 property: Box::new(Expr::String("slice".to_string())),
                                 computed: false,
                             }),
@@ -278,26 +301,61 @@ impl Parser {
                     continue;
                 }
                 let member = Expr::Member {
-                    object: Box::new(base.clone()),
+                    object: Box::new(base_ident.clone()),
                     property: Box::new(Expr::Number(i as f64)),
                     computed: true,
                 };
-                if matches!(self.peek(), TokenKind::LBrace | TokenKind::LBracket) {
-                    out.extend(self.parse_binding_pattern(member, kind)?);
-                } else {
-                    let name = match self.advance() {
-                        TokenKind::Identifier(s) => s,
-                        _ => return Err(syntax("expected name in array binding pattern")),
-                    };
-                    out.push(Stmt::VarDecl { kind, name, init: Some(member) });
-                }
-                if self.eat(&TokenKind::Assign) { let _ = self.parse_assign()?; }
+                self.bind_pattern_target(&mut out, kind, member)?;
                 if !self.eat(&TokenKind::Comma) { break; }
                 i += 1;
             }
             self.expect(&TokenKind::RBracket, "']'")?;
         }
         Ok(out)
+    }
+
+    fn apply_optional_binding_default(&mut self, out: &mut Vec<Stmt>, value: Expr) -> Result<Expr> {
+        if !self.eat(&TokenKind::Assign) {
+            return Ok(value);
+        }
+        let default_expr = self.parse_assign()?;
+        let tmp = format!("__bindVal{}", self.pos);
+        out.push(Stmt::VarDecl {
+            kind: VarKind::Let,
+            name: tmp.clone(),
+            init: Some(value),
+        });
+        Ok(Expr::Conditional {
+            test: Box::new(Expr::Binary {
+                op: BinaryOp::EqEqEq,
+                left: Box::new(Expr::Ident(tmp.clone())),
+                right: Box::new(Expr::Undefined),
+            }),
+            consequent: Box::new(default_expr),
+            alternate: Box::new(Expr::Ident(tmp)),
+        })
+    }
+
+    fn bind_pattern_target(&mut self, out: &mut Vec<Stmt>, kind: VarKind, member: Expr) -> Result<()> {
+        if matches!(self.peek(), TokenKind::LBrace | TokenKind::LBracket) {
+            let nested_tmp = format!("__bindNested{}", self.pos);
+            let nested_stmts = self.parse_binding_pattern(Expr::Ident(nested_tmp.clone()), kind)?;
+            let init = self.apply_optional_binding_default(out, member)?;
+            out.push(Stmt::VarDecl {
+                kind: VarKind::Let,
+                name: nested_tmp,
+                init: Some(init),
+            });
+            out.extend(nested_stmts);
+        } else {
+            let name = match ident_like(&self.advance()) {
+                Some(s) => s,
+                None => return Err(syntax("expected name in binding pattern")),
+            };
+            let init = self.apply_optional_binding_default(out, member)?;
+            out.push(Stmt::VarDecl { kind, name, init: Some(init) });
+        }
+        Ok(())
     }
 
     /// Parse one `name = expr` or destructuring declarator into statements.
@@ -749,8 +807,7 @@ impl Parser {
                 };
                 (mname, None)
             };
-            let (params, defaults) = self.parse_params()?;
-            let mut body = default_prologue(&defaults);
+            let (params, mut body) = self.parse_params()?;
             body.extend(self.parse_block_body()?);
             if mname == "constructor" {
                 constructor = Some((params, body));
@@ -797,11 +854,11 @@ impl Parser {
             });
             if is_static { static_field_inits.push(assign); } else { field_inits.push(assign); }
         }
-        // Assign methods to prototype BEFORE running constructor body, so
-        // methods are available during construction (like real classes).
-        // Static methods are assigned to the class function itself, after the
-        // declaration (they must exist before any instance is created).
-        let mut body = Vec::new();
+        // Assign methods to prototype at class-definition time (in `out`),
+        // before static members and before any `new` call, so `Sub.prototype`
+        // and inherited prototype properties (like `isReactComponent`) exist
+        // immediately when the class is inspected.
+        let mut proto_inits: Vec<Stmt> = Vec::new();
         let mut static_method_inits: Vec<Stmt> = Vec::new();
         for (mname, computed_name, params, mbody, masync, is_static, accessor) in methods {
             // Getter/setter with a static name: define an accessor property via
@@ -845,7 +902,7 @@ impl Parser {
                 if is_static {
                     static_method_inits.push(call);
                 } else {
-                    body.push(call);
+                    proto_inits.push(call);
                 }
                 continue;
             }
@@ -880,7 +937,7 @@ impl Parser {
                     computed,
                 }
             };
-            body.push(Stmt::Expr(Expr::Assign {
+            proto_inits.push(Stmt::Expr(Expr::Assign {
                 op: AssignOp::Assign,
                 target: Box::new(target),
                 value: Box::new(Expr::Function {
@@ -891,9 +948,8 @@ impl Parser {
                 }),
             }));
         }
-        // field initializers then original constructor body
-        body.extend(extends_prelude);
-        body.extend(static_blocks);
+        // Constructor runs field initializers then original constructor body.
+        let mut body = Vec::new();
         body.extend(field_inits);
         body.extend(ctor_body);
         if let Some(parent) = &extends {
@@ -905,13 +961,16 @@ impl Parser {
             body,
             async_: false,
         };
-        // Static members are initialized at class-definition time, right after
-        // the class binding is created. `NoScopeBlock` keeps them in the same
-        // lexical scope (no new scope) so the class name stays visible.
+        // Prototype inheritance, prototype methods, static members, and static
+        // blocks run at class-definition time, right after the class binding
+        // is created. `NoScopeBlock` keeps them in the same lexical scope.
         let mut out = Vec::new();
         out.push(decl);
+        out.extend(extends_prelude);
+        out.extend(proto_inits);
         out.extend(static_method_inits);
         out.extend(static_field_inits);
+        out.extend(static_blocks);
         if out.len() == 1 {
             Ok(out.pop().unwrap())
         } else {
@@ -944,8 +1003,7 @@ impl Parser {
             }
             None => return Err(syntax("expected function name")),
         };
-        let (params, defaults) = self.parse_params()?;
-        let mut body = default_prologue(&defaults);
+        let (params, mut body) = self.parse_params()?;
         body.extend(self.parse_block_body()?);
         Ok(Stmt::FunctionDecl {
             name,
@@ -955,55 +1013,75 @@ impl Parser {
         })
     }
 
-    /// Parse a parameter list. Default values are returned separately and the
-    /// callers prepend a `if (typeof p === "undefined") p = <default>` prologue
-    /// to the function body (the AST stores plain parameter names).
-    fn parse_params(&mut self) -> Result<(Vec<String>, Vec<(String, Expr)>)> {
+    /// Parse a parameter list, returning the positional parameter names plus
+    /// prologue statements for default values, destructured parameters, and rest
+    /// parameters.
+    fn parse_params(&mut self) -> Result<(Vec<String>, Vec<Stmt>)> {
         self.expect(&TokenKind::LParen, "'('")?;
         let mut params = Vec::new();
-        let mut defaults = Vec::new();
-        let mut depth = 0i32;
-        while *self.peek() != TokenKind::RParen || depth > 0 {
-            match self.peek().clone() {
-                TokenKind::LBrace | TokenKind::LBracket | TokenKind::LParen => { depth += 1; self.advance(); }
-                TokenKind::RBrace | TokenKind::RBracket => { if depth > 0 { depth -= 1; } self.advance(); }
-                TokenKind::Comma if depth == 0 => { self.advance(); }
-                TokenKind::Identifier(s) => {
-                    if depth == 0 {
-                        params.push(s.clone());
-                        self.advance();
-                        if *self.peek() == TokenKind::Assign {
-                            self.advance(); // '='
-                            let mut toks = Vec::new();
-                            let mut d = 0i32;
-                            while !matches!(self.peek(), TokenKind::Comma | TokenKind::RParen) || d > 0 {
-                                match self.peek() {
-                                    TokenKind::LParen | TokenKind::LBrace | TokenKind::LBracket => d += 1,
-                                    TokenKind::RParen | TokenKind::RBrace | TokenKind::RBracket => { if d > 0 { d -= 1; } }
-                                    _ => {}
-                                }
-                                toks.push(self.tokens[self.pos].clone());
-                                self.advance();
-                            }
-                            toks.push(Token { kind: TokenKind::Eof, line: self.line(), offset: self.tokens[self.pos].offset });
-                            let mut sub = Parser { tokens: toks, pos: 0 };
-                            let expr = sub.parse_assign()?;
-                            defaults.push((s, expr));
+        let mut prologue = Vec::new();
+        while *self.peek() != TokenKind::RParen && *self.peek() != TokenKind::Eof {
+            if *self.peek() == TokenKind::Spread {
+                self.advance();
+                let rest_index = params.len();
+                let args_slice = Expr::Call {
+                    callee: Box::new(Expr::Member {
+                        object: Box::new(Expr::Ident("arguments".to_string())),
+                        property: Box::new(Expr::String("slice".to_string())),
+                        computed: false,
+                    }),
+                    args: vec![Expr::Number(rest_index as f64)],
+                    line: self.line(),
+                };
+                if matches!(self.peek(), TokenKind::LBrace | TokenKind::LBracket) {
+                    let tmp = format!("__rest{}", self.pos);
+                    prologue.push(Stmt::VarDecl {
+                        kind: VarKind::Var,
+                        name: tmp.clone(),
+                        init: Some(args_slice),
+                    });
+                    prologue.extend(self.parse_binding_pattern(Expr::Ident(tmp), VarKind::Var)?);
+                } else {
+                    let name = match ident_like(self.peek()) {
+                        Some(s) => {
+                            self.advance();
+                            s
                         }
-                    } else {
-                        self.advance();
-                    }
+                        None => return Err(syntax(format!("expected parameter name after '...' at line {}", self.line()))),
+                    };
+                    prologue.push(Stmt::VarDecl {
+                        kind: VarKind::Var,
+                        name,
+                        init: Some(args_slice),
+                    });
                 }
-                // `from` is a contextual keyword: valid as a parameter name.
-                TokenKind::From if depth == 0 => {
-                    params.push("from".to_string());
-                    self.advance();
+                self.eat(&TokenKind::Comma);
+                break;
+            } else if matches!(self.peek(), TokenKind::LBrace | TokenKind::LBracket) {
+                let temp = format!("__param{}", self.pos);
+                params.push(temp.clone());
+                let pattern_stmts = self.parse_binding_pattern(Expr::Ident(temp.clone()), VarKind::Var)?;
+                if self.eat(&TokenKind::Assign) {
+                    let default_expr = self.parse_assign()?;
+                    prologue.push(if_undefined_assign(temp, default_expr));
                 }
-                _ => { self.advance(); }
+                prologue.extend(pattern_stmts);
+            } else if let Some(s) = ident_like(self.peek()) {
+                self.advance();
+                params.push(s.clone());
+                if self.eat(&TokenKind::Assign) {
+                    let default_expr = self.parse_assign()?;
+                    prologue.push(if_undefined_assign(s, default_expr));
+                }
+            } else {
+                return Err(syntax(format!("expected parameter at line {}", self.line())));
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
             }
         }
         self.expect(&TokenKind::RParen, "')'")?;
-        Ok((params, defaults))
+        Ok((params, prologue))
     }
 
     fn parse_block_body(&mut self) -> Result<Vec<Stmt>> {
@@ -1137,134 +1215,50 @@ impl Parser {
                 self.expect(&TokenKind::RParen, "')'")?;
                 let body = Box::new(self.parse_stmt()?);
                 return Ok(if is_of {
-                    Stmt::ForOf { var: name, iterable, body }
+                    Stmt::ForOf { var: name, kind: None, iterable, body }
                 } else {
-                    Stmt::ForIn { var: name, object: iterable, body }
+                    Stmt::ForIn { var: name, kind: None, object: iterable, body }
                 });
             }
         }
-        // for (const [a, b] of ITER) { ... }
+        // for (const/let/var [a, b] of ITER) / for (const/let/var {a, b} of ITER)
         if matches!(self.peek(), TokenKind::Let | TokenKind::Const | TokenKind::Var)
-            && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::LBracket))
+            && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::LBracket | TokenKind::LBrace))
         {
             let save_for_destructure = self.pos;
-            self.advance();
-            self.advance();
-            let mut names: Vec<Option<String>> = Vec::new();
-            while !matches!(self.peek(), TokenKind::RBracket | TokenKind::Eof) {
-                if *self.peek() == TokenKind::Comma {
-                    names.push(None);
-                    self.advance();
-                    continue;
-                }
-                let nm = match self.advance() {
-                    TokenKind::Identifier(s) => s,
-                    _ => return Err(syntax("expected identifier in for-of destructuring")),
-                };
-                names.push(Some(nm));
-                if self.eat(&TokenKind::Assign) { let _ = self.parse_assign()?; }
-                if !self.eat(&TokenKind::Comma) { break; }
-            }
-            self.expect(&TokenKind::RBracket, "']'")?;
-            if !matches!(self.peek(), TokenKind::Identifier(s) if s == "of") {
-                self.pos = save_for_destructure;
-                let init = Some(Box::new(self.parse_var_decl()?));
-                return self.parse_for_tail(init);
-            }
-            self.advance();
-            let iterable = self.parse_expr()?;
-            self.expect(&TokenKind::RParen, "')'")?;
-            let body = Box::new(self.parse_stmt()?);
+            let var_kind = match self.advance() {
+                TokenKind::Let => VarKind::Let,
+                TokenKind::Const => VarKind::Const,
+                _ => VarKind::Var,
+            };
             let temp = format!("__forOfDestructure{}", self.pos);
-            let mut prelude = Vec::new();
-            for (i, nm) in names.iter().enumerate() {
-                if let Some(nm) = nm {
-                    prelude.push(Stmt::VarDecl { kind: VarKind::Var,
-                        name: nm.clone(),
-                        init: Some(Expr::Member {
-                            object: Box::new(Expr::Ident(temp.clone())),
-                            property: Box::new(Expr::Number(i as f64)),
-                            computed: true,
-                        }),
+            if let Ok(mut prelude) = self.parse_binding_pattern(Expr::Ident(temp.clone()), var_kind) {
+                if matches!(self.peek(), TokenKind::Identifier(s) if s == "of") {
+                    self.advance(); // of
+                    let iterable = self.parse_expr()?;
+                    self.expect(&TokenKind::RParen, "')'")?;
+                    let body = Box::new(self.parse_stmt()?);
+                    prelude.push(*body);
+                    return Ok(Stmt::ForOf {
+                        var: temp,
+                        kind: Some(VarKind::Let),
+                        iterable,
+                        body: Box::new(Stmt::NoScopeBlock(prelude)),
                     });
                 }
             }
-            prelude.push(*body);
-            return Ok(Stmt::ForOf {
-                var: temp,
-                iterable,
-                body: Box::new(Stmt::NoScopeBlock(prelude)),
-            });
-        }
-        // for (const {a, b} of ITER) { ... } - object destructuring
-        if matches!(self.peek(), TokenKind::Let | TokenKind::Const | TokenKind::Var)
-            && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::LBrace))
-        {
-            let save_for_destructure = self.pos;
-            self.advance(); // const/let/var
-            self.advance(); // {
-            let mut props: Vec<(String, Option<String>)> = Vec::new(); // (key, varname)
-            while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
-                if *self.peek() == TokenKind::Comma {
-                    self.advance();
-                    continue;
-                }
-                let key = match self.advance() {
-                    TokenKind::Identifier(s) => s,
-                    TokenKind::String(s) => s,
-                    other => match keyword_name(&other) {
-                        Some(s) => s.to_string(),
-                        None => return Err(syntax("expected identifier in for-of destructuring")),
-                    },
-                };
-                let varname = if self.eat(&TokenKind::Colon) {
-                    match self.advance() {
-                        TokenKind::Identifier(s) => Some(s),
-                        _ => return Err(syntax("expected identifier after ':' in for-of destructuring")),
-                    }
-                } else {
-                    Some(key.clone())
-                };
-                if self.eat(&TokenKind::Assign) { let _ = self.parse_assign()?; }
-                props.push((key, varname));
-                if !self.eat(&TokenKind::Comma) { break; }
-            }
-            self.expect(&TokenKind::RBrace, "'}'")?;
-            if !matches!(self.peek(), TokenKind::Identifier(s) if s == "of") {
-                self.pos = save_for_destructure;
-                let init = Some(Box::new(self.parse_var_decl()?));
-                return self.parse_for_tail(init);
-            }
-            self.advance(); // of
-            let iterable = self.parse_expr()?;
-            self.expect(&TokenKind::RParen, "')'")?;
-            let body = Box::new(self.parse_stmt()?);
-            let temp = format!("__forOfDestructureObj{}", self.pos);
-            let mut prelude = Vec::new();
-            prelude.push(Stmt::VarDecl { kind: VarKind::Var, name: temp.clone(), init: Some(iterable) });
-            for (key, varname) in props {
-                if let Some(varname) = varname {
-                    prelude.push(Stmt::VarDecl { kind: VarKind::Var,
-                        name: varname,
-                        init: Some(Expr::Member {
-                            object: Box::new(Expr::Ident(temp.clone())),
-                            property: Box::new(Expr::String(key)),
-                            computed: false,
-                        }),
-                    });
-                }
-            }
-            prelude.push(*body);
-            return Ok(Stmt::ForOf {
-                var: temp.clone(),
-                iterable: Expr::Ident(temp.clone()), // dummy, not used since we use prelude
-                body: Box::new(Stmt::NoScopeBlock(prelude)),
-            });
+            self.pos = save_for_destructure;
+            let init = Some(Box::new(self.parse_var_decl()?));
+            return self.parse_for_tail(init);
         }
         // for (const/let/var NAME of ITER) { ... }
         if matches!(self.peek(), TokenKind::Let | TokenKind::Const | TokenKind::Var) {
             let save = self.pos;
-            self.advance();
+            let var_kind = match self.advance() {
+                TokenKind::Let => VarKind::Let,
+                TokenKind::Const => VarKind::Const,
+                _ => VarKind::Var,
+            };
             if let TokenKind::Identifier(name) = self.peek().clone() {
                 let kw = self.tokens.get(self.pos + 1).map(|t| &t.kind);
                 if matches!(kw, Some(TokenKind::Identifier(s)) if s == "of") {
@@ -1273,7 +1267,7 @@ impl Parser {
                     let iterable = self.parse_expr()?;
                     self.expect(&TokenKind::RParen, "')'")?;
                     let body = Box::new(self.parse_stmt()?);
-                    return Ok(Stmt::ForOf { var: name, iterable, body });
+                    return Ok(Stmt::ForOf { var: name, kind: Some(var_kind), iterable, body });
                 }
                 if matches!(kw, Some(TokenKind::Identifier(s)) if s == "in") {
                     self.advance(); // name
@@ -1281,7 +1275,7 @@ impl Parser {
                     let object = self.parse_expr()?;
                     self.expect(&TokenKind::RParen, "')'")?;
                     let body = Box::new(self.parse_stmt()?);
-                    return Ok(Stmt::ForIn { var: name, object, body });
+                    return Ok(Stmt::ForIn { var: name, kind: Some(var_kind), object, body });
                 }
             }
             self.pos = save;
@@ -1325,6 +1319,15 @@ impl Parser {
         // `NoScopeBlock` runs the remaining statements (the update) before
         // forwarding the `Continue`, while `Break`/`Return` still short-circuit.
         let mut prefix = Vec::new();
+        // A lexical (`let`/`const`) for-init must be scoped to the loop so it
+        // does not leak into the enclosing function and shadow an outer binding
+        // of the same name (e.g. `for (let i = 0; ...; i++) i()` where `i` is
+        // also a parameter holding a function). `var`/expression inits stay
+        // function-scoped, so they keep the no-scope wrapper.
+        let init_is_lexical = matches!(
+            init.as_deref(),
+            Some(Stmt::VarDecl { kind: VarKind::Let | VarKind::Const, .. })
+        );
         if let Some(init) = init {
             prefix.push(*init);
         }
@@ -1339,7 +1342,11 @@ impl Parser {
             test: test_expr,
             body: Box::new(Stmt::NoScopeBlock(loop_body)),
         });
-        Ok(Stmt::NoScopeBlock(prefix))
+        if init_is_lexical {
+            Ok(Stmt::Block(prefix))
+        } else {
+            Ok(Stmt::NoScopeBlock(prefix))
+        }
     }
 
     // ----- Expressions -----
@@ -1469,20 +1476,7 @@ impl Parser {
             // Handle default value for destructured parameter: ({x} = default)
             if self.eat(&TokenKind::Assign) {
                 let default_expr = self.parse_assign()?;
-                // Add a check: if (temp === undefined) temp = default_expr
-                prologue.insert(0, Stmt::If {
-                    test: Expr::Binary {
-                        op: BinaryOp::EqEqEq,
-                        left: Box::new(Expr::Ident(temp.clone())),
-                        right: Box::new(Expr::Undefined),
-                    },
-                    consequent: Box::new(Stmt::Expr(Expr::Assign {
-                        op: AssignOp::Assign,
-                        target: Box::new(Expr::Ident(temp.clone())),
-                        value: Box::new(default_expr),
-                    })),
-                    alternate: None,
-                });
+                prologue.insert(0, if_undefined_assign(temp.clone(), default_expr));
             }
             self.expect(&TokenKind::RParen, "')' after destructured arrow param")?;
             self.expect(&TokenKind::Arrow, "'=>'")?;
@@ -1527,16 +1521,14 @@ impl Parser {
                 j += 1;
             }
             if found_arrow {
-                let (params, defaults) = self.parse_params()?;
+                let (params, mut prologue) = self.parse_params()?;
                 self.expect(&TokenKind::Arrow, "'=>'")?;
                 let body = match self.parse_arrow_body()? {
                     ArrowBody::Expr(e) => {
-                        let mut stmts = default_prologue(&defaults);
-                        stmts.push(Stmt::Return(Some(e)));
-                        ArrowBody::Block(stmts)
+                        prologue.push(Stmt::Return(Some(e)));
+                        ArrowBody::Block(prologue)
                     }
                     ArrowBody::Block(mut stmts) => {
-                        let mut prologue = default_prologue(&defaults);
                         prologue.append(&mut stmts);
                         ArrowBody::Block(prologue)
                     }
@@ -1777,7 +1769,13 @@ impl Parser {
                     self.advance();
                     let mut argv = Vec::new();
                     while *self.peek() != TokenKind::RParen && *self.peek() != TokenKind::Eof {
-                        argv.push(self.parse_assign()?);
+                        if *self.peek() == TokenKind::Spread {
+                            self.advance();
+                            let inner = self.parse_assign()?;
+                            argv.push(Expr::Spread(Box::new(inner)));
+                        } else {
+                            argv.push(self.parse_assign()?);
+                        }
                         if !self.eat(&TokenKind::Comma) { break; }
                     }
                     self.expect(&TokenKind::RParen, "')' after optional call")?;
@@ -1882,10 +1880,10 @@ impl Parser {
             TokenKind::Number(n) => Ok(Expr::Number(n)),
             TokenKind::String(s) => Ok(Expr::String(s)),
             TokenKind::Template(raw) => parse_template(&raw),
-            TokenKind::Regex(p) => Ok(Expr::Object(vec![
+            TokenKind::Regex(p, flags) => Ok(Expr::Object(vec![
                 ("__isRegExp".to_string(), Expr::Bool(true)),
-                ("source".to_string(), Expr::String(p.clone())),
-                ("flags".to_string(), Expr::String(String::new())),
+                ("source".to_string(), Expr::String(p)),
+                ("flags".to_string(), Expr::String(flags)),
                 ("lastIndex".to_string(), Expr::Number(0.0)),
             ])),
             TokenKind::True => Ok(Expr::Bool(true)),
@@ -1936,6 +1934,26 @@ impl Parser {
                             args: Vec::new(),
                             line: self.line(),
                         })
+                    }
+                    Stmt::NoScopeBlock(mut stmts) => {
+                        let name = stmts.iter().find_map(|st| match st {
+                            Stmt::FunctionDecl { name, .. } => Some(name.clone()),
+                            _ => None,
+                        });
+                        if let Some(name) = name {
+                            stmts.push(Stmt::Return(Some(Expr::Ident(name))));
+                            Ok(Expr::Call {
+                                callee: Box::new(Expr::Arrow {
+                                    params: Vec::new(),
+                                    body: Box::new(ArrowBody::Block(stmts)),
+                                    async_: false,
+                                }),
+                                args: Vec::new(),
+                                line: self.line(),
+                            })
+                        } else {
+                            Ok(Expr::Undefined)
+                        }
                     }
                     other => Ok(Expr::Object(vec![("__class".to_string(), Expr::String(format!("{other:?}")))])),
                 }
@@ -2057,8 +2075,7 @@ impl Parser {
                     }
                     // Method shorthand: `{ f() { ... } }`.
                     if *self.peek() == TokenKind::LParen {
-                        let (params, defaults) = self.parse_params()?;
-                        let mut body = default_prologue(&defaults);
+                        let (params, mut body) = self.parse_params()?;
                         body.extend(self.parse_block_body()?);
                         let k = key.clone();
                         let f = Expr::Function {
@@ -2118,8 +2135,7 @@ impl Parser {
                         },
                         _ => None,
                     };
-                    let (params, defaults) = self.parse_params()?;
-                    let mut body = default_prologue(&defaults);
+                    let (params, mut body) = self.parse_params()?;
                     body.extend(self.parse_block_body()?);
                     Ok(Expr::Function {
                         name,
@@ -2139,8 +2155,7 @@ impl Parser {
                     self.advance();
                     s
                 });
-                let (params, defaults) = self.parse_params()?;
-                let mut body = default_prologue(&defaults);
+                let (params, mut body) = self.parse_params()?;
                 body.extend(self.parse_block_body()?);
                 Ok(Expr::Function {
                     name,
@@ -2442,27 +2457,24 @@ fn desugar_super_expr(e: Expr, parent: &str) -> Expr {
     }
 }
 
-/// Turn captured default parameter values into a body prologue.
-fn default_prologue(defaults: &[(String, Expr)]) -> Vec<Stmt> {
-    defaults
-        .iter()
-        .map(|(name, expr)| Stmt::If {
-            test: Expr::Binary {
-                op: BinaryOp::EqEqEq,
-                left: Box::new(Expr::Unary {
-                    op: UnaryOp::Typeof,
-                    expr: Box::new(Expr::Ident(name.clone())),
-                }),
-                right: Box::new(Expr::String("undefined".to_string())),
-            },
-            consequent: Box::new(Stmt::Expr(Expr::Assign {
-                op: AssignOp::Assign,
-                target: Box::new(Expr::Ident(name.clone())),
-                value: Box::new(expr.clone()),
-            })),
-            alternate: None,
-        })
-        .collect()
+/// Emit `if (typeof <name> === "undefined") <name> = <expr>;`.
+fn if_undefined_assign(name: String, expr: Expr) -> Stmt {
+    Stmt::If {
+        test: Expr::Binary {
+            op: BinaryOp::EqEqEq,
+            left: Box::new(Expr::Unary {
+                op: UnaryOp::Typeof,
+                expr: Box::new(Expr::Ident(name.clone())),
+            }),
+            right: Box::new(Expr::String("undefined".to_string())),
+        },
+        consequent: Box::new(Stmt::Expr(Expr::Assign {
+            op: AssignOp::Assign,
+            target: Box::new(Expr::Ident(name)),
+            value: Box::new(expr),
+        })),
+        alternate: None,
+    }
 }
 
 /// Keywords are valid property names after `.` and as object literal keys.

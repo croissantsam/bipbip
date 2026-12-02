@@ -9,7 +9,7 @@ pub enum TokenKind {
     Number(f64),
     String(String),
     Template(String),
-    Regex(String),
+    Regex(String, String),
     Bool(bool),
     Null,
     Undefined,
@@ -298,8 +298,11 @@ impl<'a> Lexer<'a> {
             }
         }
         // flags
-        while matches!(self.peek(), Some(c) if c.is_ascii_alphabetic()) { s.push(self.bump().unwrap()); }
-        Ok(TokenKind::Regex(s))
+        let mut flags = String::new();
+        while matches!(self.peek(), Some(c) if c.is_ascii_alphabetic()) {
+            flags.push(self.bump().unwrap());
+        }
+        Ok(TokenKind::Regex(s, flags))
     }
 
     fn lex_template(&mut self) -> Result<TokenKind> {

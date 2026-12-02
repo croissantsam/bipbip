@@ -7,8 +7,18 @@ use std::rc::Rc;
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::error::{Error, Result};
 
-/// A property key (string or number-ish; symbols are M3+).
+/// A property key (string, number-ish, or encoded symbol key).
 pub type PropertyKey = String;
+
+/// Internal prefix used to store Symbol-keyed properties in `Object` maps
+/// without colliding with string property names.
+pub const SYMBOL_KEY_PREFIX: &str = "\u{0}sym:";
+
+/// Parse the symbol id from an encoded symbol property key, if it is one.
+pub fn symbol_key_id(k: &str) -> Option<u64> {
+    k.strip_prefix(SYMBOL_KEY_PREFIX)
+        .and_then(|rest| rest.parse::<u64>().ok())
+}
 
 /// A JavaScript value.
 #[derive(Clone)]
@@ -18,6 +28,7 @@ pub enum Value {
     Bool(bool),
     Number(f64),
     String(Rc<str>),
+    Symbol(u64, Option<Rc<str>>),
     Object(Rc<RefCell<Object>>),
     /// A function object (native or user-defined).
     Function(Rc<Function>),
@@ -39,6 +50,8 @@ pub struct Promise {
     pub value: Value,
     /// Reactions: (on_fulfilled, on_rejected, chained_promise).
     pub reactions: Vec<(Value, Value, Option<Value>)>,
+    /// Own properties attached to the promise object (e.g. React 19 `status`/`value`/`reason`).
+    pub props: HashMap<PropertyKey, Value>,
 }
 
 impl Promise {
@@ -47,6 +60,7 @@ impl Promise {
             state: PromiseState::Pending,
             value: Value::Undefined,
             reactions: Vec::new(),
+            props: HashMap::new(),
         }
     }
 }
@@ -186,6 +200,7 @@ impl std::fmt::Debug for Value {
             Value::Bool(b) => write!(f, "{b}"),
             Value::Number(n) => write!(f, "{n}"),
             Value::String(s) => write!(f, "{s:?}"),
+            Value::Symbol(id, desc) => write!(f, "Symbol({}#{id})", desc.as_deref().unwrap_or("")),
             Value::Object(_) => write!(f, "[object]"),
             Value::Function(_) => write!(f, "[function]"),
             Value::Promise(_) => write!(f, "[promise]"),
@@ -248,6 +263,7 @@ impl Value {
             Value::Bool(b) => b.to_string(),
             Value::Number(n) => fmt_number(*n),
             Value::String(s) => s.to_string(),
+            Value::Symbol(_, desc) => format!("Symbol({})", desc.as_deref().unwrap_or("")),
             Value::Object(o) => {
                 let o = o.borrow();
                 if o.is_array {
@@ -276,6 +292,7 @@ impl Value {
             Value::Bool(_) => "boolean",
             Value::Number(_) => "number",
             Value::String(_) => "string",
+            Value::Symbol(_, _) => "symbol",
             Value::Function(_) => "function",
             Value::Object(_) => "object",
             Value::Promise(_) => "object",
@@ -290,6 +307,7 @@ impl Value {
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Number(a), Value::Number(b)) => a == b,
             (Value::String(a), Value::String(b)) => a == b,
+            (Value::Symbol(a, _), Value::Symbol(b, _)) => a == b,
             (Value::Object(a), Value::Object(b)) => {
                 if Rc::ptr_eq(a, b) { return true; }
                 // DOM nodes are wrapped anew by every query; identity is the
@@ -381,9 +399,12 @@ pub fn apply_binary(op: BinaryOp, l: &Value, r: &Value) -> Value {
         }
         BinaryOp::InstanceOf => Value::Bool(false),
         BinaryOp::In => {
-            let key = l.to_string();
+            let key = to_property_key(l);
             let has = match r {
-                Value::Object(o) => o.borrow().get(&key).is_some(),
+                Value::Object(o) => {
+                    let ob = o.borrow();
+                    ob.get(&key).is_some() || ob.get_accessor(&key).is_some()
+                }
                 _ => false,
             };
             Value::Bool(has)
@@ -408,6 +429,7 @@ pub fn to_property_key(v: &Value) -> PropertyKey {
     match v {
         Value::String(s) => s.to_string(),
         Value::Number(n) => fmt_number(*n),
+        Value::Symbol(id, _) => format!("{SYMBOL_KEY_PREFIX}{id}"),
         other => other.to_string(),
     }
 }

@@ -19,7 +19,21 @@ impl EventLoop {
     /// time; timers fire in virtual-clock order). Returns the last JS value.
     pub fn run(interp: &mut Interpreter, ctx: &WebContext, program: &swiftforge_js::ast::Program) -> swiftforge_js::Result<Value> {
         let result = interp.run(program)?;
-        // Drain timers, then microtasks after each callback.
+        Self::pump(interp, ctx)?;
+        Ok(result)
+    }
+
+    /// Evaluate a module source (cached by `url`, in its own module scope), then
+    /// run all due timers to completion. Used for top-level module entry points
+    /// so the module is evaluated exactly once and shared with later `import`s.
+    pub fn run_module_source(interp: &mut Interpreter, ctx: &WebContext, source: &str, url: &str) -> swiftforge_js::Result<Value> {
+        let result = interp.eval_module_cached_url(source, url)?;
+        Self::pump(interp, ctx)?;
+        Ok(result)
+    }
+
+    /// Drain timers (firing each in virtual-clock order) and microtasks.
+    fn pump(interp: &mut Interpreter, ctx: &WebContext) -> swiftforge_js::Result<()> {
         loop {
             let cb = ctx.state.timers.borrow_mut().fire_next();
             match cb {
@@ -31,7 +45,7 @@ impl EventLoop {
             }
         }
         interp.drain_microtasks()?;
-        Ok(result)
+        Ok(())
     }
 
     /// Dispatch a DOM event to a target node (bubbling), invoking handlers.

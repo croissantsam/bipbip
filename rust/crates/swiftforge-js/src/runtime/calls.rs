@@ -73,6 +73,12 @@ impl<'a> Interpreter<'a> {
                     let prev_this = self.this.replace(bound_this.clone().unwrap_or(this));
                     self.call_stack.push(format!("{}@{}", name.clone().unwrap_or_else(|| "<anon>".into()), self.current_module.clone().unwrap_or_default()));
                     let result = self.exec_body(body, &call_env);
+                    if let Ok(Completion::Throw(v)) = &result {
+                        if std::env::var("SF_DEBUG_THROW").is_ok() {
+                            let stack = self.call_stack.iter().rev().take(10).cloned().collect::<Vec<_>>().join(" <- ");
+                            eprintln!("THROW name={:?} async={} off={} value={} stack=[{}]", name, async_, self.last_call_offset, v.to_string(), stack);
+                        }
+                    }
                     self.call_stack.pop();
                     self.this = prev_this;
                     self.depth -= 1;
@@ -88,6 +94,16 @@ impl<'a> Interpreter<'a> {
                         }
                         Completion::Normal | Completion::Break(_) | Completion::Continue(_) => Value::Undefined,
                     };
+                    if let Some(watch) = debug_watch() {
+                        if name.as_deref() == Some(watch.as_str()) {
+                            let desc = match &value {
+                                Value::Promise(p) => format!("Promise(state={:?})", p.borrow().state),
+                                Value::Object(o) => format!("obj{{{}}}", o.borrow().keys().join(",")),
+                                other => other.to_string(),
+                            };
+                            eprintln!("RETURN {watch} async={} value={}", async_, desc);
+                        }
+                    }
                     if *async_ {
                         // M4: async runs synchronously; wrap the result in a
                         // fulfilled promise (await of pending is not suspended).

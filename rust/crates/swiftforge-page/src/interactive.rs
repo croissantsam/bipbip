@@ -86,19 +86,30 @@ impl InteractivePage {
         EventLoop::run(&mut self.interp, &self.ctx, &program).map_err(|e| e.to_string())
     }
 
-    /// Collect and run all <script> element contents in document order.
+    /// Collect and run all inline classic <script> element contents in document order.
     pub fn run_inline_scripts(&mut self) -> Vec<String> {
-        let scripts: Vec<String> = {
+        let scripts: Vec<(swiftforge_dom::NodeId, String)> = {
             let d = self.dom.borrow();
             d.descendants(d.root())
                 .into_iter()
-                .filter(|&id| d.node(id).tag() == Some("script"))
-                .map(|id| d.text_content(id))
+                .filter(|&id| {
+                    let n = d.node(id);
+                    n.tag() == Some("script")
+                        && n.attributes().get("src").is_none()
+                        && n.attributes()
+                            .get("type")
+                            .map(|t| !t.eq_ignore_ascii_case("module"))
+                            .unwrap_or(true)
+                })
+                .map(|id| (id, d.text_content(id)))
                 .collect()
         };
         let mut errors = Vec::new();
-        for (si, s) in scripts.into_iter().enumerate() {
-            if let Err(e) = self.run_script(&s) {
+        for (si, (id, s)) in scripts.into_iter().enumerate() {
+            self.ctx.state.current_script.set(Some(id));
+            let res = self.run_script(&s);
+            self.ctx.state.current_script.set(None);
+            if let Err(e) = res {
                 if std::env::var("SF_DEBUG_SCRIPT").is_ok() {
                     let snip: String = s.chars().take(140).collect();
                     errors.push(format!("{e} [script#{si} len={}: {snip:?}]", s.len()));
@@ -161,16 +172,16 @@ impl InteractivePage {
             .get(spec)
             .cloned()
             .ok_or_else(|| format!("module not registered: {spec}"))?;
-        // Evaluate with the module URL as the base for relative imports.
-        let program = swiftforge_js::parse(&source).map_err(|e| e.to_string())?;
-        let prev = self.interp.current_module_url();
-        self.interp.set_current_module(Some(spec.to_string()));
+        // Evaluate through the module cache (in the module's own scope) so a
+        // later `import` of the same URL reuses this namespace instead of
+        // re-running the module — which would fire side effects such as
+        // `hydrateRoot` a second time and break hydration.
+        //
         // Use the event loop (not a bare `interp.run`) so timers scheduled by
         // the module — e.g. React's scheduler defers rendering through
         // `setTimeout` when `MessageChannel` is unavailable — actually fire.
-        let r = EventLoop::run(&mut self.interp, &self.ctx, &program);
-        self.interp.set_current_module(prev);
-        r.map_err(|e| e.to_string())
+        EventLoop::run_module_source(&mut self.interp, &self.ctx, &source, spec)
+            .map_err(|e| e.to_string())
     }
 
     /// Register a module source for ES `import` resolution.

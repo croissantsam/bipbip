@@ -11,6 +11,11 @@ use crate::error::*;
 use crate::value::*;
 use crate::runtime::*;
 
+thread_local! {
+    /// Monotonic id for await-debugging (SF_DEBUG_AWAIT).
+    static AWAIT_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 impl<'a> Interpreter<'a> {
 
     pub fn drain_microtasks(&mut self) -> Result<()> {
@@ -94,6 +99,10 @@ impl<'a> Interpreter<'a> {
         if promise.borrow().state != PromiseState::Pending {
             return Ok(());
         }
+        if std::env::var("SF_DEBUG_REJECT").is_ok() && matches!(value, Value::Undefined | Value::Null) {
+            let stack = self.call_stack.iter().rev().take(12).cloned().collect::<Vec<_>>().join(" <- ");
+            eprintln!("REJECT value={} stack=[{}]", value.to_string(), stack);
+        }
         promise.borrow_mut().state = PromiseState::Rejected;
         promise.borrow_mut().value = value;
         self.notify(promise)
@@ -167,10 +176,13 @@ impl<'a> Interpreter<'a> {
                         Some(ch) => it.resolve_promise(ch, result),
                         None => Ok(()),
                     },
-                    Err(e) => match target {
-                        Some(ch) => it.reject_promise(ch, Value::string(e.to_string())),
-                        None => Ok(()),
-                    },
+                    Err(e) => {
+                        let ev = it.take_error_value(&e);
+                        match target {
+                            Some(ch) => it.reject_promise(ch, ev),
+                            None => Ok(()),
+                        }
+                    }
                 }
             }));
         }
@@ -178,6 +190,9 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate)     fn promise_member(&mut self, p: &Rc<RefCell<Promise>>, key: &str) -> Result<Value> {
+        if let Some(v) = p.borrow().props.get(key) {
+            return Ok(v.clone());
+        }
         let p = p.clone();
         match key {
             "then" => Ok(Value::Function(Rc::new(Function::Native(Box::new(
@@ -215,7 +230,10 @@ impl<'a> Interpreter<'a> {
                             let result = it2.invoke(Value::Undefined, on_finally_f.clone(), Vec::new());
                             match result {
                                 Ok(_) => { let _ = it2.resolve_promise(chained_clone_f.clone(), v); }
-                                Err(e) => { let _ = it2.reject_promise(chained_clone_f.clone(), Value::string(e.to_string())); }
+                                Err(e) => {
+                                    let ev = it2.take_error_value(&e);
+                                    let _ = it2.reject_promise(chained_clone_f.clone(), ev);
+                                }
                             }
                             Ok(Value::Undefined)
                         },
@@ -226,7 +244,10 @@ impl<'a> Interpreter<'a> {
                             let result = it2.invoke(Value::Undefined, on_finally_r.clone(), Vec::new());
                             match result {
                                 Ok(_) => { let _ = it2.reject_promise(chained_clone_r.clone(), v); }
-                                Err(e) => { let _ = it2.reject_promise(chained_clone_r.clone(), Value::string(e.to_string())); }
+                                Err(e) => {
+                                    let ev = it2.take_error_value(&e);
+                                    let _ = it2.reject_promise(chained_clone_r.clone(), ev);
+                                }
                             }
                             Ok(Value::Undefined)
                         },
@@ -262,16 +283,21 @@ impl<'a> Interpreter<'a> {
                     on_r
                 };
                 self.enqueue(Box::new(move |it| {
-                    it.run_reaction(handler, value, chained);
+                    it.run_reaction(state, handler, value, chained);
                     Ok(())
                 }));
             }
         }
     }
 
-    pub(crate)     fn run_reaction(&mut self, handler: Value, value: Value, chained: Rc<RefCell<Promise>>) {
+    pub(crate)     fn run_reaction(&mut self, state: PromiseState, handler: Value, value: Value, chained: Rc<RefCell<Promise>>) {
         if matches!(handler, Value::Undefined) {
             // Pass-through: propagate value/rejection.
+            match state {
+                PromiseState::Fulfilled => { let _ = self.resolve_promise(chained, value); }
+                PromiseState::Rejected => { let _ = self.reject_promise(chained, value); }
+                PromiseState::Pending => {}
+            }
             return;
         }
         match self.invoke(value.clone(), handler, vec![value]) {
@@ -279,17 +305,28 @@ impl<'a> Interpreter<'a> {
                 let _ = self.resolve_promise(chained, result);
             }
             Err(e) => {
-                let _ = self.reject_promise(chained, Value::string(e.to_string()));
+                let ev = self.take_error_value(&e);
+                let _ = self.reject_promise(chained, ev);
             }
         }
     }
 
     pub(crate)     fn await_value(&mut self, v: Value) -> Result<Value> {
-        if std::env::var("SF_DEBUG_AWAIT").is_ok() {
+        let dbg = std::env::var("SF_DEBUG_AWAIT").is_ok();
+        let await_id = if dbg {
+            let id = AWAIT_ID.with(|c| {
+                let n = c.get() + 1;
+                c.set(n);
+                n
+            });
             if let Value::Promise(p) = &v {
-                eprintln!("AWAIT enter state={:?} off={}", p.borrow().state, self.last_call_offset);
+                let stack = self.call_stack.iter().rev().take(8).cloned().collect::<Vec<_>>().join(" <- ");
+                eprintln!("AWAIT#{id} enter state={:?} mod={:?} off={} stack=[{}]", p.borrow().state, self.current_module, self.last_call_offset, stack);
             }
-        }
+            Some(id)
+        } else {
+            None
+        };
         match v {
             Value::Promise(p) => {
                 let mut guard = 0;
@@ -299,22 +336,31 @@ impl<'a> Interpreter<'a> {
                     let inner = p.borrow().value.clone();
                     match state {
                         PromiseState::Fulfilled => {
-                            if std::env::var("SF_DEBUG_AWAIT").is_ok() {
-                                eprintln!("AWAIT fulfilled off={}", self.last_call_offset);
+                            if let Some(id) = await_id {
+                                eprintln!("AWAIT#{id} fulfilled off={}", self.last_call_offset);
                             }
                             return Ok(inner);
                         }
                         PromiseState::Rejected => {
                             // Surface as a JS throw so the enclosing
                             // try/catch (Promise.race timeouts, etc.) works.
+                            if let Some(id) = await_id {
+                                let reason = if let Value::Object(o) = &inner {
+                                    let b = o.borrow();
+                                    b.get("message").map(|m| m.to_string()).unwrap_or_else(|| inner.to_string())
+                                } else {
+                                    inner.to_string()
+                                };
+                                eprintln!("AWAIT#{id} REJECTED reason={:?} mod={:?}", reason, self.current_module);
+                            }
                             self.pending_throw = Some(inner);
                             return Ok(Value::Undefined);
                         }
                         PromiseState::Pending => {
                             guard += 1;
                             if guard > 100_000 {
-                                if std::env::var("SF_DEBUG_AWAIT").is_ok() {
-                                    eprintln!("AWAIT give-up (guard) off={}", self.last_call_offset);
+                                if let Some(id) = await_id {
+                                    eprintln!("AWAIT#{id} give-up (guard) off={}", self.last_call_offset);
                                 }
                                 return Ok(Value::Undefined);
                             }
@@ -331,8 +377,8 @@ impl<'a> Interpreter<'a> {
                                     }
                                 }
                                 None => {
-                                    if std::env::var("SF_DEBUG_AWAIT").is_ok() {
-                                        eprintln!("AWAIT give-up (no events) off={}", self.last_call_offset);
+                                    if let Some(id) = await_id {
+                                        eprintln!("AWAIT#{id} give-up (no events) off={}", self.last_call_offset);
                                     }
                                     return Ok(Value::Undefined);
                                 }

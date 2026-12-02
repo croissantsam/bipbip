@@ -10,10 +10,18 @@ use std::rc::Rc;
 use crate::value::{Function, Object, Value};
 use crate::ast::Stmt;
 use crate::error::Error;
+
+thread_local! {
+    /// Prototype objects for the Fetch `Headers`/`Response` globals, so
+    /// `instanceof` (which walks the proto chain against
+    /// `fn_proto_get_or_create(ctor)`) recognises constructed instances.
+    static HEADERS_PROTO: RefCell<Option<Value>> = const { RefCell::new(None) };
+    static RESPONSE_PROTO: RefCell<Option<Value>> = const { RefCell::new(None) };
+}
 use crate::runtime::{
     Env, Interpreter, Scope,
-    SYMBOL_COUNTER, SYMBOL_CTOR, MUTATION_OBSERVERS, PENDING_MUTATION_OBSERVERS,
-    uri_encode, uri_decode, b64_encode, b64_decode,
+    SYMBOL_CTOR, MUTATION_OBSERVERS, PENDING_MUTATION_OBSERVERS,
+    make_symbol, object_symbols, uri_encode, uri_decode, b64_encode, b64_decode,
     structured_clone_value, uuid_random_u64,
     store_set_add, store_set_has, store_set_delete, store_set_size,
     map_set, map_get, map_pos, percent_decode,
@@ -51,7 +59,10 @@ impl<'a> Interpreter<'a> {
                         it2.reject_promise(p.clone(), v).map(|_| Value::Undefined)
                     }))))
                 };
-                let _ = it.invoke(Value::Undefined, executor, vec![resolve, reject]);
+                if let Err(e) = it.invoke(Value::Undefined, executor, vec![resolve, reject]) {
+                    let ev = it.take_error_value(&e);
+                    let _ = it.reject_promise(promise.clone(), ev);
+                }
                 Ok(Value::Promise(promise))
             },
         ))));
@@ -65,6 +76,7 @@ impl<'a> Interpreter<'a> {
         self.install_object();
         self.install_url_search_params();
         self.install_set_map();
+        self.install_fetch_primitives();
         // Error constructors: used by real suite code for validation errors.
         // Each subclass produces an object with the matching `name`.
         for name in [
@@ -73,8 +85,24 @@ impl<'a> Interpreter<'a> {
         ] {
             let error_name = name.to_string();
             let error_ctor = Value::Function(Rc::new(Function::Native(Box::new(
-                move |_i, _t, a| {
+                move |it, _t, a| {
                     let message = a.first().map(|v| v.to_string()).unwrap_or_default();
+                    let dump = std::env::var("SF_DEBUG_ERRSTACK").is_ok()
+                        && (std::env::var("SF_DEBUG_ERRSTACK").as_deref() == Ok("all")
+                            || message.contains("#438")
+                            || message.contains("#423")
+                            || message.contains("#418"));
+                    if dump {
+                        let stack = it
+                            .call_stack
+                            .iter()
+                            .rev()
+                            .take(20)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("\n    ");
+                        eprintln!("ERRSTACK [{}] msg={:?}\n    {}", error_name, message, stack);
+                    }
                     let obj = Value::object();
                     if let Value::Object(o) = &obj {
                         o.borrow_mut().set("name", Value::string(error_name.clone()));
@@ -91,15 +119,14 @@ impl<'a> Interpreter<'a> {
             ))));
             self.global.borrow_mut().define(name.to_string(), error_ctor);
         }
-        // Symbol: modern bundles use Symbol.iterator / toStringTag / species.
-        // A unique string value is sufficient for this engine's purposes.
+        // Symbol: first-class JS symbols (`typeof s === "symbol"`, unique identity,
+        // `Symbol.for` global registry, well-known symbols).
         let symbol_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
-            let desc = a.first().map(|v| v.to_string()).unwrap_or_default();
-            Ok(SYMBOL_COUNTER.with(|c| {
-                let n = c.get() + 1;
-                c.set(n);
-                Value::string(format!("Symbol({desc})#{n}"))
-            }))
+            let desc = match a.first() {
+                None | Some(Value::Undefined) => None,
+                Some(v) => Some(v.to_string()),
+            };
+            Ok(make_symbol(desc))
         }))));
         if let Value::Function(f) = &symbol_ctor {
             SYMBOL_CTOR.with(|c| c.set(Rc::as_ptr(f) as usize));
@@ -588,6 +615,9 @@ impl<'a> Interpreter<'a> {
                     .ctx
                     .get_module_source(&resolved)
                     .or_else(|| it.ctx.get_module_source(&spec));
+                if std::env::var("SF_DEBUG_IMPORT").is_ok() {
+                    eprintln!("IMPORT spec={:?} resolved={:?} curmod={:?} found={}", spec, resolved, it.current_module, source.is_some());
+                }
                 match source {
                     Some(src) => {
                         let prev = it.current_module.replace(resolved.clone());
@@ -609,6 +639,103 @@ impl<'a> Interpreter<'a> {
             },
         ))));
         self.global.borrow_mut().define("import".to_string(), import_fn);
+    }
+
+    /// Fetch API primitives: `Headers` and `Response`.
+    ///
+    /// TanStack Start's server-function RPC and redirect handling construct
+    /// `new Response(null, {status, headers})` and test `x instanceof Response`
+    /// / `x instanceof Headers`. Without these globals the loader throws
+    /// "Response is not defined" and the router load rejects. Implemented as
+    /// plain objects with the constructor's `.prototype` in their proto chain so
+    /// `instanceof` (which walks the chain against
+    /// `fn_proto_get_or_create(ctor)`) recognises them.
+    pub(crate)     fn install_fetch_primitives(&mut self) {
+        // ---- Headers ----
+        // Storage: `__headersPairs` = Array of [name, value] pairs. Lookups are
+        // case-insensitive; `set` replaces, `append` adds.
+        let headers_ctor = Value::Function(Rc::new(Function::Native(Box::new(
+            |_it, _t, args| {
+                let obj = Value::object();
+                let pairs: Vec<(String, String)> = match args.first() {
+                    Some(Value::Object(o)) if o.borrow().get("__headersPairs").is_some() => {
+                        let arr = o.borrow().get("__headersPairs").unwrap().clone();
+                        collect_header_pairs(&arr)
+                    }
+                    Some(Value::Object(o)) if o.borrow().is_array => collect_header_pairs(args.first().unwrap()),
+                    Some(Value::Object(o)) => {
+                        let b = o.borrow();
+                        b.ordered().into_iter().map(|(k, v)| (k, v.to_string())).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                set_header_pairs(&obj, pairs);
+                let proto = HEADERS_PROTO.with(|c| c.borrow().clone());
+                if let (Value::Object(o), Some(Value::Object(p))) = (&obj, proto) {
+                    o.borrow_mut().proto = Some(Value::Object(p));
+                }
+                define_header_methods(&obj);
+                Ok(obj)
+            },
+        ))));
+        if let Value::Function(f) = &headers_ctor {
+            let proto = fn_proto_get_or_create(f);
+            HEADERS_PROTO.with(|c| *c.borrow_mut() = Some(proto));
+        }
+        self.global.borrow_mut().define("Headers".to_string(), headers_ctor);
+
+        // ---- Response ----
+        let response_ctor = Value::Function(Rc::new(Function::Native(Box::new(
+            |_it, _t, args| {
+                let obj = Value::object();
+                let init = args.get(1).cloned().unwrap_or(Value::Undefined);
+                let init_obj = match &init {
+                    Value::Object(o) => Some(o.clone()),
+                    _ => None,
+                };
+                let status = init_obj.as_ref().and_then(|o| o.borrow().get("status").cloned()).map(|v| v.to_number()).unwrap_or(200.0);
+                let headers = match init_obj.as_ref().and_then(|o| o.borrow().get("headers").cloned()) {
+                    Some(h @ Value::Object(_)) => h,
+                    _ => Value::object(),
+                };
+                let status_text = init_obj.as_ref().and_then(|o| o.borrow().get("statusText").cloned()).unwrap_or(Value::string(""));
+                let resp_url = init_obj.as_ref().and_then(|o| o.borrow().get("url").cloned()).unwrap_or(Value::string(""));
+                {
+                    let o = obj.as_object();
+                    let mut b = o.borrow_mut();
+                    b.set("status", Value::Number(status));
+                    b.set("statusText", status_text);
+                    b.set("ok", Value::Bool(status >= 200.0 && status < 300.0));
+                    b.set("headers", headers);
+                    b.set("url", resp_url);
+                    b.set("body", args.first().cloned().unwrap_or(Value::Null));
+                }
+                let proto = RESPONSE_PROTO.with(|c| c.borrow().clone());
+                if let (Value::Object(o), Some(Value::Object(p))) = (&obj, proto) {
+                    o.borrow_mut().proto = Some(Value::Object(p));
+                }
+                // text()/json() resolve to the body (stringified) asynchronously.
+                let body_str = args.first().map(|v| v.to_string()).unwrap_or_default();
+                let b1 = body_str.clone();
+                obj.as_object().borrow_mut().set("text", Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, _a| {
+                    let p = it.new_promise();
+                    it.resolve_promise(p.clone(), Value::string(b1.clone()))?;
+                    Ok(Value::Promise(p))
+                })))));
+                obj.as_object().borrow_mut().set("json", Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, _a| {
+                    let p = it.new_promise();
+                    let v = crate::runtime::json_parse(&body_str);
+                    it.resolve_promise(p.clone(), v)?;
+                    Ok(Value::Promise(p))
+                })))));
+                Ok(obj)
+            },
+        ))));
+        if let Value::Function(f) = &response_ctor {
+            let proto = fn_proto_get_or_create(f);
+            RESPONSE_PROTO.with(|c| *c.borrow_mut() = Some(proto));
+        }
+        self.global.borrow_mut().define("Response".to_string(), response_ctor);
     }
 
     pub(crate)     fn install_math(&mut self) {
@@ -1326,6 +1453,7 @@ impl<'a> Interpreter<'a> {
                         }
                     } else {
                         for (k, val) in o.ordered() {
+                            if k.starts_with(crate::value::SYMBOL_KEY_PREFIX) { continue; }
                             out.push(Value::array(vec![Value::string(k), val]));
                         }
                     }
@@ -1395,9 +1523,10 @@ impl<'a> Interpreter<'a> {
             "hasOwn",
             Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
                 let target = a.first().cloned().unwrap_or(Value::Undefined);
-                let key = a.get(1).map(|v| v.to_string()).unwrap_or_default();
+                let key = a.get(1).map(to_property_key).unwrap_or_default();
                 if let Value::Object(o) = &target {
-                    Ok(Value::Bool(o.borrow().get(&key).is_some()))
+                    let ob = o.borrow();
+                    Ok(Value::Bool(ob.get(&key).is_some() || ob.get_accessor(&key).is_some()))
                 } else {
                     Ok(Value::Bool(false))
                 }
@@ -1432,6 +1561,8 @@ impl<'a> Interpreter<'a> {
                     let src = a.first().cloned().unwrap_or(Value::Undefined);
                     if m == "values" {
                         Ok(Value::array(object_values(&src)))
+                    } else if m == "getOwnPropertySymbols" {
+                        Ok(Value::array(object_symbols(&src)))
                     } else {
                         Ok(Value::array(object_keys(&src)))
                     }
@@ -1457,7 +1588,7 @@ impl<'a> Interpreter<'a> {
             "defineProperty",
             Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
                 let obj = a.first().cloned().unwrap_or_else(Value::object);
-                let key = a.get(1).map(|v| v.to_string()).unwrap_or_default();
+                let key = a.get(1).map(to_property_key).unwrap_or_default();
                 let desc = a.get(2).cloned().unwrap_or(Value::Undefined);
                 if let Value::Object(o) = &obj {
                     let mut o = o.borrow_mut();
@@ -1509,7 +1640,7 @@ impl<'a> Interpreter<'a> {
             "getOwnPropertyDescriptor",
             Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
                 let obj = a.first().cloned().unwrap_or_else(Value::object);
-                let key = a.get(1).map(|v| v.to_string()).unwrap_or_default();
+                let key = a.get(1).map(to_property_key).unwrap_or_default();
                 if let Value::Object(o) = &obj {
                     let ob = o.borrow();
                     if let Some(g) = ob.get_accessor(&key).cloned() {
@@ -1684,4 +1815,129 @@ impl<'a> Interpreter<'a> {
             });
         }
     }
+}
+
+// ---- Fetch Headers/Response helpers ----
+
+fn collect_header_pairs(arr: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Value::Object(items) = arr {
+        let b = items.borrow();
+        if !b.is_array {
+            return out;
+        }
+        for pair in b.elements.iter() {
+            if let Value::Object(kv) = pair {
+                let kb = kv.borrow();
+                if !kb.is_array {
+                    continue;
+                }
+                let k = kb.elements.first().map(|v| v.to_string()).unwrap_or_default();
+                let v = kb.elements.get(1).map(|v| v.to_string()).unwrap_or_default();
+                out.push((k, v));
+            }
+        }
+    }
+    out
+}
+
+fn get_header_pairs(obj: &Value) -> Vec<(String, String)> {
+    if let Value::Object(o) = obj {
+        let b = o.borrow();
+        if let Some(arr) = b.get("__headersPairs") {
+            return collect_header_pairs(&arr);
+        }
+    }
+    Vec::new()
+}
+
+fn set_header_pairs(obj: &Value, pairs: Vec<(String, String)>) {
+    let arr = Value::array(
+        pairs
+            .into_iter()
+            .map(|(k, v)| Value::array(vec![Value::string(k), Value::string(v)]))
+            .collect(),
+    );
+    if let Value::Object(o) = obj {
+        o.borrow_mut().set("__headersPairs", arr);
+    }
+}
+
+fn define_header_methods(obj: &Value) {
+    let o = obj.as_object();
+    // get(name)
+    let g = obj.clone();
+    o.borrow_mut().set("get", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+        let k = a.first().map(|v| v.to_string()).unwrap_or_default();
+        for (name, val) in get_header_pairs(&g) {
+            if name.eq_ignore_ascii_case(&k) {
+                return Ok(Value::string(val));
+            }
+        }
+        Ok(Value::Null)
+    })))));
+    // set(name, value)
+    let s = obj.clone();
+    o.borrow_mut().set("set", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+        let k = a.first().map(|v| v.to_string()).unwrap_or_default();
+        let v = a.get(1).map(|v| v.to_string()).unwrap_or_default();
+        let mut pairs = get_header_pairs(&s);
+        pairs.retain(|(n, _)| !n.eq_ignore_ascii_case(&k));
+        pairs.push((k, v));
+        set_header_pairs(&s, pairs);
+        Ok(Value::Undefined)
+    })))));
+    // has(name)
+    let h = obj.clone();
+    o.borrow_mut().set("has", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+        let k = a.first().map(|v| v.to_string()).unwrap_or_default();
+        Ok(Value::Bool(get_header_pairs(&h).iter().any(|(n, _)| n.eq_ignore_ascii_case(&k))))
+    })))));
+    // append(name, value)
+    let ap = obj.clone();
+    o.borrow_mut().set("append", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+        let k = a.first().map(|v| v.to_string()).unwrap_or_default();
+        let v = a.get(1).map(|v| v.to_string()).unwrap_or_default();
+        let mut pairs = get_header_pairs(&ap);
+        pairs.push((k, v));
+        set_header_pairs(&ap, pairs);
+        Ok(Value::Undefined)
+    })))));
+    // delete(name)
+    let d = obj.clone();
+    o.borrow_mut().set("delete", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+        let k = a.first().map(|v| v.to_string()).unwrap_or_default();
+        let mut pairs = get_header_pairs(&d);
+        pairs.retain(|(n, _)| !n.eq_ignore_ascii_case(&k));
+        set_header_pairs(&d, pairs);
+        Ok(Value::Undefined)
+    })))));
+    // entries() -> [[k, v], ...]
+    let en = obj.clone();
+    o.borrow_mut().set("entries", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+        let pairs = get_header_pairs(&en);
+        Ok(Value::array(
+            pairs.into_iter().map(|(k, v)| Value::array(vec![Value::string(k), Value::string(v)])).collect(),
+        ))
+    })))));
+    // keys()
+    let kn = obj.clone();
+    o.borrow_mut().set("keys", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+        Ok(Value::array(get_header_pairs(&kn).into_iter().map(|(k, _)| Value::string(k)).collect()))
+    })))));
+    // values()
+    let vl = obj.clone();
+    o.borrow_mut().set("values", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+        Ok(Value::array(get_header_pairs(&vl).into_iter().map(|(_, v)| Value::string(v)).collect()))
+    })))));
+    // forEach(cb)
+    let fe = obj.clone();
+    o.borrow_mut().set("forEach", Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
+        let cb = a.first().cloned().unwrap_or(Value::Undefined);
+        let this = fe.clone();
+        for (k, v) in get_header_pairs(&fe) {
+            it.invoke(this.clone(), cb.clone(), vec![Value::string(v), Value::string(k), this.clone()])?;
+        }
+        Ok(Value::Undefined)
+    })))));
 }

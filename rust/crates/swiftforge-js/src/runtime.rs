@@ -8,7 +8,8 @@ use std::rc::Rc;
 use crate::ast::*;
 use crate::error::{Error, Result};
 use crate::value::{
-    apply_binary, apply_unary, to_property_key, Function, Object, Promise, PromiseState, Value,
+    apply_binary, apply_unary, symbol_key_id, to_property_key, Function, Object, Promise,
+    PromiseState, Value, SYMBOL_KEY_PREFIX,
 };
 
 mod promise; mod modules; mod exec; mod eval; mod member; mod calls;
@@ -129,6 +130,11 @@ pub struct Interpreter<'a> {
     ic: Option<(usize, String, Value)>,
     /// Current module URL for relative import resolution.
     current_module: Option<String>,
+    /// Most recent module URL evaluated. Used as a fallback base for relative
+    /// dynamic-import specifiers when `current_module` has been restored to
+    /// `None` (e.g. a lazy route chunk imported during React's deferred render,
+    /// which runs after the entry module finished evaluating).
+    last_module: Option<String>,
     /// Label of the loop currently being entered via a labeled statement, so
     /// `break label` / `continue label` bind to the correct loop.
     bound_label: Option<String>,
@@ -146,6 +152,10 @@ pub struct Interpreter<'a> {
     step_budget: u64,
     /// A rejected promise awaiting resurfaces here so `try/catch` can see it.
     pending_throw: Option<Value>,
+    /// Original JS value for a thrown exception crossing Rust `Err(Error)`
+    /// boundaries, keyed by its formatted error message so `try/catch` and
+    /// promises preserve object identity (`t === SuspenseException`).
+    thrown_value: Option<(String, Value)>,
 }
 
 /// Lightweight interpreter telemetry (M9). Cheap counters, no allocation.
@@ -176,6 +186,14 @@ thread_local! {
     static PENDING_MUTATION_OBSERVERS: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
     static SYMBOL_COUNTER: std::cell::Cell<u64> = std::cell::Cell::new(0);
     static SYMBOL_CTOR: std::cell::Cell<usize> = std::cell::Cell::new(0);
+    static SYMBOL_REGISTRY: std::cell::RefCell<std::collections::HashMap<String, (u64, Option<Rc<str>>)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static SYMBOL_KEY_FOR: std::cell::RefCell<std::collections::HashMap<u64, Rc<str>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static SYMBOL_META: std::cell::RefCell<std::collections::HashMap<u64, Option<Rc<str>>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static SYMBOL_WELL_KNOWN: std::cell::RefCell<std::collections::HashMap<String, (u64, Option<Rc<str>>)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
     pub(crate) static GETTER_DEPTH: std::cell::Cell<u32> = std::cell::Cell::new(0);
     /// Module evaluation cache: url -> exports object. Inserted *before* the
     /// body runs so circular imports see the (partial) namespace instead of
@@ -213,7 +231,7 @@ pub(crate) fn debug_watch() -> Option<String> {
     })
 }
 
-const MAX_DEPTH: usize = 32;
+const MAX_DEPTH: usize = 256;
 
 impl<'a> Interpreter<'a> {
     pub fn new(ctx: &'a dyn Context) -> Self {
@@ -227,6 +245,7 @@ impl<'a> Interpreter<'a> {
             profile: Profile::default(),
             ic: None,
             current_module: None,
+            last_module: None,
             bound_label: None,
             current_loop_label: None,
             last_call_line: 0,
@@ -234,6 +253,7 @@ impl<'a> Interpreter<'a> {
             call_stack: Vec::new(),
             step_budget: u64::MAX,
             pending_throw: None,
+            thrown_value: None,
         };
         interp.install_builtins();
         interp
@@ -355,12 +375,13 @@ impl<'a> Interpreter<'a> {
 
 }
 
-/// Whether a statement is a loop (or the `for`-desugar `NoScopeBlock` that
+/// Whether a statement is a loop (or the `for`-desugar wrapper — `NoScopeBlock`
+/// for `var`/expression inits, `Block` for lexical `let`/`const` inits — that
 /// wraps one), so a label on it binds `break`/`continue label` to that loop.
 fn is_loop_stmt(s: &Stmt) -> bool {
     match s {
         Stmt::While { .. } | Stmt::DoWhile { .. } | Stmt::ForOf { .. } | Stmt::ForIn { .. } => true,
-        Stmt::NoScopeBlock(v) => matches!(v.last(), Some(Stmt::While { .. })),
+        Stmt::NoScopeBlock(v) | Stmt::Block(v) => matches!(v.last(), Some(Stmt::While { .. })),
         _ => false,
     }
 }
@@ -399,6 +420,19 @@ fn resolve_url(base: &str, spec: &str) -> String {
         }
     }
     parts.join("/")
+}
+
+/// Resolve an absolute-path specifier (`/foo/bar`) against the origin
+/// (`scheme://host[:port]`) of `base`, preserving any base path prefix is
+/// intentionally dropped (absolute paths are origin-relative).
+fn resolve_origin(base: &str, spec: &str) -> String {
+    let after_scheme = match base.find("://") {
+        Some(i) => &base[i + 3..],
+        None => return spec.to_string(),
+    };
+    let origin_end = after_scheme.find('/').map(|j| j).unwrap_or(after_scheme.len());
+    let origin = &base[..base.find("://").unwrap() + 3 + origin_end];
+    format!("{origin}{spec}")
 }
 
 thread_local! {
@@ -484,6 +518,7 @@ fn json_stringify(v: &Value) -> String {
                 let parts: Vec<String> = o
                     .ordered()
                     .into_iter()
+                    .filter(|(k, _)| !k.starts_with(SYMBOL_KEY_PREFIX))
                     .map(|(k, val)| format!("{}:{}", json_quote(&k), json_stringify(&val)))
                     .collect();
                 format!("{{{}}}", parts.join(","))
@@ -687,7 +722,75 @@ fn primitive_ctor(kind: &str) -> Value {
     }))))
 }
 
-/// Object.keys for plain objects and arrays.
+pub(crate) fn make_symbol(desc: Option<String>) -> Value {
+    let desc_rc: Option<Rc<str>> = desc.map(Rc::from);
+    let id = SYMBOL_COUNTER.with(|c| {
+        let n = c.get() + 1;
+        c.set(n);
+        n
+    });
+    SYMBOL_META.with(|m| {
+        m.borrow_mut().insert(id, desc_rc.clone());
+    });
+    Value::Symbol(id, desc_rc)
+}
+
+pub(crate) fn symbol_for(key: &str) -> Value {
+    if let Some((id, desc)) = SYMBOL_REGISTRY.with(|r| r.borrow().get(key).cloned()) {
+        return Value::Symbol(id, desc);
+    }
+    let key_rc: Rc<str> = Rc::from(key);
+    let id = SYMBOL_COUNTER.with(|c| {
+        let n = c.get() + 1;
+        c.set(n);
+        n
+    });
+    SYMBOL_META.with(|m| {
+        m.borrow_mut().insert(id, Some(key_rc.clone()));
+    });
+    SYMBOL_REGISTRY.with(|r| {
+        r.borrow_mut().insert(key.to_string(), (id, Some(key_rc.clone())));
+    });
+    SYMBOL_KEY_FOR.with(|kf| {
+        kf.borrow_mut().insert(id, key_rc.clone());
+    });
+    Value::Symbol(id, Some(key_rc))
+}
+
+pub(crate) fn symbol_key_for(v: &Value) -> Value {
+    if let Value::Symbol(id, _) = v {
+        if let Some(k) = SYMBOL_KEY_FOR.with(|kf| kf.borrow().get(id).cloned()) {
+            return Value::String(k);
+        }
+    }
+    Value::Undefined
+}
+
+pub(crate) fn well_known_symbol(name: &str) -> Value {
+    if let Some((id, desc)) = SYMBOL_WELL_KNOWN.with(|w| w.borrow().get(name).cloned()) {
+        return Value::Symbol(id, desc);
+    }
+    let desc_rc: Rc<str> = Rc::from(name);
+    let id = SYMBOL_COUNTER.with(|c| {
+        let n = c.get() + 1;
+        c.set(n);
+        n
+    });
+    SYMBOL_META.with(|m| {
+        m.borrow_mut().insert(id, Some(desc_rc.clone()));
+    });
+    SYMBOL_WELL_KNOWN.with(|w| {
+        w.borrow_mut().insert(name.to_string(), (id, Some(desc_rc.clone())));
+    });
+    Value::Symbol(id, Some(desc_rc))
+}
+
+pub(crate) fn symbol_from_id(id: u64) -> Value {
+    let desc = SYMBOL_META.with(|m| m.borrow().get(&id).cloned().unwrap_or(None));
+    Value::Symbol(id, desc)
+}
+
+/// Object.keys / Object.getOwnPropertyNames for plain objects and arrays (excludes Symbol keys).
 fn object_keys(v: &Value) -> Vec<Value> {
     match v {
         Value::Object(o) => {
@@ -697,8 +800,26 @@ fn object_keys(v: &Value) -> Vec<Value> {
                     .map(|i| Value::string(i.to_string()))
                     .collect()
             } else {
-                o.keys().into_iter().map(Value::string).collect()
+                o.keys()
+                    .into_iter()
+                    .filter(|k| !k.starts_with(SYMBOL_KEY_PREFIX))
+                    .map(Value::string)
+                    .collect()
             }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Object.getOwnPropertySymbols for plain objects.
+fn object_symbols(v: &Value) -> Vec<Value> {
+    match v {
+        Value::Object(o) => {
+            let o = o.borrow();
+            o.keys()
+                .into_iter()
+                .filter_map(|k| symbol_key_id(&k).map(symbol_from_id))
+                .collect()
         }
         _ => Vec::new(),
     }
@@ -711,7 +832,11 @@ fn object_values(v: &Value) -> Vec<Value> {
             if o.is_array {
                 o.elements.clone()
             } else {
-                o.ordered().into_iter().map(|(_, v)| v).collect()
+                o.ordered()
+                    .into_iter()
+                    .filter(|(k, _)| !k.starts_with(SYMBOL_KEY_PREFIX))
+                    .map(|(_, v)| v)
+                    .collect()
             }
         }
         _ => Vec::new(),
@@ -1087,7 +1212,7 @@ fn flat_helper(items: &[Value], depth: usize, out: &mut Vec<Value>) {
 /// primitives, and promises by returning the same promise).
 fn structured_clone_value(_it: &mut crate::runtime::Interpreter, v: &Value) -> Value {
     match v {
-        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => v.clone(),
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Symbol(_, _) => v.clone(),
         Value::Object(o) => {
             let o = o.borrow();
             if o.is_array {
@@ -1114,7 +1239,7 @@ fn structured_clone_value(_it: &mut crate::runtime::Interpreter, v: &Value) -> V
 /// Shallow clone helper for structuredClone (primitives and known types only).
 fn structured_clone_value_dummy(v: &Value) -> Value {
     match v {
-        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => v.clone(),
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Symbol(_, _) => v.clone(),
         Value::Object(o) => {
             let o = o.borrow();
             if o.is_array {

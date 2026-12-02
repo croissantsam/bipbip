@@ -10,9 +10,13 @@
 //! If they are absent the test prints a skip notice and passes, so it never
 //! breaks a checkout that hasn't fetched the site.
 //!
-//! Current honest state: `$_TSR.hydrated = true` (Promise.prototype.finally
-//! fixed the blocker), but React error #438 prevents content from painting.
-//! `text_runs = 0` after hydration. Further engine gaps remain.
+//! Current honest state: the entry module is evaluated once, dynamic `import()`
+//! of route chunks resolves, the router matches `/` → `/en`, and the load now
+//! **completes** (status "idle") — the previous hang is fixed (a `let` for-loop
+//! scope leak, plus missing Fetch `Headers`/`Response` globals). The home route's
+//! server-function loader has no server to reach offline, so `activities` is
+//! undefined and the ErrorBoundary paints "Something went wrong!". React #423
+//! (empty SSR shell → client render) is expected. See STREAMING_HYDRATION_STATUS.md.
 
 use std::path::Path;
 
@@ -107,6 +111,28 @@ fn run_probe() {
     for m in console.iter().take(60) {
         eprintln!("  {m}");
     }
+
+    eprintln!("location.href = {}", page.eval_for_test("location.href"));
+    eprintln!("location.pathname = {}", page.eval_for_test("location.pathname"));
+    eprintln!("history.state = {}", page.eval_for_test("history.state ? Object.keys(history.state).join(',') : String(history.state)"));
+    eprintln!("router loc href = {}", page.eval_for_test("self.__TSR_ROUTER__?.stores?.location?.get()?.href"));
+    eprintln!("router matches = {}", page.eval_for_test("(self.__TSR_ROUTER__?.stores?.matches?.get() || []).map(m => m.id + ':' + m.status + ':nf=' + m._notFound + ':err=' + (m.error?.message || m.error)).join(' | ')"));
+    eprintln!("routesById = {}", page.eval_for_test("Object.keys(self.__TSR_ROUTER__?.routesById || {}).join(', ')"));
+    eprintln!("routesByPath = {}", page.eval_for_test("Object.keys(self.__TSR_ROUTER__?.routesByPath || {}).join(', ')"));
+    eprintln!("routeTree.children = {}", page.eval_for_test("(self.__TSR_ROUTER__?.routeTree?.children || []).map(c => c.id + ':' + c.fullPath).join(', ')"));
+    eprintln!("seg.index = {}", page.eval_for_test("self.__TSR_ROUTER__?.processedTree?.segmentTree?.index?.route?.id"));
+    eprintln!("getMatched('/') = {}", page.eval_for_test("JSON.stringify(self.__TSR_ROUTER__?.getMatchedRoutes('/').map(x => Array.isArray(x) ? x.map(r=>r?.id) : x?.id ?? x))"));
+    // Router commit diagnostics: after the `/` route redirects to /{-$locale},
+    // the router load() runs the home route's server-function loader (TanStack
+    // Start RPC /_serverFn/...). The RPC now completes (status "idle") but has
+    // no server to reach offline, so `activities` is undefined; the home
+    // component's useQuery then throws that undefined and the ErrorBoundary
+    // paints "Something went wrong!" — the honest offline result.
+    eprintln!("router status = {}", page.eval_for_test("String(self.__TSR_ROUTER__?.stores?.status?.get())"));
+    eprintln!("router loc href = {}", page.eval_for_test("self.__TSR_ROUTER__?.stores?.location?.get()?.href"));
+    eprintln!("matchRoutes('/en') = {}", page.eval_for_test("JSON.stringify((self.__TSR_ROUTER__?.matchRoutes('/en')||[]).map(m=>({id:m.id,routeId:m.routeId})))"));
+    eprintln!("home index route opts = {}", page.eval_for_test("(()=>{let r=self.__TSR_ROUTER__?.routesById?.['/{-$locale}/(home)/']; return r? Object.keys(r.options||{}).join(',') : 'MISSING'})()"));
+    eprintln!("html = {}", page.eval_for_test("document.body.innerHTML"));
 
     // Baseline invariants.
     assert!(page.module_count() > 0, "no ES modules registered");

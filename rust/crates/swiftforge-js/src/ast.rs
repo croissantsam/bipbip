@@ -46,11 +46,13 @@ pub enum Stmt {
     },
     ForOf {
         var: String,
+        kind: Option<VarKind>,
         iterable: Expr,
         body: Box<Stmt>,
     },
     ForIn {
         var: String,
+        kind: Option<VarKind>,
         object: Expr,
         body: Box<Stmt>,
     },
