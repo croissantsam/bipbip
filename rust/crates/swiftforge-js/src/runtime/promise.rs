@@ -100,7 +100,7 @@ impl<'a> Interpreter<'a> {
             return Ok(());
         }
         if crate::debug_flag!("SF_DEBUG_REJECT") && matches!(value, Value::Undefined | Value::Null) {
-            let stack = self.call_stack.iter().rev().take(12).cloned().collect::<Vec<_>>().join(" <- ");
+            let stack = self.stack_trace(12);
             eprintln!("REJECT value={} stack=[{}]", value.to_string(), stack);
         }
         promise.borrow_mut().state = PromiseState::Rejected;
@@ -320,7 +320,7 @@ impl<'a> Interpreter<'a> {
                 n
             });
             if let Value::Promise(p) = &v {
-                let stack = self.call_stack.iter().rev().take(8).cloned().collect::<Vec<_>>().join(" <- ");
+                let stack = self.stack_trace(8);
                 eprintln!("AWAIT#{id} enter state={:?} mod={:?} off={} stack=[{}]", p.borrow().state, self.current_module, self.last_call_offset, stack);
             }
             Some(id)

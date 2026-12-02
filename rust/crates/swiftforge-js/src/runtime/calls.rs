@@ -57,7 +57,7 @@ impl<'a> Interpreter<'a> {
                     }
                     if name.as_deref() == Some("getDerivedStateFromError") && crate::debug_flag!("SF_DEBUG_GDSFE") {
                         let arg = args.first().cloned().unwrap_or(Value::Undefined);
-                        let stack = self.call_stack.iter().rev().take(12).cloned().collect::<Vec<_>>().join(" <- ");
+                        let stack = self.stack_trace(12);
                         let desc = if let Value::Object(o) = &arg { let b = o.borrow(); format!("obj{{message={:?}}}", b.get("message").map(|m| m.to_string())) } else { arg.to_string() };
                         eprintln!("GDSFE name={:?} arg={} stack=[{}]", name, desc, stack);
                     }
@@ -103,11 +103,11 @@ impl<'a> Interpreter<'a> {
                         scope.define("arguments".to_string(), Value::array(args.clone()));
                     }
                     let prev_this = self.this.replace(bound_this.clone().unwrap_or(this));
-                    self.call_stack.push(format!("{}@{}", name.clone().unwrap_or_else(|| "<anon>".into()), self.current_module.clone().unwrap_or_default()));
+                    self.call_stack.push((name.clone(), self.current_module_rc.clone()));
                     let result = self.exec_body(body, &call_env);
                     if let Ok(Completion::Throw(v)) = &result {
                         if crate::debug_flag!("SF_DEBUG_THROW") {
-                            let stack = self.call_stack.iter().rev().take(10).cloned().collect::<Vec<_>>().join(" <- ");
+                            let stack = self.stack_trace(10);
                             eprintln!("THROW name={:?} async={} off={} value={} stack=[{}]", name, async_, self.last_call_offset, v.to_string(), stack);
                         }
                     }
@@ -128,7 +128,7 @@ impl<'a> Interpreter<'a> {
                     };
                     if crate::debug_flag!("SF_DEBUG_RETUNDEF") {
                         if matches!(value, Value::Undefined) && !*async_ {
-                            let stack = self.call_stack.iter().rev().take(6).cloned().collect::<Vec<_>>().join(" <- ");
+                            let stack = self.stack_trace(6);
                             eprintln!("RETUNDEF name={:?} off={} stack=[{}]", name, self.last_call_offset, stack);
                         }
                     }
@@ -165,11 +165,11 @@ impl<'a> Interpreter<'a> {
                 let off = self.last_call_offset;
                 let stack = {
                     let depth = crate::debug_num!("SF_STACK_DEPTH", 8) as usize;
-                    self.call_stack.iter().rev().take(depth).cloned().collect::<Vec<_>>().join(" <- ")
+                    self.stack_trace(depth as usize)
                 };
                 if crate::debug_flag!("SF_DEBUG_CALL") {
                     let ce = CURRENT_CALLEE.with(|c| c.borrow().clone()).unwrap_or_else(|| LAST_CALLEE.with(|c| c.borrow().clone()));
-                    let stack = self.call_stack.iter().rev().take(12).cloned().collect::<Vec<_>>().join(" <- ");
+                    let stack = self.stack_trace(12);
                     eprintln!("NOTFN f={:?} off={} line={} callee={} stack=[{}]", f, off, line, ce, stack);
                 }
                 // Maybe a host object with a call trap; otherwise error.

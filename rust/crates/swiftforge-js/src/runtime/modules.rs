@@ -24,9 +24,11 @@ impl<'a> Interpreter<'a> {
         // Evaluate the imported module with its own URL as the base so its
         // relative imports resolve correctly. Cached by URL so circular
         // imports terminate.
-        let prev = self.current_module.replace(resolved.clone());
+        let prev = (self.current_module.replace(resolved.clone()), self.current_module_rc.take());
+        self.current_module_rc = Some(std::rc::Rc::from(resolved.as_str()));
         let exports = self.eval_module_cached(&source, &resolved);
-        self.current_module = prev;
+        self.current_module = prev.0;
+        self.current_module_rc = prev.1;
         let exports = exports?;
         match bindings {
             ImportBindings::None => {}
@@ -136,9 +138,11 @@ impl<'a> Interpreter<'a> {
     }
 
     pub fn eval_module_at(&mut self, source: &str, url: &str) -> Result<Value> {
-        let prev = self.current_module.replace(url.to_string());
+        let prev = (self.current_module.replace(url.to_string()), self.current_module_rc.take());
+        self.current_module_rc = Some(std::rc::Rc::from(url));
         let r = self.eval_module(source);
-        self.current_module = prev;
+        self.current_module = prev.0;
+        self.current_module_rc = prev.1;
         r
     }
 
@@ -152,9 +156,11 @@ impl<'a> Interpreter<'a> {
     /// re-evaluating the module — which would run side effects like
     /// `hydrateRoot` a second time.
     pub fn eval_module_cached_url(&mut self, source: &str, url: &str) -> Result<Value> {
-        let prev = self.current_module.replace(url.to_string());
+        let prev = (self.current_module.replace(url.to_string()), self.current_module_rc.take());
+        self.current_module_rc = Some(std::rc::Rc::from(url));
         let r = self.eval_module_cached(source, url);
-        self.current_module = prev;
+        self.current_module = prev.0;
+        self.current_module_rc = prev.1;
         r
     }
 
@@ -183,7 +189,7 @@ impl<'a> Interpreter<'a> {
     }
 
     pub fn set_current_module(&mut self, url: Option<String>) {
-        self.current_module = url;
+        self.set_module_url(url);
     }
 
     pub fn current_module_url(&self) -> Option<String> {

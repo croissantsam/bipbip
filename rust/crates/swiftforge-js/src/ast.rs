@@ -62,8 +62,10 @@ pub enum Stmt {
     NoScopeBlock(Vec<Stmt>),
     FunctionDecl {
         name: String,
-        params: Vec<String>,
-        body: Vec<Stmt>,
+        /// Shared so hoisting a declaration into an environment is a refcount
+        /// bump, not a deep copy of the function's entire body.
+        params: std::rc::Rc<Vec<String>>,
+        body: std::rc::Rc<Vec<Stmt>>,
         async_: bool,
     },
     Throw(Expr),

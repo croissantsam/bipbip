@@ -97,8 +97,8 @@ impl<'a> Interpreter<'a> {
                 body,
                 async_,
             } => Ok(Value::Function(Rc::new(Function::User {
-                name: name.clone(),
-                params: params.clone(),
+                name: name.as_ref().map(|n| std::rc::Rc::from(n.as_str())),
+                params: std::rc::Rc::new(params.clone()),
                 body: Rc::new(body.clone()),
                 closure: env.clone(),
                 // Regular function expressions have dynamic `this` (determined
@@ -118,7 +118,7 @@ impl<'a> Interpreter<'a> {
                 };
                 Ok(Value::Function(Rc::new(Function::User {
                     name: None,
-                    params: params.clone(),
+                    params: std::rc::Rc::new(params.clone()),
                     body: Rc::new(body_stmts),
                     closure: env.clone(),
                     this: self.this.clone(),
@@ -331,13 +331,13 @@ impl<'a> Interpreter<'a> {
                     let f = self.get_member(&this, &key)?;
                     if key == "getDerivedStateFromError" && crate::debug_flag!("SF_DEBUG_GDSFE") {
                         let arg = argv.first().cloned().unwrap_or(Value::Undefined);
-                        let stack = self.call_stack.iter().rev().take(12).cloned().collect::<Vec<_>>().join(" <- ");
+                        let stack = self.stack_trace(12);
                         let desc = if let Value::Object(o) = &arg { let b = o.borrow(); format!("obj{{message={:?}}}", b.get("message").map(|m| m.to_string())) } else { arg.to_string() };
                         eprintln!("GDSFE arg={} stack=[{}]", desc, stack);
                     }
                     if crate::debug_flag!("SF_DEBUG_CALL") { eprintln!("CALL key={} argc={} this_is_obj={}", key, argv.len(), matches!(this, Value::Object(_))); }
                     if matches!(f, Value::Undefined) && crate::debug_flag!("SF_DEBUG_UNDEF") {
-                        let stack = self.call_stack.iter().rev().take(6).cloned().collect::<Vec<_>>().join(" <- ");
+                        let stack = self.stack_trace(6);
                         let keys = if let Value::Object(o) = &this { o.borrow().keys().join(",") } else { String::new() };
                         eprintln!("UNDEF-MEMBER key={} this={} keys=[{}] argc={} line={} stack=[{}]", key, this.to_string(), keys, argv.len(), self.last_call_line, stack);
                     }

@@ -959,8 +959,8 @@ impl Parser {
         }
         let decl = Stmt::FunctionDecl {
             name: name.clone(),
-            params: ctor_params,
-            body,
+            params: std::rc::Rc::new(ctor_params),
+            body: std::rc::Rc::new(body),
             async_: false,
         };
         // Prototype inheritance, prototype methods, static members, and static
@@ -1009,8 +1009,8 @@ impl Parser {
         body.extend(self.parse_block_body()?);
         Ok(Stmt::FunctionDecl {
             name,
-            params,
-            body,
+            params: std::rc::Rc::new(params),
+            body: std::rc::Rc::new(body),
             async_,
         })
     }
@@ -2307,7 +2307,7 @@ fn desugar_super_stmt(stmt: &mut Stmt, parent: &str) {
             desugar_super_stmt(body, parent);
         }
         Stmt::Block(body) | Stmt::NoScopeBlock(body) => desugar_super_stmts(body, parent),
-        Stmt::FunctionDecl { body, .. } => desugar_super_stmts(body, parent),
+        Stmt::FunctionDecl { body, .. } => desugar_super_stmts(std::rc::Rc::make_mut(body), parent),
         Stmt::Throw(e) => *e = desugar_super_expr(std::mem::replace(e, Expr::Undefined), parent),
         Stmt::Try { try_block, catch_block, finally_block, .. } => {
             desugar_super_stmts(try_block, parent);

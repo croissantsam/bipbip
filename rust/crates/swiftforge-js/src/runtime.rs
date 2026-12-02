@@ -158,8 +158,12 @@ pub struct Interpreter<'a> {
     last_call_line: u32,
     /// Byte offset of the most recent call's callee (for error reporting).
     last_call_offset: usize,
-    /// Simple JS call stack for error reporting.
-    call_stack: Vec<String>,
+    /// Simple JS call stack for error reporting. Names and module URLs are
+    /// shared (`Rc<str>`), so pushing a frame is two refcount bumps instead of
+    /// three string allocations — this runs on every call.
+    call_stack: Vec<(Option<Rc<str>>, Option<Rc<str>>)>,
+    /// `current_module` as a shared string, for cheap call frames.
+    current_module_rc: Option<Rc<str>>,
     /// Remaining interpreter steps (synchronous-loop watchdog).
     step_budget: u64,
     /// A rejected promise awaiting resurfaces here so `try/catch` can see it.
@@ -263,6 +267,7 @@ impl<'a> Interpreter<'a> {
             last_call_line: 0,
             last_call_offset: 0,
             call_stack: Vec::new(),
+            current_module_rc: None,
             step_budget: u64::MAX,
             pending_throw: None,
             thrown_value: None,
@@ -1591,4 +1596,31 @@ fn b64_decode(s: &str) -> Vec<u8> {
     out
 }
 
+impl<'a> Interpreter<'a> {
+    /// Call frames, innermost first, formatted for diagnostics.
+    pub(crate) fn stack_frames(&self, n: usize) -> Vec<String> {
+        self.call_stack
+            .iter()
+            .rev()
+            .take(n)
+            .map(|(name, module)| {
+                format!(
+                    "{}@{}",
+                    name.as_deref().unwrap_or("<anon>"),
+                    module.as_deref().unwrap_or("")
+                )
+            })
+            .collect()
+    }
 
+    /// The call stack rendered for an error message.
+    pub(crate) fn stack_trace(&self, n: usize) -> String {
+        self.stack_frames(n).join(" <- ")
+    }
+
+    /// Set the current module URL (shared copy kept for cheap call frames).
+    pub(crate) fn set_module_url(&mut self, url: Option<String>) {
+        self.current_module_rc = url.as_deref().map(std::rc::Rc::from);
+        self.current_module = url;
+    }
+}

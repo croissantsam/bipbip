@@ -220,8 +220,8 @@ impl Object {
 pub enum Function {
     Native(NativeFn),
     User {
-        name: Option<String>,
-        params: Vec<String>,
+        name: Option<std::rc::Rc<str>>,
+        params: std::rc::Rc<Vec<String>>,
         body: std::rc::Rc<Vec<crate::ast::Stmt>>,
         closure: crate::runtime::Env,
         this: Option<Value>,

@@ -94,14 +94,7 @@ impl<'a> Interpreter<'a> {
                             || message.contains("#423")
                             || message.contains("#418"));
                     if dump {
-                        let stack = it
-                            .call_stack
-                            .iter()
-                            .rev()
-                            .take(20)
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join("\n    ");
+                        let stack = it.stack_frames(20).join("\n    ");
                         eprintln!("ERRSTACK [{}] msg={:?}\n    {}", error_name, message, stack);
                     }
                     let obj = Value::object();
@@ -442,7 +435,7 @@ impl<'a> Interpreter<'a> {
             let f = Value::Function(Rc::new(Function::User {
                 name: None,
                 params,
-                body: Rc::new(body),
+                body,
                 closure: it.global.clone(),
                 this: None,
                 async_: false,
@@ -718,7 +711,7 @@ fn set_new(elements: Vec<Value>) -> Value {
                     Some(src) => {
                         let prev = it.current_module.replace(resolved.clone());
                         let r = it.eval_module_cached(&src, &resolved);
-                        it.current_module = prev;
+                        it.set_module_url(prev);
                         match r {
                             Ok(exports) => it.resolve_promise(promise.clone(), exports)?,
                             Err(e) => it.reject_promise(promise.clone(), Value::string(e.to_string()))?,
