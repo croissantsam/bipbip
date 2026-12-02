@@ -292,7 +292,11 @@ impl<'a> Lexer<'a> {
     fn regex_allowed(&self, out: &[Token]) -> bool {
         match out.last() {
             None => true,
-            Some(t) => matches!(t.kind,
+            Some(t) => match t.kind {
+                // After `)` a `/` is usually division, but if the `)` closes a
+                // control-flow header (`for(...)/re/`, `if(...)/re/`, …) the
+                // body is a statement, so a `/` there starts a regex.
+                TokenKind::RParen => self.paren_is_control_header(out),
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace
                 | TokenKind::Comma | TokenKind::Semicolon | TokenKind::Assign | TokenKind::Colon
                 | TokenKind::Return | TokenKind::Plus | TokenKind::Minus
@@ -302,8 +306,32 @@ impl<'a> Lexer<'a> {
                 | TokenKind::Question | TokenKind::Arrow
                 | TokenKind::Typeof | TokenKind::Void | TokenKind::Delete
                 | TokenKind::Case | TokenKind::Throw | TokenKind::Not
-                | TokenKind::BitNot),
+                | TokenKind::BitNot => true,
+                _ => false,
+            },
         }
+    }
+
+    /// True if the trailing `)` in `out` closes a control-flow header.
+    fn paren_is_control_header(&self, out: &[Token]) -> bool {
+        let mut depth = 0i32;
+        let mut i = out.len();
+        while i > 0 {
+            i -= 1;
+            match out[i].kind {
+                TokenKind::RParen => depth += 1,
+                TokenKind::LParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return i > 0 && matches!(out[i - 1].kind,
+                            TokenKind::For | TokenKind::If | TokenKind::While
+                            | TokenKind::Switch);
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     fn lex_regex(&mut self) -> Result<TokenKind> {

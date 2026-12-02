@@ -781,6 +781,8 @@ impl Parser {
                     }
                 }
             }
+            // Generator method: `*method(){}` / `async *method(){}`.
+            let _ = self.eat(&TokenKind::Star);
             // Class field: name [= expr];
             if let TokenKind::Identifier(nm) = self.peek().clone() {
                 if matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Assign) | Some(TokenKind::Semicolon) | Some(TokenKind::RBrace)) {
@@ -1203,6 +1205,11 @@ impl Parser {
 
     fn parse_for(&mut self) -> Result<Stmt> {
         self.advance(); // for
+        // `for await (x of y)` — async iteration. The engine is synchronous, so
+        // treat it as a plain for-of (the awaited values are already resolved).
+        if matches!(self.peek(), TokenKind::Await) {
+            self.advance();
+        }
         self.expect(&TokenKind::LParen, "'(' after for")?;
         // for (NAME in OBJECT) / for (NAME of ITERABLE) without a declaration.
         if let TokenKind::Identifier(name) = self.peek().clone() {
