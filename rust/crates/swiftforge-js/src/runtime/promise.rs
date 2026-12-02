@@ -26,14 +26,14 @@ impl<'a> Interpreter<'a> {
             if guard > 1_000_000 {
                 return Err(Error::new("microtask limit exceeded"));
             }
-            let task = self.microtasks.remove(0);
+            let task = self.microtasks.pop_front().expect("non-empty");
             task(self)?;
         }
         Ok(())
     }
 
     pub(crate)     fn enqueue(&mut self, task: Microtask) {
-        self.microtasks.push(task);
+        self.microtasks.push_back(task);
     }
 
     pub fn new_promise(&self) -> Rc<RefCell<Promise>> {
@@ -331,7 +331,20 @@ impl<'a> Interpreter<'a> {
             Value::Promise(p) => {
                 let mut guard = 0;
                 loop {
-                    self.drain_microtasks()?;
+                    // Run only as many microtasks as this promise needs to
+                    // settle. Draining the whole queue here executes unrelated
+                    // continuations — React's scheduler among them — in the
+                    // middle of a live JS stack, which re-enters their work
+                    // loops ("Should not already be working", error #327).
+                    let mut steps = 0u32;
+                    while p.borrow().state == PromiseState::Pending
+                        && !self.microtasks.is_empty()
+                        && steps < 100_000
+                    {
+                        steps += 1;
+                        let task = self.microtasks.pop_front().expect("non-empty");
+                        task(self)?;
+                    }
                     let state = p.borrow().state;
                     let inner = p.borrow().value.clone();
                     match state {

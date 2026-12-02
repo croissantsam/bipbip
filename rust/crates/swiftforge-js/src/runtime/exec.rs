@@ -26,7 +26,7 @@ impl<'a> Interpreter<'a> {
     }
 
     pub fn run(&mut self, program: &Program) -> Result<Value> {
-        self.thrown_value = None;
+        self.thrown_values.clear();
         let env = self.global.clone();
         // Hoist top-level function declarations (and var bindings) so code
         // that references them before their textual position resolves — as it
@@ -68,15 +68,23 @@ impl<'a> Interpreter<'a> {
         } else {
             v.to_string()
         };
-        self.thrown_value = Some((msg.clone(), v));
+        self.thrown_values.push((msg.clone(), v));
         Error::new(msg)
     }
 
     pub(crate) fn take_error_value(&mut self, e: &Error) -> Value {
-        if let Some((msg, val)) = self.thrown_value.take() {
-            if msg == e.message {
-                return val;
-            }
+        // Recover the newest value whose message matches: errors unwind
+        // innermost-first, so an exact match is nearly always the last entry.
+        if let Some(pos) = self
+            .thrown_values
+            .iter()
+            .rposition(|(msg, _)| *msg == e.message)
+        {
+            let (_, val) = self.thrown_values.remove(pos);
+            return val;
+        }
+        if crate::debug_flag!("SF_DEBUG_THROWID") {
+            eprintln!("THROWID miss msg={:?} depth={}", e.message, self.thrown_values.len());
         }
         error_as_value(e)
     }

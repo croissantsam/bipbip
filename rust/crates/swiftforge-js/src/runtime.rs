@@ -161,7 +161,7 @@ pub struct Interpreter<'a> {
     /// Call depth guard against unbounded recursion.
     depth: usize,
     /// Microtask queue (promises). Drained between tasks.
-    microtasks: Vec<Microtask>,
+    microtasks: std::collections::VecDeque<Microtask>,
     /// Current module's export object, when evaluating a module.
     module_exports: Option<Value>,
     /// M9 profiling counters.
@@ -199,7 +199,12 @@ pub struct Interpreter<'a> {
     /// Original JS value for a thrown exception crossing Rust `Err(Error)`
     /// boundaries, keyed by its formatted error message so `try/catch` and
     /// promises preserve object identity (`t === SuspenseException`).
-    thrown_value: Option<(String, Value)>,
+    /// Original JS values for exceptions crossing Rust `Err(Error)` boundaries,
+    /// keyed by formatted message. A *stack*, not a single slot: a throw raised
+    /// while an earlier one is still unwinding (a `finally`, a getter, or a
+    /// Suspense exception re-thrown through a catch) would otherwise clobber the
+    /// earlier value and lose object identity — which React relies on.
+    thrown_values: Vec<(String, Value)>,
 }
 
 /// Lightweight interpreter telemetry (M9). Cheap counters, no allocation.
@@ -284,7 +289,7 @@ impl<'a> Interpreter<'a> {
             global: Scope::new(None),
             this: None,
             depth: 0,
-            microtasks: Vec::new(),
+            microtasks: std::collections::VecDeque::new(),
             module_exports: None,
             profile: Profile::default(),
             ic: None,
@@ -298,7 +303,7 @@ impl<'a> Interpreter<'a> {
             current_module_rc: None,
             step_budget: u64::MAX,
             pending_throw: None,
-            thrown_value: None,
+            thrown_values: Vec::new(),
         };
         interp.install_builtins();
         interp
