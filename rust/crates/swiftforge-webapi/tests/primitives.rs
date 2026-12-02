@@ -170,3 +170,37 @@ fn dom_node_has_doc_key() {
 
 
 
+
+#[test]
+fn query_selector_works() {
+    let html = "<div id='root'><span class='child'>hello</span></div>";
+    let ctx = ctx_with(html);
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+
+    // Test querySelector on document
+    let prog = swiftforge_js::parse("document.querySelector('span')").unwrap();
+    let v = interp.run(&prog).unwrap();
+    assert_ne!(v.to_string(), "null", "querySelector should find span");
+    assert_eq!(v.as_object().borrow().get("__tag").unwrap().to_string(), "span");
+
+    // Test querySelector on element
+    let prog = swiftforge_js::parse("document.body.querySelector('span')").unwrap();
+    let v = interp.run(&prog).unwrap();
+    assert_ne!(v.to_string(), "null", "querySelector on element should find span");
+
+    // Test querySelectorAll
+    let prog = swiftforge_js::parse("document.querySelectorAll('span')").unwrap();
+    let v = interp.run(&prog).unwrap();
+    assert_eq!(v.as_object().borrow().elements.len(), 1);
+
+    // Test getElementById
+    let prog = swiftforge_js::parse("document.getElementById('root')").unwrap();
+    let v = interp.run(&prog).unwrap();
+    assert_ne!(v.to_string(), "null", "getElementById should find root");
+
+    // jQuery global defined
+    let prog = swiftforge_js::parse("typeof jQuery").unwrap();
+    let v = interp.run(&prog).unwrap();
+    assert_eq!(v.to_string(), "function");
+}
