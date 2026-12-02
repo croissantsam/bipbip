@@ -329,6 +329,12 @@ impl<'a> Interpreter<'a> {
                         return r;
                     }
                     let f = self.get_member(&this, &key)?;
+                    if key == "getDerivedStateFromError" && std::env::var("SF_DEBUG_GDSFE").is_ok() {
+                        let arg = argv.first().cloned().unwrap_or(Value::Undefined);
+                        let stack = self.call_stack.iter().rev().take(12).cloned().collect::<Vec<_>>().join(" <- ");
+                        let desc = if let Value::Object(o) = &arg { let b = o.borrow(); format!("obj{{message={:?}}}", b.get("message").map(|m| m.to_string())) } else { arg.to_string() };
+                        eprintln!("GDSFE arg={} stack=[{}]", desc, stack);
+                    }
                     if std::env::var("SF_DEBUG_CALL").is_ok() { eprintln!("CALL key={} argc={} this_is_obj={}", key, argv.len(), matches!(this, Value::Object(_))); }
                     if matches!(f, Value::Undefined) && std::env::var("SF_DEBUG_UNDEF").is_ok() {
                         let stack = self.call_stack.iter().rev().take(6).cloned().collect::<Vec<_>>().join(" <- ");

@@ -81,6 +81,20 @@ impl<'a> Interpreter<'a> {
             }
         }
         match o {
+            Value::Bool(b) => {
+                let bv = *b;
+                if key == "toString" {
+                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        move |_i, _t, _a| Ok(Value::string(if bv { "true" } else { "false" })),
+                    )))));
+                }
+                if key == "valueOf" {
+                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        move |_i, _t, _a| Ok(Value::Bool(bv)),
+                    )))));
+                }
+                return Ok(Value::Undefined);
+            }
             Value::Number(n) => {
                 let num = *n;
                 match key {
@@ -123,6 +137,12 @@ impl<'a> Interpreter<'a> {
                 }
                 if key == "length" {
                     return Ok(Value::Number(s.chars().count() as f64));
+                }
+                if key == "toString" || key == "valueOf" {
+                    let sv = s.to_string();
+                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        move |_i, _t, _a| Ok(Value::string(sv.clone())),
+                    )))));
                 }
                 if key == "indexOf" {
                     let s = s.clone();
@@ -749,7 +769,7 @@ impl<'a> Interpreter<'a> {
                             let n = src.borrow().get("length").map(|v| v.to_number() as usize).unwrap_or(len);
                             for i in 0..n {
                                 let v = src.borrow().get(&i.to_string()).cloned().unwrap_or(Value::Undefined);
-                                let _ = it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64)]);
+                                let _ = it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64), Value::Object(src.clone())]);
                             }
                             Ok(Value::Undefined)
                         },
@@ -766,10 +786,19 @@ impl<'a> Interpreter<'a> {
                     let src = obj.clone();
                     drop(obj_ref);
                     return Ok(Value::Function(Rc::new(Function::Native(Box::new(
-                        move |_i, _t, a| {
+                        move |_i, this, a| {
                             let k = a.first().map(to_property_key).unwrap_or_default();
-                            let b = src.borrow();
-                            Ok(Value::Bool(b.get(&k).is_some() || b.get_accessor(&k).is_some()))
+                            // hasOwnProperty uses its `this` (so
+                            // Object.prototype.hasOwnProperty.call(o, k) checks o,
+                            // not Object.prototype); fall back to the receiver it
+                            // was accessed on when this isn't an object.
+                            let target = if matches!(this, Value::Object(_)) { this } else { Value::Object(src.clone()) };
+                            if let Value::Object(o) = &target {
+                                let b = o.borrow();
+                                Ok(Value::Bool(b.get(&k).is_some() || b.get_accessor(&k).is_some()))
+                            } else {
+                                Ok(Value::Bool(false))
+                            }
                         },
                     )))));
                 }
@@ -777,10 +806,15 @@ impl<'a> Interpreter<'a> {
                     let src = obj.clone();
                     drop(obj_ref);
                     return Ok(Value::Function(Rc::new(Function::Native(Box::new(
-                        move |_i, _t, a| {
+                        move |_i, this, a| {
                             let k = a.first().map(to_property_key).unwrap_or_default();
-                            let b = src.borrow();
-                            Ok(Value::Bool(b.get(&k).is_some() || b.get_accessor(&k).is_some()))
+                            let target = if matches!(this, Value::Object(_)) { this } else { Value::Object(src.clone()) };
+                            if let Value::Object(o) = &target {
+                                let b = o.borrow();
+                                Ok(Value::Bool(b.get(&k).is_some() || b.get_accessor(&k).is_some()))
+                            } else {
+                                Ok(Value::Bool(false))
+                            }
                         },
                     )))));
                 }
@@ -878,7 +912,7 @@ impl<'a> Interpreter<'a> {
                                     let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                     let items = arr.borrow().elements.clone();
                                     for (i, v) in items.into_iter().enumerate() {
-                                        let _ = it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64)]);
+                                        let _ = it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64), Value::Object(arr.clone())]);
                                     }
                                     Ok(Value::Undefined)
                                 },
@@ -891,7 +925,7 @@ impl<'a> Interpreter<'a> {
                                     let items = arr.borrow().elements.clone();
                                     let mut out = Vec::new();
                                     for (i, v) in items.into_iter().enumerate() {
-                                        out.push(it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64)])?);
+                                        out.push(it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64), Value::Object(arr.clone())])?);
                                     }
                                     Ok(Value::array(out))
                                 },
@@ -921,7 +955,7 @@ impl<'a> Interpreter<'a> {
                                     let items = arr.borrow().elements.clone();
                                     let mut out = Vec::new();
                                     for (i, v) in items.into_iter().enumerate() {
-                                        let keep = it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64)])?;
+                                        let keep = it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64), Value::Object(arr.clone())])?;
                                         if keep.is_truthy() { out.push(v); }
                                     }
                                     Ok(Value::array(out))
@@ -1028,7 +1062,7 @@ impl<'a> Interpreter<'a> {
                                     let items = arr.borrow().elements.clone();
                                     let mut out = Vec::new();
                                     for (i, v) in items.into_iter().enumerate() {
-                                        let r = it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64)])?;
+                                        let r = it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64), Value::Object(arr.clone())])?;
                                         if let Value::Object(o) = &r { if o.borrow().is_array { out.extend(o.borrow().elements.clone()); continue; } }
                                         out.push(r);
                                     }
@@ -1042,7 +1076,7 @@ impl<'a> Interpreter<'a> {
                                     let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                     let items = arr.borrow().elements.clone();
                                     for (i, v) in items.into_iter().enumerate() {
-                                        if it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64)])?.is_truthy() { return Ok(v); }
+                                        if it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64), Value::Object(arr.clone())])?.is_truthy() { return Ok(v); }
                                     }
                                     Ok(Value::Undefined)
                                 },
@@ -1054,7 +1088,7 @@ impl<'a> Interpreter<'a> {
                                     let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                     let items = arr.borrow().elements.clone();
                                     for (i, v) in items.into_iter().enumerate() {
-                                        if it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64)])?.is_truthy() { return Ok(Value::Number(i as f64)); }
+                                        if it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64), Value::Object(arr.clone())])?.is_truthy() { return Ok(Value::Number(i as f64)); }
                                     }
                                     Ok(Value::Number(-1.0))
                                 },
@@ -1080,7 +1114,7 @@ impl<'a> Interpreter<'a> {
                                     let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                     let items = arr.borrow().elements.clone();
                                     for (i, v) in items.into_iter().enumerate().rev() {
-                                        if it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64)])?.is_truthy() { return Ok(v); }
+                                        if it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64), Value::Object(arr.clone())])?.is_truthy() { return Ok(v); }
                                     }
                                     Ok(Value::Undefined)
                                 },
@@ -1092,7 +1126,7 @@ impl<'a> Interpreter<'a> {
                                     let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                     let items = arr.borrow().elements.clone();
                                     for (i, v) in items.into_iter().enumerate().rev() {
-                                        if it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64)])?.is_truthy() { return Ok(Value::Number(i as f64)); }
+                                        if it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64), Value::Object(arr.clone())])?.is_truthy() { return Ok(Value::Number(i as f64)); }
                                     }
                                     Ok(Value::Number(-1.0))
                                 },
@@ -1158,7 +1192,7 @@ impl<'a> Interpreter<'a> {
                                     let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                     let items = arr.borrow().elements.clone();
                                     for (i, v) in items.into_iter().enumerate() {
-                                        if it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64)])?.is_truthy() { return Ok(Value::Bool(true)); }
+                                        if it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64), Value::Object(arr.clone())])?.is_truthy() { return Ok(Value::Bool(true)); }
                                     }
                                     Ok(Value::Bool(false))
                                 },
@@ -1170,7 +1204,7 @@ impl<'a> Interpreter<'a> {
                                     let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                     let items = arr.borrow().elements.clone();
                                     for (i, v) in items.into_iter().enumerate() {
-                                        if !it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64)])?.is_truthy() { return Ok(Value::Bool(false)); }
+                                        if !it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64), Value::Object(arr.clone())])?.is_truthy() { return Ok(Value::Bool(false)); }
                                     }
                                     Ok(Value::Bool(true))
                                 },
@@ -1199,7 +1233,7 @@ impl<'a> Interpreter<'a> {
                                     let mut start = 0;
                                     if args.get(1).is_none() && !items.is_empty() { acc = items[0].clone(); start = 1; }
                                     for (i, v) in items.into_iter().enumerate().skip(start) {
-                                        acc = it.invoke(Value::Undefined, cb.clone(), vec![acc, v, Value::Number(i as f64)])?;
+                                        acc = it.invoke(Value::Undefined, cb.clone(), vec![acc, v, Value::Number(i as f64), Value::Object(arr.clone())])?;
                                     }
                                     Ok(acc)
                                 },

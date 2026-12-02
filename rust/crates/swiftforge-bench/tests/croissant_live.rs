@@ -18,7 +18,7 @@ fn croissant_live_renders() {
 
 fn run_live() {
     let (mut page, report) =
-        navigate(&UreqFetcher::new(), "https://www.croissantlabs.com/en/contact", Viewport { width: 1280.0, height: 900.0 })
+        navigate(&UreqFetcher::new(), "https://www.croissantlabs.com/", Viewport { width: 1280.0, height: 900.0 })
             .expect("navigate");
     eprintln!("failed={} scripts={} modules={}", report.failed.len(), report.scripts, page.module_count());
     for e in report.failed.iter().take(10) { eprintln!("  FAIL: {e}"); }
@@ -45,5 +45,11 @@ fn run_live() {
     // Inspect the server-function fetch override used by the RPC.
     eprintln!("serverFns = {}", page.eval_for_test("(()=>{let s=self.__TSR_ROUTER__?.options?.serverFns; return s? JSON.stringify({keys:Object.keys(s), fetchType:typeof s.fetch}) : 'none'})()"));
     eprintln!("TSS_START = {}", page.eval_for_test("JSON.stringify(Object.keys(self.__TSS_START_OPTIONS__||{}))"));
+    eprintln!("spread undefined = {}", page.eval_for_test("(()=>{var r; return JSON.stringify({iconNode:5, ...r})})()"));
+    eprintln!("destructure undefined = {}", page.eval_for_test("(()=>{try{var {className, ...rest} = undefined; return JSON.stringify(rest)}catch(e){return 'THREW:'+(e&&e.message||e)}})()"));
+    eprintln!("forwardRef type = {}", page.eval_for_test("typeof React.forwardRef"));
+    let _ = page.eval_for_test("import('/assets/index-DOAXBSKl.js').then(function(m){var Icon=m.m('test',[['path',{d:'M0 0'}]]); self.__ic={type:typeof Icon, render:typeof Icon.render, to: String(Icon.$$typeof)};}).catch(function(e){self.__ic='err:'+(e&&e.message||e)}); 'set'");
+    for _ in 0..10 { let _ = page.run_script("0"); }
+    eprintln!("icon struct = {}", page.eval_for_test("JSON.stringify(self.__ic)"));
     eprintln!("html = {}", page.eval_for_test("document.body.innerHTML"));
 }

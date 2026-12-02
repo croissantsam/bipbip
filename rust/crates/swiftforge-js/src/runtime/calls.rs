@@ -33,6 +33,34 @@ impl<'a> Interpreter<'a> {
                     ..
                 } => {
                     if std::env::var("SF_DEBUG_CALL").is_ok() { eprintln!("USERCALL2 name={:?} async={:?} argc={} this={}", name, async_, params.len(), this.to_string()); }
+                    if name.as_deref() == Some("Oe") && std::env::var("SF_DEBUG_OE").is_ok() {
+                        match args.first() {
+                            Some(Value::Object(o)) => {
+                                let b = o.borrow();
+                                let parts: Vec<String> = b.keys().iter().map(|k| format!("{}={}", k, b.get(k).map(|v| v.to_string()).unwrap_or_default())).collect();
+                                eprintln!("OE props{{{}}}", parts.join(", "));
+                            }
+                            other => eprintln!("OE arg0={:?}", other.map(|v| v.to_string())),
+                        }
+                    }
+                    if name.as_deref() == Some("Eo") && std::env::var("SF_DEBUG_ICON").is_ok() {
+                        let d3 = match args.get(3) { Some(Value::Object(o)) => { let b=o.borrow(); format!("obj[{}]", b.keys().join(",")) } other => format!("{:?}", other.map(|v| v.to_string())) };
+                        let d4 = match args.get(4) { Some(Value::Object(o)) => { let b=o.borrow(); format!("obj[{}]", b.keys().join(",")) } other => format!("{:?}", other.map(|v| v.to_string())) };
+                        eprintln!("EO props={} second={}", d3, d4);
+                    }
+                    if std::env::var("SF_DEBUG_ICON").is_ok() && params.len() == 2 {
+                        let d0 = match args.first() { Some(Value::Object(o)) => { let b=o.borrow(); format!("obj[{}]", b.keys().join(",")) } other => format!("{:?}", other.map(|v| v.to_string())) };
+                        let d1 = match args.get(1) { Some(Value::Object(o)) => { let b=o.borrow(); format!("obj[{}]", b.keys().join(",")) } other => format!("{:?}", other.map(|v| v.to_string())) };
+                        if d0.contains("iconNode") || d1.contains("iconNode") || d0 == "Some(\"function\")" {
+                            eprintln!("ICON3 name={:?} arg0={} arg1={}", name, d0, d1);
+                        }
+                    }
+                    if name.as_deref() == Some("getDerivedStateFromError") && std::env::var("SF_DEBUG_GDSFE").is_ok() {
+                        let arg = args.first().cloned().unwrap_or(Value::Undefined);
+                        let stack = self.call_stack.iter().rev().take(12).cloned().collect::<Vec<_>>().join(" <- ");
+                        let desc = if let Value::Object(o) = &arg { let b = o.borrow(); format!("obj{{message={:?}}}", b.get("message").map(|m| m.to_string())) } else { arg.to_string() };
+                        eprintln!("GDSFE name={:?} arg={} stack=[{}]", name, desc, stack);
+                    }
                     if let Some(watch) = debug_watch() {
                         if name.as_deref() == Some(watch.as_str()) {
                             let argv: Vec<String> = args
@@ -128,7 +156,7 @@ impl<'a> Interpreter<'a> {
                         return self.call_with_this(this, t, args);
                     }
                 }
-                let module = self.current_module.clone().unwrap_or_default();
+                let module = self.current_module.clone().or_else(|| self.last_module.clone()).unwrap_or_default();
                 let line = self.last_call_line;
                 let off = self.last_call_offset;
                 let stack = {

@@ -172,6 +172,10 @@ impl<'a> Interpreter<'a> {
             }
             Stmt::Throw(e) => {
                 let v = self.eval(e, env)?;
+                if std::env::var("SF_DEBUG_THROW2").is_ok() && matches!(v, Value::Undefined | Value::Null) {
+                    let stack = self.call_stack.iter().rev().take(10).cloned().collect::<Vec<_>>().join(" <- ");
+                    eprintln!("THROW2 value={} mod={:?} off={} stack=[{}]", v.to_string(), self.current_module, self.last_call_offset, stack);
+                }
                 Ok(Completion::Throw(v))
             }
             Stmt::Break(label) => Ok(Completion::Break(label.clone())),
@@ -220,6 +224,10 @@ impl<'a> Interpreter<'a> {
                 }
                 // If thrown, run catch.
                 if let Some(v) = thrown.take() {
+                    if std::env::var("SF_DEBUG_CATCH").is_ok() && matches!(v, Value::Undefined | Value::Null) {
+                        let stack = self.call_stack.iter().rev().take(10).cloned().collect::<Vec<_>>().join(" <- ");
+                        eprintln!("CATCH value={} mod={:?} off={} stack=[{}]", v.to_string(), self.current_module, self.last_call_offset, stack);
+                    }
                     if let Some(cb) = catch_block {
                         // Create scope with catch param bound.
                         let scope = Scope::new(Some(env.clone()));
