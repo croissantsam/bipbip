@@ -87,12 +87,12 @@ final class PageSurfaceView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let image else { return }
         let ctx = NSGraphicsContext.current?.cgContext
-        ctx?.saveGState()
-        // Background: flip to match the engine's top-left buffer.
-        ctx?.translateBy(x: 0, y: bounds.height)
-        ctx?.scaleBy(x: 1, y: -1)
+        // Background: this view is not flipped, and a CGImage drawn into an
+        // unflipped context already puts the buffer's first row at the top —
+        // the same orientation the engine uses. Flipping the CTM here (as the
+        // old code did) drew every background, image and SVG upside down while
+        // CoreText text stayed upright.
         ctx?.draw(image, in: bounds)
-        ctx?.restoreGState()
 
         // Text: draw with CoreText in the view's (top-left) coordinate space.
         drawText(ctx)

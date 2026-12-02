@@ -171,6 +171,14 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     let has_definite_width = plant.rect.width > 0.0;
     let container_width = if has_definite_width { plant.rect.width } else { f32::MAX };
 
+    // flex-basis replaces the item's content-based main size before lines are
+    // measured (`flex: 1` is basis 0, so the item starts empty and is grown).
+    for child in plant.children.iter_mut() {
+        if let Some(basis) = child.flex_basis {
+            child.rect.width = basis.max(0.0);
+        }
+    }
+
     // Build lines of child indices.
     let mut lines: Vec<Vec<usize>> = Vec::new();
     let mut current: Vec<usize> = Vec::new();
@@ -217,14 +225,18 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         // their flex-shrink factor so they fit the container (e.g. a width:100%
         // input sharing a row with buttons).
         if has_definite_width && line_main > container_width {
-            let total_shrink: f32 = line.iter().map(|&idx| plant.children[idx].flex_shrink).sum();
+            // CSS weights shrink by `flex-shrink * base size`, so a wide item
+            // gives up more space than a narrow one.
+            let weight = |c: &LayoutBox| -> f32 {
+                if c.flex_shrink > 0.0 { c.flex_shrink * c.rect.width.max(1.0) } else { 0.0 }
+            };
+            let total_shrink: f32 = line.iter().map(|&idx| weight(&plant.children[idx])).sum();
             if total_shrink > 0.0 {
                 let overflow = line_main - container_width;
                 for &idx in line {
-                    let s = plant.children[idx].flex_shrink;
+                    let s = weight(&plant.children[idx]);
                     if s > 0.0 {
-                        let reduce = overflow * (s / total_shrink);
-                        let w = plant.children[idx].rect.width - reduce;
+                        let w = plant.children[idx].rect.width - overflow * (s / total_shrink);
                         plant.children[idx].rect.width = w.max(0.0);
                     }
                 }
@@ -240,12 +252,6 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         // space proportionally.
         let mut grew = false;
         if !column {
-            for &idx in line {
-                let b = plant.children[idx].flex_basis;
-                if b > 0.0 {
-                    plant.children[idx].rect.width = b;
-                }
-            }
             let total_grow: f32 = line.iter().map(|&idx| plant.children[idx].flex_grow).sum();
             if free > 0.0 && total_grow > 0.0 {
                 for &idx in line {
@@ -371,7 +377,7 @@ impl<'a> Builder<'a> {
                     gap: 0.0,
                     flex_grow: 0.0,
                     flex_shrink: 1.0,
-                    flex_basis: 0.0,
+                    flex_basis: None,
                     text_align: 0,
                     line_height: 0.0,
                     margin_auto_left: false,
@@ -410,13 +416,12 @@ impl<'a> Builder<'a> {
             .get("color")
             .and_then(|v| v.to_rgb())
             .unwrap_or((0, 0, 0));
-        let mut background = style.get("background-color").and_then(|v| v.to_rgb())
-            .or_else(|| style.get("background").and_then(|v| v.to_rgb()));
+        let mut background = resolve_background(&style);
         // Default chrome for form controls so they are visible without author CSS.
         if background.is_none() {
             match self.doc.node(id).tag() {
-                Some("input") | Some("textarea") | Some("select") => background = Some((0xF1, 0xF3, 0xF4)),
-                Some("button") => background = Some((0xE8, 0xEA, 0xED)),
+                Some("input") | Some("textarea") | Some("select") => background = Some((0xF1, 0xF3, 0xF4, 1.0)),
+                Some("button") => background = Some((0xE8, 0xEA, 0xED, 1.0)),
                 _ => {}
             }
         }
@@ -439,7 +444,9 @@ impl<'a> Builder<'a> {
         };
         let flex_grow = css_num(style.get("flex-grow")).unwrap_or(0.0);
         let flex_shrink = css_num(style.get("flex-shrink")).unwrap_or(1.0);
-        let flex_basis = style.get("flex-basis").map(|v| v.to_px(font_size, avail_width)).unwrap_or(0.0);
+        // `None` = auto (content size); `Some(0.0)` is a real basis from
+        // `flex: 1`, which must replace the content size before flexing.
+        let flex_basis = style.get("flex-basis").map(|v| v.to_px(font_size, avail_width));
         let padding = self.spacing(&style, "padding", avail_width);
         // Borders need per-side width/style/color resolution: `border` is a
         // shorthand (`1px solid #ccc`), not a spacing value.
@@ -517,7 +524,7 @@ impl<'a> Builder<'a> {
                 gap: 0.0,
                 flex_grow: 0.0,
                 flex_shrink: 1.0,
-                flex_basis: 0.0,
+                flex_basis: None,
                 text_align: 0,
                 line_height: 0.0,
                 margin_auto_left: false,
@@ -952,7 +959,15 @@ impl<'a> Builder<'a> {
             }
         }
 
-        // Measure main-axis extent.
+        // Measure main-axis extent, including the gaps between items: an
+        // intrinsic (shrink-to-fit) flex container must be wide enough for its
+        // items *and* their gaps, or it lays out a line wider than itself and
+        // wraps content that fits.
+        let gap_total = if children.len() > 1 {
+            gap * (children.len() - 1) as f32
+        } else {
+            0.0
+        };
         let main_extent: f32 = children
             .iter()
             .map(|c| {
@@ -962,7 +977,8 @@ impl<'a> Builder<'a> {
                     c.rect.width + c.margin.horizontal() + c.padding.horizontal() + c.border.horizontal()
                 }
             })
-            .sum();
+            .sum::<f32>()
+            + gap_total;
 
         let mut layout = base.clone();
         layout.kind = BoxKind::Flex;
@@ -1170,6 +1186,98 @@ impl<'a> Builder<'a> {
 /// Resolve per-side border widths and color from longhands, the
 /// `border-width`/`border-style`/`border-color` shorthands and the `border`
 /// shorthand itself. A side only exists when its style is not `none`.
+/// Resolve a box's background paint. Real gradients are not painted yet, so a
+/// gradient contributes its first color stop (with its alpha) instead of
+/// dropping the background entirely — glass/frosted panels are gradients.
+fn resolve_background(style: &ComputedStyle) -> Option<(u8, u8, u8, f32)> {
+    if let Some(c) = style.get("background-color").and_then(|v| v.to_rgba()) {
+        return Some(c);
+    }
+    for prop in ["background", "background-image"] {
+        let Some(v) = style.get(prop) else { continue };
+        if let Some(text) = css_text(v) {
+            if text.contains("gradient(") {
+                if let Some(c) = gradient_first_stop(&text) {
+                    return Some(c);
+                }
+                continue;
+            }
+        }
+        if let Some(c) = v.to_rgba() {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// The first real color stop of a `linear-gradient(...)`/`radial-gradient(...)`.
+fn gradient_first_stop(text: &str) -> Option<(u8, u8, u8, f32)> {
+    let open = text.find("gradient(")? + "gradient(".len();
+    let mut depth = 1usize;
+    let mut end = text.len();
+    for (i, ch) in text[open..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = open + i;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let body = &text[open..end];
+    let mut parts: Vec<&str> = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    for (i, ch) in body.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&body[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&body[start..]);
+    for part in parts {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        // A stop may be `#fff 40%` or `oklab(...) 0%`: take the color token,
+        // which ends at its closing parenthesis when it is a color function.
+        let color_text = if p.contains('(') && !p.starts_with('#') {
+            let mut d = 0usize;
+            let mut e = p.len();
+            for (i, ch) in p.char_indices() {
+                match ch {
+                    '(' => d += 1,
+                    ')' => {
+                        d -= 1;
+                        if d == 0 {
+                            e = i + 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            &p[..e]
+        } else {
+            p.split_whitespace().next().unwrap_or(p)
+        };
+        if let Some(c) = swiftforge_css::parse_value(color_text).and_then(|v| v.to_rgba()) {
+            return Some(c);
+        }
+    }
+    None
+}
+
 fn resolve_border(
     style: &ComputedStyle,
     font_size: f32,
@@ -1468,7 +1576,7 @@ fn make_text_box(text: String, lines: Vec<LineBox>, w: f32, h: f32, font_size: f
         gap: 0.0,
         flex_grow: 0.0,
         flex_shrink: 1.0,
-        flex_basis: 0.0,
+        flex_basis: None,
         text_align: 0,
         line_height: 0.0,
         margin_auto_left: false,

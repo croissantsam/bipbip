@@ -104,7 +104,8 @@ pub fn build_display_list(root: &LayoutBox) -> DisplayList {
 
 fn collect(b: &LayoutBox, list: &mut DisplayList) {
     // Background first (if any).
-    if let Some(bg) = b.background.filter(|_| !b.hidden) {
+    if let Some((r, g, bl, alpha)) = b.background.filter(|_| !b.hidden) {
+        let bg = (r, g, bl);
         let br = b.border_rect();
         list.items.push(DisplayItem {
             node: b.node.0,
@@ -117,7 +118,7 @@ fn collect(b: &LayoutBox, list: &mut DisplayList) {
                 },
                 color: bg,
                 border_radius: b.border_radius,
-                opacity: b.opacity,
+                opacity: b.opacity * alpha,
             },
         });
     }

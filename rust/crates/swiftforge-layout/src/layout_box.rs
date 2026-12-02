@@ -34,7 +34,7 @@ pub struct LayoutBox {
     pub border: Spacing,
     pub font_size: f32,
     pub color: (u8, u8, u8),
-    pub background: Option<(u8, u8, u8)>,
+    pub background: Option<(u8, u8, u8, f32)>,
     /// Border radius (px) for rounded corners.
     pub border_radius: f32,
     /// Resolved border color (RGB plus source alpha); `None` when no side paints.
@@ -54,7 +54,7 @@ pub struct LayoutBox {
     /// flex-shrink (default 1): share of negative free space (overflow).
     pub flex_shrink: f32,
     /// flex-basis main size in px; 0 = auto (use content size).
-    pub flex_basis: f32,
+    pub flex_basis: Option<f32>,
     /// Text alignment: 0=left,1=center,2=right.
     pub text_align: u8,
     /// Line height in px; 0 = default (1.2em).

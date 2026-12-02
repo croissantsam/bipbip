@@ -116,7 +116,7 @@ pub fn parse_value(input: &str) -> Option<Value> {
     // Modern color functions: rgb()/rgba()/hsl()/hsla()/oklch()/hwb().
     if let Some((r, g, b)) = parse_color(s) {
         if s.starts_with("rgb") || s.starts_with("hsl") || s.starts_with("oklch")
-            || s.starts_with("hwb") || s.starts_with("color(")
+            || s.starts_with("oklab") || s.starts_with("hwb") || s.starts_with("color(")
         {
             let a = color_alpha(s);
             return Some(if a < 0.999 {
@@ -273,6 +273,9 @@ fn parse_color(s: &str) -> Option<(u8, u8, u8)> {
     if let Some(rest) = s.strip_prefix("oklch(") {
         return parse_oklch(rest.strip_suffix(')')?);
     }
+    if let Some(rest) = s.strip_prefix("oklab(") {
+        return parse_oklab(rest.strip_suffix(')')?);
+    }
     if let Some(rest) = s.strip_prefix("hwb(") {
         return parse_hwb(rest.strip_suffix(')')?);
     }
@@ -405,8 +408,31 @@ fn parse_oklch(rest: &str) -> Option<(u8, u8, u8)> {
 
 fn oklch_to_srgb(l: f32, c: f32, h_rad: f32) -> (u8, u8, u8) {
     // OKLCH -> OKLab
-    let a = c * h_rad.cos();
-    let b = c * h_rad.sin();
+    oklab_to_srgb(l, c * h_rad.cos(), c * h_rad.sin())
+}
+
+/// Parse `oklab(L a b)` (L in 0–1 or %, a/b as numbers) → sRGB.
+fn parse_oklab(rest: &str) -> Option<(u8, u8, u8)> {
+    let (comps, alpha) = split_components(rest);
+    if comps.len() < 3 {
+        return None;
+    }
+    let l = if let Some(p) = comps[0].strip_suffix('%') {
+        p.trim().parse::<f32>().ok()? / 100.0
+    } else {
+        comps[0].trim().parse::<f32>().ok()?
+    };
+    let a_axis = comps[1].trim().parse::<f32>().ok()?;
+    let b_axis = comps[2].trim().parse::<f32>().ok()?;
+    let a = alpha.unwrap_or(1.0).clamp(0.0, 1.0);
+    if a <= 0.0 {
+        return None;
+    }
+    let (r, g, b) = oklab_to_srgb(l, a_axis, b_axis);
+    Some(over_white(r, g, b, a))
+}
+
+fn oklab_to_srgb(l: f32, a: f32, b: f32) -> (u8, u8, u8) {
     // OKLab -> LMS (nonlinear)
     let l_ = l + 0.3963377774 * a + 0.2158037573 * b;
     let m_ = l - 0.1055613458 * a - 0.0638541728 * b;
@@ -527,12 +553,30 @@ fn parse_color_mix(s: &str) -> Option<Value> {
         let t = t.split_whitespace().next().unwrap_or(t);
         parse_value(t).and_then(|v| v.to_rgb())
     };
-    let c1 = parse_color(parts[0])?;
-    let c2 = parse_color(parts[1])?;
     // weights (default 50/50)
     let w1 = parts[0].split_whitespace().nth(1).and_then(|x| x.strip_suffix('%')).and_then(|x| x.parse::<f32>().ok()).unwrap_or(50.0);
     let w2 = parts[1].split_whitespace().nth(1).and_then(|x| x.strip_suffix('%')).and_then(|x| x.parse::<f32>().ok()).unwrap_or(50.0);
     let total = (w1 + w2).max(1.0);
+    let is_transparent = |t: &str| {
+        t.split_whitespace()
+            .next()
+            .map(|x| x.eq_ignore_ascii_case("transparent"))
+            .unwrap_or(false)
+    };
+    // `color-mix(in oklab, X 45%, transparent)` is X at 45% alpha.
+    let (c1, c2) = (parse_color(parts[0]), parse_color(parts[1]));
+    if let (Some(c), true) = (c1, is_transparent(parts[1])) {
+        let al = (w1 / total).clamp(0.0, 1.0);
+        let (r, g, bl) = over_white(c.0, c.1, c.2, al);
+        return Some(Value::ColorA(r, g, bl, al));
+    }
+    if let (Some(c), true) = (c2, is_transparent(parts[0])) {
+        let al = (w2 / total).clamp(0.0, 1.0);
+        let (r, g, bl) = over_white(c.0, c.1, c.2, al);
+        return Some(Value::ColorA(r, g, bl, al));
+    }
+    let c1 = c1?;
+    let c2 = c2?;
     let a = w1 / total;
     let b = w2 / total;
     let r = (c1.0 as f32 * a + c2.0 as f32 * b).round() as u8;

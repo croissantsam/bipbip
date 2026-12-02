@@ -276,3 +276,63 @@ fn translucent_border_keeps_alpha() {
     assert_eq!((r, g, b), (255, 255, 255));
     assert!((a - 0.12).abs() < 0.01, "alpha={a}");
 }
+
+#[test]
+fn flex_basis_zero_item_grows_into_free_space() {
+    let (doc, root) = layout(
+        "<div class='row'><div class='a'>a</div><div class='fill'></div><div class='b'>b</div></div>",
+        ".row{display:flex;width:300px;gap:10px}.a{width:50px}.b{width:40px}.fill{flex:1}",
+        300.0,
+    );
+    let row = find(&root, "div", &doc).unwrap();
+    let widths: Vec<f32> = row.children.iter().map(|c| c.rect.width).collect();
+    // 300 - 50 - 40 - 2 gaps of 10 = 190 for the `flex: 1` item.
+    assert!((widths[1] - 190.0).abs() < 0.5, "widths={widths:?}");
+    // The fixed items keep their size: the flexed item must not push them.
+    assert!((widths[0] - 50.0).abs() < 0.5, "widths={widths:?}");
+    assert!((widths[2] - 40.0).abs() < 0.5, "widths={widths:?}");
+}
+
+#[test]
+fn intrinsic_flex_width_includes_gaps() {
+    // A shrink-to-fit row must be wide enough for its items plus the gaps,
+    // otherwise its own line overflows and wraps.
+    let (doc, root) = layout(
+        "<div class='wrap'><div class='row'><div class='a'>aa</div><div class='b'>bb</div></div></div>",
+        ".wrap{display:flex;width:800px}.row{display:flex;gap:20px}.a,.b{width:50px}",
+        800.0,
+    );
+    let wrap = find(&root, "div", &doc).unwrap();
+    let row = &wrap.children[0];
+    assert!((row.rect.width - 120.0).abs() < 0.5, "row width={}", row.rect.width);
+    assert_eq!(row.children.len(), 2);
+    assert!(
+        (row.children[0].rect.y - row.children[1].rect.y).abs() < 0.5,
+        "items must stay on one line"
+    );
+}
+
+#[test]
+fn link_color_is_inherited_not_black() {
+    // A flex parent blockifies the link so it gets its own box.
+    let (doc, root) = layout(
+        "<div class='muted row'><a href='/x'>link</a></div>",
+        "a{color:inherit}.muted{color:#5f4739}.row{display:flex}",
+        400.0,
+    );
+    let link = find(&root, "a", &doc).unwrap();
+    assert_eq!(link.color, (95, 71, 57));
+}
+
+#[test]
+fn gradient_background_uses_first_stop() {
+    let (doc, root) = layout(
+        "<div class='glassish'>x</div>",
+        ".glassish{background:linear-gradient(135deg,oklab(100% 0 5.96046e-8/.55),oklab(100% 0 5.96046e-8/.15))}",
+        400.0,
+    );
+    let b = find(&root, "div", &doc).unwrap();
+    let (r, g, bl, a) = b.background.expect("gradient should yield a background");
+    assert_eq!((r, g, bl), (255, 255, 255));
+    assert!((a - 0.55).abs() < 0.01, "alpha={a}");
+}

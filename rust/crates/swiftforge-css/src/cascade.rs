@@ -234,13 +234,13 @@ fn compute_subtree(
             .then(a.0.cmp(&b.0))
     });
     for (_, _, _, name, value) in winners {
-        style.set(&name, value);
+        apply_declaration(&mut style, parent, &name, value);
     }
 
     // Inline `style` declarations are author-level and win over the sheet.
     if let Some(inline) = doc.node(id).attributes().get("style") {
         for decl in crate::parser::parse_inline_style(inline) {
-            style.set(&decl.name, decl.value);
+            apply_declaration(&mut style, parent, &decl.name, decl.value);
         }
     }
 
@@ -290,6 +290,35 @@ fn compute_subtree(
         if doc.node(child).kind() == NodeKind::Element {
             compute_subtree(doc, child, sheet, rule_order, Some(&style), out, viewport_width, index);
         }
+    }
+}
+
+/// Apply one declaration, resolving the CSS-wide keywords. `inherit` (and
+/// `unset` on an inherited property) takes the parent's computed value instead
+/// of being read as a literal keyword value — preflight's `a { color: inherit }`
+/// otherwise left every link black instead of the surrounding text color.
+fn apply_declaration(
+    style: &mut ComputedStyle,
+    parent: Option<&ComputedStyle>,
+    name: &str,
+    value: Value,
+) {
+    let keyword = match &value {
+        Value::Ident(s) | Value::Raw(s) => s.trim().to_ascii_lowercase(),
+        _ => String::new(),
+    };
+    let inherits = INHERITED.iter().any(|p| *p == name);
+    let take_parent = |style: &mut ComputedStyle| match parent.and_then(|p| p.get(name).cloned()) {
+        Some(v) => style.set(name, v),
+        None => style.set(name, Value::Ident("unset".to_string())),
+    };
+    match keyword.as_str() {
+        "inherit" => take_parent(style),
+        "unset" | "revert" | "revert-layer" if inherits => take_parent(style),
+        "initial" | "unset" | "revert" | "revert-layer" => {
+            style.set(name, Value::Ident("unset".to_string()));
+        }
+        _ => style.set(name, value),
     }
 }
 
