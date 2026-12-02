@@ -81,6 +81,52 @@ impl Canvas {
         }
     }
 
+    /// Paint a border ring: inside the (rounded) border rect but outside the
+    /// rect inset by the per-side border widths.
+    fn draw_border(
+        &mut self,
+        rect: &Rect,
+        color: Color,
+        radius: f32,
+        widths: (f32, f32, f32, f32),
+        alpha: f32,
+    ) {
+        let (top, right, bottom, left) = widths;
+        if top <= 0.0 && right <= 0.0 && bottom <= 0.0 && left <= 0.0 {
+            return;
+        }
+        let a = alpha.clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return;
+        }
+        let rad = radius.max(0.0).min(rect.width / 2.0).min(rect.height / 2.0);
+        let inner = Rect {
+            x: rect.x + left,
+            y: rect.y + top,
+            width: (rect.width - left - right).max(0.0),
+            height: (rect.height - top - bottom).max(0.0),
+        };
+        let inner_rad = (rad - top.max(right).max(bottom).max(left)).max(0.0);
+        let x0 = rect.x.max(0.0) as usize;
+        let y0 = rect.y.max(0.0) as usize;
+        let x1 = ((rect.x + rect.width).max(0.0) as usize).min(self.width);
+        let y1 = ((rect.y + rect.height).max(0.0) as usize).min(self.height);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                if !inside_rounded(px, py, rect, rad) || inside_rounded(px, py, &inner, inner_rad) {
+                    continue;
+                }
+                let idx = (y * self.width + x) * 4;
+                self.pixels[idx] = (color.r as f32 * a + self.pixels[idx] as f32 * (1.0 - a)) as u8;
+                self.pixels[idx + 1] = (color.g as f32 * a + self.pixels[idx + 1] as f32 * (1.0 - a)) as u8;
+                self.pixels[idx + 2] = (color.b as f32 * a + self.pixels[idx + 2] as f32 * (1.0 - a)) as u8;
+                self.pixels[idx + 3] = 255;
+            }
+        }
+    }
+
     fn draw_image(&mut self, rect: &Rect, pixels: &[u8], img_width: u32, img_height: u32) {
         if img_width == 0 || img_height == 0 || pixels.is_empty() { return; }
         let dst_x0 = rect.x.max(0.0) as usize;
@@ -113,6 +159,15 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
             Paint::FillRect { rect, color, border_radius, opacity } => {
                 canvas.fill_rect_rounded(rect, Color { r: color.0, g: color.1, b: color.2 }, *border_radius, *opacity);
             }
+            Paint::BorderRect { rect, color, border_radius, top, right, bottom, left, opacity } => {
+                canvas.draw_border(
+                    rect,
+                    Color { r: color.0, g: color.1, b: color.2 },
+                    *border_radius,
+                    (*top, *right, *bottom, *left),
+                    *opacity,
+                );
+            }
             Paint::Image { rect, pixels, img_width, img_height } => {
                 canvas.draw_image(rect, pixels, *img_width, *img_height);
             }
@@ -137,6 +192,15 @@ pub fn render_without_text(list: &DisplayList, width: usize, height: usize) -> C
     for item in &list.items {
         match &item.paint {
             Paint::FillRect { rect, color, opacity, .. } => canvas.fill_rect(rect, Color { r: color.0, g: color.1, b: color.2 }, *opacity),
+            Paint::BorderRect { rect, color, border_radius, top, right, bottom, left, opacity } => {
+                canvas.draw_border(
+                    rect,
+                    Color { r: color.0, g: color.1, b: color.2 },
+                    *border_radius,
+                    (*top, *right, *bottom, *left),
+                    *opacity,
+                );
+            }
             Paint::Image { rect, pixels, img_width, img_height } => canvas.draw_image(rect, pixels, *img_width, *img_height),
             _ => {}
         }
@@ -169,6 +233,33 @@ pub fn collect_text_runs(list: &DisplayList) -> Vec<TextRun> {
         }
     }
     out
+}
+
+/// Is a point inside an axis-aligned rect with rounded corners?
+fn inside_rounded(px: f32, py: f32, rect: &Rect, radius: f32) -> bool {
+    if px < rect.x || py < rect.y || px > rect.x + rect.width || py > rect.y + rect.height {
+        return false;
+    }
+    if radius <= 0.0 {
+        return true;
+    }
+    let cx = if px < rect.x + radius {
+        rect.x + radius
+    } else if px > rect.x + rect.width - radius {
+        rect.x + rect.width - radius
+    } else {
+        px
+    };
+    let cy = if py < rect.y + radius {
+        rect.y + radius
+    } else if py > rect.y + rect.height - radius {
+        rect.y + rect.height - radius
+    } else {
+        py
+    };
+    let dx = px - cx;
+    let dy = py - cy;
+    dx * dx + dy * dy <= radius * radius
 }
 
 /// Draw text as a row of filled blocks approximating glyph coverage. This is a

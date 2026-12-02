@@ -90,3 +90,32 @@ fn image_paint_renders() {
     let canvas = swiftforge_render::render(&list, 1, 1);
     assert_eq!(&canvas.pixels[0..4], &[200, 10, 10, 255]);
 }
+
+#[test]
+fn border_rect_paints_a_ring() {
+    use swiftforge_display::{DisplayItem, Paint, Rect};
+    let list = swiftforge_display::DisplayList {
+        items: vec![DisplayItem {
+            node: 0,
+            paint: Paint::BorderRect {
+                rect: Rect { x: 2.0, y: 2.0, width: 6.0, height: 6.0 },
+                color: (255, 0, 0),
+                border_radius: 0.0,
+                top: 2.0,
+                right: 2.0,
+                bottom: 2.0,
+                left: 2.0,
+                opacity: 1.0,
+            },
+        }],
+    };
+    let canvas = render(&list, 10, 10);
+    let px = |x: usize, y: usize| {
+        let i = (y * 10 + x) * 4;
+        [canvas.pixels[i], canvas.pixels[i + 1], canvas.pixels[i + 2]]
+    };
+    assert_eq!(px(2, 4), [255, 0, 0], "left edge painted");
+    assert_eq!(px(4, 2), [255, 0, 0], "top edge painted");
+    assert_eq!(px(5, 5), [255, 255, 255], "interior untouched");
+    assert_eq!(px(0, 0), [255, 255, 255], "outside untouched");
+}

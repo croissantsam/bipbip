@@ -344,6 +344,7 @@ fn value_to_css(v: &Value) -> String {
         }),
         Value::Number(n) => n.to_string(),
         Value::Color(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+        Value::ColorA(r, g, b, a) => format!("rgba({r},{g},{b},{a})"),
         Value::NamedColor(c) => match c {
             crate::value::NamedColor::Black => "black",
             crate::value::NamedColor::White => "white",

@@ -363,6 +363,7 @@ impl<'a> Builder<'a> {
                     color: (0, 0, 0),
                     background: None,
                     border_radius: 0.0,
+                    border_color: None,
                     flex_column: false,
                     flex_wrap: false,
                     justify_content: 0,
@@ -440,7 +441,10 @@ impl<'a> Builder<'a> {
         let flex_shrink = css_num(style.get("flex-shrink")).unwrap_or(1.0);
         let flex_basis = style.get("flex-basis").map(|v| v.to_px(font_size, avail_width)).unwrap_or(0.0);
         let padding = self.spacing(&style, "padding", avail_width);
-        let border = self.spacing(&style, "border", avail_width);
+        // Borders need per-side width/style/color resolution: `border` is a
+        // shorthand (`1px solid #ccc`), not a spacing value.
+        let resolved_border = resolve_border(&style, font_size, avail_width, color);
+        let border = resolved_border.0;
 
         // Resolve position offsets.
         let position = match style.get("position") {
@@ -505,6 +509,7 @@ impl<'a> Builder<'a> {
                 color,
                 background: None,
                 border_radius: 0.0,
+                border_color: None,
                 flex_column: false,
                 flex_wrap: false,
                 justify_content: 0,
@@ -571,6 +576,7 @@ impl<'a> Builder<'a> {
             color,
             background,
             border_radius,
+            border_color: resolved_border.1,
             flex_column: false,
             flex_wrap: false,
             justify_content: 0,
@@ -1161,6 +1167,191 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// Resolve per-side border widths and color from longhands, the
+/// `border-width`/`border-style`/`border-color` shorthands and the `border`
+/// shorthand itself. A side only exists when its style is not `none`.
+fn resolve_border(
+    style: &ComputedStyle,
+    font_size: f32,
+    container: f32,
+    current_color: (u8, u8, u8),
+) -> (Spacing, Option<(u8, u8, u8, f32)>) {
+    let shorthand = style.get("border").and_then(css_text);
+    let mut widths = Spacing::default();
+    let mut color: Option<(u8, u8, u8, f32)> = None;
+
+    for (idx, side) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
+        let side_style = style
+            .get(&format!("border-{side}-style"))
+            .and_then(css_text)
+            .or_else(|| {
+                style.get("border-style").map(|v| match css_text(v) {
+                    Some(s) => pick_shorthand(&s, idx),
+                    None => String::new(),
+                })
+            })
+            .or_else(|| shorthand.as_deref().and_then(shorthand_style))
+            .unwrap_or_default();
+        let side_style = side_style.trim().to_ascii_lowercase();
+        if !is_border_style(&side_style) || side_style == "none" || side_style == "hidden" {
+            continue;
+        }
+
+        let side_width = style
+            .get(&format!("border-{side}-width"))
+            .map(|v| v.to_px(font_size, container))
+            .or_else(|| {
+                style.get("border-width").map(|v| match css_text(v) {
+                    Some(s) => length_token_px(&pick_shorthand(&s, idx), font_size, container)
+                        .unwrap_or(0.0),
+                    None => v.to_px(font_size, container),
+                })
+            })
+            .or_else(|| shorthand.as_deref().and_then(|s| shorthand_width(s, font_size, container)))
+            .unwrap_or(0.0);
+        if side_width <= 0.0 {
+            continue;
+        }
+        match side {
+            "top" => widths.top = side_width,
+            "right" => widths.right = side_width,
+            "bottom" => widths.bottom = side_width,
+            _ => widths.left = side_width,
+        }
+
+        let side_color = style
+            .get(&format!("border-{side}-color"))
+            .and_then(|v| v.to_rgba())
+            .or_else(|| {
+                style.get("border-color").and_then(|v| match css_text(v) {
+                    Some(s) => swiftforge_css::Value::Raw(pick_shorthand(&s, idx)).to_rgba(),
+                    None => v.to_rgba(),
+                })
+            })
+            .or_else(|| shorthand.as_deref().and_then(shorthand_color).map(|c| (c.0, c.1, c.2, 1.0)))
+            .unwrap_or((current_color.0, current_color.1, current_color.2, 1.0));
+        color = Some(side_color);
+    }
+    (widths, color)
+}
+
+/// Parse a bare length token (`2px`, `0.125rem`, `50%`) to pixels.
+fn length_token_px(token: &str, font_size: f32, container: f32) -> Option<f32> {
+    let t = token.trim();
+    let (number, unit) = if let Some(n) = t.strip_suffix("px") {
+        (n, "px")
+    } else if let Some(n) = t.strip_suffix("rem") {
+        (n, "rem")
+    } else if let Some(n) = t.strip_suffix("em") {
+        (n, "em")
+    } else if let Some(n) = t.strip_suffix('%') {
+        (n, "%")
+    } else {
+        (t, "")
+    };
+    let value: f32 = number.trim().parse().ok()?;
+    Some(match unit {
+        "px" => value,
+        "rem" => value * 16.0,
+        "em" => value * font_size,
+        "%" => value / 100.0 * container,
+        _ => value,
+    })
+}
+
+fn css_text(v: &swiftforge_css::Value) -> Option<String> {
+    match v {
+        swiftforge_css::Value::Ident(s) | swiftforge_css::Value::Raw(s) => Some(s.trim().to_string()),
+        _ => None,
+    }
+}
+
+fn is_border_style(t: &str) -> bool {
+    matches!(
+        t,
+        "none" | "hidden" | "dotted" | "dashed" | "solid" | "double" | "groove" | "ridge" | "inset" | "outset"
+    )
+}
+
+/// Pick the value for side `idx` out of a 1–4 value CSS shorthand.
+fn pick_shorthand(s: &str, idx: usize) -> String {
+    let s = s.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    // A single functional value (`rgb(...)`, `oklch(...)`, `color-mix(...)`) is
+    // one value even though it contains spaces.
+    if let Some(open) = s.find('(') {
+        if s.ends_with(')') && !s[..open].contains(' ') {
+            return s.to_string();
+        }
+    }
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    match parts.len() {
+        0 => String::new(),
+        1 => parts[0].to_string(),
+        2 => if idx % 2 == 0 { parts[0] } else { parts[1] }.to_string(),
+        3 => match idx {
+            0 => parts[0],
+            2 => parts[2],
+            _ => parts[1],
+        }
+        .to_string(),
+        _ => parts[idx.min(3)].to_string(),
+    }
+}
+
+/// Width token inside a `border` shorthand (`1px solid #ccc`).
+fn shorthand_width(s: &str, font_size: f32, container: f32) -> Option<f32> {
+    for tok in s.split_whitespace() {
+        match tok {
+            "thin" => return Some(1.0),
+            "medium" => return Some(3.0),
+            "thick" => return Some(5.0),
+            "0" => return Some(0.0),
+            _ => {}
+        }
+        if is_border_style(tok) || tok.starts_with('#') || tok.contains('(') {
+            continue;
+        }
+        if let Some(px) = length_token_px(tok, font_size, container) {
+            return Some(px);
+        }
+    }
+    None
+}
+
+/// Style keyword inside a `border` shorthand.
+fn shorthand_style(s: &str) -> Option<String> {
+    s.split_whitespace()
+        .find(|t| is_border_style(t))
+        .map(|t| t.to_string())
+}
+
+/// Color token inside a `border` shorthand.
+fn shorthand_color(s: &str) -> Option<(u8, u8, u8)> {
+    if let Some(open) = s.find('(') {
+        if let Some(close) = s.rfind(')') {
+            let name_start = s[..open]
+                .rfind(|c: char| c.is_whitespace())
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            if let Some(c) = swiftforge_css::Value::Raw(s[name_start..=close].to_string()).to_rgb() {
+                return Some(c);
+            }
+        }
+    }
+    for tok in s.split_whitespace() {
+        if is_border_style(tok) || tok == "0" {
+            continue;
+        }
+        if let Some(c) = swiftforge_css::Value::Raw(tok.to_string()).to_rgb() {
+            return Some(c);
+        }
+    }
+    None
+}
+
 /// Mark a box and everything below it as not painted.
 fn hide_subtree(b: &mut LayoutBox) {
     b.hidden = true;
@@ -1269,6 +1460,7 @@ fn make_text_box(text: String, lines: Vec<LineBox>, w: f32, h: f32, font_size: f
         color,
         background: None,
         border_radius: 0.0,
+        border_color: None,
         flex_column: false,
         flex_wrap: false,
         justify_content: 0,

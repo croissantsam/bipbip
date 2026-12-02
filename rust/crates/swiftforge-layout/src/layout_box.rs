@@ -37,6 +37,8 @@ pub struct LayoutBox {
     pub background: Option<(u8, u8, u8)>,
     /// Border radius (px) for rounded corners.
     pub border_radius: f32,
+    /// Resolved border color (RGB plus source alpha); `None` when no side paints.
+    pub border_color: Option<(u8, u8, u8, f32)>,
     /// For flex containers: true = column direction.
     pub flex_column: bool,
     /// For flex containers: wrap onto multiple lines.

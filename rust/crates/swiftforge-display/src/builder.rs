@@ -21,6 +21,17 @@ pub enum Paint {
         border_radius: f32,
         opacity: f32,
     },
+    /// Draw a border ring around the box's border rect.
+    BorderRect {
+        rect: Rect,
+        color: (u8, u8, u8),
+        border_radius: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+        left: f32,
+        opacity: f32,
+    },
     /// Draw an RGBA image scaled into rect.
     Image {
         rect: Rect,
@@ -57,6 +68,7 @@ impl DisplayList {
         for it in &mut self.items {
             match &mut it.paint {
                 Paint::FillRect { rect, .. } => rect.y += dy,
+                Paint::BorderRect { rect, .. } => rect.y += dy,
                 Paint::Image { rect, .. } => rect.y += dy,
                 Paint::TextRun { baseline_y, .. } => *baseline_y += dy,
             }
@@ -69,7 +81,9 @@ impl DisplayList {
         let mut m = 0.0f32;
         for it in &self.items {
             match &it.paint {
-                Paint::FillRect { rect, .. } | Paint::Image { rect, .. } => {
+                Paint::FillRect { rect, .. }
+                | Paint::BorderRect { rect, .. }
+                | Paint::Image { rect, .. } => {
                     m = m.max(rect.y + rect.height)
                 }
                 Paint::TextRun { baseline_y, font_size, .. } => {
@@ -106,6 +120,35 @@ fn collect(b: &LayoutBox, list: &mut DisplayList) {
                 opacity: b.opacity,
             },
         });
+    }
+
+    // Border ring, above the background and below the content.
+    if !b.hidden {
+        if let Some((r, g, bl, alpha)) = b.border_color {
+            let color = (r, g, bl);
+            let bw = b.border;
+            if bw.top > 0.0 || bw.right > 0.0 || bw.bottom > 0.0 || bw.left > 0.0 {
+                let br = b.border_rect();
+                list.items.push(DisplayItem {
+                    node: b.node.0,
+                    paint: Paint::BorderRect {
+                        rect: Rect {
+                            x: br.x,
+                            y: br.y,
+                            width: br.width,
+                            height: br.height,
+                        },
+                        color,
+                        border_radius: b.border_radius,
+                        top: bw.top,
+                        right: bw.right,
+                        bottom: bw.bottom,
+                        left: bw.left,
+                        opacity: b.opacity * alpha,
+                    },
+                });
+            }
+        }
     }
 
     // Text lines.

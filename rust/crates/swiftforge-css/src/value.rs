@@ -11,6 +11,9 @@ pub enum Value {
     Number(f32),
     /// A hex color `#rgb` / `#rrggbb`.
     Color(u8, u8, u8),
+    /// A translucent color: RGB already composited over white for painting,
+    /// plus the source alpha so borders/rings can be drawn see-through.
+    ColorA(u8, u8, u8, f32),
     /// A named color (small set).
     NamedColor(NamedColor),
     /// A `var(--name, fallback)` reference (resolved during cascade).
@@ -78,11 +81,20 @@ impl Value {
         match self {
             Value::Raw(s) | Value::Ident(s) => parse_color(s),
             Value::Color(r, g, b) => Some((*r, *g, *b)),
+            Value::ColorA(r, g, b, _) => Some((*r, *g, *b)),
             // `transparent` paints nothing; painting it as black would fill
             // elements that authors expect to be see-through.
             Value::NamedColor(NamedColor::Transparent) => None,
             Value::NamedColor(c) => Some(named_to_rgb(*c)),
             _ => None,
+        }
+    }
+
+    /// Resolve to RGB plus the source alpha (1.0 for opaque colors).
+    pub fn to_rgba(&self) -> Option<(u8, u8, u8, f32)> {
+        match self {
+            Value::ColorA(r, g, b, a) => Some((*r, *g, *b, *a)),
+            other => other.to_rgb().map(|(r, g, b)| (r, g, b, 1.0)),
         }
     }
 }
@@ -106,7 +118,12 @@ pub fn parse_value(input: &str) -> Option<Value> {
         if s.starts_with("rgb") || s.starts_with("hsl") || s.starts_with("oklch")
             || s.starts_with("hwb") || s.starts_with("color(")
         {
-            return Some(Value::Color(r, g, b));
+            let a = color_alpha(s);
+            return Some(if a < 0.999 {
+                Value::ColorA(r, g, b, a)
+            } else {
+                Value::Color(r, g, b)
+            });
         }
     }
     if let Some(v) = parse_var(s) {
@@ -168,7 +185,7 @@ fn parse_hex(hex: &str) -> Option<Value> {
                 return None; // fully transparent: paint nothing
             }
             let (r, g, b) = over_white(r, g, b, a);
-            Some(Value::Color(r, g, b))
+            Some(Value::ColorA(r, g, b, a))
         }
         6 => {
             let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -185,10 +202,31 @@ fn parse_hex(hex: &str) -> Option<Value> {
                 return None; // fully transparent: paint nothing
             }
             let (r, g, b) = over_white(r, g, b, a);
-            Some(Value::Color(r, g, b))
+            Some(Value::ColorA(r, g, b, a))
         }
         _ => None,
     }
+}
+
+/// The alpha carried by a color notation (1.0 when it has none).
+fn color_alpha(s: &str) -> f32 {
+    let s = s.trim();
+    if let Some(hex) = s.strip_prefix('#') {
+        return match hex.len() {
+            4 => u8::from_str_radix(&hex[3..4], 16).map(|a| a as f32 / 15.0).unwrap_or(1.0),
+            8 => u8::from_str_radix(&hex[6..8], 16).map(|a| a as f32 / 255.0).unwrap_or(1.0),
+            _ => 1.0,
+        };
+    }
+    if let (Some(open), Some(close)) = (s.find('('), s.rfind(')')) {
+        if open < close {
+            let (_, a) = split_components(&s[open + 1..close]);
+            if let Some(a) = a {
+                return a.clamp(0.0, 1.0);
+            }
+        }
+    }
+    1.0
 }
 
 /// Composite a color with alpha over a white background (the engine does not
