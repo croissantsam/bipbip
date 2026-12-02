@@ -9,6 +9,8 @@ pub struct Timer {
     pub due: f64,
     pub interval: Option<f64>,
     pub callback: swiftforge_js::Value,
+    /// How many times this timer has fired (used to bound runaway intervals).
+    pub fires: u64,
 }
 
 /// A queue of timers ordered by due time, plus a requestAnimationFrame queue
@@ -43,6 +45,7 @@ impl TimerQueue {
                 due,
                 interval,
                 callback,
+                fires: 0,
             },
         );
         id
@@ -90,9 +93,21 @@ impl TimerQueue {
 
     fn fire_id(&mut self, id: u64) -> Option<swiftforge_js::Value> {
         let timer = self.timers.get(&id)?.clone();
+        // Bound runaway intervals: a `setInterval` reschedules itself forever,
+        // so draining timers in virtual time would never terminate. After a
+        // generous number of fires, drop it. One-shot timeouts are unaffected.
+        let max_fires = std::env::var("SF_INTERVAL_MAX")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(1000);
         if let Some(interval) = timer.interval {
+            if timer.fires >= max_fires {
+                self.timers.remove(&id);
+                return Some(timer.callback);
+            }
             if let Some(t) = self.timers.get_mut(&id) {
                 t.due = self.now + interval;
+                t.fires += 1;
             }
         } else {
             self.timers.remove(&id);

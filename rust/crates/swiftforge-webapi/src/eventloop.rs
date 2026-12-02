@@ -33,15 +33,28 @@ impl EventLoop {
     }
 
     /// Drain timers (firing each in virtual-clock order) and microtasks.
+    ///
+    /// Bounded to avoid an infinite loop when a page schedules a recurring
+    /// `setInterval`: an interval re-uses the same timer id and reschedules
+    /// itself forever, so draining "to completion" in virtual time would never
+    /// terminate. A generous cap lets React's `setTimeout` scheduler chains
+    /// (which allocate fresh ids and end naturally) finish, while runaway
+    /// intervals stop. Override with `SF_PUMP_MAX`.
     fn pump(interp: &mut Interpreter, ctx: &WebContext) -> swiftforge_js::Result<()> {
+        let max: u64 = std::env::var("SF_PUMP_MAX")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(50_000);
+        let mut fired: u64 = 0;
         loop {
             let cb = ctx.state.timers.borrow_mut().fire_next();
             match cb {
-                Some(cb) => {
+                Some(cb) if fired < max => {
+                    fired += 1;
                     interp.invoke(Value::Undefined, cb, Vec::new())?;
                     interp.drain_microtasks()?;
                 }
-                None => break,
+                _ => break,
             }
         }
         interp.drain_microtasks()?;

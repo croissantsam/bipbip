@@ -28,10 +28,13 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
     url: &str,
     viewport: Viewport,
 ) -> Result<(InteractivePage, NavigationReport), String> {
+    let t0 = std::time::Instant::now();
     let resp = fetcher
         .fetch(url, RedirectPolicy::default())
         .map_err(|e| e.to_string())?;
     let resource = resp.into_resource();
+    let dbg = std::env::var("SF_DEBUG_TIME").is_ok();
+    if dbg { eprintln!("[time] doc fetch {:?}", t0.elapsed()); }
     if !resource.is_html() {
         return Err(format!(
             "expected HTML at {url}, got content-type {}",
@@ -81,6 +84,7 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
     }
 
     let mut page = InteractivePage::new(&html, viewport);
+    if dbg { eprintln!("[time] parse+css {:?}", t0.elapsed()); }
     page.set_fetcher(Rc::new(fetcher.clone()));
     page.set_page_url(final_url.clone());
     if !css.is_empty() {
@@ -106,18 +110,23 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
         if !seen.insert(src.clone()) {
             continue;
         }
+        let ts = std::time::Instant::now();
         match fetcher.fetch(&src, RedirectPolicy::default()) {
             Ok(r) => {
                 let res = r.into_resource();
+                if dbg { eprintln!("[time]   fetched {} {:?}", src.rsplit('/').next().unwrap_or(&src), ts.elapsed()); }
+                let te = std::time::Instant::now();
                 if let Err(e) = page.run_script_as(&res.text(), sid) {
                     report.failed.push(format!("{src}: script error: {e}"));
                 } else {
                     report.scripts += 1;
                 }
+                if dbg { eprintln!("[time]   ran {} {:?}", src.rsplit('/').next().unwrap_or(&src), te.elapsed()); }
             }
             Err(e) => report.failed.push(format!("{src}: {e}")),
         }
     }
+    if dbg { eprintln!("[time] external scripts done {:?}", t0.elapsed()); }
 
     // Inline classic scripts.
     let inline_count = doc
@@ -141,6 +150,7 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
 
     // ES modules.
     load_modules(&mut page, &doc, &base, fetcher, &mut seen, &mut report);
+    if dbg { eprintln!("[time] modules done {:?}", t0.elapsed()); }
 
     // Modulepreload links: register their sources so dynamic import() resolves.
     let preload_srcs: Vec<String> = doc
@@ -200,6 +210,7 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
     }
 
     page.render();
+    if dbg { eprintln!("[time] render done {:?}", t0.elapsed()); }
     Ok((page, report))
 }
 
