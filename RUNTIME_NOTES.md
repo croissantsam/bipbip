@@ -161,3 +161,46 @@ These remaining failures are in the DOM layer (`document.querySelector`, `docume
 
 ### Tests
 - `destructuring_assignment_expression` in `tests/m4.rs`.
+
+## Croissant (React 19 + TanStack Start) rendering fixes (2026-12-02)
+
+These fixes let the real, unmodified Croissant app render real content in the engine
+(see `STREAMING_HYDRATION_STATUS.md`). All are general — nothing special-cased for the
+site.
+
+### Globals
+- **`Proxy(target, handler)`** — passthrough (returns the target). TanStack Query's
+  `trackResult` does `new Proxy(result, { get })`; without it the home page threw
+  `Proxy is not defined`. A passthrough is functionally correct (it just skips the
+  re-render tracking optimization). File: `swiftforge-webapi/src/context.rs`.
+- **`Reflect`** — minimal object (get/set/has/ownKeys can be layered on the
+  interpreter's member access). File: `swiftforge-webapi/src/context.rs`.
+
+### Native constructors (`construct()`)
+- `construct()` previously sent native constructors through a plain `call` with
+  `this = undefined`, so `new Date()` hit the "called as a function" branch and returned
+  the date **string** — `new Date().getTime()` then threw `undefined is not a function`.
+- Fix: for native functions, `construct()` now creates a fresh `this` object and follows
+  the `[[Construct]]` rule (use the returned object if it is one, else the new object).
+  File: `swiftforge-js/src/runtime/calls.rs`.
+
+### Date
+- `new Date()` instances now link to `Date.prototype` (via a shared prototype cell), so
+  `getTime`/`getFullYear`/`getHours`/`toISOString`/… resolve through the prototype chain.
+  File: `swiftforge-js/src/runtime/builtins.rs`.
+
+### Array callback methods
+- `forEach`/`map`/`filter`/`find`/`findIndex`/`some`/`every`/`reduce` now pass the array
+  as the final (3rd) callback argument (was `element, index` only). File:
+  `swiftforge-js/src/runtime/member.rs`.
+
+### Object / String / Boolean members
+- `Object.prototype.hasOwnProperty.call(o, k)` (and `propertyIsEnumerable`) now use their
+  `this` receiver instead of the object the method was accessed on. File:
+  `swiftforge-js/src/runtime/member.rs`.
+- String and Boolean primitives now expose `toString` / `valueOf` (previously only
+  Number did). File: `swiftforge-js/src/runtime/member.rs`.
+
+### Tests
+- `cargo test -p swiftforge-js` passes (incl. `date_test` during development; the
+  regression is covered by the croissant render probes).

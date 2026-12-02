@@ -13,6 +13,10 @@ scores), M8 rule-index optimization, M9 inline cache + profiling, M10 session
 history, bookmarks, resource-limit hardening, threat model, and a11y foundations.
 Single-process research browser — not yet secure for untrusted browsing.
 
+Recent: the engine now renders the real **Croissant** app (React 19 + TanStack Start)
+— home, contact, explore and stack pages paint real content (see
+`STREAMING_HYDRATION_STATUS.md`).
+
 ## Prior: M5 — Modern CSS. Custom properties + `var()`, flexbox (row/column),
 `@media` (min/max-width) evaluated against the viewport, structural pseudo-classes
 (`:root`/`:first-child`/`:last-child`), and `display:none`. Cascade hardens custom

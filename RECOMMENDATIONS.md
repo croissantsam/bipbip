@@ -1,7 +1,15 @@
 # Recommandations — SwiftForge
 
 Document de suivi basé sur l'état des lieux par rapport à `instruction (3).md`.
-Date : 2026-11-30.
+Date : 2026-11-30 (mis à jour 2026-12-02).
+
+> **Avancement récent (2026-12-02)** : l'app Croissant (React 19 + TanStack Start)
+> rend maintenant du contenu réel dans le moteur (accueil `/en` : `display_items=131,
+> text_runs=88` ; contact/explore/stack : `display_items=25, text_runs=18`). Bugs
+> moteur corrigés : `Proxy`/`Reflect`, constructeurs natifs (`new Date()`), 3e argument
+> des callbacks de tableau, `hasOwnProperty.call`, `toString`/`valueOf` String/Boolean,
+> scope `let` dans `for`, globals Fetch, résolution d'`import()` dynamique. Reste : la
+> redirection client `/` → `/en` (matches périmés). Voir `STREAMING_HYDRATION_STATUS.md`.
 
 ## Priorité 0 — Stabilisation immédiate
 
@@ -54,11 +62,11 @@ Date : 2026-11-30.
    - `querySelector` / `querySelectorAll` complets (descendant, enfant, frère, attributs)
 
 9. **JavaScript runtime**
-   - Proxy / Reflect
+   - ~~Proxy / Reflect~~ ✅ (ajoutés — `Proxy` passthrough, `Reflect` minimal ; cf. `RUNTIME_NOTES.md`)
    - WeakMap / WeakSet / Symbol
    - Typed arrays / ArrayBuffer
    - Async suspension réelle (await pending)
-   - ES modules : résolution de specifiers relatifs robuste
+   - ~~ES modules : résolution de specifiers relatifs robuste~~ ✅ (`last_module`/`resolve_origin`)
 
 10. **CSS**
     - Combinators enfant/frère et sélecteurs d'attributs

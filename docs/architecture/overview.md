@@ -40,6 +40,9 @@ Software rendering backend (Metal planned)
   `UreqFetcher` (production, rustls).
 - Speedometer 3.1 runs through the real harness but remains compatibility-gated
   (no official score claimed).
+- The engine renders the real **Croissant** app (React 19 + TanStack Start): home,
+  contact, explore and stack pages paint real content (see
+  `STREAMING_HYDRATION_STATUS.md`).
 
 ## Threading
 

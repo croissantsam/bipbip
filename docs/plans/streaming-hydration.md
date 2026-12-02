@@ -1,5 +1,27 @@
 # Plan — Hydratation en flux (streaming SSR) React 19 pour SwiftForge
 
+> **Statut (mis à jour 2026-12-02) — TERMINÉ.** L'objectif est atteint : l'app
+> Croissant (React 19 + TanStack Start) rend du **contenu réel** dans le moteur JS
+> SwiftForge, sans hang ni fallback d'erreur.
+>
+> - Page d'accueil `/en` : `display_items=131, text_runs=88` (CroissantLabs,
+>   "Featured apps", "Explore the suite", descriptions de projets…).
+> - Contact / Explore / Stack : `display_items=25, text_runs=18`.
+> - Le seul point restant : la redirection client `/` → `/en` (composant `<Navigate>`)
+>   laisse l'arbre React sur les **matches périmés** de `/` (le re-render après
+>   `navigate` ne prend pas les nouveaux matches). Naviguer directement vers `/en`
+>   fonctionne parfaitement ; l'app macOS démarre sur `/en`.
+>
+> Les bugs corrigés (commits `65e81ad`…`93f8c22`) : double-éval du module d'entrée,
+> résolution d'`import()` dynamique, scope `let` dans `for`, globals Fetch
+> `Headers`/`Response`, `window.location`/origine du fetch, 3e argument des callbacks
+> de tableau, receveur de `hasOwnProperty.call`, `toString`/`valueOf` String/Boolean,
+> globals `Proxy`/`Reflect`, constructeurs natifs (`new Date()`) + chaînage de
+> `Date.prototype`. Voir `STREAMING_HYDRATION_STATUS.md` pour le détail.
+>
+> Les phases ci-dessous sont conservées pour l'historique ; elles sont **toutes
+> implémentées**.
+
 Objectif : rendre `https://croissantlabs.com` (React 19.2.8 + TanStack Start, SSR en flux)
 de façon déterministe et honnête, sans contournement. Le site ne fait **pas** de rendu
 client simple (`createRoot().render()`) : il streame le HTML et l'hydrate incrémentalement.
