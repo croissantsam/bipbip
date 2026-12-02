@@ -52,4 +52,7 @@ fn run_live() {
     for _ in 0..10 { let _ = page.run_script("0"); }
     eprintln!("icon struct = {}", page.eval_for_test("JSON.stringify(self.__ic)"));
     eprintln!("html = {}", page.eval_for_test("document.body.innerHTML"));
+    eprintln!("home matches = {}", page.eval_for_test("JSON.stringify((self.__TSR_ROUTER__?.stores?.matches?.get()||[]).map(function(m){return {id:m.id,status:m.status,ld:typeof m.loaderData}}))"));
+    eprintln!("queryClient = {}", page.eval_for_test("(()=>{try{let qc=self.__TSR_ROUTER__?.options?.queryClient; return qc? 'has':'none'}catch(e){return 'err'}})()"));
+
 }
