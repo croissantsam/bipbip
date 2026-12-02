@@ -80,6 +80,19 @@ impl InteractivePage {
         self.ctx.state.pump_exhausted.get()
     }
 
+    /// Run an external classic `<script src>` body, exposing the script element
+    /// as `document.currentScript` during execution.
+    pub fn run_script_as(
+        &mut self,
+        src: &str,
+        script_id: swiftforge_dom::NodeId,
+    ) -> std::result::Result<Value, String> {
+        self.ctx.state.current_script.set(Some(script_id));
+        let r = self.run_script(src);
+        self.ctx.state.current_script.set(None);
+        r
+    }
+
     /// Run a script (e.g. an inline <script>). Errors are returned as strings.
     pub fn run_script(&mut self, src: &str) -> std::result::Result<Value, String> {
         let program = swiftforge_js::parse(src).map_err(|e| e.to_string())?;
@@ -172,6 +185,26 @@ impl InteractivePage {
             .get(spec)
             .cloned()
             .ok_or_else(|| format!("module not registered: {spec}"))?;
+        // Expose `document.currentScript` as the <script src> element being
+        // evaluated (webpack/Next.js read `currentScript.src` to derive the
+        // public path for dynamic chunk loading).
+        let script_id = {
+            let d = self.dom.borrow();
+            d.descendants(d.root()).into_iter().find(|&id| {
+                d.node(id).tag() == Some("script")
+                    && d.node(id)
+                        .attributes()
+                        .get("src")
+                        .map(|s| s == spec || spec.ends_with(&*s))
+                        .unwrap_or(false)
+            })
+        };
+        if std::env::var("SF_DEBUG_CSCRIPT").is_ok() {
+            eprintln!("run_module spec={} script_id={:?}", spec, script_id);
+        }
+        if let Some(id) = script_id {
+            self.ctx.state.current_script.set(Some(id));
+        }
         // Evaluate through the module cache (in the module's own scope) so a
         // later `import` of the same URL reuses this namespace instead of
         // re-running the module — which would fire side effects such as
@@ -180,8 +213,9 @@ impl InteractivePage {
         // Use the event loop (not a bare `interp.run`) so timers scheduled by
         // the module — e.g. React's scheduler defers rendering through
         // `setTimeout` when `MessageChannel` is unavailable — actually fire.
-        EventLoop::run_module_source(&mut self.interp, &self.ctx, &source, spec)
-            .map_err(|e| e.to_string())
+        let r = EventLoop::run_module_source(&mut self.interp, &self.ctx, &source, spec);
+        self.ctx.state.current_script.set(None);
+        r.map_err(|e| e.to_string())
     }
 
     /// Register a module source for ES `import` resolution.

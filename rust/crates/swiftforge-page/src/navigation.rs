@@ -87,8 +87,9 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
         page.add_author_css(&css);
     }
 
-    // External scripts (classic).
-    let script_srcs: Vec<String> = doc
+    // External scripts (classic). Keep the node id so `document.currentScript`
+    // resolves during execution (webpack/Next.js read `currentScript.src`).
+    let script_srcs: Vec<(swiftforge_dom::NodeId, String)> = doc
         .descendants(doc.root())
         .into_iter()
         .filter(|&id| {
@@ -99,16 +100,16 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
                     .map(|t| !t.eq_ignore_ascii_case("module"))
                     .unwrap_or(true)
         })
-        .filter_map(|id| doc.node(id).attributes().get("src").map(|s| resolve(&base, s)))
+        .filter_map(|id| doc.node(id).attributes().get("src").map(|s| (id, resolve(&base, s))))
         .collect();
-    for src in script_srcs {
+    for (sid, src) in script_srcs {
         if !seen.insert(src.clone()) {
             continue;
         }
         match fetcher.fetch(&src, RedirectPolicy::default()) {
             Ok(r) => {
                 let res = r.into_resource();
-                if let Err(e) = page.run_script(&res.text()) {
+                if let Err(e) = page.run_script_as(&res.text(), sid) {
                     report.failed.push(format!("{src}: script error: {e}"));
                 } else {
                     report.scripts += 1;
