@@ -796,15 +796,30 @@ impl WebContext {
         for scroll_prop in ["scrollX", "scrollY", "pageXOffset", "pageYOffset"] {
             window.as_object().borrow_mut().set(scroll_prop, Value::Number(0.0));
         }
+        // WeakMap and WeakSet are distinct: WeakMap has get/set/has/delete,
+        // WeakSet has add/has/delete. They must NOT share one object, or
+        // core-js feature detection (`new WeakSet().add`) throws. Mutators
+        // return the instance so chaining (`set.add(x).add(y)`) works.
         for name in ["WeakMap", "WeakSet"] {
             let obj = Value::object();
+            let is_set = name == "WeakSet";
+            let noop = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined)))));
+            let has = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(false))))));
+            let del = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(false))))));
+            let ret = obj.clone();
+            let chain = Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| Ok(ret.clone())))));
             if let Value::Object(o) = &obj {
-                o.borrow_mut().set("get", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-                o.borrow_mut().set("set", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-                o.borrow_mut().set("has", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(false)))))));
-                o.borrow_mut().set("delete", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(false)))))));
+                o.borrow_mut().set("has", has);
+                o.borrow_mut().set("delete", del);
+                if is_set {
+                    o.borrow_mut().set("add", chain);
+                } else {
+                    o.borrow_mut().set("get", noop);
+                    o.borrow_mut().set("set", chain);
+                }
             }
-            global.borrow_mut().define(name.to_string(), Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| Ok(obj.clone()))))));
+            let ctor_obj = obj.clone();
+            global.borrow_mut().define(name.to_string(), Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| Ok(ctor_obj.clone()))))));
         }
         let sheet = Value::object();
         if let Value::Object(o) = &sheet {
