@@ -170,15 +170,81 @@ pub extern "C" fn sf_page_set_viewport(
     if let Ok(p) = engine.browser.page_mut(page.id) {
         p.set_viewport(width, height, device_scale_factor);
     }
-    // Resize support: re-render at the new size.
+    // Resize support: re-render at the new size. Only when it really changed —
+    // a full render costs tens of milliseconds on a real page, and hosts call
+    // this every frame.
     if let Some(ip) = &mut page.page {
-        ip.set_viewport(Viewport {
+        let viewport = Viewport {
             width: width as f32,
             height: height as f32,
-        });
-        ip.render();
+        };
+        if ip.viewport() != viewport {
+            ip.set_viewport(viewport);
+            ip.render();
+        }
     }
     ok()
+}
+
+/// Set the vertical scroll offset (CSS pixels) and re-render.
+#[no_mangle]
+pub extern "C" fn sf_page_set_scroll(page: *mut SFPage, y: f32) {
+    if page.is_null() {
+        return;
+    }
+    let page = unsafe { &mut *page };
+    if let Some(ip) = &mut page.page {
+        // Fast path: re-translate and re-rasterize the cached layout instead of
+        // re-running style and layout for every wheel event.
+        ip.scroll_to(y);
+    }
+}
+
+/// Re-run the full pipeline (style, layout, raster) from the current DOM.
+///
+/// Hosts call this to advance time-based CSS animations. It is an order of
+/// magnitude more expensive than `sf_page_set_scroll`, so it must not run per
+/// scroll event.
+#[no_mangle]
+pub extern "C" fn sf_page_render(page: *mut SFPage) {
+    if page.is_null() {
+        return;
+    }
+    let page = unsafe { &mut *page };
+    if let Some(ip) = &mut page.page {
+        ip.render();
+    }
+}
+
+/// Whether the last render found a running CSS animation.
+#[no_mangle]
+pub extern "C" fn sf_page_has_animations(page: *mut SFPage) -> bool {
+    if page.is_null() {
+        return false;
+    }
+    unsafe { &*page }
+        .page
+        .as_ref()
+        .map(|p| p.has_animations())
+        .unwrap_or(false)
+}
+
+/// Current vertical scroll offset in CSS pixels (0 if no page).
+#[no_mangle]
+pub extern "C" fn sf_page_scroll_y(page: *mut SFPage) -> f32 {
+    if page.is_null() {
+        return 0.0;
+    }
+    unsafe { &*page }.page.as_ref().map(|p| p.scroll_y()).unwrap_or(0.0)
+}
+
+/// Full scrollable content height in CSS pixels (0 if no page).
+#[no_mangle]
+pub extern "C" fn sf_page_content_height(page: *mut SFPage) -> f32 {
+    if page.is_null() {
+        return 0.0;
+    }
+    unsafe { &*page }.page.as_ref().map(|p| p.content_height()).unwrap_or(0.0)
 }
 
 /// Navigate to a URL. M1 supports `file://` URLs to local HTML fixtures.

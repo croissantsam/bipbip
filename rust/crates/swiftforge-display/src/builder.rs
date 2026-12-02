@@ -51,6 +51,36 @@ pub struct DisplayList {
     pub items: Vec<DisplayItem>,
 }
 
+impl DisplayList {
+    /// Shift every paint op vertically by `dy` (used to apply a scroll offset).
+    pub fn translate_y(&mut self, dy: f32) {
+        for it in &mut self.items {
+            match &mut it.paint {
+                Paint::FillRect { rect, .. } => rect.y += dy,
+                Paint::Image { rect, .. } => rect.y += dy,
+                Paint::TextRun { baseline_y, .. } => *baseline_y += dy,
+            }
+        }
+    }
+
+    /// The lowest painted pixel row (max bottom edge) in document coordinates.
+    /// Used as the scrollable content height.
+    pub fn content_bottom(&self) -> f32 {
+        let mut m = 0.0f32;
+        for it in &self.items {
+            match &it.paint {
+                Paint::FillRect { rect, .. } | Paint::Image { rect, .. } => {
+                    m = m.max(rect.y + rect.height)
+                }
+                Paint::TextRun { baseline_y, font_size, .. } => {
+                    m = m.max(baseline_y + font_size)
+                }
+            }
+        }
+        m
+    }
+}
+
 /// Walk `root` and emit paint commands in back-to-front order.
 pub fn build_display_list(root: &LayoutBox) -> DisplayList {
     let mut list = DisplayList::default();
@@ -82,6 +112,11 @@ fn collect(b: &LayoutBox, list: &mut DisplayList) {
     if (b.kind == BoxKind::Text || !b.lines.is_empty()) && !b.hidden {
         let line_height = if b.line_height > 0.0 { b.line_height } else { b.font_size * 1.2 };
         for line in &b.lines {
+            // Each line paints only its own slice of the box's text.
+            let text = match b.text.get(line.start..line.end) {
+                Some(t) if !t.trim().is_empty() => t,
+                _ => continue,
+            };
             let baseline = b.rect.y + line.y + b.font_size * 0.8;
             let x = match b.text_align {
                 1 => b.rect.x + (b.rect.width - line.width).max(0.0) / 2.0,
@@ -95,7 +130,7 @@ fn collect(b: &LayoutBox, list: &mut DisplayList) {
                     baseline_y: baseline,
                     font_size: b.font_size,
                     color: b.color,
-                    text: b.text.clone(),
+                    text: text.to_string(),
                 },
             });
             if b.text_decoration {

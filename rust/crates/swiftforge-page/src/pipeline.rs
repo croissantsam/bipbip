@@ -8,7 +8,7 @@ use swiftforge_layout::layout_document;
 use swiftforge_render::{render, Canvas};
 
 /// Viewport dimensions in CSS pixels.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Viewport {
     pub width: f32,
     pub height: f32,

@@ -931,12 +931,141 @@ pub fn bind_dom(dom: &SharedDom, global: &swiftforge_js::runtime::Env) -> Value 
     document
 }
 
-fn style_value(dom: &SharedDom, _doc_key: usize, _node: NodeId) -> Value {
-    let _ = dom;
+/// Read the node's `style` attribute as ordered `(name, value)` pairs.
+fn read_style_props(dom: &SharedDom, node: NodeId) -> Vec<(String, String)> {
+    let text = dom
+        .borrow()
+        .node(node)
+        .attributes()
+        .get("style")
+        .unwrap_or("")
+        .to_string();
+    text.split(';')
+        .filter_map(|part| {
+            let (k, v) = part.split_once(':')?;
+            let k = k.trim();
+            if k.is_empty() {
+                None
+            } else {
+                Some((k.to_string(), v.trim().to_string()))
+            }
+        })
+        .collect()
+}
+
+fn write_style_props(dom: &SharedDom, node: NodeId, props: &[(String, String)]) {
+    let text = props
+        .iter()
+        .map(|(k, v)| format!("{k}:{v}"))
+        .collect::<Vec<_>>()
+        .join(";");
+    let mut d = dom.borrow_mut();
+    if text.is_empty() {
+        d.node_mut(node).attributes_mut().remove("style");
+    } else {
+        d.node_mut(node).attributes_mut().set("style".into(), text);
+    }
+}
+
+fn set_inline_style(dom: &SharedDom, node: NodeId, name: &str, value: &str) {
+    if name.is_empty() {
+        return;
+    }
+    let mut props = read_style_props(dom, node);
+    if let Some(pos) = props.iter().position(|(k, _)| k.eq_ignore_ascii_case(name)) {
+        if value.is_empty() {
+            props.remove(pos);
+        } else {
+            props[pos].1 = value.to_string();
+        }
+    } else if !value.is_empty() {
+        props.push((name.to_string(), value.to_string()));
+    }
+    write_style_props(dom, node, &props);
+}
+
+fn remove_inline_style(dom: &SharedDom, node: NodeId, name: &str) -> String {
+    let mut props = read_style_props(dom, node);
+    let old = props
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    props.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+    write_style_props(dom, node, &props);
+    old
+}
+
+/// Map an IDL style property name (`backgroundColor`) to its CSS name
+/// (`background-color`), preserving custom properties verbatim.
+fn css_property_name(key: &str) -> String {
+    if key.starts_with("--") || key == "cssText" {
+        return key.to_string();
+    }
+    if key == "cssFloat" {
+        return "float".to_string();
+    }
+    let mut out = String::new();
+    for (i, c) in key.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            let vendor = i == 0 && (key.starts_with("Webkit") || key.starts_with("Moz") || key.starts_with("ms"));
+            if vendor {
+                out.push('-');
+            } else if !out.ends_with('-') {
+                out.push('-');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn style_value(dom: &SharedDom, _doc_key: usize, node: NodeId) -> Value {
     let obj = Value::Object(Rc::new(RefCell::new(Object::new("CSSStyleDeclaration"))));
-    set_method(&obj, "setProperty", |_i, _t, _a| Ok(Value::Undefined));
-    set_method(&obj, "removeProperty", |_i, _t, _a| Ok(Value::string("")));
-    set_method(&obj, "getPropertyValue", |_i, _t, _a| Ok(Value::string("")));
+    let d = dom.clone();
+    set_method(&obj, "setProperty", move |_i, _t, args| {
+        let name = args.first().map(|v| v.to_string()).unwrap_or_default();
+        let value = args.get(1).map(|v| v.to_string()).unwrap_or_default();
+        set_inline_style(&d, node, &name, &value);
+        Ok(Value::Undefined)
+    });
+    let d = dom.clone();
+    set_method(&obj, "removeProperty", move |_i, _t, args| {
+        let name = args.first().map(|v| v.to_string()).unwrap_or_default();
+        Ok(Value::string(remove_inline_style(&d, node, &name)))
+    });
+    let d = dom.clone();
+    set_method(&obj, "getPropertyValue", move |_i, _t, args| {
+        let name = args.first().map(|v| v.to_string()).unwrap_or_default();
+        let props = read_style_props(&d, node);
+        Ok(props
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&name))
+            .map(|(_, v)| Value::string(v.clone()))
+            .unwrap_or_else(|| Value::string("")))
+    });
+    // Reflect property assignment (`el.style.width = "10px"`, used by React)
+    // into the real style attribute so the cascade sees it.
+    let d = dom.clone();
+    obj.as_object().borrow_mut().set_assign_hook(Rc::new(move |key, v| {
+        let value = v.to_string();
+        if key == "cssText" {
+            let mut props = Vec::new();
+            for part in value.split(';') {
+                if let Some((k, val)) = part.split_once(':') {
+                    if !k.trim().is_empty() {
+                        props.push((k.trim().to_string(), val.trim().to_string()));
+                    }
+                }
+            }
+            write_style_props(&d, node, &props);
+            return;
+        }
+        let name = css_property_name(key);
+        set_inline_style(&d, node, &name, &value);
+    }));
     obj
 }
 

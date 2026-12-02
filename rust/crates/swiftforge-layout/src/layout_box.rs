@@ -65,6 +65,8 @@ pub struct LayoutBox {
     pub text_decoration: bool,
     /// For grid containers: number of columns.
     pub grid_columns: u32,
+    /// For grid items: how many column tracks this item spans (`grid-column`).
+    pub grid_span: u32,
     /// Resolved grid-template-columns track sizes (px). Empty = use grid_columns.
     pub grid_tracks: Vec<f32>,
     /// For grid containers: column gap px.
@@ -101,6 +103,11 @@ pub struct LayoutBox {
 pub struct LineBox {
     pub y: f32,
     pub width: f32,
+    /// Byte range of this line's text inside the owning box's `text`.
+    /// Painting the whole box text once per line would repeat every wrapped
+    /// line (and every folded inline fragment) on top of each other.
+    pub start: usize,
+    pub end: usize,
 }
 
 /// Edge spacing (top/right/bottom/left) in pixels.

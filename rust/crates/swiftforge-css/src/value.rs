@@ -76,19 +76,12 @@ impl Value {
     /// Resolve to an RGB color, if this is a color value.
     pub fn to_rgb(&self) -> Option<(u8, u8, u8)> {
         match self {
-            Value::Raw(s) | Value::Ident(s) => {
-                s.strip_prefix("color-mix(").and_then(|x| x.strip_suffix(')')).and_then(parse_color_mix).and_then(|v| v.to_rgb())
-            }
+            Value::Raw(s) | Value::Ident(s) => parse_color(s),
             Value::Color(r, g, b) => Some((*r, *g, *b)),
-            Value::NamedColor(c) => Some(match c {
-                NamedColor::Black => (0, 0, 0),
-                NamedColor::White => (255, 255, 255),
-                NamedColor::Red => (255, 0, 0),
-                NamedColor::Green => (0, 128, 0),
-                NamedColor::Blue => (0, 0, 255),
-                NamedColor::Gray => (128, 128, 128),
-                NamedColor::Transparent => (0, 0, 0),
-            }),
+            // `transparent` paints nothing; painting it as black would fill
+            // elements that authors expect to be see-through.
+            Value::NamedColor(NamedColor::Transparent) => None,
+            Value::NamedColor(c) => Some(named_to_rgb(*c)),
             _ => None,
         }
     }
@@ -106,6 +99,14 @@ pub fn parse_value(input: &str) -> Option<Value> {
     if let Some(rest) = s.strip_prefix("color-mix(").and_then(|x| x.strip_suffix(')')) {
         if let Some(v) = parse_color_mix(rest) {
             return Some(v);
+        }
+    }
+    // Modern color functions: rgb()/rgba()/hsl()/hsla()/oklch()/hwb().
+    if let Some((r, g, b)) = parse_color(s) {
+        if s.starts_with("rgb") || s.starts_with("hsl") || s.starts_with("oklch")
+            || s.starts_with("hwb") || s.starts_with("color(")
+        {
+            return Some(Value::Color(r, g, b));
         }
     }
     if let Some(v) = parse_var(s) {
@@ -158,14 +159,256 @@ fn parse_hex(hex: &str) -> Option<Value> {
             let b = u8::from_str_radix(&hex[2..3].repeat(2), 16).ok()?;
             Some(Value::Color(r, g, b))
         }
+        4 => {
+            let r = u8::from_str_radix(&hex[0..1].repeat(2), 16).ok()?;
+            let g = u8::from_str_radix(&hex[1..2].repeat(2), 16).ok()?;
+            let b = u8::from_str_radix(&hex[2..3].repeat(2), 16).ok()?;
+            let a = u8::from_str_radix(&hex[3..4].repeat(2), 16).ok()? as f32 / 255.0;
+            if a <= 0.0 {
+                return None; // fully transparent: paint nothing
+            }
+            let (r, g, b) = over_white(r, g, b, a);
+            Some(Value::Color(r, g, b))
+        }
         6 => {
             let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
             let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
             let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
             Some(Value::Color(r, g, b))
         }
+        8 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            let a = u8::from_str_radix(&hex[6..8], 16).ok()? as f32 / 255.0;
+            if a <= 0.0 {
+                return None; // fully transparent: paint nothing
+            }
+            let (r, g, b) = over_white(r, g, b, a);
+            Some(Value::Color(r, g, b))
+        }
         _ => None,
     }
+}
+
+/// Composite a color with alpha over a white background (the engine does not
+/// track per-pixel alpha in the display list).
+fn over_white(r: u8, g: u8, b: u8, a: f32) -> (u8, u8, u8) {
+    let blend = |c: u8| -> u8 {
+        (c as f32 * a + 255.0 * (1.0 - a)).round().clamp(0.0, 255.0) as u8
+    };
+    (blend(r), blend(g), blend(b))
+}
+
+fn named_to_rgb(c: NamedColor) -> (u8, u8, u8) {
+    match c {
+        NamedColor::Black => (0, 0, 0),
+        NamedColor::White => (255, 255, 255),
+        NamedColor::Red => (255, 0, 0),
+        NamedColor::Green => (0, 128, 0),
+        NamedColor::Blue => (0, 0, 255),
+        NamedColor::Gray => (128, 128, 128),
+        NamedColor::Transparent => (0, 0, 0),
+    }
+}
+
+/// Parse any supported CSS color notation (`#hex`, `rgb()`, `hsl()`, `oklch()`,
+/// `hwb()`, `color-mix()`, named) to RGB. Returns `None` for non-colors.
+fn parse_color(s: &str) -> Option<(u8, u8, u8)> {
+    let s = s.trim();
+    if let Some(hex) = s.strip_prefix('#') {
+        return parse_hex(hex).and_then(|v| v.to_rgb());
+    }
+    if let Some(rest) = s.strip_prefix("color-mix(").and_then(|x| x.strip_suffix(')')) {
+        return parse_color_mix(rest).and_then(|v| v.to_rgb());
+    }
+    for prefix in ["rgba(", "rgb("] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            return parse_rgb(rest.strip_suffix(')')?);
+        }
+    }
+    for prefix in ["hsla(", "hsl("] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            return parse_hsl(rest.strip_suffix(')')?);
+        }
+    }
+    if let Some(rest) = s.strip_prefix("oklch(") {
+        return parse_oklch(rest.strip_suffix(')')?);
+    }
+    if let Some(rest) = s.strip_prefix("hwb(") {
+        return parse_hwb(rest.strip_suffix(')')?);
+    }
+    named_color(s).map(named_to_rgb)
+}
+
+/// Split a CSS color body into its component tokens, handling both
+/// comma-separated (`r, g, b`) and space-separated (`r g b / a`) forms.
+/// Returns (components, alpha).
+fn split_components(rest: &str) -> (Vec<&str>, Option<f32>) {
+    let rest = rest.trim();
+    // Alpha after a slash (modern space-separated form).
+    if let Some((m, a)) = rest.split_once('/') {
+        let comps: Vec<&str> = m.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        let comps = if comps.len() == 1 { m.split_whitespace().collect() } else { comps };
+        return (comps, a.trim().parse::<f32>().ok());
+    }
+    if rest.contains(',') {
+        // Legacy comma form: rgba(r,g,b,a) carries alpha as the 4th arg.
+        let comps: Vec<&str> = rest.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        if comps.len() == 4 {
+            let alpha = comps[3].trim().parse::<f32>().ok();
+            return (comps[..3].to_vec(), alpha);
+        }
+        return (comps, None);
+    }
+    (rest.split_whitespace().collect(), None)
+}
+
+/// Parse a percentage or 0–255 number into a 0–255 channel value.
+fn chan(s: &str) -> Option<f32> {
+    let s = s.trim();
+    if let Some(p) = s.strip_suffix('%') {
+        return p.trim().parse::<f32>().ok().map(|n| n * 255.0 / 100.0);
+    }
+    s.parse::<f32>().ok()
+}
+
+/// Parse a hue angle into degrees, stripping any CSS angle unit.
+fn parse_hue(s: &str) -> Option<f32> {
+    let s = s.trim();
+    for (suffix, mul) in [("deg", 1.0), ("grad", 0.9), ("rad", 180.0 / std::f32::consts::PI), ("turn", 360.0)] {
+        if let Some(v) = s.strip_suffix(suffix) {
+            return v.trim().parse::<f32>().ok().map(|n| n * mul);
+        }
+    }
+    s.parse::<f32>().ok()
+}
+
+fn parse_rgb(rest: &str) -> Option<(u8, u8, u8)> {
+    let (comps, alpha) = split_components(rest);
+    if comps.len() < 3 {
+        return None;
+    }
+    let (r, g, b) = (chan(comps[0])?, chan(comps[1])?, chan(comps[2])?);
+    let a = alpha.unwrap_or(1.0).clamp(0.0, 1.0);
+    if a <= 0.0 {
+        return None;
+    }
+    Some(over_white(
+        r.round().clamp(0.0, 255.0) as u8,
+        g.round().clamp(0.0, 255.0) as u8,
+        b.round().clamp(0.0, 255.0) as u8,
+        a,
+    ))
+}
+
+fn parse_hsl(rest: &str) -> Option<(u8, u8, u8)> {
+    let (comps, alpha) = split_components(rest);
+    if comps.len() < 3 {
+        return None;
+    }
+    let h = parse_hue(comps[0])? / 360.0;
+    let s = comps[1].strip_suffix('%')?.trim().parse::<f32>().ok()? / 100.0;
+    let l = comps[2].strip_suffix('%')?.trim().parse::<f32>().ok()? / 100.0;
+    let a = alpha.unwrap_or(1.0).clamp(0.0, 1.0);
+    if a <= 0.0 {
+        return None;
+    }
+    let (r, g, b) = hsl_to_rgb(h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
+    Some(over_white(r, g, b, a))
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
+    if s == 0.0 {
+        let v = (l * 255.0).round() as u8;
+        return (v, v, v);
+    }
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let hue = |mut t: f32| -> f32 {
+        if t < 0.0 { t += 1.0; }
+        if t > 1.0 { t -= 1.0; }
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    let r = (hue(h + 1.0 / 3.0) * 255.0).round() as u8;
+    let g = (hue(h) * 255.0).round() as u8;
+    let b = (hue(h - 1.0 / 3.0) * 255.0).round() as u8;
+    (r, g, b)
+}
+
+/// Parse `oklch(L C H)` (L in 0–1 or %, C, H in degrees) → sRGB.
+fn parse_oklch(rest: &str) -> Option<(u8, u8, u8)> {
+    let (comps, alpha) = split_components(rest);
+    if comps.len() < 3 {
+        return None;
+    }
+    let l = if let Some(p) = comps[0].strip_suffix('%') {
+        p.trim().parse::<f32>().ok()? / 100.0
+    } else {
+        comps[0].trim().parse::<f32>().ok()?
+    };
+    let c = comps[1].trim().parse::<f32>().ok()?;
+    let h = parse_hue(comps[2])?.to_radians();
+    let a = alpha.unwrap_or(1.0).clamp(0.0, 1.0);
+    if a <= 0.0 {
+        return None;
+    }
+    let (r, g, b) = oklch_to_srgb(l, c, h);
+    Some(over_white(r, g, b, a))
+}
+
+fn oklch_to_srgb(l: f32, c: f32, h_rad: f32) -> (u8, u8, u8) {
+    // OKLCH -> OKLab
+    let a = c * h_rad.cos();
+    let b = c * h_rad.sin();
+    // OKLab -> LMS (nonlinear)
+    let l_ = l + 0.3963377774 * a + 0.2158037573 * b;
+    let m_ = l - 0.1055613458 * a - 0.0638541728 * b;
+    let s_ = l - 0.0894841775 * a - 1.2914855480 * b;
+    let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+    // LMS -> linear sRGB
+    let r = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3;
+    let g = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
+    let bl = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3;
+    let enc = |x: f32| -> u8 {
+        let x = x.clamp(0.0, 1.0);
+        let s = if x <= 0.0031308 { 12.92 * x } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
+        (s * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    (enc(r), enc(g), enc(bl))
+}
+
+fn parse_hwb(rest: &str) -> Option<(u8, u8, u8)> {
+    let (comps, alpha) = split_components(rest);
+    if comps.len() < 3 {
+        return None;
+    }
+    let h = parse_hue(comps[0])? / 360.0;
+    let w = comps[1].strip_suffix('%')?.trim().parse::<f32>().ok()? / 100.0;
+    let bl = comps[2].strip_suffix('%')?.trim().parse::<f32>().ok()? / 100.0;
+    let a = alpha.unwrap_or(1.0).clamp(0.0, 1.0);
+    if a <= 0.0 {
+        return None;
+    }
+    // HWB -> RGB: start from pure hue, mix with white then black.
+    let (r0, g0, b0) = hsl_to_rgb(h, 1.0, 0.5);
+    let mix = |c: u8| -> f32 {
+        let cf = c as f32 / 255.0;
+        let v = cf * (1.0 - w - bl) + w;
+        v.clamp(0.0, 1.0) * 255.0
+    };
+    let r = mix(r0) as u8;
+    let g = mix(g0) as u8;
+    let b = mix(b0) as u8;
+    Some(over_white(r, g, b, a))
 }
 
 fn named_color(s: &str) -> Option<NamedColor> {

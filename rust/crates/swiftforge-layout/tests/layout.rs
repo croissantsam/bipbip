@@ -66,8 +66,17 @@ fn text_wraps_within_width() {
     let html = format!("<p>{words}</p>");
     let (doc, root) = layout(&html, "p { width: 100px; font-size: 16px; }", 400.0);
     let p = find(&root, "p", &doc).unwrap();
-    // p has a text child folded into lines.
-    assert!(p.lines.len() > 1, "expected wrapping, got {} lines", p.lines.len());
+    // Inline text becomes a text box child of the paragraph.
+    let text_box = p
+        .children
+        .iter()
+        .find(|c| c.kind == BoxKind::Text)
+        .expect("paragraph text box");
+    assert!(
+        text_box.lines.len() > 1,
+        "expected wrapping, got {} lines",
+        text_box.lines.len()
+    );
 }
 
 #[test]
@@ -87,9 +96,14 @@ fn margin_offsets_position() {
 fn text_box_kind() {
     let (doc, root) = layout("<p>hi</p>", "", 400.0);
     let p = find(&root, "p", &doc).unwrap();
-    // p folds inline text into its own lines (M1 simplification).
+    // The paragraph stays a block; its text lives in a text box child.
     assert_eq!(p.kind, BoxKind::Block);
-    assert!(!p.lines.is_empty());
+    let text_box = p
+        .children
+        .iter()
+        .find(|c| c.kind == BoxKind::Text)
+        .expect("paragraph text box");
+    assert_eq!(text_box.text, "hi");
 }
 
 #[test]
@@ -206,6 +220,6 @@ fn before_after_content_generated() {
     // before + body text + after
     let texts: Vec<String> = x.children.iter().map(|c| c.text.clone()).collect();
     assert!(texts.iter().any(|t| t.contains("pre-")), "before content missing: {texts:?}");
-    assert!(x.text.contains("body"), "body missing: {:?}", x.text);
+    assert!(texts.iter().any(|t| t.contains("body")), "body missing: {texts:?}");
     assert!(texts.iter().any(|t| t.contains("-post")), "after content missing: {texts:?}");
 }

@@ -26,8 +26,22 @@ final class PageSurfaceView: NSView {
     private var runs: [TextRun] = []
     private var engineSize = (w: 1, h: 1)
     var onKey: ((NSEvent) -> ())?
+    /// Called with the scroll wheel event: pixel deltas for trackpads, line
+    /// counts for classic wheels (see `hasPreciseScrollingDeltas`).
+    var onScroll: ((NSEvent) -> ())?
+    /// Shaped lines keyed by text/size/color, so scrolling does not rebuild a
+    /// CTLine for every visible run on every frame.
+    private var lineCache: [LineKey: CTLine] = [:]
+    private struct LineKey: Hashable {
+        let text: String
+        let size: Int
+        let r: UInt8
+        let g: UInt8
+        let b: UInt8
+    }
     override var acceptsFirstResponder: Bool { true }
     override func keyDown(with event: NSEvent) { onKey?(event) }
+    override func scrollWheel(with event: NSEvent) { onScroll?(event) }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -43,6 +57,7 @@ final class PageSurfaceView: NSView {
     func present(pixels: [UInt8], width: UInt32, height: UInt32, textRunsJSON: String?) {
         guard width > 0, height > 0 else { return }
         let w = Int(width), h = Int(height)
+        if engineSize.w != w || engineSize.h != h { lineCache.removeAll(keepingCapacity: true) }
         engineSize = (w, h)
         let bytesPerRow = w * 4
         guard pixels.count >= bytesPerRow * h else { return }
@@ -88,20 +103,29 @@ final class PageSurfaceView: NSView {
         let sx = bounds.width / CGFloat(engineSize.w)
         let sy = bounds.height / CGFloat(engineSize.h)
         let scale = max(sx, sy)
+        if lineCache.count > 4096 { lineCache.removeAll(keepingCapacity: true) }
         for run in runs {
-            let attr = TextRunAttrs.make(text: run.text,
-                                         size: CGFloat(run.size) * scale,
-                                         color: NSColor(red: CGFloat(run.r)/255.0,
-                                                        green: CGFloat(run.g)/255.0,
-                                                        blue: CGFloat(run.b)/255.0,
-                                                        alpha: 1.0))
-            let line = CTLineCreateWithAttributedString(attr)
+            let size = (CGFloat(run.size) * scale).rounded()
+            let key = LineKey(text: run.text, size: Int(size), r: run.r, g: run.g, b: run.b)
+            let line: CTLine
+            if let cached = lineCache[key] {
+                line = cached
+            } else {
+                let attr = TextRunAttrs.make(text: run.text,
+                                             size: size,
+                                             color: NSColor(red: CGFloat(run.r)/255.0,
+                                                            green: CGFloat(run.g)/255.0,
+                                                            blue: CGFloat(run.b)/255.0,
+                                                            alpha: 1.0))
+                line = CTLineCreateWithAttributedString(attr)
+                lineCache[key] = line
+            }
             let x = CGFloat(run.x) * sx
             let baseline = CGFloat(run.y) * sy
             ctx?.saveGState()
             ctx?.textMatrix = .identity
             ctx?.translateBy(x: x, y: bounds.height - baseline)
-            CTLineDraw(line, ctx!)
+            if let ctx { CTLineDraw(line, ctx) }
             ctx?.restoreGState()
         }
     }

@@ -59,35 +59,30 @@ impl ComputedStyle {
         self.props.insert(name.to_string(), value);
     }
 
-    /// Resolve any `var(--name, fallback)` values against custom properties
-    /// defined on this element. Unresolvable references without a fallback
-    /// leave the property unset (invalid at computed-value time).
+    /// Resolve `var(--name, fallback)` references against custom properties on
+    /// this element, including references nested inside other functions
+    /// (e.g. `calc(var(--spacing) * 4)` and theme aliases like
+    /// `--color-foreground: var(--foreground)`). Unresolvable references
+    /// without a fallback leave the property unset (invalid at computed-value
+    /// time), as CSS requires.
     fn resolve_vars(&mut self) {
         let keys: Vec<String> = self.props.keys().cloned().collect();
         for key in keys {
             if key.starts_with("--") {
                 continue; // custom properties keep their raw value
             }
-            let val = self.props.get(&key).cloned().unwrap();
-            if let Value::Var(name, fallback) = val {
-                let resolved = self
-                    .props
-                    .get(&format!("--{name}"))
-                    .cloned()
-                    .map(|v| match v {
-                        Value::Raw(ref r) => {
-                            crate::value::parse_value(r).unwrap_or(v.clone())
-                        }
-                        other => other,
-                    })
-                    .or(fallback.map(|b| *b));
-                match resolved {
-                    Some(v) => {
-                        self.props.insert(key, v);
-                    }
-                    None => {
-                        self.props.remove(&key);
-                    }
+            let Some(val) = self.props.get(&key).cloned() else { continue };
+            let text = value_to_css(&val);
+            if !text.contains("var(") {
+                continue;
+            }
+            let replaced = substitute_vars(&text, &self.props, 0);
+            match crate::value::parse_value(&replaced) {
+                Some(Value::Var(..)) | None => {
+                    self.props.remove(&key);
+                }
+                Some(v) => {
+                    self.props.insert(key, v);
                 }
             }
         }
@@ -242,6 +237,13 @@ fn compute_subtree(
         style.set(&name, value);
     }
 
+    // Inline `style` declarations are author-level and win over the sheet.
+    if let Some(inline) = doc.node(id).attributes().get("style") {
+        for decl in crate::parser::parse_inline_style(inline) {
+            style.set(&decl.name, decl.value);
+        }
+    }
+
     // Apply the final (100%/to) keyframe state for elements with animation-name.
     let anim_name = match style.get("animation-name") {
         Some(Value::Ident(s)) => Some(s.clone()),
@@ -272,6 +274,9 @@ fn compute_subtree(
             }
         }
     }
+
+    // Expand the `flex` shorthand (`flex: 1` -> 1 1 0%) for layout.
+    expand_flex_shorthand(&mut style);
 
     // Resolve var() references against custom properties on this element.
     style.resolve_vars();
@@ -320,6 +325,134 @@ fn apply_tag_defaults(doc: &Document, id: NodeId, style: &mut ComputedStyle) {
     }
     if style.get("color").is_none() {
         style.set("color", Value::NamedColor(crate::value::NamedColor::Black));
+    }
+}
+
+/// Serialize a value back to CSS text (used for var() substitution).
+fn value_to_css(v: &Value) -> String {
+    match v {
+        Value::Var(n, fb) => match fb {
+            Some(f) => format!("var(--{n}, {})", value_to_css(f)),
+            None => format!("var(--{n})"),
+        },
+        Value::Raw(s) | Value::Ident(s) => s.clone(),
+        Value::Length(n, u) => format!("{n}{}", match u {
+            crate::value::LengthUnit::Px => "px",
+            crate::value::LengthUnit::Em => "em",
+            crate::value::LengthUnit::Rem => "rem",
+            crate::value::LengthUnit::Percent => "%",
+        }),
+        Value::Number(n) => n.to_string(),
+        Value::Color(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+        Value::NamedColor(c) => match c {
+            crate::value::NamedColor::Black => "black",
+            crate::value::NamedColor::White => "white",
+            crate::value::NamedColor::Red => "red",
+            crate::value::NamedColor::Green => "green",
+            crate::value::NamedColor::Blue => "blue",
+            crate::value::NamedColor::Gray => "gray",
+            crate::value::NamedColor::Transparent => "transparent",
+        }
+        .to_string(),
+    }
+}
+
+/// Split `var()` arguments at the first top-level comma.
+fn split_top_comma(s: &str) -> (&str, Option<&str>) {
+    let mut depth = 0i32;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => return (&s[..i], Some(&s[i + 1..])),
+            _ => {}
+        }
+    }
+    (s, None)
+}
+
+/// Replace every `var(--name, fallback)` in `text`, recursively resolving the
+/// substituted custom-property values.
+fn substitute_vars(text: &str, props: &HashMap<String, Value>, depth: u32) -> String {
+    if depth > 16 {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find("var(") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 4..];
+        let mut d = 1i32;
+        let mut close = None;
+        for (k, c) in after.char_indices() {
+            match c {
+                '(' => d += 1,
+                ')' => {
+                    d -= 1;
+                    if d == 0 {
+                        close = Some(k);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(k) = close else {
+            out.push_str(&rest[pos..]);
+            return out;
+        };
+        let (name, fallback) = split_top_comma(&after[..k]);
+        let name = name.trim().trim_start_matches("--");
+        // The CSS-wide keywords make a custom property invalid at
+        // computed-value time, so the fallback applies instead.
+        let invalid = |s: &str| {
+            matches!(s.trim(), "initial" | "unset" | "inherit" | "revert" | "revert-layer")
+        };
+        let replacement = props
+            .get(&format!("--{name}"))
+            .map(value_to_css)
+            .filter(|s| !invalid(s))
+            .or_else(|| fallback.map(|f| f.trim().to_string()));
+        match replacement {
+            Some(r) => out.push_str(&substitute_vars(&r, props, depth + 1)),
+            // Unresolvable: keep the reference so resolve_vars drops the property.
+            None => out.push_str(&rest[pos..pos + 4 + k + 1]),
+        }
+        rest = &after[k + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Expand the `flex` shorthand into the longhands the layout engine reads.
+fn expand_flex_shorthand(style: &mut ComputedStyle) {
+    let Some(v) = style.get("flex").cloned() else { return };
+    let text = value_to_css(&v);
+    let toks: Vec<&str> = text.split_whitespace().collect();
+    let zero = Value::Length(0.0, crate::value::LengthUnit::Percent);
+    let auto = Value::Ident("auto".to_string());
+    let (grow, shrink, basis) = match toks.as_slice() {
+        [] => return,
+        ["none"] => (0.0, 0.0, auto),
+        ["auto"] => (1.0, 1.0, auto),
+        ["initial"] => (0.0, 1.0, auto),
+        [a] => (a.parse().unwrap_or(0.0), 1.0, zero),
+        [a, b] => (a.parse().unwrap_or(0.0), b.parse().unwrap_or(1.0), zero),
+        [a, b, c] => (
+            a.parse().unwrap_or(0.0),
+            b.parse().unwrap_or(1.0),
+            crate::value::parse_value(c).unwrap_or(auto),
+        ),
+        _ => return,
+    };
+    if style.get("flex-grow").is_none() {
+        style.set("flex-grow", Value::Number(grow));
+    }
+    if style.get("flex-shrink").is_none() {
+        style.set("flex-shrink", Value::Number(shrink));
+    }
+    if style.get("flex-basis").is_none() {
+        style.set("flex-basis", basis);
     }
 }
 

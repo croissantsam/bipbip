@@ -138,6 +138,32 @@ fn parse_rules(
                 } else if pl == "supports" || pl.starts_with("supports") {
                     // @supports: assume the condition holds, apply its rules.
                     parse_rules(tokens, i, media.clone(), rules, keyframes, layer);
+                } else if pl == "theme" || pl.starts_with("theme") {
+                    // Tailwind v4 `@theme`: design tokens are custom properties
+                    // that apply to :root. Parse the body as a :root rule so
+                    // `var(--token)` references resolve.
+                    let mut body_tokens: Vec<CssToken> = Vec::new();
+                    let mut depth = 0i32;
+                    while *i < tokens.len() {
+                        if tokens[*i] == CssToken::Delim('{') {
+                            depth += 1;
+                            body_tokens.push(tokens[*i].clone());
+                            *i += 1;
+                            continue;
+                        }
+                        if tokens[*i] == CssToken::Delim('}') {
+                            if depth == 0 { *i += 1; break; }
+                            depth -= 1;
+                            body_tokens.push(tokens[*i].clone());
+                            *i += 1;
+                            continue;
+                        }
+                        if tokens[*i] == CssToken::Eof { break; }
+                        body_tokens.push(tokens[*i].clone());
+                        *i += 1;
+                    }
+                    let selectors = parse_selector_list(":root");
+                    parse_block_body(&body_tokens, &selectors, media.clone(), rules, keyframes, layer);
                 } else {
                     // Unsupported at-rule: skip its block.
                     skip_block(tokens, i);
@@ -209,6 +235,7 @@ fn parse_media_query(prelude: &str) -> crate::stylesheet::MediaQuery {
         .filter(|c| !c.is_whitespace())
         .collect();
     let lower = normalized.to_ascii_lowercase();
+    // Legacy syntax: (min-width: 600px) / (max-width: 600px).
     if let Some(idx) = lower.find("(min-width:") {
         let rest = &normalized[idx + "(min-width:".len()..];
         let num = rest.split(')').next().unwrap_or(rest);
@@ -219,20 +246,49 @@ fn parse_media_query(prelude: &str) -> crate::stylesheet::MediaQuery {
         let num = rest.split(')').next().unwrap_or(rest);
         mq.max_width = parse_px(num);
     }
+    // Media Queries Level 4 range syntax, emitted by Tailwind v4:
+    // (width >= 48rem) / (width < 40rem).
+    if mq.min_width.is_none() {
+        for op in [">=", ">"] {
+            if let Some(idx) = lower.find(&format!("(width{op}")) {
+                let rest = &normalized[idx + format!("(width{op}").len()..];
+                let num = rest.split(')').next().unwrap_or(rest);
+                mq.min_width = parse_px(num);
+                break;
+            }
+        }
+    }
+    if mq.max_width.is_none() {
+        for op in ["<=", "<"] {
+            if let Some(idx) = lower.find(&format!("(width{op}")) {
+                let rest = &normalized[idx + format!("(width{op}").len()..];
+                let num = rest.split(')').next().unwrap_or(rest);
+                mq.max_width = parse_px(num);
+                break;
+            }
+        }
+    }
     mq
 }
 
 fn parse_px(s: &str) -> Option<f32> {
-    s.strip_suffix("px").unwrap_or(s).trim().parse().ok()
+    let s = s.trim();
+    if let Some(v) = s.strip_suffix("px") {
+        return v.trim().parse().ok();
+    }
+    // Root font size is 16px (rem) in this engine.
+    if let Some(v) = s.strip_suffix("rem").or_else(|| s.strip_suffix("em")) {
+        return v.trim().parse::<f32>().ok().map(|n| n * 16.0);
+    }
+    s.parse().ok()
 }
 
 fn push_token_text(out: &mut String, token: &CssToken) {
     match token {
         CssToken::Ident(s) => {
-            // Don't insert a space right after a pseudo ':' or type start.
-            if !out.ends_with(' ') && !out.ends_with(':') && !out.ends_with('.') && !out.ends_with('#') && !out.is_empty() {
-                out.push(' ');
-            }
+            // Whitespace tokens already carry the only separators that existed in
+            // the source, so identifiers must not introduce spaces of their own
+            // (that would corrupt escaped class names like `md\:block`).
             out.push_str(s);
         }
         CssToken::Hash(s) => {
@@ -334,6 +390,29 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
     }
 }
 
+/// Read a CSS name, honoring `\x` escapes (e.g. `md\:block` -> `md:block`).
+/// Stops at an unescaped `.`, `#`, `:` or `[`.
+fn read_css_name(chars: &[char], i: &mut usize) -> String {
+    let mut out = String::new();
+    while *i < chars.len() {
+        let c = chars[*i];
+        if c == '\\' {
+            *i += 1;
+            if *i < chars.len() {
+                out.push(chars[*i]);
+                *i += 1;
+            }
+            continue;
+        }
+        if matches!(c, '.' | '#' | ':' | '[') {
+            break;
+        }
+        out.push(c);
+        *i += 1;
+    }
+    out
+}
+
 fn parse_compound(part: &str) -> Option<Compound> {
     let mut comp = Compound::default();
     let chars: Vec<char> = part.chars().collect();
@@ -341,12 +420,8 @@ fn parse_compound(part: &str) -> Option<Compound> {
     let mut i = 0;
     // Optional leading type / universal.
     if i < chars.len() && !is_sep(chars[i]) {
-        let start = i;
-        while i < chars.len() && !is_sep(chars[i]) {
-            i += 1;
-        }
-        let tag: String = chars[start..i].iter().collect();
-        if tag != "*" {
+        let tag = read_css_name(&chars, &mut i);
+        if tag != "*" && !tag.is_empty() {
             comp.tag = Some(tag.to_ascii_lowercase());
         }
     }
@@ -354,27 +429,21 @@ fn parse_compound(part: &str) -> Option<Compound> {
         match chars[i] {
             '.' => {
                 i += 1;
-                let start = i;
-                while i < chars.len() && !is_sep(chars[i]) {
-                    i += 1;
+                let cls = read_css_name(&chars, &mut i);
+                if !cls.is_empty() {
+                    comp.classes.push(cls);
                 }
-                comp.classes.push(chars[start..i].iter().collect());
             }
             '#' => {
                 i += 1;
-                let start = i;
-                while i < chars.len() && !is_sep(chars[i]) {
-                    i += 1;
+                let id = read_css_name(&chars, &mut i);
+                if !id.is_empty() {
+                    comp.id = Some(id);
                 }
-                comp.id = Some(chars[start..i].iter().collect());
             }
             ':' => {
                 i += 1;
-                let start = i;
-                while i < chars.len() && !is_sep(chars[i]) {
-                    i += 1;
-                }
-                let pseudo: String = chars[start..i].iter().collect();
+                let pseudo = read_css_name(&chars, &mut i);
                 comp.pseudos.push(pseudo.to_ascii_lowercase());
             }
             '[' => {
@@ -406,6 +475,12 @@ fn parse_compound(part: &str) -> Option<Compound> {
         }
     }
     Some(comp)
+}
+
+/// Parse a `style="..."` attribute's declarations (for the cascade).
+pub fn parse_inline_style(text: &str) -> Vec<Declaration> {
+    let tokens = tokenize(text);
+    parse_declarations(&tokens)
 }
 
 /// Parse declarations separated by ';'.

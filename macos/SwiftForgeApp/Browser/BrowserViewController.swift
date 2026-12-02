@@ -17,6 +17,8 @@ final class BrowserViewController: NSViewController {
     private let statusLabel = NSTextField(labelWithString: "Ready")
     private let contentView = PageSurfaceView(frame: .zero)
     private var animTimer: Timer?
+    private var lastViewportSize = CGSize.zero
+    private var lastScrollAt = Date.distantPast
     private var searchNode: UInt32 = 0
     private var searchText = ""
 
@@ -98,24 +100,51 @@ final class BrowserViewController: NSViewController {
     }
 
 
-    /// Re-render at ~60fps so time-based CSS animations advance.
+    /// Advance time-based CSS animations without saturating the main thread: a
+    /// full style + layout pass costs ~35 ms on a real page, so tick
+    /// adaptively, only while something actually animates, and skip ticks while
+    /// the user is scrolling so input never queues behind a render.
     private func startAnimLoop() {
+        scheduleAnimTick(after: 1.0 / 60.0)
+    }
+
+    private func scheduleAnimTick(after delay: TimeInterval) {
         animTimer?.invalidate()
-        animTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            self?.renderCurrentPage()
+        animTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            guard let self, let page = self.page else { return }
+            let started = CFAbsoluteTimeGetCurrent()
+            let scrolling = Date().timeIntervalSince(self.lastScrollAt) < 0.2
+            if !scrolling && page.hasAnimations {
+                page.render()
+                self.presentCurrentFrame()
+            }
+            let elapsed = CFAbsoluteTimeGetCurrent() - started
+            self.scheduleAnimTick(after: max(1.0 / 60.0, elapsed * 1.5))
         }
     }
 
     /// Push engine pixels to the surface view, sized to the current viewport.
     private func renderCurrentPage() {
         guard let page else { return }
-        let w = max(1, UInt32(contentView.bounds.width))
-        let h = max(1, UInt32(contentView.bounds.height))
-        page.setViewport(width: w, height: h, scale: Float(NSScreen.main?.backingScaleFactor ?? 1))
+        let size = contentView.bounds.size
+        let w = max(1, UInt32(size.width))
+        let h = max(1, UInt32(size.height))
+        // Style + layout dominate a render (~35 ms on a real page), so only
+        // re-run them when the viewport actually changed.
+        if size != lastViewportSize {
+            lastViewportSize = size
+            page.setViewport(width: w, height: h, scale: Float(NSScreen.main?.backingScaleFactor ?? 1))
+        }
         if ProcessInfo.processInfo.environment["SF_DUMP"] != nil, page.displayItems >= 0 {
             let dump = "viewport=\(w)x\(h) display_items=\(page.displayItems) nodes=\(page.nodeCount)\n" + (page.textRunsJSON() ?? "")
             try? dump.write(to: URL(fileURLWithPath: "/tmp/sf_dump.txt"), atomically: true, encoding: .utf8)
         }
+        presentCurrentFrame()
+    }
+
+    /// Blit the engine's current frame without re-running style or layout.
+    private func presentCurrentFrame() {
+        guard let page else { return }
         if let pixels = page.copyPixels() {
             contentView.present(pixels: pixels, width: page.pixelWidth, height: page.pixelHeight, textRunsJSON: page.textRunsJSON())
         }
@@ -192,6 +221,10 @@ final class BrowserViewController: NSViewController {
         let gr = NSClickGestureRecognizer(target: self, action: #selector(contentClicked))
         contentView.addGestureRecognizer(gr)
 
+        // Scroll wheel -> engine scroll offset (the engine renders a
+        // viewport-sized buffer; we translate the page by the scroll offset).
+        contentView.onScroll = { [weak self] event in self?.handleScroll(event) }
+
         NSLayoutConstraint.activate([
             contentView.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 8),
             contentView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -203,6 +236,23 @@ final class BrowserViewController: NSViewController {
     @objc private func contentClicked() {
         view.window?.makeFirstResponder(contentView)
         simulateClick()
+    }
+
+    /// Accumulate the wheel delta into the engine scroll offset and present the
+    /// new frame. `scrollingDeltaY` is negative when scrolling down (revealing
+    /// lower content), so we subtract it to increase the offset.
+    private func handleScroll(_ event: NSEvent) {
+        guard let page else { return }
+        // Trackpads report pixel deltas; a classic wheel reports line counts
+        // (±1 per notch), which would otherwise move the page by one pixel.
+        let deltaY = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 24.0
+        let maxScroll = max(0, page.contentHeight - Float(contentView.bounds.height))
+        let next = page.scrollY - Float(deltaY)
+        // Engine-side scroll only re-rasterizes its cached layout (~1.5 ms), so
+        // no full pipeline run is needed here.
+        page.setScroll(min(max(0, next), maxScroll))
+        lastScrollAt = Date()
+        presentCurrentFrame()
     }
 
     @objc private func backPressed() {

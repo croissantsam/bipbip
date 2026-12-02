@@ -81,6 +81,10 @@ pub struct Object {
     /// For arrays: dense elements. Holes are Undefined.
     pub elements: Vec<Value>,
     pub is_array: bool,
+    /// Optional hook invoked when an own data property is assigned. Used by
+    /// host objects such as `CSSStyleDeclaration` to mirror writes into the
+    /// real DOM (e.g. `el.style.width = "10px"`).
+    pub assign_hook: Option<Rc<dyn Fn(&str, &Value)>>,
 }
 
 impl Object {
@@ -93,6 +97,7 @@ impl Object {
             proto: None,
             elements: Vec::new(),
             is_array: false,
+            assign_hook: None,
         }
     }
 
@@ -105,6 +110,7 @@ impl Object {
             proto: None,
             elements: Vec::new(),
             is_array: true,
+            assign_hook: None,
         }
     }
 
@@ -120,10 +126,18 @@ impl Object {
     pub fn set(&mut self, key: &str, v: Value) {
         // A data assignment overrides any existing accessor.
         self.getters.remove(key);
+        if let Some(hook) = &self.assign_hook {
+            hook(key, &v);
+        }
         if !self.has_own(key) {
             self.order.push(key.to_string());
         }
         self.props.insert(key.to_string(), v);
+    }
+
+    /// Install a hook that observes own-property assignments.
+    pub fn set_assign_hook(&mut self, hook: Rc<dyn Fn(&str, &Value)>) {
+        self.assign_hook = Some(hook);
     }
 
     /// Define an own accessor (getter) property, taking precedence over data.
@@ -226,6 +240,7 @@ impl Value {
             proto: None,
             elements,
             is_array: true,
+            assign_hook: None,
         })))
     }
 

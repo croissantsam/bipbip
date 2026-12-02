@@ -129,6 +129,38 @@ final class Page {
         _ = sf_page_set_viewport(eng, handle, width, height, scale)
     }
 
+    /// Set the vertical scroll offset (CSS pixels) and re-render. The engine
+    /// re-rasterizes its cached layout, so this is safe to call per event.
+    func setScroll(_ y: Float) {
+        guard let handle else { return }
+        sf_page_set_scroll(handle, y)
+    }
+
+    /// Re-run the full pipeline (style, layout, raster) to advance time-based
+    /// CSS animations. Costs tens of milliseconds on a real page.
+    func render() {
+        guard let handle else { return }
+        sf_page_render(handle)
+    }
+
+    /// Whether the page currently has a running CSS animation.
+    var hasAnimations: Bool {
+        guard let handle else { return false }
+        return sf_page_has_animations(handle)
+    }
+
+    /// Current vertical scroll offset in CSS pixels.
+    var scrollY: Float {
+        guard let handle else { return 0 }
+        return sf_page_scroll_y(handle)
+    }
+
+    /// Full scrollable content height in CSS pixels.
+    var contentHeight: Float {
+        guard let handle else { return 0 }
+        return sf_page_content_height(handle)
+    }
+
     var pixelWidth: UInt32 {
         guard let handle else { return 0 }
         return sf_page_width(handle)

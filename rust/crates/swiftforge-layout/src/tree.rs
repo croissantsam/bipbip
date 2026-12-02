@@ -164,8 +164,12 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         return;
     }
 
-    // Row layout with optional wrap.
-    let container_width = if plant.rect.width > 0.0 { plant.rect.width } else { f32::MAX };
+    // Row layout with optional wrap. An intrinsic (width<=0) container has no
+    // definite width: f32::MAX is only a stand-in for "never wrap". It must not
+    // be treated as free space, or justify-content/flex-grow would compute
+    // astronomical offsets that push boxes off-screen.
+    let has_definite_width = plant.rect.width > 0.0;
+    let container_width = if has_definite_width { plant.rect.width } else { f32::MAX };
 
     // Build lines of child indices.
     let mut lines: Vec<Vec<usize>> = Vec::new();
@@ -178,7 +182,8 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         // (Even without `flex-wrap`, this keeps content on-screen instead of
         // overflowing horizontally; intrinsic containers use f32::MAX width
         // and therefore never wrap.)
-        if !current.is_empty() && current_width + gap + w > container_width {
+        // Only wrap when the author asked for it (`flex-wrap: wrap`).
+        if plant.flex_wrap && !current.is_empty() && current_width + gap + w > container_width {
             lines.push(current);
             current = Vec::new();
             current_width = 0.0;
@@ -211,7 +216,7 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         // flex-shrink: when the line overflows, shrink items proportionally to
         // their flex-shrink factor so they fit the container (e.g. a width:100%
         // input sharing a row with buttons).
-        if line_main > container_width {
+        if has_definite_width && line_main > container_width {
             let total_shrink: f32 = line.iter().map(|&idx| plant.children[idx].flex_shrink).sum();
             if total_shrink > 0.0 {
                 let overflow = line_main - container_width;
@@ -226,7 +231,11 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
                 line_main = container_width;
             }
         }
-        let free = (container_width - line_main).max(0.0);
+        let free = if has_definite_width {
+            (container_width - line_main).max(0.0)
+        } else {
+            0.0
+        };
         // flex-basis overrides the main size, then flex-grow shares positive free
         // space proportionally.
         let mut grew = false;
@@ -368,7 +377,8 @@ impl<'a> Builder<'a> {
                     margin_auto_right: false,
                     text_decoration: false,
                     grid_columns: 1,
-            grid_tracks: Vec::new(),
+                    grid_span: 1,
+                    grid_tracks: Vec::new(),
                     grid_col_gap: 0.0,
                     grid_row_gap: 0.0,
                     image_src: String::new(),
@@ -509,7 +519,8 @@ impl<'a> Builder<'a> {
                 margin_auto_right: false,
                 text_decoration: false,
                 grid_columns: 1,
-            grid_tracks: Vec::new(),
+                grid_span: 1,
+                grid_tracks: Vec::new(),
                 grid_col_gap: 0.0,
                 grid_row_gap: 0.0,
                 image_src: String::new(),
@@ -574,6 +585,7 @@ impl<'a> Builder<'a> {
             margin_auto_right,
             text_decoration,
             grid_columns,
+            grid_span: parse_grid_span(style.get("grid-column")),
             grid_tracks: Vec::new(),
             grid_col_gap,
             grid_row_gap,
@@ -594,6 +606,19 @@ impl<'a> Builder<'a> {
             opacity: 1.0,
         };
 
+        // A grid item is laid out against the tracks it occupies, not the
+        // container width (e.g. a `lg:col-span-2` hero panel).
+        let grid_sizes: Vec<f32> = if display == "grid" && width > 0.0 {
+            resolved_track_sizes(
+                &parse_grid_tracks(style.get("grid-template-columns"), font_size, pct_basis),
+                grid_columns,
+                width,
+                grid_col_gap,
+            )
+        } else {
+            Vec::new()
+        };
+
         if is_text {
             layout.kind = BoxKind::Text;
             let text = node.text().unwrap_or("").to_string();
@@ -608,12 +633,22 @@ impl<'a> Builder<'a> {
             }
             return layout;
         }
-        if node.tag() == Some("img") || node.tag() == Some("svg") {
+        let is_image = node.tag() == Some("img") || node.tag() == Some("svg");
+        if is_image {
             layout.kind = BoxKind::Image;
             let attr_w = node.attributes().get("width").and_then(|w| w.parse::<f32>().ok());
             let attr_h = node.attributes().get("height").and_then(|h| h.parse::<f32>().ok());
-            layout.rect.width = attr_w.or(Some(layout.rect.width)).unwrap_or(16.0);
-            layout.rect.height = attr_h.or(Some(layout.rect.height)).unwrap_or(16.0);
+            // Fall back to a sane default when neither an attribute nor a
+            // positive containing width is available (e.g. a flex item with an
+            // intrinsic width of 0), otherwise the icon collapses to 0x0.
+            layout.rect.width = attr_w
+                .filter(|w| *w > 0.0)
+                .or(Some(layout.rect.width).filter(|w| *w > 0.0))
+                .unwrap_or(16.0);
+            layout.rect.height = attr_h
+                .filter(|h| *h > 0.0)
+                .or(Some(layout.rect.height).filter(|h| *h > 0.0))
+                .unwrap_or(16.0);
             layout.children.clear();
         }
 
@@ -625,6 +660,11 @@ impl<'a> Builder<'a> {
         // Element: recurse into children, building block/inline children.
         let child_ids: Vec<NodeId> = node.children().to_vec();
         let mut cursor_y = 0.0;
+        // Consecutive inline fragments (text nodes, spans, links) form one text
+        // stream so they wrap together instead of each becoming its own line.
+        let mut inline_buf = String::new();
+        // Column cursor for grid auto-placement (track widths per child).
+        let mut grid_col = 0usize;
         for child in child_ids {
             if self.doc.node(child).kind() == NodeKind::Comment {
                 continue;
@@ -633,29 +673,66 @@ impl<'a> Builder<'a> {
                 .style(child)
                 .map(|s| s.display().to_string())
                 .unwrap_or_else(|| "inline".to_string());
-            // M1: treat all children as block for stacking simplicity,
-            // except text which becomes a line in the parent.
-            if child_display == "block" || self.doc.node(child).kind() == NodeKind::Element {
-                let child_box = self.build_box(child, width, cursor_y, pct_basis);
-                let child_outer_h = child_box.rect.height
-                    + child_box.padding.vertical()
-                    + child_box.border.vertical()
-                    + child_box.margin.vertical();
-                cursor_y += child_outer_h;
+            // Text and simple inline elements (spans, links, emphasis) belong
+            // to this box's text flow: fold them in so the paragraph wraps as
+            // one stream. Anything else stacks as its own block box.
+            let child_kind = self.doc.node(child).kind();
+            // Children of flex/grid containers are independent boxes even when
+            // their tag is inline, and positioned children are out of flow.
+            let parent_is_container =
+                matches!(display.as_str(), "flex" | "inline-flex" | "grid" | "inline-grid");
+            let child_positioned = matches!(
+                self.style(child).and_then(|s| s.get("position")),
+                Some(swiftforge_css::Value::Ident(p))
+                    if matches!(p.as_str(), "absolute" | "fixed" | "relative" | "sticky")
+            );
+            let inline_foldable = child_kind == NodeKind::Text
+                || (!parent_is_container
+                    && !child_positioned
+                    && child_kind == NodeKind::Element
+                    && child_display == "inline"
+                    && self
+                        .doc
+                        .node(child)
+                        .tag()
+                        .map(is_inline_text_tag)
+                        .unwrap_or(false)
+                    && !self.is_hidden_style(child)
+                    && self.inline_only(child));
+            if !inline_foldable {
+                self.flush_inline_text(
+                    &mut layout, &mut inline_buf, font_size, width, color, text_align, &mut cursor_y,
+                );
+                let mut child_avail = width;
+                if !grid_sizes.is_empty() {
+                    let cols = grid_sizes.len();
+                    let span = parse_grid_span(self.style(child).and_then(|s| s.get("grid-column")))
+                        .clamp(1, cols as u32) as usize;
+                    let start = grid_col.min(cols - 1);
+                    let take = span.min(cols - start);
+                    child_avail = grid_sizes[start..start + take].iter().sum::<f32>()
+                        + grid_col_gap * (take.saturating_sub(1)) as f32;
+                    grid_col = (start + take) % cols;
+                }
+                let child_box = self.build_box(child, child_avail, cursor_y, pct_basis);
+                // Absolutely/fixed-positioned children are out of flow and must
+                // not contribute to the parent's content height.
+                if child_box.position != 2 && child_box.position != 3 {
+                    let child_outer_h = child_box.rect.height
+                        + child_box.padding.vertical()
+                        + child_box.border.vertical()
+                        + child_box.margin.vertical();
+                    cursor_y += child_outer_h;
+                }
                 layout.children.push(child_box);
             } else {
-                // Inline/text child: fold into this box as a text line.
-                let text = self.inline_text(child);
-                if !text.is_empty() {
-                    let lw = if width <= 0.0 { f32::MAX } else { width };
-                    let lines = self.line_break(&text, font_size, lw);
-                    let h = self.text_height(&lines, font_size);
-                    layout.text.push_str(&text);
-                    layout.lines.extend(lines);
-                    cursor_y += h;
-                }
+                // Inline/text child: append to the current text stream.
+                self.collect_inline(child, &mut inline_buf);
             }
         }
+        self.flush_inline_text(
+            &mut layout, &mut inline_buf, font_size, width, color, text_align, &mut cursor_y,
+        );
 
         // Generate ::before / ::after content as text children.
         for (key, is_before) in [("__before:content", true), ("__after:content", false)] {
@@ -673,8 +750,11 @@ impl<'a> Builder<'a> {
         }
 
         // Intrinsic (max-content) width for flex/grid items built with width<=0.
-        if width <= 0.0 {
+        // Image boxes have no children to measure; their size was already set
+        // from width/height attributes (or the fallback) above.
+        if width <= 0.0 && !is_image {
             let child_w = layout.children.iter()
+                .filter(|c| c.position != 2 && c.position != 3)
                 .map(|c| c.rect.width + c.padding.horizontal() + c.border.horizontal() + c.margin.horizontal())
                 .fold(0.0f32, f32::max);
             let text_w = layout.lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
@@ -686,21 +766,35 @@ impl<'a> Builder<'a> {
             .get("height")
             .map(|v| v.to_px(font_size, 0.0))
             .filter(|h| *h > 0.0)
-            .unwrap_or(cursor_y);
+            .unwrap_or(if is_image { layout.rect.height } else { cursor_y });
         layout.rect.height = content_h;
         // Explicit width overrides content/intrinsic width (e.g. width:100%).
-        let explicit_w = style.get("width").map(|v| v.to_px(font_size, pct_basis)).filter(|w| *w > 0.0);
+        // Percentages resolve against the available width, not the viewport: in
+        // an intrinsic (width-0) container `width:100%` is indefinite, not 1280px.
+        let explicit_w = style.get("width").map(|v| v.to_px(font_size, outer)).filter(|w| *w > 0.0);
         if let Some(w) = explicit_w {
             layout.rect.width = w;
         }
         // max-width caps the used width (e.g. a centered search box).
-        if let Some(mw) = style.get("max-width").map(|v| v.to_px(font_size, pct_basis)).filter(|w| *w > 0.0) {
+        if let Some(mw) = style.get("max-width").map(|v| v.to_px(font_size, outer)).filter(|w| *w > 0.0) {
             if layout.rect.width > mw {
                 layout.rect.width = mw;
             }
         }
         // visibility:hidden — skip painting this box (children may override).
         layout.hidden = inline_hidden || matches!(style.get("visibility"), Some(swiftforge_css::Value::Ident(s)) if s.trim() == "hidden");
+        // `clip-path: inset(50%)` (Tailwind's `.sr-only`) clips the box to zero
+        // area: none of its text is visible even though the box still exists.
+        if let Some(swiftforge_css::Value::Raw(s)) | Some(swiftforge_css::Value::Ident(s)) = style.get("clip-path") {
+            if s.replace(' ', "").contains("inset(50%)") {
+                layout.hidden = true;
+            }
+        }
+        // Text is laid out in child text boxes, so hiding this box alone would
+        // still let them paint: hide the whole subtree.
+        if layout.hidden {
+            hide_subtree(&mut layout);
+        }
         // Resolve grid-template-columns into track sizes (px; negative = fr units, 0 = auto).
         layout.grid_tracks = parse_grid_tracks(style.get("grid-template-columns"), font_size, pct_basis);
         let (tx, ty, tsx, tsy) = parse_transform(style.get("transform"), font_size, pct_basis);
@@ -787,15 +881,31 @@ impl<'a> Builder<'a> {
             _ => 0,
         };
 
+        let gap = style
+            .get("gap")
+            .map(|v| v.to_px(font_size, width))
+            .unwrap_or(0.0);
+
         let node = self.doc.node(id);
         let child_ids: Vec<NodeId> = node.children().to_vec();
         let mut children = Vec::new();
+        // Each built child with its flex-grow factor (0 = fixed size).
+        let mut child_nodes: Vec<(NodeId, f32)> = Vec::new();
         for child in child_ids {
             if self.doc.node(child).kind() == NodeKind::Comment {
                 continue;
             }
-            // Row flex items are content-sized (intrinsic main axis); column
-            // flex items stretch to the container's cross size (width).
+            let grow = self
+                .style(child)
+                .and_then(|s| s.get("flex-grow"))
+                .map(|v| match v {
+                    Value::Number(n) => *n,
+                    Value::Length(n, _) => *n,
+                    _ => 0.0,
+                })
+                .unwrap_or(0.0);
+            // Row items are measured at their intrinsic size first; column items
+            // stretch to the container's cross size (width).
             let child_w = if column { width } else { 0.0 };
             let mut child_box = self.build_box(child, child_w, 0.0, pct_basis);
             // Flex items are blockified: their display becomes block-level
@@ -805,6 +915,35 @@ impl<'a> Builder<'a> {
                 child_box.kind = BoxKind::Block;
             }
             children.push(child_box);
+            child_nodes.push((child, grow));
+        }
+
+        // Second pass: size growing row items from the space left after fixed
+        // items, then re-build them so their contents wrap at the right width.
+        if !column && width > 0.0 {
+            let total_grow: f32 = child_nodes.iter().map(|(_, g)| *g).sum();
+            if total_grow > 0.0 {
+                let gap_total = gap * children.len().saturating_sub(1) as f32;
+                let fixed: f32 = children
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| child_nodes[*i].1 <= 0.0)
+                    .map(|(_, c)| {
+                        c.rect.width + c.margin.horizontal() + c.padding.horizontal() + c.border.horizontal()
+                    })
+                    .sum();
+                let avail = (width - fixed - gap_total).max(0.0);
+                for (i, (nid, g)) in child_nodes.iter().enumerate() {
+                    if *g > 0.0 {
+                        let w = avail * *g / total_grow;
+                        let mut b = self.build_box(*nid, w, 0.0, pct_basis);
+                        if b.kind == BoxKind::Inline {
+                            b.kind = BoxKind::Block;
+                        }
+                        children[i] = b;
+                    }
+                }
+            }
         }
 
         // Measure main-axis extent.
@@ -819,10 +958,6 @@ impl<'a> Builder<'a> {
             })
             .sum();
 
-        let gap = style
-            .get("gap")
-            .map(|v| v.to_px(font_size, width))
-            .unwrap_or(0.0);
         let mut layout = base.clone();
         layout.kind = BoxKind::Flex;
         layout.flex_column = column;
@@ -830,28 +965,116 @@ impl<'a> Builder<'a> {
         layout.justify_content = justify_content;
         layout.align_items = align_items;
         layout.gap = gap;
+        // Cross-axis size: a row container is as tall as its tallest item, a
+        // column container as wide as its widest item. Without this every row
+        // flex container had height 0, so its background never painted.
+        let cross_extent: f32 = children
+            .iter()
+            .map(|c| {
+                if column {
+                    c.rect.width + c.margin.horizontal() + c.padding.horizontal() + c.border.horizontal()
+                } else {
+                    c.rect.height + c.margin.vertical() + c.padding.vertical() + c.border.vertical()
+                }
+            })
+            .fold(0.0f32, f32::max);
         layout.children = children;
         if column {
             layout.rect.height = main_extent;
+            if layout.rect.width <= 0.0 {
+                layout.rect.width = cross_extent;
+            }
         } else {
             if width > 0.0 {
                 layout.rect.width = width;
             } else {
                 layout.rect.width = main_extent;
             }
+            layout.rect.height = cross_extent;
         }
-        // Explicit width (e.g. width:100%) resolves against the container basis.
-        if let Some(w) = style.get("width").map(|v| v.to_px(font_size, pct_basis)).filter(|w| *w > 0.0) {
+        // Explicit width (e.g. width:100%) resolves against the available width.
+        if let Some(w) = style.get("width").map(|v| v.to_px(font_size, width)).filter(|w| *w > 0.0) {
             layout.rect.width = w;
+        }
+        // Explicit height overrides the content/cross height.
+        if let Some(h) = style.get("height").map(|v| v.to_px(font_size, pct_basis)).filter(|h| *h > 0.0) {
+            layout.rect.height = h;
         }
         layout
     }
 
-    /// Gather inline text from a subtree (text + inline elements).
-    fn inline_text(&self, id: NodeId) -> String {
-        let mut s = String::new();
-        self.collect_inline(id, &mut s);
-        s
+    /// Lay out the accumulated inline text as one wrapped text box and advance
+    /// the flow cursor past it.
+    #[allow(clippy::too_many_arguments)]
+    fn flush_inline_text(
+        &self,
+        layout: &mut LayoutBox,
+        buf: &mut String,
+        font_size: f32,
+        width: f32,
+        color: (u8, u8, u8),
+        text_align: u8,
+        cursor_y: &mut f32,
+    ) {
+        if buf.trim().is_empty() {
+            buf.clear();
+            return;
+        }
+        let text = std::mem::take(buf);
+        let measure_w = if width <= 0.0 { f32::MAX } else { width };
+        let lines = self.line_break(&text, font_size, measure_w);
+        let h = self.text_height(&lines, font_size);
+        let max_w = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
+        // Full content width keeps `text-align` centring relative to the box.
+        let box_w = if width > 0.0 { width } else { max_w };
+        let mut tb = make_text_box(text, lines, box_w, h, font_size, color);
+        tb.text_align = text_align;
+        layout.children.push(tb);
+        *cursor_y += h;
+    }
+
+    /// True when a subtree is only text and simple inline elements, so it can
+    /// be folded into the parent's text flow without losing any layout.
+    fn inline_only(&self, id: NodeId) -> bool {
+        for &child in self.doc.node(id).children() {
+            let node = self.doc.node(child);
+            match node.kind() {
+                NodeKind::Text => {}
+                NodeKind::Element => {
+                    if self.is_hidden_style(child) {
+                        return false;
+                    }
+                    if !node.tag().map(is_inline_text_tag).unwrap_or(false) {
+                        return false;
+                    }
+                    if self
+                        .style(child)
+                        .map(|s| s.display() != "inline")
+                        .unwrap_or(true)
+                    {
+                        return false;
+                    }
+                    if !self.inline_only(child) {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// Whether an element is painted at all (display:none, visibility:hidden or
+    /// `clip-path: inset(50%)`), so its text must not be folded into a parent.
+    fn is_hidden_style(&self, id: NodeId) -> bool {
+        let Some(style) = self.style(id) else { return false };
+        if style.display() == "none" {
+            return true;
+        }
+        if matches!(style.get("visibility"), Some(swiftforge_css::Value::Ident(s)) if s.trim() == "hidden") {
+            return true;
+        }
+        matches!(style.get("clip-path"), Some(swiftforge_css::Value::Raw(s)) | Some(swiftforge_css::Value::Ident(s)) if s.replace(' ', "").contains("inset(50%)"))
     }
 
     fn collect_inline(&self, id: NodeId, out: &mut String) {
@@ -868,36 +1091,49 @@ impl<'a> Builder<'a> {
 
     fn line_break(&self, text: &str, font_size: f32, width: f32) -> Vec<LineBox> {
         if text.is_empty() {
-            return vec![LineBox { y: 0.0, width: 0.0 }];
+            return vec![LineBox { y: 0.0, width: 0.0, start: 0, end: 0 }];
         }
         let mut lines = Vec::new();
-        let mut line_start = 0.0; // not strictly needed; we track widths
         let mut current_width = 0.0;
         let mut y = 0.0;
         let line_height = font_size * 1.2;
+        // Byte range covered by the line being assembled.
+        let mut line_start = 0usize;
+        let mut line_end = 0usize;
+        let mut has_word = false;
 
         // Wrap on whitespace boundaries.
-        for word in split_keep_space(text) {
-            let shaped = self.shaper.shape(&word, font_size);
-            if current_width > 0.0 && current_width + shaped.width > width {
+        for (word, word_start) in split_keep_space(text) {
+            let word_end = word_start + word.len();
+            let shaped = self.shaper.shape(word, font_size);
+            if has_word && current_width + shaped.width > width {
                 lines.push(LineBox {
                     y,
                     width: current_width,
+                    start: line_start,
+                    end: line_end,
                 });
                 y += line_height;
                 current_width = 0.0;
+                has_word = false;
                 // Trim a leading space on the new line.
-                if word.starts_with(' ') {
+                if word.starts_with(|c: char| c.is_whitespace()) {
                     continue;
                 }
             }
+            if !has_word {
+                line_start = word_start;
+                has_word = true;
+            }
             current_width += shaped.width;
+            line_end = word_end;
         }
         lines.push(LineBox {
             y,
             width: current_width,
+            start: line_start,
+            end: line_end,
         });
-        let _ = line_start;
         lines
     }
 
@@ -925,63 +1161,55 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// Mark a box and everything below it as not painted.
+fn hide_subtree(b: &mut LayoutBox) {
+    b.hidden = true;
+    for child in &mut b.children {
+        hide_subtree(child);
+    }
+}
+
+/// Tags that participate in a text flow (as opposed to laying out their own
+/// box), so a parent can fold them into its own wrapped text stream.
+fn is_inline_text_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "span" | "a" | "em" | "strong" | "b" | "i" | "small" | "code" | "mark" | "u"
+            | "s" | "sub" | "sup" | "cite" | "abbr" | "q" | "time" | "del" | "ins" | "kbd"
+            | "samp" | "var" | "label" | "legend" | "figcaption"
+    )
+}
+
 /// Split text into words, keeping trailing spaces attached to the word.
-fn split_keep_space(text: &str) -> Vec<String> {
+fn split_keep_space(text: &str) -> Vec<(&str, usize)> {
+    // Group each word with the whitespace that follows it, keeping the byte
+    // offset of every group so lines can carry exact text ranges.
+    let mut marks: Vec<(usize, bool)> = text
+        .char_indices()
+        .map(|(i, c)| (i, c.is_whitespace()))
+        .collect();
+    marks.push((text.len(), false));
     let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_space = false;
-    for ch in text.chars() {
-        let is_space = ch.is_whitespace();
-        if is_space && !in_space {
-            // starting a space run
-            in_space = true;
-            cur.push(ch);
-        } else if !is_space {
-            if in_space {
-                // previous run was spaces attached to prior word; keep going
-                in_space = false;
-            }
-            cur.push(ch);
-        } else {
-            cur.push(ch);
-        }
-        // Break after a word that is followed by space, or at end.
-        if !in_space && cur.ends_with(|c: char| !c.is_whitespace()) {
-            // peek handled below
-        }
-        // Simpler: break when we transition from non-space to space.
-        let _ = ch;
-    }
-    // Fallback robust split: group non-space runs with following spaces.
-    out.clear();
-    let mut word = String::new();
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i].is_whitespace() {
-            word.push(chars[i]);
-            i += 1;
-        } else {
-            while i < chars.len() && !chars[i].is_whitespace() {
-                word.push(chars[i]);
+    let mut i = 0usize;
+    while i + 1 < marks.len() {
+        let start = marks[i].0;
+        if marks[i].1 {
+            while i + 1 < marks.len() && marks[i].1 {
                 i += 1;
             }
-            // attach following spaces
-            while i < chars.len() && chars[i].is_whitespace() {
-                word.push(chars[i]);
+        } else {
+            while i + 1 < marks.len() && !marks[i].1 {
                 i += 1;
             }
-            out.push(std::mem::take(&mut word));
+            while i + 1 < marks.len() && marks[i].1 {
+                i += 1;
+            }
         }
-    }
-    if !word.is_empty() {
-        out.push(word);
-    }
-    if out.is_empty() {
-        out.push(String::new());
+        out.push((&text[start..marks[i].0], start));
     }
     out
 }
+
 /// Parse a transform string into (tx, ty, sx, sy). Supports translate/translateX/Y/scale.
 fn parse_transform(value: Option<&swiftforge_css::Value>, font_size: f32, basis: f32) -> (f32, f32, f32, f32) {
     let s = match value {
@@ -1055,6 +1283,7 @@ fn make_text_box(text: String, lines: Vec<LineBox>, w: f32, h: f32, font_size: f
         margin_auto_right: false,
         text_decoration: false,
         grid_columns: 1,
+        grid_span: 1,
         grid_tracks: Vec::new(),
         grid_col_gap: 0.0,
         grid_row_gap: 0.0,
@@ -1173,29 +1402,44 @@ fn position_grid(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     }
     let n = plant.children.len();
     if n == 0 { return; }
-    let rows = (n + cols - 1) / cols;
-    // row heights
+    // Auto-place items row-major, advancing by the columns each item spans.
+    let mut placements: Vec<(usize, usize, usize)> = Vec::with_capacity(n);
+    let mut row = 0usize;
+    let mut col = 0usize;
+    for (i, child) in plant.children.iter().enumerate() {
+        let span = (child.grid_span as usize).clamp(1, cols);
+        if col + span > cols {
+            row += 1;
+            col = 0;
+        }
+        placements.push((i, row, col));
+        col += span;
+        if col >= cols {
+            col = 0;
+            row += 1;
+        }
+    }
+    let rows = placements.iter().map(|&(_, r, _)| r).max().unwrap_or(0) + 1;
+    // Row heights (a spanning item contributes to the row it starts in).
     let mut row_heights = vec![0.0f32; rows];
-    for i in 0..n {
-        let r = i / cols;
+    for &(i, r, _) in &placements {
         let c = &plant.children[i];
         let h = c.rect.height + c.margin.vertical() + c.padding.vertical() + c.border.vertical();
         if h > row_heights[r] { row_heights[r] = h; }
     }
-    // y offsets
+    let row_gap = if plant.grid_row_gap > 0.0 { plant.grid_row_gap } else { gap };
     let mut row_y = Vec::with_capacity(rows);
     let mut acc = 0.0;
-    for h in &row_heights { row_y.push(acc); acc += h + gap; }
+    for h in &row_heights { row_y.push(acc); acc += h + row_gap; }
     // x offsets per column
     let mut col_x = Vec::with_capacity(cols);
     let mut xacc = 0.0;
     for s in &sizes { col_x.push(xacc); xacc += s + gap; }
-    for i in 0..n {
-        let r = i / cols;
-        let c = i % cols;
+    for &(i, r, c) in &placements {
         let child = &mut plant.children[i];
-        // size the item to its grid track (content-box).
-        child.rect.width = (sizes[c] - child.margin.horizontal() - child.padding.horizontal() - child.border.horizontal()).max(0.0);
+        let span = (child.grid_span as usize).clamp(1, cols - c);
+        let track_w: f32 = sizes[c..c + span].iter().sum::<f32>() + gap * (span - 1) as f32;
+        child.rect.width = (track_w - child.margin.horizontal() - child.padding.horizontal() - child.border.horizontal()).max(0.0);
         child.rect.x = content_x + col_x[c] + child.margin.left + child.padding.left + child.border.left;
         child.rect.y = content_y + row_y[r] + child.margin.top + child.padding.top + child.border.top;
         let cx = child.rect.x;
@@ -1204,4 +1448,42 @@ fn position_grid(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     }
     let total_height = row_y.last().copied().unwrap_or(0.0) + row_heights.last().copied().unwrap_or(0.0);
     plant.rect.height = total_height.max(plant.rect.height);
+}
+
+/// Resolve column track sizes (negative = fr, 0 = auto) against the container.
+fn resolved_track_sizes(tracks: &[f32], columns: u32, container_w: f32, gap: f32) -> Vec<f32> {
+    let cols = if !tracks.is_empty() { tracks.len() } else { columns.max(1) as usize }.max(1);
+    let mut sizes: Vec<f32> = if !tracks.is_empty() { tracks.to_vec() } else { vec![0.0; cols] };
+    let fixed: f32 = sizes.iter().filter(|&&s| s > 0.0).sum();
+    let fr_total: f32 = sizes.iter().filter(|&&s| s < 0.0).map(|s| -s).sum();
+    let free = (container_w - fixed - gap * (cols as f32 - 1.0)).max(0.0);
+    let auto_share = if fr_total > 0.0 { 0.0 } else { free / cols as f32 };
+    for s in sizes.iter_mut() {
+        if *s < 0.0 {
+            *s = if fr_total > 0.0 { free * (-*s) / fr_total } else { 0.0 };
+        } else if *s == 0.0 {
+            *s = auto_share;
+        }
+    }
+    sizes
+}
+
+/// Parse `grid-column` into the number of tracks the item spans.
+fn parse_grid_span(value: Option<&swiftforge_css::Value>) -> u32 {
+    let s = match value {
+        Some(swiftforge_css::Value::Ident(s)) | Some(swiftforge_css::Value::Raw(s)) => s.clone(),
+        Some(swiftforge_css::Value::Number(n)) => return (*n).max(1.0) as u32,
+        _ => return 1,
+    };
+    let s = s.replace(' ', "");
+    if let Some(rest) = s.strip_prefix("span") {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        return digits.parse::<u32>().unwrap_or(1).max(1);
+    }
+    if let Some((a, b)) = s.split_once('/') {
+        let a: u32 = a.parse().unwrap_or(1);
+        let b: u32 = b.parse().unwrap_or(1);
+        return b.saturating_sub(a).max(1);
+    }
+    1
 }
