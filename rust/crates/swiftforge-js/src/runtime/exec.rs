@@ -123,6 +123,18 @@ impl<'a> Interpreter<'a> {
                 Ok(Completion::Normal)
             }
             Stmt::Block(body) => {
+                // A block only needs its own environment when it introduces a
+                // lexical binding. Loop bodies without declarations would
+                // otherwise allocate a scope (and map) on every iteration.
+                if !Self::block_needs_scope(body) {
+                    for s in body {
+                        match self.exec_stmt(s, env)? {
+                            Completion::Normal => {}
+                            other => return Ok(other),
+                        }
+                    }
+                    return Ok(Completion::Normal);
+                }
                 let scope = Scope::new(Some(env.clone()));
                 for s in body {
                     match self.exec_stmt(s, &scope)? {
@@ -360,6 +372,15 @@ impl<'a> Interpreter<'a> {
             }
             Stmt::Switch { discriminant, cases } => {
                 let value = self.eval(discriminant, env)?;
+                // The switch block is its own scope: a `let`/`const` in a case
+                // body must not leak into the enclosing function. Only create
+                // one when a case actually declares something.
+                let switch_env = if cases.iter().any(|(_, body)| Self::block_needs_scope(body)) {
+                    Scope::new(Some(env.clone()))
+                } else {
+                    env.clone()
+                };
+                let env = &switch_env;
                 let mut start = None;
                 for (i, (label, _)) in cases.iter().enumerate() {
                     if let Some(e) = label {
@@ -620,4 +641,29 @@ impl<'a> Interpreter<'a> {
     pub(crate)     fn set_last(&self, v: Value) {
         Self::LAST.with(|l| *l.borrow_mut() = Some(v));
     }
+    /// Whether a block needs an environment of its own.
+    ///
+    /// A block runs directly in the enclosing scope unless one of its own
+    /// statements can bind a name in it. Loop bodies of expressions and control
+    /// flow are the common case, and they used to allocate a scope (and its
+    /// hash map) on every iteration.
+    fn block_needs_scope(body: &[Stmt]) -> bool {
+        body.iter().any(|s| {
+            !matches!(
+                s,
+                Stmt::Expr(_)
+                    | Stmt::Empty
+                    | Stmt::If { .. }
+                    | Stmt::Return(_)
+                    | Stmt::Break(_)
+                    | Stmt::Continue(_)
+                    | Stmt::While { .. }
+                    | Stmt::DoWhile { .. }
+                    | Stmt::ForOf { .. }
+                    | Stmt::ForIn { .. }
+                    | Stmt::Labeled(..)
+            )
+        })
+    }
+
 }

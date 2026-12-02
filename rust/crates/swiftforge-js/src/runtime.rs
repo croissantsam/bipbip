@@ -32,6 +32,18 @@ impl Scope {
         Rc::new(RefCell::new(Scope { vars: crate::value::PropMap::default(), parent }))
     }
 
+    /// A scope pre-sized for `n` bindings (function parameters and locals), so
+    /// the map does not have to grow while the call is being set up.
+    pub fn with_capacity(n: usize, parent: Option<Env>) -> Env {
+        Rc::new(RefCell::new(Scope {
+            vars: crate::value::PropMap::with_capacity_and_hasher(
+                n,
+                std::hash::BuildHasherDefault::default(),
+            ),
+            parent,
+        }))
+    }
+
     pub fn define(&mut self, name: String, v: Value) {
         self.vars.insert(name, v);
     }
