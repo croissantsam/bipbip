@@ -110,7 +110,15 @@ impl<'a> Interpreter<'a> {
                     if let Ok(Completion::Throw(v)) = &result {
                         if crate::debug_flag!("SF_DEBUG_THROW") {
                             let stack = self.stack_trace(10);
-                            eprintln!("THROW name={:?} async={} off={} value={} stack=[{}]", name, async_, self.last_call_offset, v.to_string(), stack);
+                            let desc = match v {
+                                Value::Object(o) => {
+                                    let b = o.borrow();
+                                    let msg = b.get("message").map(|m| m.to_string()).unwrap_or_default();
+                                    format!("obj{{message={msg:?} keys=[{}]}}", b.keys().join(","))
+                                }
+                                other => other.to_string(),
+                            };
+                            eprintln!("THROW name={:?} async={} off={} value={} stack=[{}]", name, async_, self.last_call_offset, desc, stack);
                         }
                     }
                     self.call_stack.pop();
