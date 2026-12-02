@@ -163,11 +163,23 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
         })
         .filter_map(|id| doc.node(id).attributes().get("href").map(|s| resolve(&base, s)))
         .collect();
+    let mut already = 0usize;
+    let mut fetched = 0usize;
     for src in preload_srcs {
         if !seen.insert(src.clone()) { continue; }
+        // The entry module's own imports are already registered; re-fetching
+        // the same multi-megabyte chunks cost seconds per navigation.
+        if page.has_module(&src) || page.has_module(src.trim_start_matches(&base)) {
+            already += 1;
+            continue;
+        }
+        fetched += 1;
         let _ = load_module_graph(&mut page, fetcher, &src, &base);
     }
+    if dbg { eprintln!("[time] preloads: already={already} fetched={fetched}"); }
+    if dbg { eprintln!("[time] preload fetches counted={}", seen.len()); }
 
+    if dbg { eprintln!("[time] preloads done {:?}", t0.elapsed()); }
     // Images (fetched, decoded, cached; rendered as Paint::Image).
     let img_srcs: Vec<(String, String)> = doc
         .descendants(doc.root())
@@ -209,6 +221,7 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
         }
     }
 
+    if dbg { eprintln!("[time] images done {:?} ({} images)", t0.elapsed(), report.images); }
     page.render();
     if dbg { eprintln!("[time] render done {:?}", t0.elapsed()); }
     Ok((page, report))

@@ -10,7 +10,8 @@ use swiftforge_display::{build_display_list, DisplayList};
 use swiftforge_dom::Document;
 use swiftforge_html::parse;
 use swiftforge_js::{Interpreter, Value};
-use swiftforge_layout::layout_document;
+use swiftforge_dom::NodeId;
+use swiftforge_layout::{layout_document, LayoutBox};
 use swiftforge_render::{render_without_text, collect_text_runs, Canvas, TextRun};
 use swiftforge_webapi::{EventLoop, WebContext};
 
@@ -44,6 +45,12 @@ pub struct InteractivePage {
     content_height: f32,
     /// Page creation time (animation clock origin).
     created: std::time::Instant,
+    /// Layout tree from the last full render, in document coordinates; used
+    /// for hit testing (clicks, links).
+    layout: Option<LayoutBox>,
+    /// Parsed stylesheet plus the CSS text it came from. Reparsing a
+    /// Tailwind-sized sheet costs ~5 ms per render for an unchanged document.
+    sheet_cache: Option<(String, swiftforge_css::Stylesheet)>,
     /// Source maps by module URL (for minified name linking).
     pub sourcemaps: RefCell<std::collections::HashMap<String, crate::sourcemap::SourceMap>>,
 }
@@ -79,6 +86,8 @@ impl InteractivePage {
             scroll_y: 0.0,
             content_height: 0.0,
             created: std::time::Instant::now(),
+            layout: None,
+            sheet_cache: None,
             sourcemaps: RefCell::new(std::collections::HashMap::new()),
         }
     }
@@ -239,12 +248,103 @@ impl InteractivePage {
     }
 
     /// Register a module source for ES `import` resolution.
+    /// A cheap structural fingerprint of the document. Comparing it across an
+    /// event tells the host whether a re-render is needed at all: a click on
+    /// static content usually changes nothing, and a full pipeline run costs
+    /// ~70 ms on a real page.
+    pub fn dom_signature(&self) -> u64 {
+        let d = self.dom.borrow();
+        let mut h: u64 = 0xcbf29ce484222325;
+        let mut mix = |bytes: &[u8]| {
+            for b in bytes {
+                h ^= *b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        };
+        for id in d.descendants(d.root()) {
+            let n = d.node(id);
+            mix(&id.0.to_le_bytes());
+            if let Some(t) = n.tag() {
+                mix(t.as_bytes());
+            }
+            for (k, v) in n.attributes().iter() {
+                mix(k.as_bytes());
+                mix(v.as_bytes());
+            }
+            if let Some(t) = n.text() {
+                mix(t.as_bytes());
+            }
+        }
+        h
+    }
+
+    /// Whether a module source is already registered (fetched).
+    pub fn has_module(&self, spec: &str) -> bool {
+        self.ctx.state.modules.borrow().contains_key(spec)
+    }
+
     pub fn register_module(&mut self, spec: &str, source: &str) {
         self.ctx
             .state
             .modules
             .borrow_mut()
             .insert(spec.to_string(), source.to_string());
+    }
+
+    /// The link at a viewport point (CSS px), if any. Hit-tests the last
+    /// layout, dispatches a `click` on the innermost element there (which
+    /// bubbles to JS handlers), and returns the resolved URL of the nearest
+    /// ancestor `<a href>` — `None` when the click was not on a link.
+    pub fn click_at(&mut self, x: f32, y: f32) -> Option<String> {
+        let root = self.layout.clone()?;
+        // Layout coordinates are document coordinates; the point is in the
+        // viewport, so add the scroll offset.
+        let mut best: Option<(usize, NodeId)> = None;
+        hit_test(&root, x, y + self.scroll_y, 0, &mut best);
+        let (_, node) = best?;
+        self.dispatch(node.0, "click");
+        let (_, href) = self.anchor_for(node)?;
+        self.resolve_href(&href)
+    }
+
+    /// The nearest `<a href>` ancestor of `node` (or `node` itself).
+    fn anchor_for(&self, node: NodeId) -> Option<(NodeId, String)> {
+        let d = self.dom.borrow();
+        let mut cur = Some(node);
+        while let Some(id) = cur {
+            let n = d.node(id);
+            if n.tag() == Some("a") {
+                if let Some(href) = n.attributes().get("href") {
+                    if !href.trim().is_empty() {
+                        return Some((id, href.to_string()));
+                    }
+                }
+            }
+            cur = n.parent();
+        }
+        None
+    }
+
+    /// Resolve a link target against the page URL. In-page fragments and
+    /// non-navigating schemes yield `None`.
+    fn resolve_href(&self, href: &str) -> Option<String> {
+        let href = href.trim();
+        if href.is_empty() || href.starts_with('#') {
+            return None;
+        }
+        let lower = href.to_ascii_lowercase();
+        for scheme in ["javascript:", "mailto:", "tel:", "data:"] {
+            if lower.starts_with(scheme) {
+                return None;
+            }
+        }
+        let base = self.ctx.state.page_url.borrow().clone();
+        if let Ok(base_url) = url::Url::parse(&base) {
+            if let Ok(u) = base_url.join(href) {
+                return Some(u.to_string());
+            }
+        }
+        Some(href.to_string())
     }
 
     /// Set the document's absolute URL (for resolving relative fetch/import).
@@ -256,7 +356,10 @@ impl InteractivePage {
     pub fn render(&mut self) -> &Canvas {
         swiftforge_css::set_anim_time(self.created.elapsed().as_secs_f64() as f32 * 1000.0);
         let css = self.collect_css();
-        let sheet = parse_stylesheet(&css);
+        let sheet = match self.sheet_cache.take() {
+            Some((text, sheet)) if text == css => sheet,
+            _ => parse_stylesheet(&css),
+        };
         let styles = {
             let d = self.dom.borrow();
             swiftforge_css::cascade_with_viewport(&d, &sheet, self.viewport.width)
@@ -303,6 +406,7 @@ impl InteractivePage {
             let d = self.dom.borrow();
             layout_document(&d, &styles, self.viewport.width)
         };
+        self.layout = Some(root.clone());
         let mut list = build_display_list(&root);
         // Emit images from <img> elements backed by cached decoded RGBA.
         add_image_paints(&root, &mut list);
@@ -316,6 +420,7 @@ impl InteractivePage {
         self.list_viewport = (self.viewport.width as usize, self.viewport.height as usize);
         self.display_list = Some(list);
         self.list_scroll = 0.0;
+        self.sheet_cache = Some((css, sheet));
         self.redraw()
     }
 
@@ -620,4 +725,27 @@ fn is_js_mime(t: &str) -> bool {
         || t == "application/ecmascript"
         || t == "text/jscript"
         || t == "text/livescript"
+}
+
+/// Deepest layout box containing the point (document coordinates); later
+/// boxes win at the same depth, matching DOM paint order.
+fn hit_test<'a>(b: &'a LayoutBox, x: f32, y: f32, depth: usize, best: &mut Option<(usize, NodeId)>) {
+    if b.hidden {
+        return;
+    }
+    // Boxes for text runs carry node 0 (they own no DOM element), so they are
+    // never the hit — the click belongs to the nearest element box around them
+    // — but their children (none) would still be visited.
+    if b.node.0 != 0 {
+        let r = b.border_rect();
+        if r.width > 0.0 && r.height > 0.0 && x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height {
+            match best {
+                Some((d, _)) if *d > depth => {}
+                _ => *best = Some((depth, b.node)),
+            }
+        }
+    }
+    for c in &b.children {
+        hit_test(c, x, y, depth + 1, best);
+    }
 }

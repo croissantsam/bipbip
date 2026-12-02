@@ -578,6 +578,36 @@ pub extern "C" fn sf_page_dispatch_event(
     ok()
 }
 
+/// Hit-test a viewport point (CSS px) and follow links: dispatches a `click`
+/// on the element under the point and returns the resolved URL of the nearest
+/// `<a href>` as a UTF-8 string, or null when the click was not on a link.
+#[no_mangle]
+pub extern "C" fn sf_page_click(page: *mut SFPage, x: f32, y: f32) -> *const c_char {
+    thread_local! {
+        static BUF: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
+    }
+    if page.is_null() || !x.is_finite() || !y.is_finite() {
+        return ptr::null();
+    }
+    let page = unsafe { &mut *page };
+    let url = if let Some(ip) = &mut page.page {
+        let before = ip.dom_signature();
+        let target = ip.click_at(x, y);
+        // Only pay for a full re-render when a click handler actually changed
+        // the document; clicks on static content need no repaint.
+        if ip.dom_signature() != before {
+            ip.render();
+        }
+        target
+    } else {
+        None
+    };
+    BUF.with(|b| {
+        *b.borrow_mut() = url.and_then(|u| CString::new(u).ok());
+        b.borrow().as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null())
+    })
+}
+
 /// Evaluate a script string in the page, then re-render. On error, returns
 /// SF_ERR_INTERNAL and sets the last error message.
 #[no_mangle]

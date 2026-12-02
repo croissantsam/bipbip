@@ -1,8 +1,13 @@
 // EngineBridge.swift — Swift wrapper over the SwiftForge C ABI.
 //
 // The shell talks to the engine only through this file. No engine internals
-// leak into UI code. The engine is thread-confined: all calls must happen on
-// the main thread (the thread that created the engine).
+// leak into UI code.
+//
+// Threading: the engine is single-threaded by construction (its Rust objects
+// hold `Rc`s and are `!Send`), so every FFI call runs on one serial queue. The
+// main thread calls into it synchronously only for cheap operations (reads,
+// scrolling, pixel copies); loads run asynchronously on that queue so the
+// window never blocks on the network or on style/layout/JS.
 
 import Foundation
 
@@ -46,16 +51,98 @@ struct SFResult {
     }
 }
 
+/// A value handed to another queue. Used only for closures the engine queue
+/// runs; the engine itself is not shared, the queue serializes it.
+struct UncheckedSendable<T>: @unchecked Sendable {
+    let value: T
+}
+
+/// The engine's owning thread.
+///
+/// A dedicated thread with a large stack: the engine's JS interpreter recurses
+/// deeply while running page scripts (a plain dispatch worker's stack overflows
+/// and faults), and the engine itself must be used by exactly one thread.
+final class EngineThread: @unchecked Sendable {
+    private let lock = NSCondition()
+    private var jobs: [() -> Void] = []
+    private var stopped = false
+    private static let currentKey = "com.swiftforge.engine.current"
+
+    static let shared = EngineThread()
+
+    private init() {
+        let thread = Thread { [weak self] in self?.loop() }
+        // Page scripts recurse far deeper than the 512 KB dispatch workers get.
+        thread.stackSize = 64 * 1024 * 1024
+        thread.name = "swiftforge.engine"
+        thread.start()
+    }
+
+    private func loop() {
+        Thread.current.threadDictionary[Self.currentKey] = true
+        while true {
+            lock.lock()
+            while jobs.isEmpty && !stopped { lock.wait() }
+            if jobs.isEmpty && stopped { lock.unlock(); return }
+            let job = jobs.removeFirst()
+            lock.unlock()
+            job()
+        }
+    }
+
+    /// True when the caller is already running on the engine thread.
+    var isCurrent: Bool { Thread.current.threadDictionary[Self.currentKey] != nil }
+
+    private func submit(_ body: @escaping () -> Void) {
+        lock.lock()
+        jobs.append(body)
+        lock.signal()
+        lock.unlock()
+    }
+
+    /// Run `body` on the engine thread, inline if already there.
+    func sync<T>(_ body: @escaping () -> T) -> T {
+        if isCurrent { return body() }
+        let done = NSCondition()
+        var result: T?
+        submit {
+            result = body()
+            done.lock()
+            done.signal()
+            done.unlock()
+        }
+        done.lock()
+        while result == nil { done.wait() }
+        done.unlock()
+        return result!
+    }
+
+    /// Run `body` on the engine thread without waiting for it.
+    func async(_ body: @escaping () -> Void) {
+        let box = UncheckedSendable(value: body)
+        submit { box.value() }
+    }
+}
+
+/// Shorthand used throughout this file.
+enum SFEngineThread {
+    static var isCurrent: Bool { EngineThread.shared.isCurrent }
+    static func sync<T>(_ body: @escaping () -> T) -> T { EngineThread.shared.sync(body) }
+    static func async(_ body: @escaping () -> Void) { EngineThread.shared.async(body) }
+}
+
 /// RAII wrapper around the opaque `SFEngine` handle.
 final class Engine {
     private var handle: OpaquePointer?
 
     init(userAgent: String, diagnostics: Bool) {
-        var cfg = SFEngineConfig()
-        userAgent.withCString { ua in
-            cfg.user_agent = ua
-            cfg.diagnostics = diagnostics
-            handle = sf_engine_create(&cfg)
+        SFEngineThread.sync {
+            var cfg = SFEngineConfig()
+            userAgent.withCString { ua in
+                cfg.user_agent = ua
+                cfg.diagnostics = diagnostics
+                self.handle = sf_engine_create(&cfg)
+            }
         }
         if handle == nil {
             let msg = SFResult.lastError() ?? "unknown error"
@@ -64,25 +151,36 @@ final class Engine {
     }
 
     deinit {
-        if let handle { sf_engine_destroy(handle) }
+        guard let eng = handle else { return }
+        SFEngineThread.sync { sf_engine_destroy(eng) }
     }
 
     func makePage() -> Page {
-        guard let handle else { fatalError("engine already destroyed") }
-        guard let raw = sf_page_create(handle) else {
+        let eng = self.handle
+        let raw: OpaquePointer? = SFEngineThread.sync {
+            guard let eng else { return nil }
+            return sf_page_create(eng)
+        }
+        guard let raw else {
             fatalError("sf_page_create failed: \(SFResult.lastError() ?? "unknown")")
         }
         return Page(engine: self, handle: raw)
     }
 
     func pageCount() -> Int {
-        guard let handle else { return 0 }
-        return sf_engine_page_count(handle)
+        let eng = self.handle
+        return SFEngineThread.sync {
+            guard let eng else { return 0 }
+            return sf_engine_page_count(eng)
+        }
     }
 
     func pollEvents() {
-        guard let handle else { return }
-        _ = sf_engine_poll_events(handle)
+        let eng = self.handle
+        SFEngineThread.sync {
+            guard let eng else { return }
+            _ = sf_engine_poll_events(eng)
+        }
     }
 
     fileprivate var raw: OpaquePointer? { handle }
@@ -104,127 +202,224 @@ final class Page {
 
     private func destroy() {
         guard let handle, let eng = engine.raw else { return }
-        let st = sf_page_destroy(eng, handle)
-        self.handle = nil
-        if st.code != SFStatus.ok.rawValue {
+        let st: SFStatus = SFEngineThread.sync {
+            self.handle = nil
+            return SFStatus(rawValue: sf_page_destroy(eng, handle).code) ?? .internalError
+        }
+        if st != .ok {
             NSLog("sf_page_destroy failed: \(SFResult.lastError() ?? "unknown")")
         }
     }
 
     func loadURL(_ url: String) -> SFResult {
         guard let handle, let eng = engine.raw else { return SFResult(code: .invalidHandle) }
-        let st = url.withCString { sf_page_load_url(eng, handle, $0) }
-        return SFResult(code: SFStatus(rawValue: st.code) ?? .internalError)
+        let code: Int32 = SFEngineThread.sync {
+            url.withCString { sf_page_load_url(eng, handle, $0).code }
+        }
+        return SFResult(code: SFStatus(rawValue: code) ?? .internalError)
+    }
+
+    /// Load a URL on the engine queue and report the failure message (nil on
+    /// success) back on the main thread. The window stays responsive.
+    func loadURLAsync(_ url: String, completion: @escaping (String?) -> Void) {
+        guard let handle, let eng = engine.raw else {
+            completion("invalid handle")
+            return
+        }
+        let done = UncheckedSendable(value: completion)
+        SFEngineThread.async {
+            let st = url.withCString { sf_page_load_url(eng, handle, $0) }
+            let failure = st.code == 0 ? nil : (SFResult.lastError() ?? "navigation failed")
+            DispatchQueue.main.async { done.value(failure) }
+        }
     }
 
     /// Load a local file path directly.
     func loadFile(_ path: String) -> SFResult {
         guard let handle, let eng = engine.raw else { return SFResult(code: .invalidHandle) }
-        let st = path.withCString { sf_page_load_file(eng, handle, $0) }
-        return SFResult(code: SFStatus(rawValue: st.code) ?? .internalError)
+        let code: Int32 = SFEngineThread.sync {
+            path.withCString { sf_page_load_file(eng, handle, $0).code }
+        }
+        return SFResult(code: SFStatus(rawValue: code) ?? .internalError)
+    }
+
+    func loadFileAsync(_ path: String, completion: @escaping (String?) -> Void) {
+        guard let handle, let eng = engine.raw else {
+            completion("invalid handle")
+            return
+        }
+        let done = UncheckedSendable(value: completion)
+        SFEngineThread.async {
+            let st = path.withCString { sf_page_load_file(eng, handle, $0) }
+            let failure = st.code == 0 ? nil : (SFResult.lastError() ?? "load failed")
+            DispatchQueue.main.async { done.value(failure) }
+        }
+    }
+
+    /// History navigation, off the main thread.
+    func goBackAsync(completion: @escaping (Bool) -> Void) {
+        guard let handle, let eng = engine.raw else {
+            completion(false)
+            return
+        }
+        let done = UncheckedSendable(value: completion)
+        SFEngineThread.async {
+            let ok = sf_page_go_back(eng, handle).code == 0
+            DispatchQueue.main.async { done.value(ok) }
+        }
+    }
+
+    func goForwardAsync(completion: @escaping (Bool) -> Void) {
+        guard let handle, let eng = engine.raw else {
+            completion(false)
+            return
+        }
+        let done = UncheckedSendable(value: completion)
+        SFEngineThread.async {
+            let ok = sf_page_go_forward(eng, handle).code == 0
+            DispatchQueue.main.async { done.value(ok) }
+        }
     }
 
     func setViewport(width: UInt32, height: UInt32, scale: Float) {
         guard let handle, let eng = engine.raw else { return }
-        _ = sf_page_set_viewport(eng, handle, width, height, scale)
+        SFEngineThread.sync {
+            _ = sf_page_set_viewport(eng, handle, width, height, scale)
+        }
     }
 
     /// Set the vertical scroll offset (CSS pixels) and re-render. The engine
     /// re-rasterizes its cached layout, so this is safe to call per event.
     func setScroll(_ y: Float) {
         guard let handle else { return }
-        sf_page_set_scroll(handle, y)
+        SFEngineThread.sync { sf_page_set_scroll(handle, y) }
     }
 
     /// Re-run the full pipeline (style, layout, raster) to advance time-based
     /// CSS animations. Costs tens of milliseconds on a real page.
     func render() {
         guard let handle else { return }
-        sf_page_render(handle)
+        SFEngineThread.sync { sf_page_render(handle) }
     }
 
     /// Whether the page currently has a running CSS animation.
     var hasAnimations: Bool {
         guard let handle else { return false }
-        return sf_page_has_animations(handle)
+        return SFEngineThread.sync { sf_page_has_animations(handle) }
     }
 
     /// Current vertical scroll offset in CSS pixels.
     var scrollY: Float {
         guard let handle else { return 0 }
-        return sf_page_scroll_y(handle)
+        return SFEngineThread.sync { sf_page_scroll_y(handle) }
     }
 
     /// Full scrollable content height in CSS pixels.
     var contentHeight: Float {
         guard let handle else { return 0 }
-        return sf_page_content_height(handle)
+        return SFEngineThread.sync { sf_page_content_height(handle) }
     }
 
     var pixelWidth: UInt32 {
         guard let handle else { return 0 }
-        return sf_page_width(handle)
+        return SFEngineThread.sync { sf_page_width(handle) }
     }
 
     var pixelHeight: UInt32 {
         guard let handle else { return 0 }
-        return sf_page_height(handle)
+        return SFEngineThread.sync { sf_page_height(handle) }
     }
 
     var nodeCount: Int {
         guard let handle else { return 0 }
-        return sf_page_node_count(handle)
+        return SFEngineThread.sync { sf_page_node_count(handle) }
     }
 
     var displayItems: Int {
         guard let handle else { return 0 }
-        return sf_page_display_items(handle)
+        return SFEngineThread.sync { sf_page_display_items(handle) }
     }
 
     /// Copy rendered RGBA pixels into a newly allocated buffer.
     func copyPixels() -> [UInt8]? {
         guard let handle else { return nil }
-        let w = pixelWidth, h = pixelHeight
-        guard w > 0, h > 0 else { return nil }
-        let count = Int(w * h * 4)
-        var buf = [UInt8](repeating: 255, count: count)
-        let n = buf.withUnsafeMutableBytes { raw -> Int in
-            sf_page_copy_pixels(handle, raw.baseAddress?.assumingMemoryBound(to: UInt8.self), count)
+        return SFEngineThread.sync {
+            let w = sf_page_width(handle), h = sf_page_height(handle)
+            guard w > 0, h > 0 else { return nil }
+            let count = Int(w * h * 4)
+            var buf = [UInt8](repeating: 255, count: count)
+            let n = buf.withUnsafeMutableBytes { raw -> Int in
+                sf_page_copy_pixels(handle, raw.baseAddress?.assumingMemoryBound(to: UInt8.self), count)
+            }
+            return n == count ? buf : nil
         }
-        return n == count ? buf : nil
     }
 
-    /// Evaluate a script; returns the numeric result (0 on error).
+    /// Evaluate a script; returns the result as a string.
     func evalString(_ src: String) -> String? {
         guard let handle else { return nil }
-        guard let p = sf_page_eval_string(handle, src) else { return nil }
-        return String(cString: p)
+        return SFEngineThread.sync {
+            guard let p = sf_page_eval_string(handle, src) else { return nil }
+            return String(cString: p)
+        }
     }
 
     func evalNumber(_ src: String) -> Double {
         guard let handle else { return 0 }
-        return src.withCString { sf_page_eval_number(handle, $0) }
+        return SFEngineThread.sync {
+            src.withCString { sf_page_eval_number(handle, $0) }
+        }
     }
 
     /// Dispatch a DOM event to a node id.
     func dispatch(nodeId: UInt32, type: String) {
         guard let handle else { return }
-        _ = type.withCString { sf_page_dispatch_event(handle, nodeId, $0) }
+        SFEngineThread.sync {
+            _ = type.withCString { sf_page_dispatch_event(handle, nodeId, $0) }
+        }
+    }
+
+    /// Hit-test a viewport point (CSS px, top-left origin) and follow any link
+    /// there. Returns the resolved URL of the nearest `<a href>`, or nil.
+    func click(x: Float, y: Float) -> String? {
+        guard let handle else { return nil }
+        return SFEngineThread.sync {
+            guard let p = sf_page_click(handle, x, y) else { return nil }
+            let target = String(cString: p)
+            return target.isEmpty ? nil : target
+        }
     }
 
     func textRunsJSON() -> String? {
         guard let handle else { return nil }
-        guard let p = sf_page_text_runs_json(handle) else { return nil }
-        return String(cString: p)
+        return SFEngineThread.sync {
+            guard let p = sf_page_text_runs_json(handle) else { return nil }
+            return String(cString: p)
+        }
     }
 
-    func goBack() -> Bool { guard let handle, let eng = engine.raw else { return false }; return sf_page_go_back(eng, handle).code == 0 }
-    func goForward() -> Bool { guard let handle, let eng = engine.raw else { return false }; return sf_page_go_forward(eng, handle).code == 0 }
-    func canGoBack() -> Bool { guard let handle else { return false }; return sf_page_can_go_back(handle) }
-    func canGoForward() -> Bool { guard let handle else { return false }; return sf_page_can_go_forward(handle) }
+    func goBack() -> Bool {
+        guard let handle, let eng = engine.raw else { return false }
+        return SFEngineThread.sync { sf_page_go_back(eng, handle).code == 0 }
+    }
+
+    func goForward() -> Bool {
+        guard let handle, let eng = engine.raw else { return false }
+        return SFEngineThread.sync { sf_page_go_forward(eng, handle).code == 0 }
+    }
+
+    func canGoBack() -> Bool {
+        guard let handle else { return false }
+        return SFEngineThread.sync { sf_page_can_go_back(handle) }
+    }
+
+    func canGoForward() -> Bool {
+        guard let handle else { return false }
+        return SFEngineThread.sync { sf_page_can_go_forward(handle) }
+    }
 
     func state() -> SFPageState? {
         guard let handle, let eng = engine.raw else { return nil }
-        return SFPageState(cstr: sf_page_state(eng, handle))
+        return SFEngineThread.sync { SFPageState(cstr: sf_page_state(eng, handle)) }
     }
 }

@@ -21,6 +21,9 @@ final class BrowserViewController: NSViewController {
     private var lastScrollAt = Date.distantPast
     private var searchNode: UInt32 = 0
     private var searchText = ""
+    /// True while a load runs off the main thread; the page must not be touched
+    /// (or presented) during that window.
+    private var loading = false
 
     init(engine: Engine) {
         self.engine = engine
@@ -49,19 +52,42 @@ final class BrowserViewController: NSViewController {
         renderCurrentPage()
     }
 
+    /// Run an engine load on the engine's own queue and present the result on
+    /// the main thread. The engine is single-threaded, so the work happens
+    /// there; the window stays responsive while it runs (~2 s for a real page).
+    private func performLoad(
+        _ description: String,
+        _ start: @escaping (@escaping (String?) -> Void) -> Void,
+        after: (() -> Void)? = nil
+    ) {
+        guard !loading else { return }
+        loading = true
+        statusLabel.stringValue = description
+        view.window?.displayIfNeeded()
+        start { [weak self] failure in
+            guard let self else { return }
+            self.loading = false
+            if let failure {
+                self.statusLabel.stringValue = "Load failed: \(failure)"
+                return
+            }
+            after?()
+            // The new document may have a new viewport requirement.
+            self.lastViewportSize = .zero
+            self.renderCurrentPage()
+            self.updateStatus()
+            self.startAnimLoop()
+        }
+    }
+
     /// Load Google as the default home page, then render.
     private func loadFixture() {
         guard let page else { return }
         let home = "https://www.croissantlabs.com/en"
-        let r = page.loadURL(home)
-        if !r.ok {
-            statusLabel.stringValue = "Load failed: \(SFResult.lastError() ?? "?")"
-        }
         addressBar.stringValue = home
-        renderCurrentPage()
-        updateStatus()
-        startAnimLoop()
-        setupSearch()
+        performLoad("Loading \(home)…", { done in page.loadURLAsync(home, completion: done) }) { [weak self] in
+            self?.setupSearch()
+        }
     }
 
     private func setupSearch() {
@@ -88,10 +114,9 @@ final class BrowserViewController: NSViewController {
             let q = searchText.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
             searchText = ""
             let _ = page.evalString("var e=document.querySelector('textarea.gLFyf, input[name=q], .gLFyf'); if(e) e.value=''")
-            addressBar.stringValue = "https://www.google.com/search?q=\(q)"
-            let r = page.loadURL("https://www.google.com/search?q=\(q)")
-            if !r.ok { statusLabel.stringValue = "Search failed" }
-            renderCurrentPage()
+            let target = "https://www.google.com/search?q=\(q)"
+            addressBar.stringValue = target
+            performLoad("Searching…", { done in page.loadURLAsync(target, completion: done) })
         } else if let chars = event.characters, !chars.isEmpty {
             searchText += chars
             let _ = page.evalString("var e=document.querySelector('textarea.gLFyf, input[name=q], .gLFyf'); if(e) e.value=\"\(searchText)\"")
@@ -111,7 +136,7 @@ final class BrowserViewController: NSViewController {
     private func scheduleAnimTick(after delay: TimeInterval) {
         animTimer?.invalidate()
         animTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            guard let self, let page = self.page else { return }
+            guard let self, let page = self.page, !self.loading else { return }
             let started = CFAbsoluteTimeGetCurrent()
             let scrolling = Date().timeIntervalSince(self.lastScrollAt) < 0.2
             if !scrolling && page.hasAnimations {
@@ -125,7 +150,7 @@ final class BrowserViewController: NSViewController {
 
     /// Push engine pixels to the surface view, sized to the current viewport.
     private func renderCurrentPage() {
-        guard let page else { return }
+        guard let page, !loading else { return }
         let size = contentView.bounds.size
         let w = max(1, UInt32(size.width))
         let h = max(1, UInt32(size.height))
@@ -144,7 +169,7 @@ final class BrowserViewController: NSViewController {
 
     /// Blit the engine's current frame without re-running style or layout.
     private func presentCurrentFrame() {
-        guard let page else { return }
+        guard let page, !loading else { return }
         if let pixels = page.copyPixels() {
             contentView.present(pixels: pixels, width: page.pixelWidth, height: page.pixelHeight, textRunsJSON: page.textRunsJSON())
         }
@@ -217,8 +242,8 @@ final class BrowserViewController: NSViewController {
         contentView.layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
         view.addSubview(contentView)
 
-        // A click anywhere dispatches a click to the page's button (M2 demo).
-        let gr = NSClickGestureRecognizer(target: self, action: #selector(contentClicked))
+        // Clicks hit-test the engine's layout and follow links.
+        let gr = NSClickGestureRecognizer(target: self, action: #selector(contentClicked(_:)))
         contentView.addGestureRecognizer(gr)
 
         // Scroll wheel -> engine scroll offset (the engine renders a
@@ -233,16 +258,38 @@ final class BrowserViewController: NSViewController {
         ])
     }
 
-    @objc private func contentClicked() {
+    @objc private func contentClicked(_ gr: NSClickGestureRecognizer) {
+        // A load owns the engine thread; hit-testing would wait for it.
+        guard !loading else { return }
         view.window?.makeFirstResponder(contentView)
-        simulateClick()
+        // The surface is unflipped (bottom-left origin) while the engine paints
+        // top-down, so flip y before hit testing.
+        let p = gr.location(in: contentView)
+        let scaleX = CGFloat(page?.pixelWidth ?? 0) / max(1, contentView.bounds.width)
+        let scaleY = CGFloat(page?.pixelHeight ?? 0) / max(1, contentView.bounds.height)
+        let x = Float(p.x * scaleX)
+        let y = Float((contentView.bounds.height - p.y) * scaleY)
+        follow(linkAtX: x, y: y)
+    }
+
+    /// Follows a link when the click landed on one; otherwise shows whatever the
+    /// page's own click handlers changed.
+    private func follow(linkAtX x: Float, y: Float) {
+        guard let page else { return }
+        guard let url = page.click(x: x, y: y) else {
+            presentCurrentFrame()
+            updateStatus()
+            return
+        }
+        addressBar.stringValue = url
+        performLoad("Loading \(url)…", { done in page.loadURLAsync(url, completion: done) })
     }
 
     /// Accumulate the wheel delta into the engine scroll offset and present the
     /// new frame. `scrollingDeltaY` is negative when scrolling down (revealing
     /// lower content), so we subtract it to increase the offset.
     private func handleScroll(_ event: NSEvent) {
-        guard let page else { return }
+        guard let page, !loading else { return }
         // Trackpads report pixel deltas; a classic wheel reports line counts
         // (±1 per notch), which would otherwise move the page by one pixel.
         let deltaY = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 24.0
@@ -257,39 +304,35 @@ final class BrowserViewController: NSViewController {
 
     @objc private func backPressed() {
         guard let page else { return }
-        if page.goBack() { addressBar.stringValue = ""; renderCurrentPage(); updateStatus() }
+        performLoad("Going back…", { done in page.goBackAsync { done($0 ? nil : "no history") } })
     }
 
     @objc private func forwardPressed() {
         guard let page else { return }
-        if page.goForward() { renderCurrentPage(); updateStatus() }
+        performLoad("Going forward…", { done in page.goForwardAsync { done($0 ? nil : "no history") } })
     }
 
     @objc private func goPressed() {
         guard let page else { return }
-        let urlString = addressBar.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        var urlString = addressBar.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !urlString.isEmpty else { return }
-        let result: SFResult
-        if urlString.hasPrefix("file://") {
-            result = page.loadFile(urlString)
-        } else if urlString.hasPrefix("http://") || urlString.hasPrefix("https://") {
-            result = page.loadURL(urlString)
-        } else if urlString.contains(" ") {
-            // No scheme and contains spaces -> treat as a search query.
-            let q = urlString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? urlString
-            addressBar.stringValue = "https://www.google.com/search?q=\(q)"
-            result = page.loadURL("https://www.google.com/search?q=\(q)")
-        } else {
-            // Looks like a domain -> https.
-            addressBar.stringValue = "https://\(urlString)"
-            result = page.loadURL("https://\(urlString)")
+        if !(urlString.hasPrefix("file://") || urlString.hasPrefix("http://") || urlString.hasPrefix("https://")) {
+            if urlString.contains(" ") {
+                let q = urlString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? urlString
+                urlString = "https://www.google.com/search?q=\(q)"
+            } else {
+                urlString = "https://\(urlString)"
+            }
+            addressBar.stringValue = urlString
         }
-        if !result.ok {
-            let msg = SFResult.lastError() ?? "navigation failed"
-            statusLabel.stringValue = "Cannot load yet: \(msg)"
-        }
-        renderCurrentPage()
-        updateStatus()
+        let target = urlString
+        performLoad("Loading \(target)…", { done in
+            if target.hasPrefix("file://") {
+                page.loadFileAsync(target, completion: done)
+            } else {
+                page.loadURLAsync(target, completion: done)
+            }
+        })
     }
 
     private func updateStatus() {

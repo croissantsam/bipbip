@@ -5,6 +5,28 @@
 //! set of inherited properties is propagated from the parent.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// A small multiply-rotate hasher (as used by rustc). Property names are short
+/// ASCII strings looked up many times per render; SipHash dominated the cascade.
+#[derive(Default)]
+pub struct FxHasher {
+    hash: u64,
+}
+
+impl Hasher for FxHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.hash = (self.hash.rotate_left(5) ^ *b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+}
+
+/// Property map type: same API as `HashMap`, much cheaper to hash.
+pub type PropMap = HashMap<String, Value, BuildHasherDefault<FxHasher>>;
 
 use swiftforge_dom::{Document, NodeId, NodeKind};
 
@@ -32,7 +54,7 @@ const INHERITED: &[&str] = &[
 /// Computed style for one element: a property map.
 #[derive(Debug, Clone, Default)]
 pub struct ComputedStyle {
-    props: HashMap<String, Value>,
+    props: PropMap,
 }
 
 impl ComputedStyle {
@@ -72,10 +94,18 @@ impl ComputedStyle {
                 continue; // custom properties keep their raw value
             }
             let Some(val) = self.props.get(&key).cloned() else { continue };
-            let text = value_to_css(&val);
-            if !text.contains("var(") {
+            // Most declarations are plain values; only format the few that can
+            // reference a custom property (formatting every value on every
+            // node dominated the cascade).
+            let maybe_var = match &val {
+                Value::Var(..) => true,
+                Value::Raw(s) | Value::Ident(s) => s.contains("var("),
+                _ => false,
+            };
+            if !maybe_var {
                 continue;
             }
+            let text = value_to_css(&val);
             let replaced = substitute_vars(&text, &self.props, 0);
             match crate::value::parse_value(&replaced) {
                 Some(Value::Var(..)) | None => {
@@ -132,41 +162,67 @@ pub fn cascade_with_viewport(
     out
 }
 
-/// Rule index: subject-tag -> candidate rule indices (plus wildcard bucket).
+/// Rule index: candidate rule indices by the subject compound's most selective
+/// key (id, then first class, then tag), plus a wildcard bucket. A rule is only
+/// visited for elements that can possibly match it, which keeps Tailwind-sized
+/// stylesheets (thousands of utility rules) off the per-element hot path.
 struct RuleIndex {
+    by_id: std::collections::HashMap<String, Vec<usize>>,
+    by_class: std::collections::HashMap<String, Vec<usize>>,
     by_tag: std::collections::HashMap<String, Vec<usize>>,
     wildcard: Vec<usize>,
 }
 
 impl RuleIndex {
     fn build(sheet: &Stylesheet) -> Self {
+        let mut by_id: std::collections::HashMap<String, Vec<usize>> = Default::default();
+        let mut by_class: std::collections::HashMap<String, Vec<usize>> = Default::default();
         let mut by_tag: std::collections::HashMap<String, Vec<usize>> = Default::default();
         let mut wildcard = Vec::new();
         for (i, rule) in sheet.rules.iter().enumerate() {
-            // Use the most specific selector's subject tag as the bucket key.
-            let mut placed = false;
-            for sel in &rule.selectors {
-                if let Some(subject) = sel.compounds.last() {
-                    if let Some(tag) = &subject.tag {
-                        by_tag.entry(tag.clone()).or_default().push(i);
-                        placed = true;
-                        break;
-                    }
+            let first = rule.selectors.first().and_then(|s| s.compounds.last());
+            let placed = match first {
+                Some(c) if c.id.is_some() => {
+                    by_id.entry(c.id.clone().unwrap()).or_default().push(i);
+                    true
                 }
-            }
-            if !placed {
+                Some(c) if !c.classes.is_empty() => {
+                    by_class.entry(c.classes[0].clone()).or_default().push(i);
+                    true
+                }
+                Some(c) if c.tag.is_some() => {
+                    by_tag.entry(c.tag.clone().unwrap()).or_default().push(i);
+                    true
+                }
+                _ => false,
+            };
+            // A rule with several selectors may match through any of them, so it
+            // is also reachable from the wildcard bucket.
+            if !placed || rule.selectors.len() > 1 {
                 wildcard.push(i);
             }
         }
-        RuleIndex { by_tag, wildcard }
+        RuleIndex { by_id, by_class, by_tag, wildcard }
     }
 
-    /// Candidate rule indices that could match an element with `tag`.
-    fn candidates<'a>(&'a self, tag: Option<&str>) -> impl Iterator<Item = usize> + 'a {
-        let tag = tag.unwrap_or("");
+    /// Candidate rule indices for an element.
+    fn candidates<'a>(
+        &'a self,
+        tag: Option<&str>,
+        id: Option<&str>,
+        classes: &'a [&'a str],
+    ) -> impl Iterator<Item = usize> + 'a {
+        let by_id = id.and_then(|i| self.by_id.get(i)).into_iter().flatten();
+        let by_tag = tag.and_then(|t| self.by_tag.get(t)).into_iter().flatten();
+        let by_class = classes
+            .iter()
+            .filter_map(move |c| self.by_class.get(*c))
+            .flatten();
         self.wildcard
             .iter()
-            .chain(self.by_tag.get(tag).into_iter().flatten())
+            .chain(by_id)
+            .chain(by_tag)
+            .chain(by_class)
             .copied()
     }
 }
@@ -198,10 +254,16 @@ fn compute_subtree(
         }
     }
 
-    // Apply matching declarations in cascade order (specificity, then source).
-    let mut winners: Vec<(usize, (u32, u32, u32), bool, String, Value)> = Vec::new();
+    // Match rules into an ordered list of (rule, specificity, pseudo), then
+    // apply their declarations twice: normal first, `!important` after, so
+    // important declarations win regardless of specificity. This replaces a
+    // per-declaration String allocation and a per-element sort.
+    let mut matched: Vec<(usize, (u32, u32, u32), u8)> = Vec::new();
     let subject_tag = doc.node(id).tag();
-    for rule_idx in index.candidates(subject_tag) {
+    let subject_id = doc.node(id).attributes().get("id");
+    let class_attr = doc.node(id).attributes().get("class").unwrap_or("");
+    let subject_classes: Vec<&str> = class_attr.split_ascii_whitespace().collect();
+    for rule_idx in index.candidates(subject_tag, subject_id, &subject_classes) {
         let rule = &sheet.rules[rule_idx];
         if let Some(mq) = &rule.media {
             if !mq.matches(viewport_width) {
@@ -210,31 +272,38 @@ fn compute_subtree(
         }
         for selector in &rule.selectors {
             if selector.matches(doc, id) {
-                let spec = selector.specificity();
                 // Detect ::before / ::after on the subject compound.
-                let pseudo = selector.compounds.last()
-                    .and_then(|c| c.pseudos.iter().find(|p| *p=="before" || *p=="after"));
-                let prefix = match pseudo.map(|s| s.as_str()) {
-                    Some("before") => "__before:",
-                    Some("after") => "__after:",
-                    _ => "",
-                };
-                for decl in &rule.declarations {
-                    winners.push((rule_idx, spec, decl.important, format!("{prefix}{}", decl.name), decl.value.clone()));
-                }
+                let pseudo = selector
+                    .compounds
+                    .last()
+                    .and_then(|c| c.pseudos.iter().find(|p| *p == "before" || *p == "after"))
+                    .map(|p| if p == "before" { 1u8 } else { 2u8 })
+                    .unwrap_or(0);
+                matched.push((rule_idx, selector.specificity(), pseudo));
                 break; // one matching selector per rule is enough
             }
         }
     }
-    // Cascade order: !important first, then specificity, then source order (later wins).
-    winners.sort_by(|a, b| {
+    matched.sort_by(|a, b| {
         sheet.rules[a.0].layer.cmp(&sheet.rules[b.0].layer) // later layer wins
-            .then(a.2.cmp(&b.2)) // important (true) sorts last -> wins
             .then(a.1.cmp(&b.1))
             .then(a.0.cmp(&b.0))
     });
-    for (_, _, _, name, value) in winners {
-        apply_declaration(&mut style, parent, &name, value);
+    for important in [false, true] {
+        for &(rule_idx, _, pseudo) in &matched {
+            for decl in &sheet.rules[rule_idx].declarations {
+                if decl.important != important {
+                    continue;
+                }
+                if pseudo == 0 {
+                    apply_declaration(&mut style, parent, &decl.name, decl.value.clone());
+                } else {
+                    let prefix = if pseudo == 1 { "__before:" } else { "__after:" };
+                    let name = format!("{prefix}{}", decl.name);
+                    apply_declaration(&mut style, parent, &name, decl.value.clone());
+                }
+            }
+        }
     }
 
     // Inline `style` declarations are author-level and win over the sheet.
@@ -284,13 +353,13 @@ fn compute_subtree(
     // Tag-based presentational defaults (only if not set by CSS).
     apply_tag_defaults(doc, id, &mut style);
 
-    out.insert(id, style.clone());
-
     for &child in doc.node(id).children() {
         if doc.node(child).kind() == NodeKind::Element {
             compute_subtree(doc, child, sheet, rule_order, Some(&style), out, viewport_width, index);
         }
     }
+    // Move the style into the map: children already borrowed it, so no clone.
+    out.insert(id, style);
 }
 
 /// Apply one declaration, resolving the CSS-wide keywords. `inherit` (and
@@ -403,7 +472,7 @@ fn split_top_comma(s: &str) -> (&str, Option<&str>) {
 
 /// Replace every `var(--name, fallback)` in `text`, recursively resolving the
 /// substituted custom-property values.
-fn substitute_vars(text: &str, props: &HashMap<String, Value>, depth: u32) -> String {
+fn substitute_vars(text: &str, props: &PropMap, depth: u32) -> String {
     if depth > 16 {
         return text.to_string();
     }
