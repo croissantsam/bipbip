@@ -1,2 +1,2 @@
-include!("dom_core.rs");
-include!("dom_helpers.rs");
+include!("dom/dom_core.rs");
+include!("dom/dom_helpers.rs");
