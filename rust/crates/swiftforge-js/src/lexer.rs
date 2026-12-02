@@ -220,6 +220,29 @@ impl<'a> Lexer<'a> {
             self.bump();
             has_leading_dot = true;
         }
+        // Radix-prefixed literals: 0x / 0X, 0o / 0O, 0b / 0B (not after a
+        // leading-dot float like `.5`).
+        if !has_leading_dot && self.peek() == Some('0') {
+            let radix = match self.chars.get(self.pos + 1) {
+                Some('x') | Some('X') => Some(16u32),
+                Some('o') | Some('O') => Some(8u32),
+                Some('b') | Some('B') => Some(2u32),
+                _ => None,
+            };
+            if let Some(radix) = radix {
+                self.bump(); // '0'
+                self.bump(); // prefix char
+                let digits_start = self.pos;
+                while matches!(self.peek(), Some(c) if c.is_digit(radix)) {
+                    self.bump();
+                }
+                let digits: String = self.chars[digits_start..self.pos].iter().collect();
+                let value = u128::from_str_radix(&digits, radix)
+                    .map(|v| v as f64)
+                    .unwrap_or(f64::NAN);
+                return Ok(TokenKind::Number(value));
+            }
+        }
         while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
             self.bump();
         }

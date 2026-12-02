@@ -224,6 +224,7 @@ impl DOMHandle {
             "alt" => Some(Value::string(attr(&d, node, "alt"))),
             "innerHTML" => Some(Value::string(inner_html(&d, node))),
             "outerHTML" => Some(Value::string(outer_html(&d, node))),
+            "cookie" if is_doc => Some(Value::string(cookie(&d, node))),
             "length" => Some(Value::Number(n.children().len() as f64)),
             "document" if is_doc => Some(wrap_node_keyed(&dom, doc_key, d.root())),
             "fonts" if is_doc => Some(fonts_value()),
@@ -256,6 +257,7 @@ impl DOMHandle {
             "hasAttribute" if is_element => Some(make_method(dom.clone(), doc_key, node, "hasAttribute".to_string())),
             "removeAttribute" if is_element => Some(make_method(dom.clone(), doc_key, node, "removeAttribute".to_string())),
             "insertBefore" if is_element => Some(make_method(dom.clone(), doc_key, node, "insertBefore".to_string())),
+            "insertAdjacentHTML" if is_element => Some(make_method(dom.clone(), doc_key, node, "insertAdjacentHTML".to_string())),
             "appendChild" if is_element => Some(make_method(dom.clone(), doc_key, node, "appendChild".to_string())),
             "removeChild" if is_element => Some(make_method(dom.clone(), doc_key, node, "removeChild".to_string())),
             "replaceChild" if is_element => Some(make_method(dom.clone(), doc_key, node, "replaceChild".to_string())),
@@ -300,6 +302,7 @@ impl DOMHandle {
                 set_inner_html(&mut d, node, &html);
                 true
             }
+            "cookie" => { d.node_mut(node).attributes_mut().set("cookie".into(), value.to_string()); true }
             _ => false,
         }
     }
@@ -368,6 +371,50 @@ impl DOMHandle {
                 let child = args.first().and_then(unwrap_node);
                 if let Some(c) = child { d.remove(c); }
                 Ok(args.first().cloned().unwrap_or(Value::Null))
+            }
+            "insertAdjacentHTML" => {
+                let position = args.first().map(|v| v.to_string()).unwrap_or_default();
+                let html = args.get(1).map(|v| v.to_string()).unwrap_or_default();
+                let frag = swiftforge_html::parse(&html);
+                let kids: Vec<NodeId> = match find_by_tag_doc(&frag, "body") {
+                    Some(body) => frag.node(body).children().to_vec(),
+                    None => frag.node(frag.root()).children().to_vec(),
+                };
+                match position.as_str() {
+                    "beforebegin" => {
+                        if let Some(parent) = d.node(node).parent() {
+                            for k in kids {
+                                let c = copy_node_to(&frag, k, &mut d);
+                                d.insert_before(parent, c, Some(node));
+                            }
+                        }
+                    }
+                    "afterbegin" => {
+                        let first = d.node(node).children().first().copied();
+                        for k in kids {
+                            let c = copy_node_to(&frag, k, &mut d);
+                            d.insert_before(node, c, first);
+                        }
+                    }
+                    "beforeend" => {
+                        for k in kids {
+                            let c = copy_node_to(&frag, k, &mut d);
+                            d.append(node, c);
+                        }
+                    }
+                    "afterend" => {
+                        if let Some(parent) = d.node(node).parent() {
+                            let sibs = d.node(parent).children().to_vec();
+                            let next = sibs.iter().position(|&c| c == node).and_then(|i| sibs.get(i + 1).copied());
+                            for k in kids {
+                                let c = copy_node_to(&frag, k, &mut d);
+                                d.insert_before(parent, c, next);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(Value::Undefined)
             }
             "remove" => { d.remove(node); Ok(Value::Undefined) }
             "append" => {
@@ -792,18 +839,41 @@ pub fn set_inner_html(d: &mut Document, node: NodeId, html: &str) {
 
 /// Deep-copy `src_id` from `src` into `dst` appended to `dst_parent`.
 pub fn copy_node(src: &Document, src_id: NodeId, dst: &mut Document, dst_parent: NodeId) {
+    if matches!(src.node(src_id).kind(), NodeKind::Document) {
+        let kids: Vec<NodeId> = src.node(src_id).children().to_vec();
+        for k in kids { copy_node(src, k, dst, dst_parent); }
+        return;
+    }
+    let n = copy_node_to(src, src_id, dst);
+    dst.append(dst_parent, n);
+}
+
+/// Deep-copy `src_id` from `src` into `dst`, returning the new root node
+/// (not attached to any parent). Used by `insertAdjacentHTML`.
+pub fn copy_node_to(src: &Document, src_id: NodeId, dst: &mut Document) -> NodeId {
     match src.node(src_id).kind() {
-        NodeKind::Text => { let t = src.node(src_id).text().unwrap_or("").to_string(); let n = dst.create_text(&t); dst.append(dst_parent, n); }
-        NodeKind::Comment => { let t = src.node(src_id).text().unwrap_or("").to_string(); let n = dst.create_comment(&t); dst.append(dst_parent, n); }
-        NodeKind::Document => { let kids: Vec<NodeId> = src.node(src_id).children().to_vec(); for k in kids { copy_node(src, k, dst, dst_parent); } }
+        NodeKind::Text => {
+            let t = src.node(src_id).text().unwrap_or("").to_string();
+            dst.create_text(&t)
+        }
+        NodeKind::Comment => {
+            let t = src.node(src_id).text().unwrap_or("").to_string();
+            dst.create_comment(&t)
+        }
+        NodeKind::Document => {
+            let n = dst.create_element("div");
+            let kids: Vec<NodeId> = src.node(src_id).children().to_vec();
+            for k in kids { let c = copy_node_to(src, k, dst); dst.append(n, c); }
+            n
+        }
         NodeKind::Element => {
             let tag = src.node(src_id).tag().unwrap_or("div").to_string();
             let n = dst.create_element(&tag);
             let attrs: Vec<(String, String)> = src.node(src_id).attributes().iter().map(|(k,v)|(k.to_string(),v.to_string())).collect();
             for (k, v) in attrs { dst.node_mut(n).attributes_mut().set(k, v); }
-            dst.append(dst_parent, n);
             let kids: Vec<NodeId> = src.node(src_id).children().to_vec();
-            for k in kids { copy_node(src, k, dst, n); }
+            for k in kids { let c = copy_node_to(src, k, dst); dst.append(n, c); }
+            n
         }
     }
 }
@@ -817,6 +887,10 @@ fn inner_html(d: &Document, node: NodeId) -> String {
     let mut s = String::new();
     for &c in d.node(node).children() { serialize(d, c, &mut s); }
     s
+}
+/// document.cookie — stored per document node as a `cookie` attribute.
+fn cookie(_d: &Document, node: NodeId) -> String {
+    _d.node(node).attributes().get("cookie").map(|v| v.to_string()).unwrap_or_default()
 }
 fn outer_html(d: &Document, node: NodeId) -> String {
     let mut s = String::new(); serialize(d, node, &mut s); s

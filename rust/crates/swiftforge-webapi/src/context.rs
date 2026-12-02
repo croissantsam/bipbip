@@ -567,6 +567,7 @@ impl WebContext {
         navigator.as_object().borrow_mut().set("userAgent", Value::string("SwiftForge"));
         navigator.as_object().borrow_mut().set("appVersion", Value::string("4.0"));
         navigator.as_object().borrow_mut().set("language", Value::string("en-US"));
+        navigator.as_object().borrow_mut().set("languages", Value::array(vec![Value::string("en-US"), Value::string("en")]));
         navigator.as_object().borrow_mut().set("platform", Value::string("macOS"));
         navigator.as_object().borrow_mut().set("vendor", Value::string(""));
         navigator.as_object().borrow_mut().set("hardwareConcurrency", Value::Number(1.0));

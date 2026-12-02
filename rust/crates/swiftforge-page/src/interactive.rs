@@ -98,7 +98,7 @@ impl InteractivePage {
                         && n.attributes().get("src").is_none()
                         && n.attributes()
                             .get("type")
-                            .map(|t| !t.eq_ignore_ascii_case("module"))
+                            .map(|t| is_js_mime(t))
                             .unwrap_or(true)
                 })
                 .map(|id| (id, d.text_content(id)))
@@ -480,4 +480,18 @@ fn serialize_node(d: &swiftforge_dom::Document, id: swiftforge_dom::NodeId) -> S
             } else { String::new() }
         }
     }
+}
+
+/// True if a `<script type>` MIME is JavaScript (or empty/omitted). Non-JS
+/// types like `application/ld+json` or `text/template` must not be executed.
+fn is_js_mime(t: &str) -> bool {
+    let t = t.trim().to_ascii_lowercase();
+    t.is_empty()
+        || t == "module"
+        || t == "text/javascript"
+        || t == "application/javascript"
+        || t == "text/ecmascript"
+        || t == "application/ecmascript"
+        || t == "text/jscript"
+        || t == "text/livescript"
 }
