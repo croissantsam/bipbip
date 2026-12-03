@@ -67,6 +67,7 @@ impl<'a> Builder<'a> {
                     lines: Vec::new(),
                     children: Vec::new(),
                     hidden: false,
+                    overflow: 0,
                     tx: 0.0,
                     ty: 0.0,
                     sx: 1.0,
@@ -328,6 +329,7 @@ impl<'a> Builder<'a> {
                 lines: Vec::new(),
                 children: Vec::new(),
                 hidden: false,
+                overflow: 0,
                 tx: 0.0,
                 ty: 0.0,
                 sx: 1.0,
@@ -405,6 +407,7 @@ impl<'a> Builder<'a> {
             lines: Vec::new(),
             children: Vec::new(),
             hidden: false,
+            overflow: 0,
             tx: 0.0,
             ty: 0.0,
             sx: 1.0,
@@ -641,6 +644,13 @@ impl<'a> Builder<'a> {
         layout.rect.width = layout.rect.width.min(max_width).max(min_width);
         // visibility:hidden — skip painting this box (children may override).
         layout.hidden = inline_hidden || matches!(style.get("visibility"), Some(swiftforge_css::Value::Ident(s)) if s.trim() == "hidden");
+        // `overflow: hidden` (or `clip`) clips the box's content to its padding
+        // box. The children keep their layout, so the clip is a paint-time thing.
+        layout.overflow = match style.get("overflow") {
+            Some(swiftforge_css::Value::Ident(s)) | Some(swiftforge_css::Value::Raw(s))
+                if s.trim() == "hidden" || s.trim() == "clip" => 1,
+            _ => 0,
+        };
         // `clip-path: inset(50%)` (Tailwind's `.sr-only`) clips the box to zero
         // area: none of its text is visible even though the box still exists.
         if let Some(swiftforge_css::Value::Raw(s)) | Some(swiftforge_css::Value::Ident(s)) = style.get("clip-path") {

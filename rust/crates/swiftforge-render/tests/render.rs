@@ -16,6 +16,7 @@ fn fill_rect_paints_pixels() {
     use swiftforge_display::{DisplayItem, Paint, Rect};
     let list = swiftforge_display::DisplayList::from_items(vec![DisplayItem {
             node: 0,
+            clip: None,
             paint: Paint::FillRect {
                 rect: Rect {
                     x: 2.0,
@@ -41,6 +42,7 @@ fn text_run_marks_pixels() {
     use swiftforge_display::{DisplayItem, Paint};
     let list = swiftforge_display::DisplayList::from_items(vec![DisplayItem {
             node: 1,
+            clip: None,
             paint: Paint::TextRun {
                 x: 1.0,
                 baseline_y: 12.0,
@@ -75,6 +77,7 @@ fn image_paint_renders() {
     pixels[0] = 200; pixels[1] = 10; pixels[2] = 10; pixels[3] = 255;
     let list = swiftforge_display::DisplayList::from_items(vec![DisplayItem {
             node: 0,
+            clip: None,
             paint: Paint::Image {
                 rect: Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 },
                 pixels,
@@ -91,6 +94,7 @@ fn border_rect_paints_a_ring() {
     use swiftforge_display::{DisplayItem, Paint, Rect};
     let list = swiftforge_display::DisplayList::from_items(vec![DisplayItem {
             node: 0,
+            clip: None,
             paint: Paint::BorderRect {
                 rect: Rect { x: 2.0, y: 2.0, width: 6.0, height: 6.0 },
                 color: (255, 0, 0),

@@ -1207,6 +1207,7 @@ name = "swiftforge-display"
 version = "0.1.0"
 dependencies = [
  "swiftforge-css",
+ "swiftforge-html",
  "swiftforge-layout",
  "swiftforge-text",
 ]

@@ -12,3 +12,5 @@ workspace = true
 swiftforge-layout = { path = "../swiftforge-layout" }
 swiftforge-text = { path = "../swiftforge-text" }
 swiftforge-css = { path = "../swiftforge-css" }
+[dev-dependencies]
+swiftforge-html = { path = "../swiftforge-html" }

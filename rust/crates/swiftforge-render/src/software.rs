@@ -15,6 +15,9 @@ pub struct Canvas {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<u8>,
+    /// The area paint is confined to while this op is drawn (`overflow: hidden`);
+    /// `None` = the whole canvas.
+    pub clip: Option<Rect>,
 }
 
 impl Canvas {
@@ -23,16 +26,27 @@ impl Canvas {
             width,
             height,
             pixels: vec![255; width * height * 4],
+            clip: None,
         }
     }
 
+    /// The pixel range a rect may paint, inside both the canvas and the clip.
+    fn bounds(&self, rect: &Rect) -> (usize, usize, usize, usize) {
+        let mut x0 = rect.x.max(0.0) as usize;
+        let mut y0 = rect.y.max(0.0) as usize;
+        let mut x1 = ((rect.x + rect.width).max(0.0) as usize).min(self.width);
+        let mut y1 = ((rect.y + rect.height).max(0.0) as usize).min(self.height);
+        if let Some(c) = self.clip {
+            x0 = x0.max(c.x.max(0.0) as usize);
+            y0 = y0.max(c.y.max(0.0) as usize);
+            x1 = x1.min(((c.x + c.width).max(0.0) as usize).min(self.width));
+            y1 = y1.min(((c.y + c.height).max(0.0) as usize).min(self.height));
+        }
+        (x0, y0, x1, y1)
+    }
+
     fn fill_rect(&mut self, rect: &Rect, color: Color, alpha: f32) {
-        let x0 = rect.x.max(0.0) as usize;
-        let y0 = rect.y.max(0.0) as usize;
-        let x1 = (rect.x + rect.width).max(0.0) as usize;
-        let y1 = (rect.y + rect.height).max(0.0) as usize;
-        let x1 = x1.min(self.width);
-        let y1 = y1.min(self.height);
+        let (x0, y0, x1, y1) = self.bounds(rect);
         for y in y0..y1 {
             for x in x0..x1 {
                 let idx = (y * self.width + x) * 4;
@@ -51,12 +65,7 @@ impl Canvas {
             return;
         }
         let r = radius.max(0.0);
-        let x0 = rect.x.max(0.0) as usize;
-        let y0 = rect.y.max(0.0) as usize;
-        let x1 = (rect.x + rect.width).max(0.0) as usize;
-        let y1 = (rect.y + rect.height).max(0.0) as usize;
-        let x1 = x1.min(self.width);
-        let y1 = y1.min(self.height);
+        let (x0, y0, x1, y1) = self.bounds(rect);
         let rx = rect.x;
         let ry = rect.y;
         let rw = rect.width;
@@ -107,10 +116,7 @@ impl Canvas {
             height: (rect.height - top - bottom).max(0.0),
         };
         let inner_rad = (rad - top.max(right).max(bottom).max(left)).max(0.0);
-        let x0 = rect.x.max(0.0) as usize;
-        let y0 = rect.y.max(0.0) as usize;
-        let x1 = ((rect.x + rect.width).max(0.0) as usize).min(self.width);
-        let y1 = ((rect.y + rect.height).max(0.0) as usize).min(self.height);
+        let (x0, y0, x1, y1) = self.bounds(rect);
         for y in y0..y1 {
             for x in x0..x1 {
                 let px = x as f32 + 0.5;
@@ -140,10 +146,7 @@ impl Canvas {
         if a_layer <= 0.0 || rect.width <= 0.0 || rect.height <= 0.0 {
             return;
         }
-        let x0 = rect.x.max(0.0) as usize;
-        let y0 = rect.y.max(0.0) as usize;
-        let x1 = ((rect.x + rect.width).max(0.0) as usize).min(self.width);
-        let y1 = ((rect.y + rect.height).max(0.0) as usize).min(self.height);
+        let (x0, y0, x1, y1) = self.bounds(rect);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -207,10 +210,20 @@ impl Canvas {
         let dst_y0 = rect.y.max(0.0) as usize;
         let dst_w = rect.width.max(0.0) as usize;
         let dst_h = rect.height.max(0.0) as usize;
-        let dst_x1 = (dst_x0 + dst_w).min(self.width);
-        let dst_y1 = (dst_y0 + dst_h).min(self.height);
-        for dy in dst_y0..dst_y1 {
-            for dx in dst_x0..dst_x1 {
+        let (mut x0, mut y0) = (dst_x0, dst_y0);
+        let mut x1 = (dst_x0 + dst_w).min(self.width);
+        let mut y1 = (dst_y0 + dst_h).min(self.height);
+        if let Some(c) = self.clip {
+            x0 = x0.max(c.x.max(0.0) as usize);
+            y0 = y0.max(c.y.max(0.0) as usize);
+            x1 = x1.min(((c.x + c.width).max(0.0) as usize).min(self.width));
+            y1 = y1.min(((c.y + c.height).max(0.0) as usize).min(self.height));
+        }
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for dy in y0..y1 {
+            for dx in x0..x1 {
                 let sx = ((dx - dst_x0) * img_width as usize / dst_w.max(1)).min(img_width as usize - 1);
                 let sy = ((dy - dst_y0) * img_height as usize / dst_h.max(1)).min(img_height as usize - 1);
                 let src_idx = (sy * img_width as usize + sx) * 4;
@@ -229,6 +242,7 @@ impl Canvas {
 pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
     let mut canvas = Canvas::new(width, height);
     for item in &list.items {
+        canvas.clip = item.clip;
         match &item.paint {
             Paint::FillRect { rect, color, border_radius, opacity } => {
                 canvas.fill_rect_rounded(rect, Color { r: color.0, g: color.1, b: color.2 }, *border_radius, *opacity);
@@ -268,6 +282,7 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
 pub fn render_without_text(list: &DisplayList, width: usize, height: usize) -> Canvas {
     let mut canvas = Canvas::new(width, height);
     for item in &list.items {
+        canvas.clip = item.clip;
         match &item.paint {
             Paint::FillRect { rect, color, opacity, .. } => canvas.fill_rect(rect, Color { r: color.0, g: color.1, b: color.2 }, *opacity),
             Paint::Gradient { rect, gradient, border_radius, opacity } => {

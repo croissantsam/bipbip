@@ -130,6 +130,8 @@ pub struct LayoutBox {
     pub sy: f32,
     /// opacity (0..1), 1 = opaque.
     pub opacity: f32,
+    /// `overflow`: 0 = visible, 1 = hidden (paint is clipped to the padding box).
+    pub overflow: u8,
 }
 
 /// One styled stretch of a text box's text: a byte range, and the face and
@@ -214,6 +216,18 @@ impl Spacing {
 
 impl LayoutBox {
     /// The border-box rectangle (content rect expanded by padding + border).
+    /// The padding box: the border box inset by the borders. This is what
+    /// `overflow: hidden` clips to.
+    pub fn padding_rect(&self) -> Rect {
+        let br = self.border_rect();
+        Rect {
+            x: br.x + self.border.left,
+            y: br.y + self.border.top,
+            width: (br.width - self.border.horizontal()).max(0.0),
+            height: (br.height - self.border.vertical()).max(0.0),
+        }
+    }
+
     pub fn border_rect(&self) -> Rect {
         Rect {
             x: self.rect.x - self.padding.left - self.border.left,

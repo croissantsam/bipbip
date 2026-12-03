@@ -1712,6 +1712,7 @@ fn add_image_paints(root: &swiftforge_layout::LayoutBox, list: &mut swiftforge_d
                     }
                     list.items.push(swiftforge_display::DisplayItem {
                         node: b.node.0,
+                        clip: None,
                         paint: swiftforge_display::Paint::Image {
                             rect: swiftforge_display::Rect {
                                 x: b.rect.x,

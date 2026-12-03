@@ -65,6 +65,9 @@ pub enum Paint {
 pub struct DisplayItem {
     pub node: u32,
     pub paint: Paint,
+    /// The area this op is clipped to (`overflow: hidden` on an ancestor, or on
+    /// this box for its own content); `None` = unclipped.
+    pub clip: Option<Rect>,
 }
 
 /// A `position: sticky` box in the list: the items it painted, and what makes it
@@ -182,7 +185,7 @@ fn shift_y(paint: &mut Paint, dy: f32) {
 pub fn build_display_list_with(root: &LayoutBox, frames: &HashMap<u32, FramePaint>) -> DisplayList {
     let mut list = DisplayList::default();
     let mut deferred: Vec<DeferredSticky> = Vec::new();
-    collect(root, &mut list, frames, &mut deferred, false, f32::INFINITY);
+    collect(root, &mut list, frames, &mut deferred, false, f32::INFINITY, None);
     // A sticky box is positioned, so it paints above the content around it: its
     // paint ops go on top, after everything that is merely in flow. (This is what
     // lets a sticky header sit over the content that scrolls beneath it.)
@@ -221,6 +224,7 @@ fn collect(
     deferred: &mut Vec<DeferredSticky>,
     inside_sticky: bool,
     container_bottom: f32,
+    clip: Option<Rect>,
 ) {
     let sticky = !inside_sticky
         && b.position == 4
@@ -228,11 +232,19 @@ fn collect(
         && b.rect.height > 0.0
         && !b.hidden;
     let content_bottom = b.rect.y + b.rect.height;
+    // `overflow: hidden` clips this box's descendants to its padding box. The box's
+    // own background and border are outside that clip, as in CSS: overflow clips
+    // the content, not the box.
+    let child_clip = if b.overflow == 1 && !b.hidden {
+        Some(clipped(clip, to_rect(b.padding_rect())))
+    } else {
+        clip
+    };
     if sticky {
         let mut own = DisplayList::default();
-        emit_self(b, &mut own, frames);
+        emit_self(b, &mut own, frames, clip);
         for child in &b.children {
-            collect(child, &mut own, frames, deferred, true, content_bottom);
+            collect(child, &mut own, frames, deferred, true, content_bottom, child_clip);
         }
         deferred.push(DeferredSticky {
             items: own.items,
@@ -245,21 +257,56 @@ fn collect(
         });
         return;
     }
-    emit_self(b, list, frames);
+    emit_self(b, list, frames, clip);
     for child in &b.children {
-        collect(child, list, frames, deferred, false, content_bottom);
+        collect(child, list, frames, deferred, false, content_bottom, child_clip);
+    }
+}
+
+/// A layout rect as a paint rect.
+fn to_rect(r: swiftforge_layout::Rect) -> Rect {
+    Rect {
+        x: r.x,
+        y: r.y,
+        width: r.width,
+        height: r.height,
+    }
+}
+
+/// Intersect a clip with another rect; an absent clip leaves the rect alone.
+fn clipped(clip: Option<Rect>, inner: Rect) -> Rect {
+    match clip {
+        None => inner,
+        Some(c) => {
+            let x0 = c.x.max(inner.x);
+            let y0 = c.y.max(inner.y);
+            let x1 = (c.x + c.width).min(inner.x + inner.width);
+            let y1 = (c.y + c.height).min(inner.y + inner.height);
+            Rect {
+                x: x0,
+                y: y0,
+                width: (x1 - x0).max(0.0),
+                height: (y1 - y0).max(0.0),
+            }
+        }
     }
 }
 
 /// The paint ops of `b` itself: background, gradients, border, text, a frame's
 /// pixels. Children are the caller's business.
-fn emit_self(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FramePaint>) {
+fn emit_self(
+    b: &LayoutBox,
+    list: &mut DisplayList,
+    frames: &HashMap<u32, FramePaint>,
+    clip: Option<Rect>,
+) {
     // Background first (if any).
     if let Some((r, g, bl, alpha)) = b.background.filter(|_| !b.hidden) {
         let bg = (r, g, bl);
         let br = b.border_rect();
         list.items.push(DisplayItem {
             node: b.node.0,
+            clip,
             paint: Paint::FillRect {
                 rect: Rect {
                     x: br.x,
@@ -281,6 +328,7 @@ fn emit_self(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FrameP
             let br = b.border_rect();
             list.items.push(DisplayItem {
                 node: b.node.0,
+                clip,
                 paint: Paint::Gradient {
                     rect: Rect {
                         x: br.x,
@@ -305,6 +353,7 @@ fn emit_self(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FrameP
                 let br = b.border_rect();
                 list.items.push(DisplayItem {
                     node: b.node.0,
+                    clip,
                     paint: Paint::BorderRect {
                         rect: Rect {
                             x: br.x,
@@ -355,6 +404,7 @@ fn emit_self(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FrameP
                 };
                 list.items.push(DisplayItem {
                     node: b.node.0,
+                    clip,
                     paint: Paint::TextRun {
                         x: line_x,
                         baseline_y: baseline,
@@ -374,6 +424,7 @@ fn emit_self(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FrameP
                     };
                     list.items.push(DisplayItem {
                         node: b.node.0,
+                        clip,
                         paint: Paint::TextRun {
                             x: line_x + piece.x,
                             baseline_y: baseline,
@@ -389,6 +440,7 @@ fn emit_self(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FrameP
                 let uw = line.width.max(b.font_size * 0.5);
                 list.items.push(DisplayItem {
                     node: b.node.0,
+                    clip,
                     paint: Paint::FillRect {
                         rect: Rect { x: line_x, y: baseline + 1.0, width: uw, height: 1.0 },
                         color: b.color,
@@ -407,6 +459,7 @@ fn emit_self(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FrameP
         if let Some(frame) = frames.get(&b.node.0) {
             list.items.push(DisplayItem {
                 node: b.node.0,
+                clip,
                 paint: Paint::Image {
                     rect: Rect {
                         x: b.rect.x,

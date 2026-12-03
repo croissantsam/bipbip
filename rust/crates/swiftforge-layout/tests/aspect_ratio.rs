@@ -93,3 +93,19 @@ fn without_a_ratio_nothing_changes() {
         block.rect.height
     );
 }
+
+#[test]
+fn border_box_keeps_the_border_box_at_the_ratio() {
+    // With border-box the ratio applies to the border box, so a 200px square with
+    // 10px of padding has a 180px content box and stays 200 x 200 painted.
+    let root = layout(
+        "<div style='box-sizing: border-box; width: 200px; padding: 10px; \
+         aspect-ratio: 1'>x</div>",
+    );
+    let block = block_of(&root, "x").expect("the block");
+    assert_eq!(block.rect.width, 180.0, "the content box loses the padding");
+    assert_eq!(block.rect.height, 180.0, "and stays square");
+    let bb = block.border_rect();
+    assert_eq!(bb.width, 200.0);
+    assert_eq!(bb.height, 200.0, "the border box is the authored 200px");
+}

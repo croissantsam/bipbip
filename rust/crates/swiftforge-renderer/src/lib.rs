@@ -1445,6 +1445,7 @@ mod damage_tests {
     fn fill(node: u32, rect: Box, colour: (u8, u8, u8)) -> DisplayItem {
         DisplayItem {
             node,
+            clip: None,
             paint: Paint::FillRect {
                 rect,
                 color: colour,
@@ -1568,6 +1569,7 @@ mod damage_tests {
     fn text_changes_paint_nothing() {
         let before = list(vec![DisplayItem {
             node: 1,
+            clip: None,
             paint: Paint::TextRun {
                 x: 0.0,
                 baseline_y: 20.0,
@@ -1579,6 +1581,7 @@ mod damage_tests {
         }]);
         let after = list(vec![DisplayItem {
             node: 1,
+            clip: None,
             paint: Paint::TextRun {
                 x: 0.0,
                 baseline_y: 20.0,

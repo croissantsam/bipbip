@@ -48,8 +48,13 @@ item keeps its shape too.
 - **No `object-fit`:** an image with a ratio different from its intrinsic one is
   still painted at its container, but nothing crops or letterboxes it, so the
   pixels are stretched.
-- The ratio applies to the **content box**; with `box-sizing: border-box` and a
-  padding, the painted box is taller than `width / ratio` by the vertical edges.
+- **A replaced element with a ratio but no authored width fills its container**
+  instead of keeping its intrinsic width (`<img style="aspect-ratio: 1">` stretches),
+  where CSS would derive the height from the image's own width.
+- The ratio applies to the **content box**, so with `box-sizing: border-box` the
+  border box keeps the authored size and the padding comes out of it — verified by
+  `border_box_keeps_the_border_box_at_the_ratio` (200px square, 10px padding: 180px
+  of content, 200 x 200 painted).
 - A percentage height (`height: 50%`) still resolves against 0, so a ratio cannot be
   driven by a percentage height inside an auto-height parent.
 - Anything inside a ratio-sized box is **not re-laid-out** to the new height: it
