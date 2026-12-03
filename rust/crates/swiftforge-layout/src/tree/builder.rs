@@ -364,6 +364,11 @@ impl<'a> Builder<'a> {
         }
 
         // Flex container: lay out children in a row/column.
+        // Tables place their rows and cells themselves, in two dimensions.
+        if display == "table" || display == "inline-table" {
+            return self.build_table(id, &style, width, font_size, &layout, pct_basis);
+        }
+
         if display == "flex" || display == "inline-flex" {
             return self.build_flex(id, &style, width, font_size, &layout, pct_basis);
         }

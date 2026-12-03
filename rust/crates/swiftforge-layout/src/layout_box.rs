@@ -17,6 +17,10 @@ pub enum BoxKind {
     Flex,
     /// A grid container.
     Grid,
+    /// A `display: table` box: its children are rows, whose children are cells.
+    Table,
+    /// A `display: table-row` box. Transparent: only its cells paint.
+    TableRow,
     /// An image element.
     Image,
     /// An `<iframe>`: a nested document painted into the box.

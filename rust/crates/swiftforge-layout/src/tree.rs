@@ -43,6 +43,10 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         position_grid(plant, content_x, content_y);
         return;
     }
+    if plant.kind == BoxKind::Table {
+        position_table(plant, content_x, content_y);
+        return;
+    }
     if plant.kind == BoxKind::Flex {
         position_flex(plant, content_x, content_y);
         // handle absolute children inside flex
@@ -113,6 +117,39 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             + child.padding.bottom
             + child.border.bottom
             + child.margin.bottom;
+    }
+}
+
+/// Position table rows and their cells: cells sit side by side along a row, and
+/// rows stack by their height. A cell's box was sized (and stretched to its
+/// row's height) when the table was built.
+fn position_table(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
+    let mut y = content_y;
+    for row in &mut plant.children {
+        let mut x = content_x;
+        let mut row_height = 0.0f32;
+        for cell in &mut row.children {
+            cell.rect.x = x + cell.margin.left + cell.border.left + cell.padding.left;
+            cell.rect.y = y + cell.margin.top + cell.border.top + cell.padding.top;
+            let cx = cell.rect.x;
+            let cy = cell.rect.y;
+            position_children(cell, cx, cy);
+            row_height = row_height.max(
+                cell.margin.vertical()
+                    + cell.border.vertical()
+                    + cell.padding.vertical()
+                    + cell.rect.height,
+            );
+            x += cell.margin.horizontal()
+                + cell.border.horizontal()
+                + cell.padding.horizontal()
+                + cell.rect.width;
+        }
+        row.rect.x = content_x;
+        row.rect.y = y;
+        row.rect.width = plant.rect.width;
+        row.rect.height = row_height;
+        y += row_height;
     }
 }
 
@@ -346,6 +383,7 @@ mod flex;
 mod inline;
 mod values;
 mod grid;
+mod table;
 
 pub(crate) use values::*;
 pub(crate) use grid::*;

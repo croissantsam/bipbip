@@ -414,9 +414,17 @@ fn apply_tag_defaults(doc: &Document, id: NodeId, style: &mut ComputedStyle) {
         None => return,
     };
     let default_display = match tag {
+        // The table model: rows of cells, with header/footer groups as
+        // transparent containers. `col`/`colgroup` paint nothing.
+        "table" => "table",
+        "thead" | "tbody" | "tfoot" => "table-row-group",
+        "tr" => "table-row",
+        "td" | "th" => "table-cell",
+        "caption" => "table-caption",
+        "colgroup" | "col" => "none",
         "html" | "body" | "div" | "p" | "section" | "article" | "header" | "footer" | "nav"
         | "main" | "aside" | "ul" | "ol" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-        | "blockquote" | "pre" | "table" | "form" | "fieldset" | "figure" | "figcaption" => "block",
+        | "blockquote" | "pre" | "form" | "fieldset" | "figure" | "figcaption" => "block",
         "span" | "a" | "em" | "strong" | "b" | "i" => "inline",
         _ => "inline",
     };

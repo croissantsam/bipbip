@@ -1,0 +1,82 @@
+#![cfg(target_os = "macos")]
+//! A table's cells are painted side by side in the window, not stacked.
+
+use swiftforge_page::{InteractivePage, Viewport};
+
+fn page(html: &str) -> InteractivePage {
+    let mut page = InteractivePage::new(
+        html,
+        Viewport {
+            width: 400.0,
+            height: 300.0,
+        },
+    );
+    page.render();
+    page
+}
+
+/// Min and max x of pixels closest to `rgb`.
+fn span(page: &InteractivePage, rgb: [u8; 3]) -> Option<(usize, usize, usize)> {
+    let canvas = page.canvas().expect("canvas");
+    let width = canvas.width as usize;
+    let mut min_x = usize::MAX;
+    let mut max_x = 0;
+    let mut count = 0;
+    for (i, px) in canvas.pixels.chunks_exact(4).enumerate() {
+        if px[0] == rgb[0] && px[1] == rgb[1] && px[2] == rgb[2] {
+            let x = i % width;
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            count += 1;
+        }
+    }
+    (count > 0).then_some((min_x, max_x, count))
+}
+
+#[test]
+fn cell_backgrounds_paint_side_by_side() {
+    let page = page(
+        "<table style='margin: 0'><tr>\
+         <td style='background: #ff0000; width: 100px; height: 80px'>A</td>\
+         <td style='background: #00ff00; width: 100px; height: 80px'>B</td>\
+         </tr></table>",
+    );
+    let red = span(&page, [255, 0, 0]).expect("the first cell's background");
+    let green = span(&page, [0, 255, 0]).expect("the second cell's background");
+    assert!(red.2 > 1000, "the red cell must be filled: {} px", red.2);
+    assert!(green.2 > 1000, "the green cell must be filled: {} px", green.2);
+    assert!(
+        red.1 < green.0,
+        "the red cell is left of the green one: red ends at {}, green starts at {}",
+        red.1,
+        green.0
+    );
+}
+
+#[test]
+fn cell_text_is_on_one_line() {
+    let page = page(
+        "<table style='margin: 0'><tr><td>left</td><td>right</td></tr></table>",
+    );
+    let runs = page.text_runs();
+    let left = runs
+        .iter()
+        .find(|run| run.text.contains("left"))
+        .expect("the first cell's text");
+    let right = runs
+        .iter()
+        .find(|run| run.text.contains("right"))
+        .expect("the second cell's text");
+    assert!(
+        (left.baseline_y - right.baseline_y).abs() < 0.5,
+        "both cells share a baseline: {} vs {}",
+        left.baseline_y,
+        right.baseline_y
+    );
+    assert!(
+        right.x > left.x,
+        "the second cell's text starts to the right: {} vs {}",
+        right.x,
+        left.x
+    );
+}

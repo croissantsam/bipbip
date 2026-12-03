@@ -283,7 +283,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The width of `text[start..end]`, honouring the face of every run it spans.
-    fn measure_between(
+    pub(crate) fn measure_between(
         &self,
         text: &str,
         start: usize,
