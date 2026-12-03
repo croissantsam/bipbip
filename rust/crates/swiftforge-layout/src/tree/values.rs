@@ -326,6 +326,40 @@ pub(crate) fn parse_transform(value: Option<&swiftforge_css::Value>, font_size: 
     (tx, ty, sx, sy)
 }
 
+/// `line-height` in pixels; `0` means `normal` (1.2 em of the box's own font).
+///
+/// CSS lets this be a unitless multiplier (`1.5`), a length (`24px`, `1.5em`) or
+/// `normal`, and the multiplier is *not* a px length — which is why this cannot
+/// go through [`swiftforge_css::Value::to_px`].
+pub(crate) fn resolve_line_height(
+    style: &swiftforge_css::ComputedStyle,
+    font_size: f32,
+) -> f32 {
+    let Some(value) = style.get("line-height") else {
+        return 0.0;
+    };
+    match value {
+        swiftforge_css::Value::Number(n) => (n * font_size).max(0.0),
+        swiftforge_css::Value::Length(n, unit) => match unit {
+            swiftforge_css::LengthUnit::Px => *n,
+            swiftforge_css::LengthUnit::Em => n * font_size,
+            swiftforge_css::LengthUnit::Rem => n * 16.0,
+            swiftforge_css::LengthUnit::Percent => n / 100.0 * font_size,
+        },
+        swiftforge_css::Value::Ident(s) | swiftforge_css::Value::Raw(s) => {
+            let text = s.trim().to_ascii_lowercase();
+            if text.is_empty() || text == "normal" {
+                return 0.0;
+            }
+            if let Ok(multiplier) = text.parse::<f32>() {
+                return (multiplier * font_size).max(0.0);
+            }
+            length_token_px(&text, font_size, font_size).unwrap_or(0.0)
+        }
+        _ => 0.0,
+    }
+}
+
 /// The CSS text of a value, for properties that are read as plain strings
 /// (`font-family`, `font-weight`, `font-style`).
 pub(crate) fn value_text(value: &swiftforge_css::Value) -> Option<String> {
@@ -365,6 +399,7 @@ pub(crate) fn make_text_box(
     w: f32,
     h: f32,
     font_size: f32,
+    line_height: f32,
     color: (u8, u8, u8),
     font: swiftforge_text::FontSpec,
 ) -> LayoutBox {
@@ -392,7 +427,7 @@ pub(crate) fn make_text_box(
         flex_shrink: 1.0,
         flex_basis: None,
         text_align: 0,
-        line_height: 0.0,
+        line_height: line_height,
         margin_auto_left: false,
         margin_auto_right: false,
         text_decoration: false,

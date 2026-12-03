@@ -138,7 +138,8 @@ impl<'a> Builder<'a> {
             _ => 0,
         };
 
-        let line_height = style.get("line-height").map(|v| v.to_px(font_size, avail_width)).unwrap_or(0.0);
+        // A unitless `line-height` is a multiplier, not a px length.
+        let line_height = resolve_line_height(&style, font_size);
 
 
         let margin_auto_left = style.get("margin-left").map(|v| matches!(v, swiftforge_css::Value::Ident(s) if s == "auto")).unwrap_or(false);
@@ -319,7 +320,7 @@ impl<'a> Builder<'a> {
                 color,
                 font_size,
             }];
-            layout.lines = self.line_break(&text, &runs, font_size, measure_w);
+            layout.lines = self.line_break(&text, &runs, font_size, line_height, measure_w);
             layout.rect.height = self.text_height(&layout.lines, font_size);
             if width <= 0.0 {
                 layout.rect.width = layout.lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
@@ -420,8 +421,8 @@ impl<'a> Builder<'a> {
                     && self.inline_only(child));
             if !inline_foldable {
                 self.flush_inline_text(
-                    &mut layout, &mut inline_buf, &mut inline_runs, font_size, &font, width, color,
-                    text_align, &mut cursor_y,
+                    &mut layout, &mut inline_buf, &mut inline_runs, font_size, line_height, &font,
+                    width, color, text_align, &mut cursor_y,
                 );
                 let mut child_avail = width;
                 if !grid_sizes.is_empty() {
@@ -451,8 +452,8 @@ impl<'a> Builder<'a> {
             }
         }
         self.flush_inline_text(
-            &mut layout, &mut inline_buf, &mut inline_runs, font_size, &font, width, color,
-                    text_align, &mut cursor_y,
+            &mut layout, &mut inline_buf, &mut inline_runs, font_size, line_height, &font,
+            width, color, text_align, &mut cursor_y,
         );
 
         // Generate ::before / ::after content as text children.
@@ -468,11 +469,16 @@ impl<'a> Builder<'a> {
                         color,
                         font_size,
                     }];
-                    let lines =
-                        self.line_break(&t, &runs, font_size, if width <= 0.0 { f32::MAX } else { width });
+                    let lines = self.line_break(
+                        &t,
+                        &runs,
+                        font_size,
+                        line_height,
+                        if width <= 0.0 { f32::MAX } else { width },
+                    );
                     let h = self.text_height(&lines, font_size);
                     let w = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
-                    let tb = make_text_box(t, lines, w, h, font_size, color, font.clone());
+                    let tb = make_text_box(t, lines, w, h, font_size, line_height, color, font.clone());
                     if is_before { layout.children.insert(0, tb); } else { layout.children.push(tb); }
                 }
             }
@@ -558,7 +564,7 @@ impl<'a> Builder<'a> {
                         color: (0x80, 0x80, 0x80),
                         font_size,
                     }];
-                    layout.lines = self.line_break(&t, &runs, font_size, avail);
+                    layout.lines = self.line_break(&t, &runs, font_size, line_height, avail);
                     layout.text = t;
                     layout.color = (0x80, 0x80, 0x80);
                     let lh = font_size * 1.2;

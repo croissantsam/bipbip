@@ -14,6 +14,7 @@ impl<'a> Builder<'a> {
         buf: &mut String,
         runs: &mut Vec<TextRunSpec>,
         font_size: f32,
+        line_height: f32,
         font: &swiftforge_text::FontSpec,
         width: f32,
         color: (u8, u8, u8),
@@ -37,15 +38,15 @@ impl<'a> Builder<'a> {
         };
         let measure_w = if width <= 0.0 { f32::MAX } else { width };
         let lines = if styles.is_empty() {
-            self.line_break(&text, std::slice::from_ref(&fallback), font_size, measure_w)
+            self.line_break(&text, std::slice::from_ref(&fallback), font_size, line_height, measure_w)
         } else {
-            self.line_break(&text, &styles, font_size, measure_w)
+            self.line_break(&text, &styles, font_size, line_height, measure_w)
         };
         let h = self.text_height(&lines, font_size);
         let max_w = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
         // Full content width keeps `text-align` centring relative to the box.
         let box_w = if width > 0.0 { width } else { max_w };
-        let mut tb = make_text_box(text, lines, box_w, h, font_size, color, font.clone());
+        let mut tb = make_text_box(text, lines, box_w, h, font_size, line_height, color, font.clone());
         tb.runs = styles;
         tb.text_align = text_align;
         layout.children.push(tb);
@@ -159,12 +160,15 @@ impl<'a> Builder<'a> {
         text: &str,
         runs: &[TextRunSpec],
         font_size: f32,
+        line_height: f32,
         width: f32,
     ) -> Vec<LineBox> {
         if text.is_empty() {
             return vec![LineBox {
                 y: 0.0,
+                height: 0.0,
                 width: 0.0,
+                baseline: 0.0,
                 start: 0,
                 end: 0,
                 ascent: 0.0,
@@ -213,23 +217,36 @@ impl<'a> Builder<'a> {
             ranges.push(range);
         }
 
-        let line_height = font_size * 1.2;
+        // `normal` line spacing is 1.2 em of the box's own font. A line whose
+        // content is taller than that (a bigger run inside the paragraph) grows
+        // to hold it, so two lines can never overlap.
+        let normal = font_size * 1.2;
         let mut lines = Vec::with_capacity(ranges.len());
-        for (index, (start, end)) in ranges.iter().copied().enumerate() {
-            let (line_width, ascent, pieces) = self.line_pieces(text, start, end, runs);
+        let mut y = 0.0;
+        for (start, end) in ranges.iter().copied() {
+            let (line_width, ascent, descent, pieces) = self.line_pieces(text, start, end, runs);
+            let content = ascent + descent;
+            let height = (if line_height > 0.0 { line_height } else { normal }).max(content);
             lines.push(LineBox {
-                y: index as f32 * line_height,
+                y,
+                height,
                 width: line_width,
+                // Half-leading above, then the ascent: the baseline sits where
+                // the font puts it, centred in the extra space `line-height` adds.
+                baseline: (height - content) / 2.0 + ascent,
                 start,
                 end,
                 ascent,
                 pieces,
             });
+            y += height;
         }
         if lines.is_empty() {
             lines.push(LineBox {
                 y: 0.0,
+                height: 0.0,
                 width: 0.0,
+                baseline: 0.0,
                 start: 0,
                 end: 0,
                 ascent: 0.0,
@@ -290,7 +307,7 @@ impl<'a> Builder<'a> {
         start: usize,
         end: usize,
         runs: &[TextRunSpec],
-    ) -> (f32, f32, Vec<TextPiece>) {
+    ) -> (f32, f32, f32, Vec<TextPiece>) {
         let parts = self.split_by_runs(start, end, runs);
         // A line in one run is measured whole: kerning across it stays the
         // shaper's, exactly as before styled runs existed.
@@ -308,16 +325,18 @@ impl<'a> Builder<'a> {
                 color: spec.color,
                 font_size: spec.font_size,
             };
-            return (shaped.width, shaped.ascent, vec![piece]);
+            return (shaped.width, shaped.ascent, shaped.descent, vec![piece]);
         }
         let mut pieces = Vec::with_capacity(parts.len());
         let mut x = 0.0;
         let mut ascent = 0.0f32;
+        let mut descent = 0.0f32;
         for (piece_start, piece_end, spec) in parts {
             let shaped = self
                 .shaper
                 .shape(&text[piece_start..piece_end], spec.font_size, &spec.font);
             ascent = ascent.max(shaped.ascent);
+            descent = descent.max(shaped.descent);
             pieces.push(TextPiece {
                 start: piece_start,
                 end: piece_end,
@@ -329,11 +348,17 @@ impl<'a> Builder<'a> {
             });
             x += shaped.width;
         }
-        (x, ascent, pieces)
+        (x, ascent, descent, pieces)
     }
 
+    /// The text box's height: its lines' own heights, added up.
     pub(crate) fn text_height(&self, lines: &[LineBox], font_size: f32) -> f32 {
-        lines.len() as f32 * font_size * 1.2
+        let sum: f32 = lines.iter().map(|line| line.height).sum();
+        if sum > 0.0 {
+            sum
+        } else {
+            lines.len() as f32 * font_size * 1.2
+        }
     }
 
     pub(crate) fn spacing(&self, style: &ComputedStyle, name: &str, container: f32) -> Spacing {

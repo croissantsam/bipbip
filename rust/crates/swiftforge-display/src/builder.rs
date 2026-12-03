@@ -206,13 +206,20 @@ fn collect(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FramePai
 
     // Text lines.
     if (b.kind == BoxKind::Text || !b.lines.is_empty()) && !b.hidden {
-        let line_height = if b.line_height > 0.0 { b.line_height } else { b.font_size * 1.2 };
         for line in &b.lines {
             // The font's own ascent, measured by the shaper; the old fixed
             // 0.8 em put the baseline in the wrong place for most fonts.
+            // The line carries its own baseline offset (half-leading, then the
+            // ascent); generated content and older boxes fall back to the ascent.
             let baseline = b.rect.y
                 + line.y
-                + if line.ascent > 0.0 { line.ascent } else { b.font_size * 0.8 };
+                + if line.baseline > 0.0 {
+                    line.baseline
+                } else if line.ascent > 0.0 {
+                    line.ascent
+                } else {
+                    b.font_size * 0.8
+                };
             let line_x = match b.text_align {
                 1 => b.rect.x + (b.rect.width - line.width).max(0.0) / 2.0,
                 2 => b.rect.x + (b.rect.width - line.width).max(0.0),
@@ -269,7 +276,6 @@ fn collect(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FramePai
                     },
                 });
             }
-            let _ = line_height;
         }
     }
 

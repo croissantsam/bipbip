@@ -143,8 +143,15 @@ pub struct TextPiece {
 /// A single line of text within a text box.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineBox {
+    /// Top edge, relative to the text box, so lines stack by their own heights.
     pub y: f32,
+    /// The line's own height: `line-height` (or 1.2 em), grown when a run is
+    /// taller than that so two lines can never overlap.
+    pub height: f32,
     pub width: f32,
+    /// Offset from the line's top to the baseline: half-leading, then the
+    /// ascent, as CSS's line box model puts it.
+    pub baseline: f32,
     /// Byte range of this line's text inside the owning box's `text`.
     /// Painting the whole box text once per line would repeat every wrapped
     /// line (and every folded inline fragment) on top of each other.

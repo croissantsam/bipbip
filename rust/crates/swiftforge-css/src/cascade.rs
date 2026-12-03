@@ -61,6 +61,7 @@ const INHERITED: &[&str] = &[
     "font-family",
     "font-weight",
     "font-style",
+    "line-height",
     "text-align",
 ];
 

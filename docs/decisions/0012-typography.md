@@ -54,9 +54,25 @@ tests assert, rather than the font's name.
   whole — kerning across it stays the shaper's — so an unstyled paragraph lays
   out exactly as before.
 
+**A line is as tall as it needs to be, and `line-height` is honoured.** Line
+spacing used to be a fixed 1.2 em that `line-height` never reached — it was
+parsed onto the box and then ignored — so a paragraph declaring
+`line-height: 2` looked exactly like one that did not, and a `2em` run inside a
+paragraph was painted taller than its line and collided with the next. Each
+`LineBox` now carries its own `height` and `baseline`: the height is
+`line-height` (a unitless multiplier, a length, or 1.2 em for `normal`), grown
+to `ascent + descent` when a run is taller than that, and the baseline sits
+half-leading plus ascent below the line's top. Lines stack by their heights and
+the text box is their sum, so mixed sizes cannot overlap.
+
 ## Consequences
 
 - Tests: `swiftforge-text/tests/font_parsing.rs` (5, portable),
+  `swiftforge-layout/tests/line_boxes.rs` (5 — a multiplier doubles the pitch, a
+  multiplier and a px length agree, `line-height` inherits, a 32px run grows its
+  line and the next starts below it, a plain paragraph keeps its height) and
+  `swiftforge-page/tests/line_boxes.rs` (2 — painted baselines follow
+  `line-height`, and the default pitch is still 1.2 em),
   `swiftforge-layout/tests/inline_runs.rs` (3 — the runs cover the text exactly,
   a line's pieces tile it and their widths add up, one face means one piece) and
   `swiftforge-page/tests/inline_runs.rs` (5 — a bold span inside a paragraph is
@@ -85,6 +101,8 @@ tests assert, rather than the font's name.
   a run cannot be split at a `::first-letter`-style boundary. Narrowing to a
   character range would need per-range selectors, which the cascade does not
   have.
+- `line-height` is applied but not `vertical-align`: a `sub`/`sup` or a
+  `vertical-align: middle` run is drawn on the line's baseline.
 - No `@font-face` or downloadable fonts, no `font-stretch`, no variable-font
   axes, no `font-variant`/`small-caps`.
 - `bolder`/`lighter` are read as 700/300, not relative to the inherited weight.
