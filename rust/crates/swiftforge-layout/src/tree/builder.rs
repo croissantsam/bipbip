@@ -38,6 +38,8 @@ impl<'a> Builder<'a> {
                     align_items: 0,
                     align_content: 0,
                     align_self: None,
+                    min_height: 0.0,
+                    max_height: f32::INFINITY,
                     gap: 0.0,
                     flex_grow: 0.0,
                     flex_shrink: 1.0,
@@ -114,16 +116,34 @@ impl<'a> Builder<'a> {
         // `None` = auto (content size); `Some(0.0)` is a real basis from
         // `flex: 1`, which must replace the content size before flexing.
         let flex_basis = style.get("flex-basis").map(|v| v.to_px(font_size, avail_width));
+        // `min-height`/`max-height` bound the used height whatever its source:
+        // an authored height, the content's height, or a stretch.
+        let min_height = style
+            .get("min-height")
+            .map(|v| v.to_px(font_size, 0.0))
+            .unwrap_or(0.0)
+            .max(0.0);
+        let max_height = style
+            .get("max-height")
+            .filter(|v| !matches!(v, swiftforge_css::Value::Ident(s) if s.trim() == "none"))
+            .map(|v| v.to_px(font_size, 0.0))
+            .filter(|h| *h > 0.0)
+            .unwrap_or(f32::INFINITY);
         // `align-self` overrides the container's `align-items` for this item; any
         // other value (including `auto`) leaves the container's choice in place.
+        // Both `Ident` and `Raw` are accepted: a value substituted through a custom
+        // property comes back as `Raw`, and dropping it would silently ignore the
+        // item's alignment.
         let align_self = match style.get("align-self") {
-            Some(swiftforge_css::Value::Ident(value)) => match value.trim() {
+            Some(swiftforge_css::Value::Ident(value)) | Some(swiftforge_css::Value::Raw(value)) => {
+                match value.trim() {
                 "stretch" => Some(0),
                 "flex-start" | "start" => Some(1),
                 "center" => Some(2),
                 "flex-end" | "end" => Some(3),
                 _ => None,
-            },
+                }
+            }
             _ => None,
         };
         let padding = self.spacing(&style, "padding", avail_width);
@@ -206,6 +226,8 @@ impl<'a> Builder<'a> {
                 align_items: 0,
                 align_content: 0,
                 align_self: None,
+                min_height: 0.0,
+                max_height: f32::INFINITY,
                 gap: 0.0,
                 flex_grow: 0.0,
                 flex_shrink: 1.0,
@@ -279,6 +301,8 @@ impl<'a> Builder<'a> {
             align_items: 0,
             align_content: 0,
             align_self,
+            min_height,
+            max_height,
             gap: 0.0,
             flex_grow,
             flex_shrink,
@@ -525,7 +549,7 @@ impl<'a> Builder<'a> {
             .map(|v| v.to_px(font_size, 0.0))
             .filter(|h| *h > 0.0)
             .unwrap_or(if is_image || is_frame { layout.rect.height } else { cursor_y });
-        layout.rect.height = content_h;
+        layout.rect.height = content_h.min(max_height).max(min_height);
         // Explicit width overrides content/intrinsic width (e.g. width:100%).
         // Percentages resolve against the available width, not the viewport: in
         // an intrinsic (width-0) container `width:100%` is indefinite, not 1280px.

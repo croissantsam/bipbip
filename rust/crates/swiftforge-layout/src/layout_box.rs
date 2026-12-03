@@ -69,6 +69,10 @@ pub struct LayoutBox {
     /// `align-items`. `None` is `align-self: auto`.
     /// 0=stretch 1=start 2=center 3=end.
     pub align_self: Option<u8>,
+    /// `min-height` in px: the box never gets shorter than this.
+    pub min_height: f32,
+    /// `max-height` in px: never taller; `f32::INFINITY` when unset.
+    pub max_height: f32,
     /// Gap between flex children (px).
     pub gap: f32,
     /// flex-grow (default 0): share of positive free space.

@@ -371,11 +371,14 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             // `align-self` can send one item back to its own height.
             let align = child.align_self.unwrap_or(ai);
             if align == 0 {
+                // Its own min-height/max-height still bound what it can fill.
                 let filled = (line_height
                     - child.margin.vertical()
                     - child.padding.vertical()
                     - child.border.vertical())
-                    .max(0.0);
+                    .max(0.0)
+                    .min(child.max_height)
+                    .max(child.min_height);
                 if filled > child.rect.height {
                     child.rect.height = filled;
                 }
@@ -410,6 +413,9 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     if lines.len() > 1 {
         plant.rect.height = plant.rect.height.max(y_offset - gap - line_extra_gap);
     }
+    // `min-height`/`max-height` bound the container too, whichever way its height
+    // was arrived at.
+    plant.rect.height = plant.rect.height.min(plant.max_height).max(plant.min_height);
 }
 
 struct Builder<'a> {

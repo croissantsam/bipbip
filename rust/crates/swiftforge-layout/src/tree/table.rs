@@ -196,7 +196,8 @@ impl<'a> Builder<'a> {
 
         table.children = row_boxes;
         table.rect.width = table_width;
-        table.rect.height = y;
+        // `min-height`/`max-height` bound the table like any other box.
+        table.rect.height = y.min(table.max_height).max(table.min_height);
         table
     }
 
