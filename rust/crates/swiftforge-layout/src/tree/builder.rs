@@ -49,6 +49,7 @@ impl<'a> Builder<'a> {
                     grid_col_gap: 0.0,
                     grid_row_gap: 0.0,
                     image_src: String::new(),
+                    frame_src: String::new(),
                     position: 0,
                     off_top: f32::NAN,
                     off_left: f32::NAN,
@@ -198,6 +199,7 @@ impl<'a> Builder<'a> {
                 grid_col_gap: 0.0,
                 grid_row_gap: 0.0,
                 image_src: String::new(),
+                frame_src: String::new(),
                 position: 0,
                 off_top: f32::NAN,
                 off_left: f32::NAN,
@@ -266,6 +268,7 @@ impl<'a> Builder<'a> {
             grid_col_gap,
             grid_row_gap,
             image_src,
+            frame_src: String::new(),
             position,
             off_top,
             off_left,
@@ -308,6 +311,23 @@ impl<'a> Builder<'a> {
                 layout.rect.width = layout.lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
             }
             return layout;
+        }
+        // An `<iframe>` is a replaced box whose content is another document.
+        // It gets the HTML default 300x150 unless width/height say otherwise;
+        // CSS width/height below override both, as they do for images.
+        let is_frame = node.tag() == Some("iframe");
+        if is_frame {
+            layout.kind = BoxKind::Frame;
+            layout.frame_src = node
+                .attributes()
+                .get("src")
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let attr_w = node.attributes().get("width").and_then(|w| w.parse::<f32>().ok());
+            let attr_h = node.attributes().get("height").and_then(|h| h.parse::<f32>().ok());
+            layout.rect.width = attr_w.filter(|w| *w > 0.0).unwrap_or(300.0);
+            layout.rect.height = attr_h.filter(|h| *h > 0.0).unwrap_or(150.0);
+            layout.children.clear();
         }
         let is_image = node.tag() == Some("img") || node.tag() == Some("svg");
         if is_image {
@@ -428,7 +448,7 @@ impl<'a> Builder<'a> {
         // Intrinsic (max-content) width for flex/grid items built with width<=0.
         // Image boxes have no children to measure; their size was already set
         // from width/height attributes (or the fallback) above.
-        if width <= 0.0 && !is_image {
+        if width <= 0.0 && !is_image && !is_frame {
             let child_w = layout.children.iter()
                 .filter(|c| c.position != 2 && c.position != 3)
                 .map(|c| c.rect.width + c.padding.horizontal() + c.border.horizontal() + c.margin.horizontal())
@@ -442,7 +462,7 @@ impl<'a> Builder<'a> {
             .get("height")
             .map(|v| v.to_px(font_size, 0.0))
             .filter(|h| *h > 0.0)
-            .unwrap_or(if is_image { layout.rect.height } else { cursor_y });
+            .unwrap_or(if is_image || is_frame { layout.rect.height } else { cursor_y });
         layout.rect.height = content_h;
         // Explicit width overrides content/intrinsic width (e.g. width:100%).
         // Percentages resolve against the available width, not the viewport: in

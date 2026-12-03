@@ -17,6 +17,9 @@ use std::ptr;
 use swiftforge_core::{Browser, BrowserConfig, PageId};
 use swiftforge_page::{InteractivePage, Viewport};
 
+mod remote;
+use remote::RemotePage;
+
 /// Opaque engine handle.
 pub struct SFEngine {
     browser: Browser,
@@ -27,7 +30,10 @@ pub struct SFEngine {
 /// Opaque page handle. Owns the interactive page (DOM + JS + render).
 pub struct SFPage {
     id: PageId,
+    /// The in-process engine, when the page runs locally.
     page: Option<InteractivePage>,
+    /// The out-of-process engine, when `SF_RENDERER` is on.
+    remote: Option<RemotePage>,
     source: Option<Source>,
     /// Session history of URLs/paths and current position.
     history: Vec<String>,
@@ -127,9 +133,25 @@ pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
     }
     let engine = unsafe { &mut *engine };
     let id = engine.browser.create_page();
+    // ADR 0010: `SF_RENDERER=1` renders out of process. A renderer that cannot
+    // be started is reported through `sf_engine_last_error` and the page falls
+    // back to the in-process engine, so the app keeps working.
+    let remote = match std::env::var("SF_RENDERER") {
+        Ok(flag) if !matches!(flag.as_str(), "" | "0" | "off" | "false") => {
+            match RemotePage::spawn(1280, 800) {
+                Ok(page) => Some(page),
+                Err(e) => {
+                    set_error(&format!("remote renderer unavailable: {e}"));
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     Box::into_raw(Box::new(SFPage {
         id,
         page: None,
+        remote,
         source: None,
         history: Vec::new(),
         history_pos: 0,
@@ -170,6 +192,10 @@ pub extern "C" fn sf_page_set_viewport(
     if let Ok(p) = engine.browser.page_mut(page.id) {
         p.set_viewport(width, height, device_scale_factor);
     }
+    if let Some(renderer) = &mut page.remote {
+        renderer.resize(width, height);
+        return ok();
+    }
     // Resize support: re-render at the new size. Only when it really changed —
     // a full render costs tens of milliseconds on a real page, and hosts call
     // this every frame.
@@ -193,10 +219,58 @@ pub extern "C" fn sf_page_set_scroll(page: *mut SFPage, y: f32) {
         return;
     }
     let page = unsafe { &mut *page };
+    if let Some(renderer) = &mut page.remote {
+        renderer.scroll_to(y);
+        return;
+    }
     if let Some(ip) = &mut page.page {
         // Fast path: re-translate and re-rasterize the cached layout instead of
         // re-running style and layout for every wheel event.
         ip.scroll_to(y);
+    }
+}
+
+/// Deliver one key to the focused element: a printable character, or a named
+/// key such as `Backspace`, `Enter`, `Escape`. Returns whether a text control
+/// took it. When a click went into an isolated frame, the key goes there instead
+/// of to the page.
+#[no_mangle]
+pub extern "C" fn sf_page_key(page: *mut SFPage, utf8_key: *const c_char) -> bool {
+    if page.is_null() || utf8_key.is_null() {
+        return false;
+    }
+    let key = match unsafe { CStr::from_ptr(utf8_key) }.to_str() {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let page = unsafe { &mut *page };
+    if let Some(renderer) = &mut page.remote {
+        return renderer.key(key);
+    }
+    if let Some(ip) = &mut page.page {
+        let before = ip.dom_signature();
+        let consumed = ip.key(key);
+        if ip.dom_signature() != before {
+            ip.render();
+        }
+        return consumed;
+    }
+    false
+}
+
+/// Scroll the isolated cross-site frame under a viewport point by `dy` CSS
+/// pixels (a wheel event), clamped to that frame's own content — the box is its
+/// viewport. Returns whether a frame took the scroll; when it returns false the
+/// caller scrolls the page itself, exactly as before.
+#[no_mangle]
+pub extern "C" fn sf_page_scroll_child(page: *mut SFPage, x: f32, y: f32, dy: f32) -> bool {
+    if page.is_null() || !x.is_finite() || !y.is_finite() || !dy.is_finite() {
+        return false;
+    }
+    let page = unsafe { &mut *page };
+    match &mut page.remote {
+        Some(renderer) => renderer.scroll_child(x, y, dy),
+        None => false,
     }
 }
 
@@ -211,6 +285,10 @@ pub extern "C" fn sf_page_render(page: *mut SFPage) {
         return;
     }
     let page = unsafe { &mut *page };
+    if let Some(renderer) = &mut page.remote {
+        renderer.render();
+        return;
+    }
     if let Some(ip) = &mut page.page {
         ip.render();
     }
@@ -222,11 +300,11 @@ pub extern "C" fn sf_page_has_animations(page: *mut SFPage) -> bool {
     if page.is_null() {
         return false;
     }
-    unsafe { &*page }
-        .page
-        .as_ref()
-        .map(|p| p.has_animations())
-        .unwrap_or(false)
+    let page = unsafe { &mut *page };
+    if let Some(renderer) = &mut page.remote {
+        return renderer.has_animations();
+    }
+    page.page.as_ref().map(|p| p.has_animations()).unwrap_or(false)
 }
 
 /// Current vertical scroll offset in CSS pixels (0 if no page).
@@ -235,7 +313,11 @@ pub extern "C" fn sf_page_scroll_y(page: *mut SFPage) -> f32 {
     if page.is_null() {
         return 0.0;
     }
-    unsafe { &*page }.page.as_ref().map(|p| p.scroll_y()).unwrap_or(0.0)
+    let page = unsafe { &mut *page };
+    if let Some(renderer) = &mut page.remote {
+        return renderer.scroll_y();
+    }
+    page.page.as_ref().map(|p| p.scroll_y()).unwrap_or(0.0)
 }
 
 /// Full scrollable content height in CSS pixels (0 if no page).
@@ -244,7 +326,11 @@ pub extern "C" fn sf_page_content_height(page: *mut SFPage) -> f32 {
     if page.is_null() {
         return 0.0;
     }
-    unsafe { &*page }.page.as_ref().map(|p| p.content_height()).unwrap_or(0.0)
+    let page = unsafe { &mut *page };
+    if let Some(renderer) = &mut page.remote {
+        return renderer.content_height();
+    }
+    page.page.as_ref().map(|p| p.content_height()).unwrap_or(0.0)
 }
 
 /// Navigate to a URL. M1 supports `file://` URLs to local HTML fixtures.
@@ -278,6 +364,16 @@ pub extern "C" fn sf_page_load_url(
 
 /// Navigate to an HTTP(S) URL, loading subresources, then render.
 fn load_http(page: &mut SFPage, url: &str) -> SFStatus {
+    if let Some(renderer) = &mut page.remote {
+        return match renderer.load_url(url) {
+            Ok(()) => {
+                page.source = Some(Source::Url(url.to_string()));
+                page.commit_history(url);
+                ok()
+            }
+            Err(e) => err(SF_ERR_IO, &e),
+        };
+    }
     let vp = page
         .page
         .as_ref()
@@ -326,6 +422,17 @@ fn load_file(page: &mut SFPage, path: &str) -> SFStatus {
         Ok(s) => s,
         Err(e) => return err(SF_ERR_IO, &format!("cannot read {path}: {e}")),
     };
+    if let Some(renderer) = &mut page.remote {
+        let url = format!("file://{path}");
+        return match renderer.load(&url, html.as_bytes()) {
+            Ok(()) => {
+                page.source = Some(Source::Html(html));
+                page.commit_history(path);
+                ok()
+            }
+            Err(e) => err(SF_ERR_IO, &e),
+        };
+    }
     let vp = page
         .page
         .as_ref()
@@ -350,14 +457,64 @@ fn load_file(page: &mut SFPage, path: &str) -> SFStatus {
     ok()
 }
 
+/// Whether this page renders in a separate process (ADR 0010). Lets the shell
+/// show which engine is running, and lets tests prove the split happened.
+#[no_mangle]
+pub extern "C" fn sf_page_is_remote(page: *mut SFPage) -> bool {
+    if page.is_null() {
+        return false;
+    }
+    unsafe { &*page }.remote.is_some()
+}
+
+/// Turn out-of-process cross-site frames on (ADR 0010). Applies to documents
+/// loaded after the call.
+///
+/// Only a page that renders in its own process can isolate its frames: the
+/// in-process engine reports `SF_ERR_UNIMPLEMENTED` and keeps rendering frames
+/// itself, exactly as before.
+#[no_mangle]
+pub extern "C" fn sf_page_set_frame_isolation(page: *mut SFPage, enabled: bool) -> SFStatus {
+    if page.is_null() {
+        return err(SF_ERR_INVALID_HANDLE, "null page");
+    }
+    let page = unsafe { &mut *page };
+    match &mut page.remote {
+        Some(renderer) => {
+            renderer.set_frame_isolation(enabled);
+            ok()
+        }
+        None => err(
+            SF_ERR_UNIMPLEMENTED,
+            "frame isolation needs the out-of-process renderer (SF_RENDERER=1)",
+        ),
+    }
+}
+
+/// How many cross-site frames this page composites from their own renderer
+/// processes (0 when it renders in-process or has no such frame).
+#[no_mangle]
+pub extern "C" fn sf_page_child_frames(page: *mut SFPage) -> usize {
+    if page.is_null() {
+        return 0;
+    }
+    unsafe { &*page }
+        .remote
+        .as_ref()
+        .map_or(0, |renderer| renderer.child_frame_count())
+}
+
 /// The width of the rendered surface in pixels, or 0 if nothing rendered.
 #[no_mangle]
 pub extern "C" fn sf_page_width(page: *mut SFPage) -> u32 {
     if page.is_null() {
         return 0;
     }
-    unsafe { &*page }
-        .page
+    let page = unsafe { &*page };
+    if let Some(renderer) = &page.remote {
+        return renderer.pixels().map(|(_, w, _)| w).unwrap_or(0);
+    }
+    page.page
         .as_ref()
         .and_then(|p| p.canvas().map(|c| c.width as u32))
         .unwrap_or(0)
@@ -368,8 +525,11 @@ pub extern "C" fn sf_page_height(page: *mut SFPage) -> u32 {
     if page.is_null() {
         return 0;
     }
-    unsafe { &*page }
-        .page
+    let page = unsafe { &*page };
+    if let Some(renderer) = &page.remote {
+        return renderer.pixels().map(|(_, _, h)| h).unwrap_or(0);
+    }
+    page.page
         .as_ref()
         .and_then(|p| p.canvas().map(|c| c.height as u32))
         .unwrap_or(0)
@@ -387,6 +547,14 @@ pub extern "C" fn sf_page_copy_pixels(
         return 0;
     }
     let page = unsafe { &*page };
+    if let Some(renderer) = &page.remote {
+        let Some((pixels, _, _)) = renderer.pixels() else {
+            return 0;
+        };
+        let n = pixels.len().min(out_len);
+        unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), out, n) };
+        return n;
+    }
     if let Some(ip) = &page.page {
         if let Some(c) = ip.canvas() {
             let n = c.pixels.len().min(out_len);
@@ -402,11 +570,11 @@ pub extern "C" fn sf_page_node_count(page: *mut SFPage) -> usize {
     if page.is_null() {
         return 0;
     }
-    unsafe { &*page }
-        .page
-        .as_ref()
-        .map(|p| p.node_count())
-        .unwrap_or(0)
+    let page = unsafe { &mut *page };
+    if let Some(renderer) = &mut page.remote {
+        return renderer.node_count();
+    }
+    page.page.as_ref().map(|p| p.node_count()).unwrap_or(0)
 }
 
 #[no_mangle]
@@ -414,11 +582,11 @@ pub extern "C" fn sf_page_display_items(page: *mut SFPage) -> usize {
     if page.is_null() {
         return 0;
     }
-    unsafe { &*page }
-        .page
-        .as_ref()
-        .map(|p| p.display_items())
-        .unwrap_or(0)
+    let page = unsafe { &mut *page };
+    if let Some(renderer) = &mut page.remote {
+        return renderer.display_items();
+    }
+    page.page.as_ref().map(|p| p.display_items()).unwrap_or(0)
 }
 
 /// Poll engine events. M1: no events yet; present for ABI stability.
@@ -546,9 +714,18 @@ pub extern "C" fn sf_page_text_runs_json(page: *mut SFPage) -> *const c_char {
     if page.is_null() {
         return ptr::null();
     }
-    let json = match &unsafe { &*page }.page {
-        Some(p) => p.text_runs_json(),
-        None => return ptr::null(),
+    let json = {
+        let page = unsafe { &*page };
+        match &page.remote {
+            Some(renderer) => match renderer.text_runs_json() {
+                Some(json) => json,
+                None => return ptr::null(),
+            },
+            None => match &page.page {
+                Some(p) => p.text_runs_json(),
+                None => return ptr::null(),
+            },
+        }
     };
     BUF.with(|b| {
         *b.borrow_mut() = CString::new(json).ok();
@@ -571,6 +748,10 @@ pub extern "C" fn sf_page_dispatch_event(
         Err(_) => return err(SF_ERR_INVALID_UTF8, "type not utf-8"),
     };
     let page = unsafe { &mut *page };
+    if let Some(renderer) = &mut page.remote {
+        renderer.dispatch(node_id, ty);
+        return ok();
+    }
     if let Some(ip) = &mut page.page {
         ip.dispatch(node_id, ty);
         ip.render();
@@ -590,7 +771,9 @@ pub extern "C" fn sf_page_click(page: *mut SFPage, x: f32, y: f32) -> *const c_c
         return ptr::null();
     }
     let page = unsafe { &mut *page };
-    let url = if let Some(ip) = &mut page.page {
+    let url = if let Some(renderer) = &mut page.remote {
+        renderer.click(x, y)
+    } else if let Some(ip) = &mut page.page {
         let before = ip.dom_signature();
         let target = ip.click_at(x, y);
         // Only pay for a full re-render when a click handler actually changed
@@ -620,6 +803,12 @@ pub extern "C" fn sf_page_eval(page: *mut SFPage, utf8_src: *const c_char) -> SF
         Err(_) => return err(SF_ERR_INVALID_UTF8, "source not utf-8"),
     };
     let page = unsafe { &mut *page };
+    if let Some(renderer) = &mut page.remote {
+        return match renderer.eval(src) {
+            Ok(()) => ok(),
+            Err(e) => err(SF_ERR_INTERNAL, &e),
+        };
+    }
     if let Some(ip) = &mut page.page {
         match ip.run_script(src) {
             Ok(_) => {
@@ -645,6 +834,15 @@ pub extern "C" fn sf_page_eval_number(page: *mut SFPage, utf8_src: *const c_char
         Err(_) => return 0.0,
     };
     let page = unsafe { &mut *page };
+    if let Some(renderer) = &mut page.remote {
+        return match renderer.eval_number(src) {
+            Ok(n) => n,
+            Err(e) => {
+                set_error(&e);
+                0.0
+            }
+        };
+    }
     if let Some(ip) = &mut page.page {
         match ip.run_script(src) {
             Ok(v) => v.to_number(),
@@ -672,7 +870,15 @@ pub extern "C" fn sf_page_eval_string(page: *mut SFPage, utf8_src: *const c_char
         Err(_) => return ptr::null(),
     };
     let page = unsafe { &mut *page };
-    let out = if let Some(ip) = &mut page.page {
+    let out = if let Some(renderer) = &mut page.remote {
+        match renderer.eval_string(src) {
+            Ok(text) => text,
+            Err(e) => {
+                set_error(&e);
+                String::new()
+            }
+        }
+    } else if let Some(ip) = &mut page.page {
         match ip.run_script(src) {
             Ok(v) => v.to_string(),
             Err(e) => { set_error(&e); String::new() }

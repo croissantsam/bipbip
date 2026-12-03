@@ -9,6 +9,14 @@ fn ctx_with(html: &str) -> &'static WebContext {
     Box::leak(Box::new(c))
 }
 
+fn pending(ctx: &WebContext) -> Option<String> {
+    ctx.state
+        .pending_navigation
+        .borrow()
+        .as_ref()
+        .map(|n| n.url.clone())
+}
+
 #[test]
 fn raf_runs_with_controllable_clock() {
     let ctx = ctx_with("<div></div>");
@@ -134,6 +142,49 @@ fn iframe_content_document_and_window() {
     assert_eq!(v.to_string(), "true");
 }
 
+/// Phase-5 subset of the same-origin policy: a frame of another origin is not
+/// readable — `contentDocument` and `contentWindow` answer `null`, as a browser
+/// refuses the access instead of handing over the document.
+#[test]
+fn a_cross_origin_frame_is_not_readable_from_script() {
+    let ctx = ctx_with("<div></div>");
+    ctx.set_page_url("https://site.test/page.html".to_string());
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse(
+        "let f=document.createElement('iframe'); \
+         f.setAttribute('src','https://frame.test/x.html'); \
+         document.body.appendChild(f); \
+         '' + (f.contentDocument === null) + (f.contentWindow === null)",
+    )
+    .unwrap();
+    let v = interp.run(&prog).unwrap();
+    assert_eq!(
+        v.to_string(),
+        "truetrue",
+        "a cross-origin frame leaked its document or window"
+    );
+}
+
+/// The same frame on the page's own origin stays readable, so the check refuses
+/// only what is actually another origin.
+#[test]
+fn a_same_origin_frame_stays_readable() {
+    let ctx = ctx_with("<div></div>");
+    ctx.set_page_url("https://site.test/page.html".to_string());
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse(
+        "let f=document.createElement('iframe'); \
+         f.setAttribute('src','/same.html'); \
+         document.body.appendChild(f); \
+         (typeof f.contentDocument === 'object') && (f.contentWindow !== null)",
+    )
+    .unwrap();
+    let v = interp.run(&prog).unwrap();
+    assert_eq!(v.to_string(), "true");
+}
+
 #[test]
 fn frame_abstraction_creates_nested_document_and_window() {
     let f = swiftforge_webapi::Frame::new();
@@ -203,4 +254,49 @@ fn query_selector_works() {
     let prog = swiftforge_js::parse("typeof jQuery").unwrap();
     let v = interp.run(&prog).unwrap();
     assert_eq!(v.to_string(), "function");
+}
+
+#[test]
+fn assigning_location_href_asks_to_navigate() {
+    let ctx = ctx_with("<div></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    // Globals first: installing them creates the location object, and only
+    // then does it learn the document's URL.
+    ctx.install_globals(&mut interp);
+    ctx.set_page_url("https://site.test/a/page.html".to_string());
+
+    // Reading it is not a navigation.
+    let read = swiftforge_js::parse("location.href").unwrap();
+    assert_eq!(
+        interp.run(&read).unwrap().to_string(),
+        "https://site.test/a/page.html"
+    );
+    assert_eq!(pending(ctx), None);
+
+    let prog = swiftforge_js::parse("location.href = 'next.html'; location.href").unwrap();
+    assert_eq!(
+        interp.run(&prog).unwrap().to_string(),
+        "https://site.test/a/next.html",
+        "location.href must read back as the URL it was given"
+    );
+    assert_eq!(
+        pending(ctx),
+        Some("https://site.test/a/next.html".to_string()),
+        "the assignment must ask the embedder to navigate"
+    );
+}
+
+#[test]
+fn an_href_on_another_object_is_just_a_property() {
+    let ctx = ctx_with("<div></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    ctx.set_page_url("https://site.test/a/page.html".to_string());
+    let prog = swiftforge_js::parse("let o = {}; o.href = 'next.html'; o.href").unwrap();
+    assert_eq!(interp.run(&prog).unwrap().to_string(), "next.html");
+    assert_eq!(
+        pending(ctx),
+        None,
+        "a plain object's href must not navigate"
+    );
 }

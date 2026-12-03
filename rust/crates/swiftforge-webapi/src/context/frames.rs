@@ -1,6 +1,53 @@
 use super::*;
 
 impl WebContext {
+    /// The URL of the document at `doc_key`: the page itself, or an enclosing
+    /// frame's document.
+    fn document_url(&self, doc_key: usize) -> String {
+        if doc_key == 0 {
+            return self.state.page_url.borrow().clone();
+        }
+        self.state
+            .frames
+            .borrow()
+            .values()
+            .find(|frame| frame.doc_key == doc_key)
+            .map(|frame| frame.url.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether a document at `parent` may reach the frame document at `url`.
+    ///
+    /// Phase-5 subset of the same-origin policy: a frame of another origin is
+    /// not readable — `contentDocument`/`contentWindow` answer `null`, as a
+    /// browser refuses the access. A frame with no URL (`srcdoc`, `about:blank`)
+    /// inherits its parent's origin, and mirror/path documents (fixtures) carry
+    /// no origin to compare and stay readable.
+    fn reaches(&self, parent: &str, url: &str) -> bool {
+        if url.trim().is_empty() {
+            return true;
+        }
+        match (
+            swiftforge_origin::Origin::parse(parent).ok(),
+            swiftforge_origin::Origin::parse(url).ok(),
+        ) {
+            (Some(here), Some(there)) => here.is_same_origin(&there),
+            _ => true,
+        }
+    }
+
+    /// The `src` an `<iframe>` element asks for, if it has one.
+    fn frame_src(&self, doc_key: usize, node: NodeId) -> String {
+        let dom = self.dom_handle.doc(doc_key);
+        let src = dom
+            .borrow()
+            .node(node)
+            .attributes()
+            .get("src")
+            .map(|s| s.to_string());
+        src.unwrap_or_default()
+    }
+
     pub(crate) fn default_view_for(&self, doc_key: usize) -> Value {
         // nested frame window
         for (_k, f) in self.state.frames.borrow().iter() { if f.doc_key == doc_key { return f.window.clone(); } }
@@ -8,10 +55,24 @@ impl WebContext {
     }
 
     pub(crate) fn content_document(&self, doc_key: usize, node: NodeId) -> Option<Value> {
-        if let Some(f) = self.state.frames.borrow().get(&(doc_key, node)).cloned() {
+        // Cloned out first: `document_url` borrows the frame map again.
+        let loaded = self.state.frames.borrow().get(&(doc_key, node)).cloned();
+        if let Some(f) = loaded {
+            if !self.reaches(&self.document_url(doc_key), &f.url) {
+                return Some(Value::Null);
+            }
             let root = f.document.borrow().root();
             let dv = wrap_node_keyed(&f.document, f.doc_key, root);
             return Some(dv);
+        }
+        // Not loaded yet: the element's `src` already decides whether a document
+        // of another origin would be readable, and it never is.
+        let src = self.frame_src(doc_key, node);
+        if !self.reaches(
+            &self.document_url(doc_key),
+            &resolve_against(&self.document_url(doc_key), &src),
+        ) {
+            return Some(Value::Null);
         }
         // Lazily create an empty per-frame document/window so that
         // `contentDocument`/`contentWindow` are objects even before `src` load.
@@ -36,6 +97,7 @@ impl WebContext {
             window: frame_window,
             doc_key: new_key,
             src: String::new(),
+            url: resolve_against(&self.document_url(doc_key), &src),
             node,
             parent_key: doc_key,
         });
@@ -43,7 +105,22 @@ impl WebContext {
     }
 
     pub(crate) fn content_window(&self, doc_key: usize, node: NodeId) -> Option<Value> {
-        if let Some(f) = self.state.frames.borrow().get(&(doc_key, node)).cloned() { return Some(f.window.clone()); }
+        let loaded = self.state.frames.borrow().get(&(doc_key, node)).cloned();
+        if let Some(f) = loaded {
+            if !self.reaches(&self.document_url(doc_key), &f.url) {
+                return Some(Value::Null);
+            }
+            return Some(f.window.clone());
+        }
+        // Same check as `content_document`: a cross-origin `src` answers null
+        // rather than creating a document this origin may read.
+        let src = self.frame_src(doc_key, node);
+        if !self.reaches(
+            &self.document_url(doc_key),
+            &resolve_against(&self.document_url(doc_key), &src),
+        ) {
+            return Some(Value::Null);
+        }
         // Trigger lazy creation via content_document, then return the window.
         let _ = self.content_document(doc_key, node);
         if let Some(f) = self.state.frames.borrow().get(&(doc_key, node)).cloned() { return Some(f.window.clone()); }
@@ -185,8 +262,10 @@ pub fn load_frame(
     })))));
 
     // store frame
+    let document_url = resolve_against(&state.page_url.borrow().clone(), src);
     state.frames.borrow_mut().insert((parent_key, node), Frame {
-        document: nested.clone(), window: frame_window.clone(), doc_key, src: url.clone(), node, parent_key,
+        document: nested.clone(), window: frame_window.clone(), doc_key, src: url.clone(),
+        url: document_url, node, parent_key,
     });
 
     // Build a child interpreter in the frame context sharing `state`.

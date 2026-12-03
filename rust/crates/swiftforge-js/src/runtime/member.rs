@@ -19,13 +19,11 @@ impl<'a> Interpreter<'a> {
         if matches!(o, Value::Undefined | Value::Null) && (key == "call" || key == "apply" || key == "remove") {
             return Ok(Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
         }
-        // Host objects first. Treat a null return as "not found" so we keep
-        // looking (e.g. on the prototype chain) instead of surfacing null as
-        // a callable value.
+        // Host objects first: `None` means "not found, keep looking" (e.g. on
+        // the prototype chain), and an explicit null is a value — a cross-origin
+        // frame's `contentDocument` is null, so `x === null` must hold.
         if let Some(v) = self.ctx.get_prop(o, key) {
-            if !matches!(v, Value::Null) {
-                return Ok(v);
-            }
+            return Ok(v);
         }
         // RegExp instances: expose exec/test (backed by the internal matcher).
         if key == "exec" || key == "test" {

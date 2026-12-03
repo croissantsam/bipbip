@@ -81,11 +81,40 @@ fn split_url(url: &str) -> (String, String, String) {
     (path, search.to_string(), hash.to_string())
 }
 
+/// A navigation a document asked for: `location.assign`, `location.href = …`,
+/// `reload`, or a form submission. It is a *request*: the embedder (the browser,
+/// which owns loading) fetches it, so a frame keeps its own process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavigationRequest {
+    pub url: String,
+    pub method: swiftforge_net::Method,
+    /// Encoded form body (`post` only).
+    pub body: Option<String>,
+}
+
+impl NavigationRequest {
+    pub fn get(url: impl Into<String>) -> Self {
+        NavigationRequest {
+            url: url.into(),
+            method: swiftforge_net::Method::Get,
+            body: None,
+        }
+    }
+
+    pub fn post(url: impl Into<String>, body: impl Into<String>) -> Self {
+        NavigationRequest {
+            url: url.into(),
+            method: swiftforge_net::Method::Post,
+            body: Some(body.into()),
+        }
+    }
+}
+
 /// Resolve a possibly-relative URL `spec` against a document `base` URL.
 /// Absolute http(s) URLs pass through; root-relative (`/x`) resolves against
 /// the origin; path-relative resolves against the base directory. Non-http
 /// bases (e.g. file mirrors) leave `spec` unchanged.
-fn resolve_against(base: &str, spec: &str) -> String {
+pub(crate) fn resolve_against(base: &str, spec: &str) -> String {
     if spec.starts_with("http://") || spec.starts_with("https://") || spec.starts_with("data:") {
         return spec.to_string();
     }
@@ -157,12 +186,19 @@ pub struct WebState {
     /// Absolute URL of the loaded document. Used to resolve relative
     /// `fetch()` / dynamic-import specifiers against the page origin.
     pub page_url: RefCell<String>,
+    /// The document's `connect-src` policy (`None` when it has none): which
+    /// URLs its script may reach with `fetch`.
+    pub connect_policy: RefCell<Option<swiftforge_net::csp::ConnectPolicy>>,
     /// Origin of the current document, updated with the page URL. Storage
     /// and (later) policy decisions key off it; `None` before any load.
     pub document_origin: RefCell<Option<swiftforge_origin::Origin>>,
     /// The `window.location` object, kept so `set_page_url` can populate
     /// href/pathname/search/hash once the document URL is known.
     pub location_obj: RefCell<Option<Value>>,
+    /// A navigation the document asked for (`location.assign`/`replace`/
+    /// `reload`), still unresolved. The embedder owns navigation: it takes this,
+    /// resolves it against [`Self::page_url`] and loads it.
+    pub pending_navigation: RefCell<Option<NavigationRequest>>,
     /// Monotonic origin for `performance.now()` (real elapsed wall-clock ms,
     /// independent of the virtual timer/RAF clock).
     pub perf_start: std::time::Instant,
@@ -184,6 +220,10 @@ pub struct Frame {
     pub window: Value,
     pub doc_key: usize,
     pub src: String,
+    /// The frame document's URL as the embedding page sees it (its `src`
+    /// resolved against the parent's URL), for the same-origin check on
+    /// `contentDocument`/`contentWindow`.
+    pub url: String,
     /// iframe node (in parent document).
     pub node: NodeId,
     /// parent doc_key.

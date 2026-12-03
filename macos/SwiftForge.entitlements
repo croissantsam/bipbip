@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- ADR 0010, D6: the browser process keeps the authority the renderer must
+	     not have. It owns every socket (documents, subresources, script fetch),
+	     so it declares network access and the renderer declares none. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<!-- File access is user-driven (opening a local page, saving a download);
+	     nothing here reads the filesystem on a page's behalf. -->
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+</dict>
+</plist>

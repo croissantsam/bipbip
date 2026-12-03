@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use crate::fetcher::{FetchError, FetchRequest, Fetcher, RedirectPolicy};
+use crate::fetcher::{FetchError, FetchRequest, Fetcher, Method, RedirectPolicy};
 use crate::response::Response;
 
 /// A ureq-backed fetcher. Cheap to clone (shares an agent/connection pool).
@@ -31,33 +31,56 @@ impl UreqFetcher {
     }
 
     /// Shared implementation: fetch `url`, adding `extra` headers to every hop.
+    /// A redirect after a `post` becomes a `get` with no body, as in a browser.
     fn fetch_with(
         &self,
         url: &str,
         policy: RedirectPolicy,
         extra: &[(String, String)],
+        method: Method,
+        body: Option<&[u8]>,
     ) -> Result<Response, FetchError> {
         let mut current = url.to_string();
+        let mut method = method;
+        let mut body = body;
         let mut hops = 0;
         loop {
             let parsed = url::Url::parse(&current).map_err(|e| FetchError::BadUrl(e.to_string()))?;
             if !matches!(parsed.scheme(), "http" | "https") {
                 return Err(FetchError::UnsupportedScheme(parsed.scheme().to_string()));
             }
-            let mut request = self
-                .agent
-                .get(current.clone())
-                .header(
-                    "user-agent",
-                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
-                )
-                .header("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .header("accept-language", "fr-FR,fr;q=0.9,en;q=0.8");
-            for (name, value) in extra {
-                request = request.header(name, value);
-            }
-
-            let http_resp = match request.call() {
+            // `get` and `post` builders are different types in ureq, so the
+            // header setup is spelled out for each.
+            const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+            const ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+            const ACCEPT_LANG: &str = "fr-FR,fr;q=0.9,en;q=0.8";
+            let http_resp = match method {
+                Method::Get => {
+                    let mut request = self
+                        .agent
+                        .get(current.clone())
+                        .header("user-agent", UA)
+                        .header("accept", ACCEPT)
+                        .header("accept-language", ACCEPT_LANG);
+                    for (name, value) in extra {
+                        request = request.header(name, value);
+                    }
+                    request.call()
+                }
+                Method::Post => {
+                    let mut request = self
+                        .agent
+                        .post(current.clone())
+                        .header("user-agent", UA)
+                        .header("accept", ACCEPT)
+                        .header("accept-language", ACCEPT_LANG);
+                    for (name, value) in extra {
+                        request = request.header(name, value);
+                    }
+                    request.send(body.unwrap_or(&[]))
+                }
+            };
+            let http_resp = match http_resp {
                 Ok(r) => r,
                 Err(ureq::Error::StatusCode(code)) => {
                     // Surface 4xx/5xx as a response with that status.
@@ -98,6 +121,9 @@ impl UreqFetcher {
                     .map(|u| u.to_string())
                     .unwrap_or(loc);
                 current = joined;
+                // Follow-up hops after a submission are plain GETs.
+                method = Method::Get;
+                body = None;
                 continue;
             }
 
@@ -127,11 +153,17 @@ impl Default for UreqFetcher {
 
 impl Fetcher for UreqFetcher {
     fn fetch(&self, url: &str, policy: RedirectPolicy) -> Result<Response, FetchError> {
-        self.fetch_with(url, policy, &[])
+        self.fetch_with(url, policy, &[], Method::Get, None)
     }
 
     fn fetch_request(&self, req: &FetchRequest) -> Result<Response, FetchError> {
-        self.fetch_with(&req.url, req.policy, &req.headers())
+        self.fetch_with(
+            &req.url,
+            req.policy,
+            &req.headers(),
+            req.method,
+            req.body.as_deref(),
+        )
     }
 }
 

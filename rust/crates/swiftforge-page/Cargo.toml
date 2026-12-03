@@ -18,6 +18,7 @@ swiftforge-render = { path = "../swiftforge-render" }
 swiftforge-js = { path = "../swiftforge-js" }
 swiftforge-webapi = { path = "../swiftforge-webapi" }
 swiftforge-net = { path = "../swiftforge-net", default-features = false }
+swiftforge-origin = { path = "../swiftforge-origin" }
 url = "2"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 

@@ -245,3 +245,33 @@ fn file_requests_pass_through_without_identity() {
     assert_eq!(header(req, "cookie"), None);
     assert_eq!(header(req, "referer"), None);
 }
+
+#[test]
+fn a_post_request_reaches_the_fetcher_with_its_body() {
+    let fetcher = RecordingFetcher::default();
+    let rec = fetcher.clone();
+    let broker = FetcherBroker::new(fetcher);
+    broker.set_document("https://a.example/form.html");
+
+    broker
+        .fetch_resource(&ResourceRequest::post(
+            "https://a.example/login",
+            ResourceKind::Document,
+            "user=me+and+you",
+        ))
+        .expect("post");
+
+    let req = &rec.requests()[0];
+    assert_eq!(req.method, swiftforge_net::Method::Post);
+    assert_eq!(
+        req.body.as_deref(),
+        Some("user=me+and+you".as_bytes()),
+        "the broker must forward the form's encoding, not drop it"
+    );
+    assert_eq!(
+        header(req, "content-type").as_deref(),
+        Some("application/x-www-form-urlencoded")
+    );
+    // Identity headers are still the engine's, on a submission too.
+    assert_eq!(header(req, "origin").as_deref(), Some("https://a.example"));
+}

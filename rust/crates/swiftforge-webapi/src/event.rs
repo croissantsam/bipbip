@@ -20,12 +20,31 @@ pub fn dispatch_dom_event(
     event_type: &str,
     handlers: &[(usize, NodeId, String, Value)],
 ) {
+    dispatch_dom_event_with(interp, dom, target, event_type, handlers, &[]);
+}
+
+/// Dispatch, with extra string fields on the event object (`key` for keys, so a
+/// handler can read `event.key` the way it would in a browser).
+pub fn dispatch_dom_event_with(
+    interp: &mut Interpreter,
+    dom: &Rc<RefCell<Document>>,
+    target: NodeId,
+    event_type: &str,
+    handlers: &[(usize, NodeId, String, Value)],
+    fields: &[(&str, &str)],
+) {
     // Build the event object.
     let event = Value::Object(Rc::new(RefCell::new(Object::new("Event"))));
     event
         .as_object()
         .borrow_mut()
         .set("type", Value::string(event_type));
+    for (name, value) in fields {
+        event
+            .as_object()
+            .borrow_mut()
+            .set(*name, Value::string(*value));
+    }
     // build target value
     let target_val = wrap_node(dom, target);
     event.as_object().borrow_mut().set("target", target_val.clone());

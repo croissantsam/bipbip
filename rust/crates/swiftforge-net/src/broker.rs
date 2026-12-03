@@ -18,7 +18,7 @@ use swiftforge_origin::{referrer_for, Origin, Site};
 use url::Url;
 
 use crate::cookies::CookieJar;
-use crate::fetcher::{FetchError, FetchRequest, Fetcher, RedirectPolicy};
+use crate::fetcher::{FetchError, FetchRequest, Fetcher, Method, RedirectPolicy};
 use crate::response::Response;
 
 /// What a subresource is for. Mirrors `swiftforge_ipc::ResourceKind`; the
@@ -52,6 +52,10 @@ pub struct ResourceRequest {
     pub kind: ResourceKind,
     pub credentials: Credentials,
     pub policy: RedirectPolicy,
+    /// A form submission is the only thing that is not a `get`.
+    pub method: Method,
+    /// Encoded form body (`post` only).
+    pub body: Option<Vec<u8>>,
 }
 
 impl ResourceRequest {
@@ -62,6 +66,20 @@ impl ResourceRequest {
             kind,
             credentials: Credentials::Include,
             policy: RedirectPolicy::default(),
+            method: Method::Get,
+            body: None,
+        }
+    }
+
+    /// A form submission: a `post` with an url-encoded body.
+    pub fn post(url: impl Into<String>, kind: ResourceKind, body: impl Into<Vec<u8>>) -> Self {
+        ResourceRequest {
+            url: url.into(),
+            kind,
+            credentials: Credentials::Include,
+            policy: RedirectPolicy::default(),
+            method: Method::Post,
+            body: Some(body.into()),
         }
     }
 
@@ -178,7 +196,15 @@ impl<F: Fetcher> FetcherBroker<F> {
 
         let ctx = self.context.borrow().clone();
         let now = self.now();
-        let mut request = FetchRequest::get(req.url.clone()).with_policy(req.policy);
+        let mut request = match req.method {
+            Method::Get => FetchRequest::get(req.url.clone()),
+            Method::Post => FetchRequest::post(
+                req.url.clone(),
+                req.body.clone().unwrap_or_default(),
+                "application/x-www-form-urlencoded",
+            ),
+        }
+        .with_policy(req.policy);
 
         let mut store_cookies = false;
         if is_network {

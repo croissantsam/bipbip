@@ -1,5 +1,7 @@
 //! Build a flat display list by walking the layout tree in paint order.
 
+use std::collections::HashMap;
+
 use swiftforge_layout::{BoxKind, LayoutBox};
 
 /// A rectangle in device-independent pixels.
@@ -69,6 +71,16 @@ pub struct DisplayList {
     pub items: Vec<DisplayItem>,
 }
 
+/// The rendered pixels of a nested document (`<iframe>`), painted into the
+/// frame's box at the position the frame occupies in paint order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FramePaint {
+    /// RGBA8, row-major, `width * height * 4` bytes.
+    pub pixels: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
 impl DisplayList {
     /// Shift every paint op vertically by `dy` (used to apply a scroll offset).
     pub fn translate_y(&mut self, dy: f32) {
@@ -106,12 +118,19 @@ impl DisplayList {
 
 /// Walk `root` and emit paint commands in back-to-front order.
 pub fn build_display_list(root: &LayoutBox) -> DisplayList {
+    build_display_list_with(root, &HashMap::new())
+}
+
+/// Walk `root` and emit paint commands, drawing each `<iframe>`'s rendered
+/// document where the frame sits in the tree (not appended at the end, which
+/// would put frames above absolutely positioned content that follows them).
+pub fn build_display_list_with(root: &LayoutBox, frames: &HashMap<u32, FramePaint>) -> DisplayList {
     let mut list = DisplayList::default();
-    collect(root, &mut list);
+    collect(root, &mut list, frames);
     list
 }
 
-fn collect(b: &LayoutBox, list: &mut DisplayList) {
+fn collect(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FramePaint>) {
     // Background first (if any).
     if let Some((r, g, bl, alpha)) = b.background.filter(|_| !b.hidden) {
         let bg = (r, g, bl);
@@ -224,8 +243,30 @@ fn collect(b: &LayoutBox, list: &mut DisplayList) {
         }
     }
 
+    // Nested document of an <iframe>, painted inside the frame's content box.
+    // Its canvas was laid out at exactly this size, so it is neither scaled
+    // nor allowed to paint outside the box.
+    if b.kind == BoxKind::Frame && !b.hidden {
+        if let Some(frame) = frames.get(&b.node.0) {
+            list.items.push(DisplayItem {
+                node: b.node.0,
+                paint: Paint::Image {
+                    rect: Rect {
+                        x: b.rect.x,
+                        y: b.rect.y,
+                        width: b.rect.width,
+                        height: b.rect.height,
+                    },
+                    pixels: frame.pixels.clone(),
+                    img_width: frame.width,
+                    img_height: frame.height,
+                },
+            });
+        }
+    }
+
     // Children.
     for child in &b.children {
-        collect(child, list);
+        collect(child, list, frames);
     }
 }

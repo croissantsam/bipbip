@@ -24,7 +24,7 @@ properties are ignored, never faked.
 | `display` (block/inline) | ✅ | Others ignored |
 | `color` | ✅ | hex, named subset |
 | `background-color` | ✅ | hex, named subset |
-| `background` shorthand | ❌ | `background: #ff0000` paints nothing today; use `background-color` |
+| `background` shorthand | ✅ | Colour layer; `url(...)`/gradient layers are handled separately |
 | `font-size` | ✅ | px, em, rem, % |
 | `width` / `height` | ✅ | px, em, rem, % |
 | `margin`, `padding` (+ per-side) | ✅ | content-box model |

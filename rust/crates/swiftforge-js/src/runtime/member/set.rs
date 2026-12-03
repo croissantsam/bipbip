@@ -46,6 +46,10 @@ impl<'a> Interpreter<'a> {
     pub(crate)     fn set_member(&mut self, o: &Value, key: &str, v: Value) -> Result<()> {
         self.profile.member_sets += 1;
         if self.ctx.set_prop(o, key, v.clone()) {
+            // A host write can land anywhere (a frame's `src` loads a document, a
+            // `location.href` assignment navigates), so no cached member read is
+            // valid any more.
+            self.ic = None;
             // Passe 2: property writes can emit mutation records.
             self.drain_mutation_callbacks();
             return Ok(());

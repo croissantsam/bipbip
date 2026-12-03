@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- ADR 0010, D6: deliberately empty. The renderer has no network and no
+	     filesystem, so it is signed with no entitlements at all. The enforcement
+	     today is the seatbelt profile in swiftforge-renderer/src/sandbox.rs;
+	     these entitlements keep a future hardened-runtime/distribution signature
+	     from granting the renderer anything the browser process needs. -->
+</dict>
+</plist>

@@ -4,15 +4,16 @@
 //! [`Context`] implementation. It owns the event loop used by the page.
 
 mod context;
+pub mod forms;
 pub mod sourcemap;
 mod dom;
 mod event;
 mod eventloop;
 mod timers;
 
-pub use context::WebContext;
+pub use context::{NavigationRequest, WebContext, WebState};
 pub use dom::{bind_dom, DOMHandle, unwrap_doc_key, unwrap_node};
-pub use event::dispatch_dom_event;
+pub use event::{dispatch_dom_event, dispatch_dom_event_with};
 pub use eventloop::{EventLoop, Task};
 pub use timers::TimerQueue;
 

@@ -1,0 +1,406 @@
+//! The remote backend: the C ABI driving a renderer *process* (ADR 0010).
+//!
+//! Every call the shell makes is translated into a protocol message. The
+//! browser side of this file owns the network: documents and subresources are
+//! fetched here through a [`FetcherBroker`] (identity, cookies, policy), and the
+//! renderer only ever receives bytes.
+//!
+//! Opt-in: `SF_RENDERER=1` selects this backend, `SF_RENDERER_BIN` overrides the
+//! renderer's path (otherwise the app bundle's `Contents/Resources` and the
+//! executable's own directory are tried).
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use swiftforge_browser::{RendererCommand, ResourceReply, Session, SessionState};
+use swiftforge_ipc::{Credentials as IpcCredentials, QueryKind, QueryValue};
+use swiftforge_net::{Credentials, FetcherBroker, ResourceKind, UreqFetcher};
+
+/// How long one round-trip may take before it counts as a hang.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long `load` waits for isolated frames to paint before handing the
+/// parent's frame to the shell anyway: a slow frame must not block the tab.
+const FRAME_SETTLE: Duration = Duration::from_millis(250);
+
+/// A page that lives in a renderer process.
+pub struct RemotePage {
+    session: Session,
+    width: u32,
+    height: u32,
+    broker: Rc<RefCell<FetcherBroker<UreqFetcher>>>,
+}
+
+impl RemotePage {
+    /// Spawn a renderer for this page. The renderer does the engine work; this
+    /// side keeps the network.
+    pub fn spawn(width: u32, height: u32) -> Result<Self, String> {
+        let program = locate_renderer().ok_or_else(|| {
+            "renderer binary not found; set SF_RENDERER_BIN or bundle swiftforge-renderer".to_string()
+        })?;
+        let mut session = Session::spawn(RendererCommand::new(program).with_viewport(width, height))
+            .map_err(|e| e.to_string())?;
+        let broker = Rc::new(RefCell::new(FetcherBroker::new(UreqFetcher::new())));
+        let handler_broker = broker.clone();
+        session.set_resource_handler(Box::new(move |request| {
+            let net_request = swiftforge_net::ResourceRequest::get(
+                request.url.clone(),
+                kind_of(request.kind),
+            )
+            .with_credentials(credentials_of(request.credentials));
+            match handler_broker.borrow().fetch_resource(&net_request) {
+                Ok(response) => {
+                    let resource = response.into_resource();
+                    Ok(ResourceReply::new(resource.content_type, resource.body))
+                }
+                Err(e) => Err(e.to_string()),
+            }
+        }));
+        Ok(RemotePage {
+            session,
+            width,
+            height,
+            broker,
+        })
+    }
+
+    /// Turn out-of-process iframes on (ADR 0010): the browser fetches frame
+    /// documents of another site through the same broker as any other document
+    /// (cookies, redirects, referrer) and composites each from its own renderer
+    /// process. Without this call, cross-site frames stay inside the parent's
+    /// renderer. Applies to documents loaded after it.
+    pub fn set_frame_isolation(&mut self, enabled: bool) {
+        if !enabled {
+            self.session.clear_frame_loader();
+            return;
+        }
+        let broker = self.broker.clone();
+        self.session.set_frame_loader(Box::new(move |req| {
+            let url = &req.url;
+            let request = match req.method {
+                swiftforge_ipc::NavMethod::Get => {
+                    swiftforge_net::ResourceRequest::get(url, ResourceKind::Document)
+                }
+                // A form's body is the only thing a document navigates with.
+                swiftforge_ipc::NavMethod::Post => swiftforge_net::ResourceRequest::post(
+                    url,
+                    ResourceKind::Document,
+                    req.body.clone().unwrap_or_default(),
+                ),
+            };
+            let response = broker
+                .borrow()
+                .fetch_resource(&request)
+                .map_err(|e| format!("{url}: {e}"))?;
+            // A redirect changes the frame's URL: hand the final one back so the
+            // child session and its site are the ones that answered.
+            let final_url = response.url.clone();
+            let headers = response.headers.clone();
+            let resource = response.into_resource();
+            Ok((
+                final_url,
+                ResourceReply::new(resource.content_type, resource.body).with_headers(headers),
+            ))
+        }));
+    }
+
+    /// How many cross-site frames are composited from their own processes.
+    pub fn child_frame_count(&self) -> usize {
+        self.session.child_frame_count()
+    }
+
+    /// Fetch a document here (cookies, redirects, origin) and hand the bytes to
+    /// the renderer.
+    pub fn load_url(&mut self, url: &str) -> Result<(), String> {
+        let request = swiftforge_net::ResourceRequest::get(url, ResourceKind::Document);
+        let response = self
+            .broker
+            .borrow()
+            .fetch_resource(&request)
+            .map_err(|e| format!("{url}: {e}"))?;
+        let headers = response.headers.clone();
+        let body = response.into_resource().body;
+        self.load_with_headers(url, &body, headers)
+    }
+
+    /// Hand a document to the renderer and wait for its first frame.
+    ///
+    /// A renderer that dies mid-load is recovered by the session itself: it
+    /// starts a fresh process for the same site and puts the crash page up, so
+    /// the tab shows something and [`Self::reload`] brings the real page back.
+    /// The caller therefore gets a frame either way; only a renderer that cannot
+    /// be replaced at all surfaces as an error.
+    pub fn load(&mut self, url: &str, body: &[u8]) -> Result<(), String> {
+        self.load_with_headers(url, body, Vec::new())
+    }
+
+    /// The same, with the headers the document arrived with, so the renderer
+    /// can enforce the document's own policy.
+    pub fn load_with_headers(
+        &mut self,
+        url: &str,
+        body: &[u8],
+        headers: Vec<(String, String)>,
+    ) -> Result<(), String> {
+        self.broker.borrow().set_document(url);
+        self.session
+            .load_with_headers(url, body, headers)
+            .map_err(|e| e.to_string())?;
+        self.wait_for_frame()?;
+        self.settle_frames();
+        Ok(())
+    }
+
+    /// Give isolated frames a moment to paint: the parent's first frame reports
+    /// their boxes, but their pixels only arrive once their own processes have
+    /// rendered. The wait is bounded, so a frame that never paints cannot hold
+    /// the tab's first paint back.
+    fn settle_frames(&mut self) {
+        let deadline = Instant::now() + FRAME_SETTLE;
+        while self.session.pending_child_frames() > 0 {
+            if Instant::now() >= deadline {
+                return;
+            }
+            if self.session.pump(Duration::from_millis(5)).is_err() {
+                return;
+            }
+        }
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if (width, height) == (self.width, self.height) {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        if let Err(e) = self.session.resize(width, height) {
+            let _ = e;
+            return;
+        }
+        let _ = self.wait_for_frame();
+    }
+
+    pub fn render(&mut self) {
+        if self.ask(QueryKind::Render).is_ok() {
+            let _ = self.wait_for_frame();
+        }
+    }
+
+    pub fn eval(&mut self, src: &str) -> Result<(), String> {
+        self.ask(QueryKind::Eval(src.to_string()))?;
+        let _ = self.wait_for_frame();
+        Ok(())
+    }
+
+    pub fn eval_number(&mut self, src: &str) -> Result<f64, String> {
+        match self.ask(QueryKind::EvalNumber(src.to_string()))? {
+            QueryValue::Number(n) => Ok(n),
+            other => Err(format!("expected a number, got {other:?}")),
+        }
+    }
+
+    pub fn eval_string(&mut self, src: &str) -> Result<String, String> {
+        match self.ask(QueryKind::EvalString(src.to_string()))? {
+            QueryValue::Text(text) => Ok(text),
+            other => Err(format!("expected a string, got {other:?}")),
+        }
+    }
+
+    pub fn click(&mut self, x: f32, y: f32) -> Option<String> {
+        match self.ask(QueryKind::Click { x, y }) {
+            Ok(QueryValue::Text(url)) => Some(url),
+            _ => None,
+        }
+    }
+
+    /// Scroll the isolated frame under a viewport point by `dy` CSS pixels.
+    /// Returns whether a frame took the scroll.
+    pub fn scroll_child(&mut self, x: f32, y: f32, dy: f32) -> bool {
+        self.session
+            .scroll_child_at(x, y, dy, Duration::from_millis(250))
+    }
+
+    /// Deliver a key to the page's focused element (or to the isolated frame the
+    /// last click went into). Behind the request/reply model, the changed frame
+    /// arrives on the next pick-up.
+    pub fn key(&mut self, key: &str) -> bool {
+        let consumed = matches!(
+            self.ask(QueryKind::Key { key: key.to_string() }),
+            Ok(QueryValue::Bool(true))
+        );
+        if consumed {
+            // The edit repaints, and a focused frame paints in its own process:
+            // pick the pixels up before the shell presents them.
+            self.settle_frames();
+        }
+        consumed
+    }
+
+    pub fn scroll_to(&mut self, y: f32) {
+        if self.ask(QueryKind::SetScroll(y)).is_ok() {
+            // The new offset arrives with the frame; without waiting, the
+            // shell would read the previous one back.
+            let _ = self.wait_for_frame();
+        }
+    }
+
+    // These come from the state the renderer sends with every frame, so the
+    // shell can poll them at display rate without a pipe round-trip each.
+
+    pub fn scroll_y(&self) -> f32 {
+        self.session.scroll_y()
+    }
+
+    pub fn content_height(&self) -> f32 {
+        self.session.content_height()
+    }
+
+    pub fn has_animations(&self) -> bool {
+        self.session.has_animations()
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.session.node_count()
+    }
+
+    pub fn display_items(&self) -> usize {
+        self.session.display_items()
+    }
+
+    pub fn dispatch(&mut self, node: u32, event: &str) {
+        if self
+            .ask(QueryKind::DispatchEvent {
+                node,
+                event: event.to_string(),
+            })
+            .is_ok()
+        {
+            let _ = self.wait_for_frame();
+        }
+    }
+
+    /// The last frame's pixels, width and height.
+    pub fn pixels(&self) -> Option<(&[u8], u32, u32)> {
+        self.session
+            .frame()
+            .map(|frame| (frame.rgba.as_slice(), frame.width, frame.height))
+    }
+
+    /// The last frame's glyph runs, in the JSON shape the shell parses.
+    pub fn text_runs_json(&self) -> Option<String> {
+        let frame = self.session.frame()?;
+        let mut out = String::from("[");
+        for (i, run) in frame.text_runs.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"x\":{},\"y\":{},\"size\":{},\"r\":{},\"g\":{},\"b\":{},\"text\":{}}}",
+                run.x,
+                run.baseline_y,
+                run.font_size,
+                run.color[0],
+                run.color[1],
+                run.color[2],
+                json_escape(&run.text)
+            ));
+        }
+        out.push(']');
+        Some(out)
+    }
+
+    fn ask(&mut self, kind: QueryKind) -> Result<QueryValue, String> {
+        // A renderer that went away surfaces as an error, never a silent 0.
+        self.session.query(kind, TIMEOUT).map_err(|e| e.to_string())
+    }
+
+    fn wait_for_frame(&mut self) -> Result<(), String> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            match self.session.pump(Duration::from_millis(20)) {
+                Ok(Some(_)) => return Ok(()),
+                Ok(None) => {
+                    if let SessionState::Crashed(reason) = self.session.state() {
+                        return Err(format!("renderer crashed: {reason}"));
+                    }
+                    if Instant::now() >= deadline {
+                        return Err("renderer did not paint in time".into());
+                    }
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }
+}
+
+impl Drop for RemotePage {
+    fn drop(&mut self) {
+        // Let go of this tab's document. Other tabs of the same site share the
+        // renderer process (ADR 0010, D2), so dropping one page must not kill
+        // their process; the session closes its target and the process exits
+        // when it was the last one.
+        self.session.close();
+    }
+}
+
+fn kind_of(kind: swiftforge_ipc::ResourceKind) -> ResourceKind {
+    match kind {
+        swiftforge_ipc::ResourceKind::Document => ResourceKind::Document,
+        swiftforge_ipc::ResourceKind::Style => ResourceKind::Style,
+        swiftforge_ipc::ResourceKind::Script => ResourceKind::Script,
+        swiftforge_ipc::ResourceKind::Module => ResourceKind::Module,
+        swiftforge_ipc::ResourceKind::Image => ResourceKind::Image,
+        swiftforge_ipc::ResourceKind::Font => ResourceKind::Font,
+        swiftforge_ipc::ResourceKind::Other => ResourceKind::Other,
+    }
+}
+
+fn credentials_of(credentials: IpcCredentials) -> Credentials {
+    match credentials {
+        IpcCredentials::Include => Credentials::Include,
+        IpcCredentials::Omit => Credentials::Omit,
+        IpcCredentials::SameOrigin => Credentials::SameOrigin,
+    }
+}
+
+/// Where the renderer binary lives.
+fn locate_renderer() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("SF_RENDERER_BIN") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    // App bundle: Contents/MacOS/<binary> → Contents/Resources/…
+    if let Some(contents) = dir.parent() {
+        let bundled = contents.join("Resources").join("swiftforge-renderer");
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
+    // Cargo layout or a copied build.
+    let sibling = dir.join("swiftforge-renderer");
+    sibling.is_file().then_some(sibling)
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}

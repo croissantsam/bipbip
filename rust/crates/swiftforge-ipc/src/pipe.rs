@@ -118,6 +118,7 @@ mod tests {
             url: "https://a.example/".into(),
             body: b"<p>x</p>".to_vec(),
             content_type: "text/html".into(),
+            headers: Vec::new(),
         }
     }
 

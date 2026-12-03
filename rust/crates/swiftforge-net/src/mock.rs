@@ -1,8 +1,9 @@
 //! A mock fetcher for offline, deterministic tests.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::fetcher::{FetchError, Fetcher, RedirectPolicy};
+use crate::fetcher::{FetchError, FetchRequest, Fetcher, Method, RedirectPolicy};
 use crate::response::Response;
 
 /// An in-memory fetcher mapping URLs to responses. Supports a simple
@@ -10,6 +11,8 @@ use crate::response::Response;
 #[derive(Default, Clone)]
 pub struct MockFetcher {
     routes: HashMap<String, Response>,
+    /// Bodies a `post` sent, in order: `(url, body)`.
+    posts: RefCell<Vec<(String, String)>>,
 }
 
 impl MockFetcher {
@@ -28,6 +31,28 @@ impl MockFetcher {
                 body: body.as_bytes().to_vec(),
             },
         );
+        self
+    }
+
+    /// The bodies posted so far, as `(url, body)`.
+    pub fn posts(&self) -> Vec<(String, String)> {
+        self.posts.borrow().clone()
+    }
+
+    /// Register a response with extra headers (e.g. `content-security-policy`).
+    pub fn route_with_headers(
+        &mut self,
+        url: &str,
+        content_type: &str,
+        body: &str,
+        headers: &[(&str, &str)],
+    ) -> &mut Self {
+        self.route(url, content_type, body);
+        if let Some(response) = self.routes.get_mut(url) {
+            for (name, value) in headers {
+                response.headers.push((name.to_string(), value.to_string()));
+            }
+        }
         self
     }
 
@@ -50,6 +75,17 @@ impl MockFetcher {
 }
 
 impl Fetcher for MockFetcher {
+    fn fetch_request(&self, req: &FetchRequest) -> Result<Response, FetchError> {
+        if req.method == Method::Post {
+            self.posts.borrow_mut().push((
+                req.url.clone(),
+                String::from_utf8_lossy(req.body.as_deref().unwrap_or(&[])).into_owned(),
+            ));
+        }
+        // Routes are keyed by URL only: a mock server answers a POST like a GET.
+        self.fetch(&req.url, req.policy)
+    }
+
     fn fetch(&self, url: &str, policy: RedirectPolicy) -> Result<Response, FetchError> {
         let mut current = url.to_string();
         let mut hops = 0;

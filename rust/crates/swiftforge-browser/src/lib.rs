@@ -1,19 +1,34 @@
-//! The browser-side half of the process split (ADR 0010, phase 3a).
+//! The browser-side half of the process split (ADR 0010, phase 3a/4).
 //!
-//! [`Session`] owns one renderer process: it spawns it, hands it documents it
-//! has fetched itself, collects frames and console output, and notices when the
-//! renderer dies. It knows nothing about DOM, layout, or HTTP — the privileged
-//! side keeps authority, the renderer keeps the engine.
+//! [`Session`] is one tab: it hands documents the browser has fetched to a
+//! renderer, collects frames and console output, and notices when the renderer
+//! dies. It knows nothing about DOM, layout, or HTTP — the privileged side keeps
+//! authority, the renderer keeps the engine.
 //!
-//! Frames are copied over the pipe in this phase (see [`Message::Frame`]);
-//! shared memory replaces that in phase 3b without changing this interface.
+//! A session does not necessarily own a process. Process-per-site (ADR 0010,
+//! D2) means every tab of one site shares one sandboxed process: the first tab
+//! of a site spawns it and later tabs of the same site join it as a *target*
+//! (a document inside that process). A cross-site navigation leaves the target
+//! behind and joins — or starts — the process for the new site. Messages about
+//! a target travel inside [`Message::ToTarget`] / [`Message::FromTarget`], so
+//! frames, queries and resource answers cannot be handed to the wrong tab.
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
-use swiftforge_ipc::{Direction, IpcError, Message, PipeTransport, Rect, Transport};
+use swiftforge_ipc::{
+    Credentials, Direction, IpcError, Message, PipeTransport, QueryKind, QueryValue, Rect,
+    ResourceKind, TextRun, Transport,
+};
+use swiftforge_origin::Site;
+
+pub use swiftforge_ipc::TextRun as FrameTextRun;
+pub use swiftforge_ipc::{QueryKind as SessionQuery, QueryValue as SessionValue};
 
 /// How to start a renderer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,12 +63,124 @@ impl RendererCommand {
     }
 }
 
-/// A rendered frame, RGBA8, row-major.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A shared-memory frame buffer the renderer writes into (phase 3b).
+#[cfg(unix)]
+struct SharedFrame {
+    region: swiftforge_ipc::shm::SharedRegion,
+    width: u32,
+    height: u32,
+}
+
+/// How many child renderers one document may have composited over it.
+const MAX_FRAME_CHILDREN: usize = 8;
+/// How many levels of isolated frames a document tree may have, so a page that
+/// embeds itself cross-site cannot grow processes without bound.
+const MAX_ISOLATED_DEPTH: usize = 3;
+
+/// The broker that answers a renderer's subresource requests, shared with the
+/// child renderers of its frames.
+type SharedResourceHandler =
+    Rc<RefCell<Box<dyn FnMut(&ResourceRequest) -> Result<ResourceReply, String>>>>;
+
+/// The browser's own document loader for frame documents: given the frame URL,
+/// return the final URL and the bytes. Frames have no tab to load them; without
+/// this, cross-site frames are not isolated at all.
+type SharedFrameLoader =
+    Rc<RefCell<Box<dyn FnMut(&FrameRequest) -> Result<(String, ResourceReply), String>>>>;
+
+/// A document the browser has to fetch for a frame: a link, a script navigation
+/// or a form submission.
+#[derive(Debug, Clone)]
+pub struct FrameRequest {
+    pub url: String,
+    pub method: swiftforge_ipc::NavMethod,
+    /// Encoded body of a form submission (`post` only).
+    pub body: Option<String>,
+}
+
+impl FrameRequest {
+    pub fn get(url: impl Into<String>) -> Self {
+        FrameRequest {
+            url: url.into(),
+            method: swiftforge_ipc::NavMethod::Get,
+            body: None,
+        }
+    }
+}
+
+/// A frame document the parent did not render, drawn at its box by its own
+/// renderer process and composited over the parent's pixels here.
+struct ChildFrame {
+    node: u32,
+    /// The URL the parent's `<iframe src>` asks for. A frame that followed a
+    /// link has moved on from it without being a different frame.
+    src: String,
+    /// The frame's current document.
+    url: String,
+    width: u32,
+    height: u32,
+    /// Top-left corner in the parent's viewport pixels.
+    x: i32,
+    y: i32,
+    /// How many of the frame's console lines were already forwarded to the tab.
+    forwarded: usize,
+    session: Session,
+}
+
+/// This document's own pixels, before child frames are composited over them.
+struct BaseFrame {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    text_runs: Vec<TextRun>,
+}
+
+/// Copy `src` (a `sw`x`sh` frame) over `dst` at `(x, y)`, clipped to both.
+#[allow(clippy::too_many_arguments)]
+fn blit(src: &[u8], sw: u32, sh: u32, dst: &mut [u8], dw: u32, dh: u32, x: i32, y: i32) {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return;
+    }
+    let src_stride = sw as usize * 4;
+    let dst_stride = dw as usize * 4;
+    for row in 0..sh as i32 {
+        let dy = y + row;
+        if dy < 0 || dy >= dh as i32 {
+            continue;
+        }
+        let row_start = row as usize * src_stride;
+        for col in 0..sw as i32 {
+            let dx = x + col;
+            if dx < 0 || dx >= dw as i32 {
+                continue;
+            }
+            let s = row_start + col as usize * 4;
+            let d = dy as usize * dst_stride + dx as usize * 4;
+            if s + 4 <= src.len() && d + 4 <= dst.len() {
+                dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
+            }
+        }
+    }
+}
+
+/// Per-frame state the renderer reports alongside each frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameInfo {
+    pub scroll_y: f32,
+    pub content_height: f32,
+    pub has_animations: bool,
+    pub node_count: u32,
+    pub display_items: u32,
+}
+
+/// A rendered frame: RGBA8 pixels plus the glyph runs painted over them.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// Text to rasterize over the pixels. Empty when the page has no text.
+    pub text_runs: Vec<TextRun>,
 }
 
 impl Frame {
@@ -65,6 +192,128 @@ impl Frame {
         let idx = ((y * self.width + x) * 4) as usize;
         let px = self.rgba.get(idx..idx + 4)?;
         Some([px[0], px[1], px[2], px[3]])
+    }
+}
+
+/// The stand-in document shown when a renderer dies.
+fn crash_page_html(url: &str) -> String {
+    let escaped = url
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        "<!doctype html><html><head><title>Renderer stopped</title></head>\
+         <body style=\"margin:0;background:#ffffff\">\
+         <div style=\"width:100%;height:80px;background:#b00020\"></div>\
+         <h1 style=\"color:#b00020;font-family:sans-serif;margin:16px\">This page stopped responding</h1>\
+         <p style=\"font-family:sans-serif;margin:16px\">The renderer process for {escaped} exited. Reload to try again.</p>\
+         </body></html>"
+    )
+}
+
+/// A random session token: 64 bits from the OS entropy behind `RandomState`.
+///
+/// It has to be short: POSIX shared-memory names are limited to 31 characters on
+/// Darwin (`PSHMNAMLEN`), and the whole name is `/sf-<token>-<target>-<counter>`.
+fn new_token() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(std::process::id() as u64);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Whether `name` is a buffer the renderer announced for this session's token,
+/// and for which target: exactly `/sf-<token>-<target>-<counter>`.
+fn buffer_owner(token: &str, name: &str) -> Option<(u64, u64)> {
+    let rest = name.strip_prefix("/sf-")?;
+    let rest = rest.strip_prefix(token)?;
+    let rest = rest.strip_prefix('-')?;
+    let (target, counter) = rest.split_once('-')?;
+    if target.is_empty() || counter.is_empty() {
+        return None;
+    }
+    if !target.bytes().all(|b| b.is_ascii_digit()) || !counter.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((target.parse().ok()?, counter.parse().ok()?))
+}
+
+/// Move every row of a frame by `shift` pixels (negative moves content up).
+#[cfg(unix)]
+fn shift_rows(rgba: &mut [u8], width: u32, height: u32, shift: i32) {
+    let stride = width as usize * 4;
+    let rows = (height as usize).min(rgba.len() / stride.max(1));
+    let shift = shift as i64;
+    let move_by = shift.unsigned_abs() as usize;
+    if stride == 0 || move_by >= rows {
+        return;
+    }
+    if shift < 0 {
+        // Content moved up: row n becomes row n - move_by.
+        rgba.copy_within(move_by * stride..rows * stride, 0);
+    } else {
+        // Content moved down: row n becomes row n + move_by.
+        rgba.copy_within(0..(rows - move_by) * stride, move_by * stride);
+    }
+}
+
+/// Copy the pixels inside `rect` from `src` into `dst` (both full frames).
+#[cfg(unix)]
+fn copy_rect(dst: &[u8], target: &mut [u8], width: u32, rect: Rect) {
+    let stride = width as usize * 4;
+    if stride == 0 {
+        return;
+    }
+    let rows = dst.len() / stride;
+    let x0 = rect.x.max(0) as usize * 4;
+    let span = rect.width.max(0) as usize * 4;
+    let y0 = rect.y.max(0) as usize;
+    let y1 = ((rect.y + rect.height as i32).max(0) as usize).min(rows);
+    for y in y0..y1 {
+        let row = y * stride;
+        let from = row + x0;
+        let to = (from + span).min(row + stride);
+        if to > from && to <= dst.len() && to <= target.len() {
+            target[from..to].copy_from_slice(&dst[from..to]);
+        }
+    }
+}
+
+/// A subresource the renderer asked the browser for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceRequest {
+    pub url: String,
+    pub kind: ResourceKind,
+    pub credentials: Credentials,
+    pub referrer: Option<String>,
+}
+
+/// What the browser answers with. The handler (a broker in the real browser)
+/// owns the network, the cookie jar, and the policy; the renderer only ever
+/// sees these bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceReply {
+    pub content_type: String,
+    pub body: Vec<u8>,
+    /// Response headers, so the browser can enforce a document's own policy
+    /// (`frame-ancestors`) on a frame it is about to create.
+    pub headers: Vec<(String, String)>,
+}
+
+impl ResourceReply {
+    pub fn new(content_type: impl Into<String>, body: impl Into<Vec<u8>>) -> Self {
+        ResourceReply {
+            content_type: content_type.into(),
+            body: body.into(),
+            headers: Vec::new(),
+        }
+    }
+
+    /// Attach the response's headers.
+    pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Self {
+        self.headers = headers;
+        self
     }
 }
 
@@ -84,6 +333,10 @@ pub enum SessionState {
 pub enum SessionError {
     Io(io::Error),
     Ipc(IpcError),
+    /// The renderer did not answer a query in time.
+    Timeout,
+    /// The renderer answered with an error (script error, no document).
+    QueryFailed(String),
 }
 
 impl std::fmt::Display for SessionError {
@@ -91,6 +344,8 @@ impl std::fmt::Display for SessionError {
         match self {
             SessionError::Io(e) => write!(f, "renderer io error: {e}"),
             SessionError::Ipc(e) => write!(f, "renderer ipc error: {e}"),
+            SessionError::Timeout => f.write_str("renderer did not answer in time"),
+            SessionError::QueryFailed(reason) => write!(f, "renderer query failed: {reason}"),
         }
     }
 }
@@ -109,55 +364,446 @@ impl From<IpcError> for SessionError {
     }
 }
 
-/// One renderer process and the pipe that talks to it.
-pub struct Session {
-    command: RendererCommand,
+thread_local! {
+    /// Live renderer processes by site, so the next tab of a site joins the
+    /// process instead of starting another. Weak: the sessions own the process
+    /// and the registry never keeps a dead one alive.
+    static SITE_HOSTS: RefCell<HashMap<String, Weak<RefCell<Host>>>> =
+        RefCell::new(HashMap::new());
+}
+
+/// One renderer process: its pipe, its sandbox, and the documents (targets) it
+/// hosts. Sessions share it; when the last one lets go, the process goes too.
+struct Host {
     child: Child,
     transport: PipeTransport,
+    /// The token this process puts in its shared-memory names.
+    token: String,
+    next_target: u64,
+    /// Targets the browser still has a tab for.
+    live: HashSet<u64>,
+    /// Messages read off the pipe for a target whose session was not the one
+    /// reading. Handed over when that session next pumps.
+    inbox: HashMap<u64, VecDeque<Message>>,
+    /// No more targets may join: the process is shutting down.
+    closed: bool,
+}
+
+impl Host {
+    fn spawn(command: &RendererCommand) -> Result<Rc<RefCell<Host>>, SessionError> {
+        let (child, mut transport) = spawn_child(command)?;
+        let token = new_token();
+        transport.send(Message::Attach {
+            token: token.clone(),
+        })?;
+        Ok(Rc::new(RefCell::new(Host {
+            child,
+            transport,
+            token,
+            next_target: 0,
+            live: HashSet::new(),
+            inbox: HashMap::new(),
+            closed: false,
+        })))
+    }
+
+    /// Add a document to this process and give it its viewport.
+    fn attach_target(&mut self, width: u32, height: u32) -> Result<u64, SessionError> {
+        let target = self.next_target;
+        self.next_target += 1;
+        self.live.insert(target);
+        self.send(target, Message::Resize { width, height })?;
+        Ok(target)
+    }
+
+    /// Send a message about `target`. Target 0 stays unscoped, which is the
+    /// single-document shape the renderer also speaks on its own.
+    fn send(&mut self, target: u64, msg: Message) -> Result<(), SessionError> {
+        if target == 0 {
+            self.transport.send(msg)?;
+            return Ok(());
+        }
+        self.transport.send(Message::ToTarget {
+            target,
+            inner: Box::new(msg),
+        })?;
+        Ok(())
+    }
+
+    fn queue(&mut self, target: u64, msg: Message) {
+        self.inbox.entry(target).or_default().push_back(msg);
+    }
+
+    fn take(&mut self, target: u64) -> Option<Message> {
+        let queue = self.inbox.get_mut(&target)?;
+        let msg = queue.pop_front();
+        if queue.is_empty() {
+            self.inbox.remove(&target);
+        }
+        msg
+    }
+
+    /// Let go of one document. The process keeps serving its other documents;
+    /// when this was the last one it is asked to exit.
+    fn close_target(&mut self, target: u64) {
+        if !self.live.remove(&target) {
+            return;
+        }
+        let _ = self.transport.send(Message::CloseTarget { target });
+        if self.live.is_empty() {
+            self.closed = true;
+            let _ = self.transport.send(Message::Shutdown);
+        }
+    }
+
+    fn is_dead(&self) -> bool {
+        self.closed
+    }
+
+    /// The process died: no tab may join it again, even if some sessions have
+    /// not noticed yet.
+    fn mark_dead(&mut self) {
+        self.closed = true;
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        self.closed = true;
+        self.child.kill()?;
+        let _ = self.child.wait();
+        Ok(())
+    }
+
+    fn exited(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        // The last session let go: ask the renderer to leave, then make sure it
+        // did. A process that ignores `Shutdown` is killed.
+        let _ = self.transport.send(Message::Shutdown);
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// One tab: a document inside a renderer process, plus everything the shell
+/// reads back from it.
+pub struct Session {
+    command: RendererCommand,
+    /// The process this document lives in. Several sessions may share it.
+    host: Rc<RefCell<Host>>,
+    /// This document's id inside `host`.
+    target: u64,
     /// The document last sent, so a crash can be recovered by reloading it.
     /// The browser holds these bytes: the renderer never fetches.
-    last_document: Option<(String, Vec<u8>)>,
-    frame: Option<Frame>,
+    last_document: Option<(String, Vec<u8>, Vec<(String, String)>)>,
+    next_query: u64,
     state: SessionState,
     console: Vec<(String, String)>,
+    /// Latest per-frame state, so polling it costs no round-trip.
+    info: Option<FrameInfo>,
+    /// The frame the shell reads: this document's pixels with child frames
+    /// composited over them.
+    frame: Option<Frame>,
+    /// This document's own pixels, before children are composited.
+    base: Option<BaseFrame>,
+    /// Frames from other sites, rendered by their own processes.
+    children: HashMap<u32, ChildFrame>,
+    /// The isolated frame the last click went into, if any: keys go there until
+    /// a click lands outside it.
+    focused_child: Option<u32>,
+    /// The renderer's shared frame buffer, once negotiated.
+    #[cfg(unix)]
+    shared: Option<SharedFrame>,
+    /// Whether the last frame arrived through shared memory.
+    shared_frames: bool,
+    /// Rects the last shared frame reported as changed (empty means identical).
+    damage: Vec<Rect>,
+    /// How many frames this session has received, so `pump` can tell a new
+    /// frame from the one it already handed out.
+    frames: u64,
+    /// The site (`eTLD+1`) whose process this document lives in.
+    site: Option<String>,
+    /// Whether the frame on screen is the crash page rather than the document.
+    crash_page: bool,
+    /// The URL the crash page stands in for, so the tab can be reloaded.
+    crashed_url: Option<String>,
     committed: Option<String>,
+    /// Answers `RequestResource`. Without one, requests fail and the page
+    /// renders without its external resources.
+    resource_handler: Option<SharedResourceHandler>,
+    /// Loads frame documents for isolated frames. Its presence is what makes
+    /// the renderer isolate cross-site frames at all.
+    frame_loader: Option<SharedFrameLoader>,
+    /// How many levels of isolated frames this document is nested in.
+    frame_depth: usize,
 }
 
 impl Session {
-    /// Spawn a renderer and set its viewport.
+    /// Spawn a renderer process and give it this document.
     pub fn spawn(command: RendererCommand) -> Result<Self, SessionError> {
-        let (child, transport) = spawn_child(&command)?;
-        let mut session = Session {
+        let host = Host::spawn(&command)?;
+        let target = host
+            .borrow_mut()
+            .attach_target(command.width, command.height)?;
+        Ok(Session {
             command,
-            child,
-            transport,
+            host,
+            target,
             last_document: None,
+            next_query: 1,
             frame: None,
+            base: None,
+            children: HashMap::new(),
+            focused_child: None,
             state: SessionState::Idle,
             console: Vec::new(),
+            info: None,
+            #[cfg(unix)]
+            shared: None,
+            shared_frames: false,
+            damage: Vec::new(),
+            frames: 0,
+            site: None,
+            crash_page: false,
+            crashed_url: None,
             committed: None,
-        };
-        session.transport.send(Message::Resize {
-            width: session.command.width,
-            height: session.command.height,
-        })?;
-        Ok(session)
+            resource_handler: None,
+            frame_loader: None,
+            frame_depth: 0,
+        })
+    }
+
+    /// Load frame documents for cross-site `<iframe>`s through this callback,
+    /// and turn out-of-process frames on for this document. Without it, frames
+    /// of other sites stay in this renderer (the default).
+    pub fn set_frame_loader(
+        &mut self,
+        loader: Box<dyn FnMut(&FrameRequest) -> Result<(String, ResourceReply), String>>,
+    ) {
+        self.frame_loader = Some(Rc::new(RefCell::new(loader)));
+    }
+
+    /// Turn isolation back off: cross-site frames stay in this document's own
+    /// renderer again. Applies to documents loaded after the call.
+    pub fn clear_frame_loader(&mut self) {
+        self.frame_loader = None;
+    }
+
+    /// The processes rendering this document's isolated frames, so a test (or a
+    /// task manager) can tell them apart from this document's process.
+    pub fn child_pids(&self) -> Vec<u32> {
+        self.children.values().map(|child| child.session.pid()).collect()
+    }
+
+    /// How many isolated frames are composited over this document.
+    pub fn child_frame_count(&self) -> usize {
+        self.children.len()
+    }
+
+    /// How many isolated frames have a process but have not painted yet, so an
+    /// embedder can wait for a complete first frame instead of showing holes.
+    pub fn pending_child_frames(&self) -> usize {
+        self.children
+            .values()
+            .filter(|child| child.session.frame().is_none())
+            .count()
     }
 
     /// Hand a document to the renderer. The caller fetched it; the renderer
     /// only renders it.
     pub fn load(&mut self, url: &str, body: &[u8]) -> Result<(), SessionError> {
-        self.last_document = Some((url.to_string(), body.to_vec()));
+        self.load_with_headers(url, body, Vec::new())
+    }
+
+    /// The same, with the response headers the document arrived with: the
+    /// renderer applies the document's own policy (`Content-Security-Policy`)
+    /// before anything runs.
+    pub fn load_with_headers(
+        &mut self,
+        url: &str,
+        body: &[u8],
+        headers: Vec<(String, String)>,
+    ) -> Result<(), SessionError> {
+        // Process-per-site: every tab of a site lives in the same process, and
+        // a tab that moves to another site leaves its document behind and joins
+        // (or starts) the process for the new one.
+        let site = Site::from_url_str(url).map(|site| site.serialize());
+        if let Some(site) = &site {
+            if self.site.as_deref() != Some(site.as_str()) {
+                self.attach_to_site(site)?;
+            } else {
+                // Keep the pool entry pointing at a live process, e.g. after a
+                // crash recovery.
+                SITE_HOSTS.with(|hosts| {
+                    hosts
+                        .borrow_mut()
+                        .insert(site.clone(), Rc::downgrade(&self.host));
+                });
+            }
+        }
+        self.crash_page = false;
+        self.crashed_url = None;
+        self.last_document = Some((url.to_string(), body.to_vec(), headers.clone()));
+        self.drop_children();
+        self.focused_child = None;
+        self.base = None;
         self.frame = None;
+        self.info = None;
+        self.damage.clear();
         self.committed = None;
         self.state = SessionState::Loading;
-        self.transport.send(Message::LoadDocument {
+        // A frame document belongs to another site: the renderer must not
+        // render it, and must report its box for this session to composite.
+        // Without a loader there is no child process to feed, so isolation
+        // stays off and the frame is rendered in-process as before.
+        let isolate = self.frame_loader.is_some() && self.frame_depth < MAX_ISOLATED_DEPTH;
+        self.send(Message::SetFrameIsolation { enabled: isolate })?;
+        self.send(Message::LoadDocument {
             request_id: 1,
             url: url.to_string(),
             body: body.to_vec(),
             content_type: "text/html".into(),
+            headers,
         })?;
         Ok(())
+    }
+
+    /// Put this document into `site`'s process, joining a live one when another
+    /// tab already has it open.
+    fn attach_to_site(&mut self, site: &str) -> Result<(), SessionError> {
+        let joined = SITE_HOSTS
+            .with(|hosts| hosts.borrow().get(site).and_then(Weak::upgrade))
+            .filter(|host| !Rc::ptr_eq(host, &self.host) && !host.borrow().is_dead());
+        match joined {
+            Some(host) => {
+                // Move the document: the old process loses this target but
+                // keeps the tabs that are still on its site.
+                self.release_target();
+                let target = host
+                    .borrow_mut()
+                    .attach_target(self.command.width, self.command.height)?;
+                self.host = host;
+                self.target = target;
+                self.reset_document_state();
+            }
+            None => {
+                // No live process for the new site. A process is bound to the
+                // site it was started for, so a navigation to a different site
+                // never reuses it: this tab gets a new process, and the old one
+                // keeps the tabs that are still on its site.
+                if self.site.is_some() {
+                    self.release_target();
+                    self.start_renderer()?;
+                }
+                SITE_HOSTS.with(|hosts| {
+                    hosts
+                        .borrow_mut()
+                        .insert(site.to_string(), Rc::downgrade(&self.host));
+                });
+            }
+        }
+        self.site = Some(site.to_string());
+        Ok(())
+    }
+
+    /// Drop this document from its process without touching the other
+    /// documents there.
+    fn release_target(&mut self) {
+        self.host.borrow_mut().close_target(self.target);
+    }
+
+    /// Forget everything that belonged to the last document.
+    fn reset_document_state(&mut self) {
+        self.drop_children();
+        self.focused_child = None;
+        self.base = None;
+        self.frame = None;
+        self.info = None;
+        self.damage.clear();
+        self.committed = None;
+        self.frames = 0;
+        #[cfg(unix)]
+        {
+            self.shared = None;
+        }
+        self.shared_frames = false;
+    }
+
+    /// Spawn a fresh, unshared renderer process for this one document.
+    fn start_renderer(&mut self) -> Result<(), SessionError> {
+        let host = Host::spawn(&self.command)?;
+        let target = host
+            .borrow_mut()
+            .attach_target(self.command.width, self.command.height)?;
+        self.host = host;
+        self.target = target;
+        self.reset_document_state();
+        self.state = SessionState::Idle;
+        Ok(())
+    }
+
+    /// The renderer died: put the crash page up, then let the tab reload.
+    ///
+    /// A tab whose renderer is killed should not go blank and stay blank. Every
+    /// document in a dead process is lost, so this tab gets a fresh, unshared
+    /// process for the same site and a stand-in document at the same URL;
+    /// [`Self::reload`] then re-loads the real page. If the new renderer cannot
+    /// be started the session stays `Crashed`, so the failure is visible rather
+    /// than hidden behind an empty frame.
+    fn renderer_died(&mut self, reason: String) {
+        let url = self.last_document.as_ref().map(|(url, _, _)| url.clone());
+        self.state = SessionState::Crashed(reason);
+        self.drop_children();
+        self.base = None;
+        let Some(url) = url else {
+            return;
+        };
+        // Never recover from a crash page: that would loop.
+        if self.crash_page {
+            return;
+        }
+        self.host.borrow_mut().mark_dead();
+        self.release_target();
+        if self.start_renderer().is_err() {
+            return;
+        }
+        self.crash_page = true;
+        self.crashed_url = Some(url.clone());
+        self.state = SessionState::Loading;
+        let body = crash_page_html(&url);
+        let _ = self.send(Message::LoadDocument {
+            request_id: 1,
+            url,
+            body: body.into_bytes(),
+            content_type: "text/html".into(),
+            headers: Vec::new(),
+        });
+    }
+
+    /// Whether the frame on screen is the crash page.
+    pub fn is_crash_page(&self) -> bool {
+        self.crash_page
+    }
+
+    /// The URL the crash page stands in for, while it is showing.
+    pub fn crashed_url(&self) -> Option<&str> {
+        self.crashed_url.as_deref()
+    }
+
+    /// The site whose renderer process this document lives in, if it has
+    /// loaded anything yet.
+    pub fn site(&self) -> Option<&str> {
+        self.site.as_deref()
     }
 
     /// Process incoming messages for up to `timeout`, returning the frame when
@@ -165,17 +811,32 @@ impl Session {
     /// `Crashed` and returns `Ok(None)`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<Frame>, SessionError> {
         let deadline = Instant::now() + timeout;
+        let seen = self.frames;
         loop {
-            match self.transport.try_recv() {
+            // A child frame can change the composited result without the parent
+            // renderer sending anything.
+            self.pump_children();
+            if self.frames > seen {
+                if let (SessionState::Idle, Some(frame)) = (&self.state, &self.frame) {
+                    return Ok(Some(frame.clone()));
+                }
+            }
+            match self.next_message() {
                 Ok(Some(msg)) => {
                     self.handle(msg)?;
-                    if let (SessionState::Idle, Some(frame)) = (&self.state, &self.frame) {
-                        return Ok(Some(frame.clone()));
+                    self.pump_children();
+                    // Only pixels count: a freshly handled `FrameState` must not
+                    // hand back the frame the caller already has.
+                    if self.frames > seen {
+                        if let (SessionState::Idle, Some(frame)) = (&self.state, &self.frame) {
+                            return Ok(Some(frame.clone()));
+                        }
                     }
                 }
                 Ok(None) => {
-                    if let Some(status) = self.child.try_wait()? {
-                        self.state = SessionState::Crashed(format!("renderer exited: {status}"));
+                    let exited = self.host.borrow_mut().exited()?;
+                    if let Some(status) = exited {
+                        self.renderer_died(format!("renderer exited: {status}"));
                         return Ok(None);
                     }
                     if Instant::now() >= deadline {
@@ -183,13 +844,58 @@ impl Session {
                     }
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                Err(IpcError::Disconnected) => {
-                    self.state = SessionState::Crashed("renderer pipe closed".into());
+                Err(SessionError::Ipc(IpcError::Disconnected)) => {
+                    self.renderer_died("renderer pipe closed".into());
                     return Ok(None);
                 }
-                Err(err) => return Err(err.into()),
+                Err(err) => return Err(err),
             }
         }
+    }
+
+    /// The next message that belongs to this tab. A message another tab of the
+    /// same process was supposed to read is queued for it rather than handled
+    /// here: frames must never cross tabs.
+    fn next_message(&mut self) -> Result<Option<Message>, SessionError> {
+        if let Some(msg) = self.host.borrow_mut().take(self.target) {
+            return Ok(Some(msg));
+        }
+        loop {
+            let next = self.host.borrow_mut().transport.try_recv()?;
+            let Some(msg) = next else {
+                return Ok(None);
+            };
+            match msg {
+                Message::FromTarget { target, inner } => {
+                    if target == self.target {
+                        return Ok(Some(*inner));
+                    }
+                    self.host.borrow_mut().queue(target, *inner);
+                }
+                Message::ToTarget { target, inner } => {
+                    self.console.push((
+                        "error".into(),
+                        format!(
+                            "renderer sent a browser-only message ({}) for target {target}",
+                            inner.name()
+                        ),
+                    ));
+                }
+                other => {
+                    if self.target == 0 {
+                        return Ok(Some(other));
+                    }
+                    // An unscoped reply belongs to the first document, which is
+                    // the only one that is never enveloped.
+                    self.host.borrow_mut().queue(0, other);
+                }
+            }
+        }
+    }
+
+    fn send(&mut self, msg: Message) -> Result<(), SessionError> {
+        let target = self.target;
+        self.host.borrow_mut().send(target, msg)
     }
 
     fn handle(&mut self, msg: Message) -> Result<(), SessionError> {
@@ -198,15 +904,150 @@ impl Session {
                 width,
                 height,
                 rgba,
+                text_runs,
             } => {
-                self.frame = Some(Frame {
+                self.base = Some(BaseFrame {
                     width,
                     height,
                     rgba,
+                    text_runs,
                 });
                 self.state = SessionState::Idle;
+                self.recomposite(true);
+            }
+            Message::FrameBoxes { boxes } => self.sync_children(&boxes),
+            #[cfg(unix)]
+            Message::FrameBufferReady {
+                name,
+                width,
+                height,
+            } => {
+                // Only this session's own objects are mapped: the token is
+                // issued by us, over the pipe, and never appears in argv or the
+                // environment where another process could read it. The target
+                // keeps the other tabs of this process out of our buffer.
+                let owner = {
+                    let host = self.host.borrow();
+                    buffer_owner(&host.token, &name)
+                };
+                if owner.map(|(target, _)| target) != Some(self.target) {
+                    self.console.push((
+                        "error".into(),
+                        format!("ignored a shared buffer this session did not create: {name}"),
+                    ));
+                    return Ok(());
+                }
+                let len = (width as usize) * (height as usize) * 4;
+                match swiftforge_ipc::shm::SharedRegion::open(&name, len) {
+                    Ok(region) => {
+                        self.shared = Some(SharedFrame {
+                            region,
+                            width,
+                            height,
+                        })
+                    }
+                    Err(err) => self.console.push((
+                        "error".into(),
+                        format!("shared frame buffer {name}: {err}"),
+                    )),
+                }
+            }
+            #[cfg(unix)]
+            Message::FrameShared {
+                width,
+                height,
+                damage,
+                shift,
+                text_runs,
+            } => {
+                let patched = match &self.shared {
+                    Some(shared) if shared.width == width && shared.height == height => {
+                        let source = shared.region.as_slice();
+                        let fresh = self.base.as_ref().map_or(true, |base| {
+                            base.width != width || base.height != height
+                        });
+                        if fresh {
+                            let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+                            for rect in &damage {
+                                copy_rect(source, &mut rgba, width, *rect);
+                            }
+                            self.base = Some(BaseFrame {
+                                width,
+                                height,
+                                rgba,
+                                text_runs,
+                            });
+                        } else if let Some(base) = self.base.as_mut() {
+                            // A scroll first moves our own pixels, then the
+                            // damaged bands are restamped from the buffer.
+                            if shift != 0 {
+                                shift_rows(&mut base.rgba, width, height, shift);
+                            }
+                            // Only the damaged rects are patched: an empty list
+                            // means the pixels are unchanged.
+                            for rect in &damage {
+                                copy_rect(source, &mut base.rgba, width, *rect);
+                            }
+                            base.text_runs = text_runs;
+                        }
+                        self.damage = damage.clone();
+                        self.shared_frames = true;
+                        true
+                    }
+                    _ => false,
+                };
+                if patched {
+                    self.state = SessionState::Idle;
+                    // Child frames are composited over the patched pixels.
+                    self.recomposite(true);
+                }
             }
             Message::DidCommit { url, .. } => self.committed = Some(url),
+            Message::RequestResource {
+                request_id,
+                url,
+                kind,
+                credentials,
+                referrer,
+            } => {
+                let request = ResourceRequest {
+                    url,
+                    kind,
+                    credentials,
+                    referrer,
+                };
+                let answer = match &self.resource_handler {
+                    Some(handler) => (handler.borrow_mut())(&request),
+                    None => Err("no resource handler".to_string()),
+                };
+                match answer {
+                    Ok(reply) => self.send(Message::ResourceReady {
+                        request_id,
+                        status: 200,
+                        content_type: reply.content_type,
+                        body: reply.body,
+                    })?,
+                    Err(reason) => self.send(Message::ResourceFailed { request_id, reason })?,
+                }
+            }
+            Message::NavigationRequested { url, method, body } => {
+                // A document asked to navigate itself (or submitted a form). A
+                // frame is loaded by the browser, in this same session (its own
+                // process, or the process of the site it moves to); a tab is the
+                // embedder's.
+                if self.frame_depth > 0 {
+                    self.navigate_self(FrameRequest {
+                        url: url.clone(),
+                        method,
+                        body: body.clone(),
+                    });
+                } else {
+                    self.console.push((
+                        "error".into(),
+                        format!("navigation to {url} needs the embedder"),
+                    ));
+                }
+            }
             Message::Console { level, text } => {
                 self.console.push((format!("{level:?}").to_lowercase(), text));
             }
@@ -214,10 +1055,474 @@ impl Session {
                 self.console
                     .push(("error".into(), format!("{resource} limit reached ({limit})")));
             }
+            Message::FrameState {
+                scroll_y,
+                content_height,
+                has_animations,
+                node_count,
+                display_items,
+            } => {
+                self.info = Some(FrameInfo {
+                    scroll_y,
+                    content_height,
+                    has_animations,
+                    node_count,
+                    display_items,
+                });
+            }
             // FrameReady only announces damage; the pixels follow in `Frame`.
             _ => {}
         }
         Ok(())
+    }
+
+    /// Rebuild [`Self::frame`]: this document's own pixels, with every child
+    /// frame composited over them at its box. Bumps the frame counter when
+    /// `changed`, which is what tells [`Self::pump`] there is something new for
+    /// the shell.
+    fn recomposite(&mut self, changed: bool) {
+        let Some(base) = &self.base else {
+            return;
+        };
+        let mut rgba = base.rgba.clone();
+        let mut text_runs = base.text_runs.clone();
+        for child in self.children.values() {
+            let Some(frame) = child.session.frame() else {
+                continue;
+            };
+            blit(
+                &frame.rgba,
+                frame.width,
+                frame.height,
+                &mut rgba,
+                base.width,
+                base.height,
+                child.x,
+                child.y,
+            );
+            for run in &frame.text_runs {
+                let mut run = run.clone();
+                run.x += child.x as f32;
+                run.baseline_y += child.y as f32;
+                text_runs.push(run);
+            }
+        }
+        self.frame = Some(Frame {
+            width: base.width,
+            height: base.height,
+            rgba,
+            text_runs,
+        });
+        if changed {
+            self.frames += 1;
+        }
+    }
+
+    /// Give every child frame its slice of time; a child that produced a frame
+    /// changes the composited result.
+    fn pump_children(&mut self) {
+        let mut changed = false;
+        let mut errors = Vec::new();
+        let mut console = Vec::new();
+        for child in self.children.values_mut() {
+            match child.session.pump(Duration::from_millis(0)) {
+                Ok(Some(_)) => changed = true,
+                Ok(None) => {}
+                Err(err) => errors.push((child.node, err.to_string())),
+            }
+            // A frame's console is the tab's console: a policy refusal or a
+            // script error inside a frame must be visible from the tab. Only
+            // the lines the frame logged since the last pump are forwarded.
+            let lines = child.session.console();
+            for (level, text) in lines.iter().skip(child.forwarded) {
+                console.push((level.clone(), text.clone()));
+            }
+            child.forwarded = lines.len();
+        }
+        self.console.extend(console);
+        for (node, reason) in errors {
+            self.console
+                .push(("error".into(), format!("frame {node}: {reason}")));
+        }
+        if changed {
+            self.recomposite(true);
+        }
+    }
+
+    /// Match the child renderers to the boxes the parent renderer reported: a
+    /// new URL or size gets a new child, a moved box is just a new offset, and a
+    /// box that disappeared takes its process with it.
+    fn sync_children(&mut self, boxes: &[swiftforge_ipc::FrameBox]) {
+        let mut changed = false;
+        let mut keep = HashSet::new();
+        for frame_box in boxes.iter().take(MAX_FRAME_CHILDREN) {
+            keep.insert(frame_box.node);
+            let width = frame_box.width.max(1);
+            let height = frame_box.height.max(1);
+            let needs_new = match self.children.get(&frame_box.node) {
+                Some(child) => {
+                    child.src != frame_box.url || child.width != width || child.height != height
+                }
+                None => true,
+            };
+            if needs_new {
+                if let Some(mut old) = self.children.remove(&frame_box.node) {
+                    old.session.close();
+                }
+                if let Some(child) = self.spawn_child(frame_box, width, height) {
+                    self.children.insert(frame_box.node, child);
+                    changed = true;
+                }
+                continue;
+            }
+            if let Some(child) = self.children.get_mut(&frame_box.node) {
+                if child.x != frame_box.x || child.y != frame_box.y {
+                    child.x = frame_box.x;
+                    child.y = frame_box.y;
+                    changed = true;
+                }
+            }
+        }
+        let stale: Vec<u32> = self
+            .children
+            .keys()
+            .copied()
+            .filter(|node| !keep.contains(node))
+            .collect();
+        for node in stale {
+            if let Some(mut child) = self.children.remove(&node) {
+                child.session.close();
+            }
+            changed = true;
+        }
+        if changed {
+            self.recomposite(true);
+        }
+    }
+
+    /// Start a renderer for one isolated frame and hand it its document.
+    fn spawn_child(
+        &mut self,
+        frame_box: &swiftforge_ipc::FrameBox,
+        width: u32,
+        height: u32,
+    ) -> Option<ChildFrame> {
+        let loader = self.frame_loader.clone()?;
+        let loaded = (loader.borrow_mut())(&FrameRequest::get(frame_box.url.clone()));
+        let (url, reply) = match loaded {
+            Ok(loaded) => loaded,
+            Err(reason) => {
+                self.console.push((
+                    "error".into(),
+                    format!("frame {}: {reason}", frame_box.url),
+                ));
+                return None;
+            }
+        };
+        // `frame-ancestors`: a document may refuse to be embedded by this page.
+        let ancestor = self.committed_url().unwrap_or_default().to_string();
+        if let Some(policy) = swiftforge_net::csp::framing_refused(&reply.headers, &ancestor, &url) {
+            self.console.push((
+                "error".into(),
+                format!("frame {url}: refused to be framed (Content-Security-Policy: {policy})"),
+            ));
+            return None;
+        }
+        let command = self.command.clone().with_viewport(width, height);
+        let mut session = match Session::spawn(command) {
+            Ok(session) => session,
+            Err(err) => {
+                self.console
+                    .push(("error".into(), format!("frame {url}: {err}")));
+                return None;
+            }
+        };
+        session.resource_handler = self.resource_handler.clone();
+        session.frame_loader = self.frame_loader.clone();
+        session.frame_depth = self.frame_depth + 1;
+        if let Err(err) = session.load_with_headers(&url, &reply.body, reply.headers.clone()) {
+            self.console
+                .push(("error".into(), format!("frame {url}: {err}")));
+            return None;
+        }
+        Some(ChildFrame {
+            forwarded: 0,
+            node: frame_box.node,
+            src: frame_box.url.clone(),
+            url,
+            width,
+            height,
+            x: frame_box.x,
+            y: frame_box.y,
+            session,
+        })
+    }
+
+    /// The isolated frame whose box contains a viewport point. The boxes are
+    /// the ones the renderer last reported, already adjusted for the parent's
+    /// scroll; when two overlap, the later one is on top.
+    fn child_at(&self, x: f32, y: f32) -> Option<u32> {
+        self.children
+            .values()
+            .filter(|child| {
+                x >= child.x as f32
+                    && y >= child.y as f32
+                    && x < child.x as f32 + child.width as f32
+                    && y < child.y as f32 + child.height as f32
+            })
+            .map(|child| child.node)
+            .max()
+    }
+
+    /// Deliver a key to whatever has focus: the isolated frame the last click
+    /// went into, or this document. Returns whether a text control took it.
+    pub fn key(&mut self, key: &str, timeout: Duration) -> bool {
+        if let Some(node) = self.focused_child {
+            if let Some(child) = self.children.get_mut(&node) {
+                return matches!(
+                    child
+                        .session
+                        .query(QueryKind::Key { key: key.to_string() }, timeout),
+                    Ok(QueryValue::Bool(true))
+                );
+            }
+            // The frame is gone: the document has the keyboard again.
+            self.focused_child = None;
+        }
+        matches!(
+            self.query(QueryKind::Key { key: key.to_string() }, timeout),
+            Ok(QueryValue::Bool(true))
+        )
+    }
+
+    /// Scroll the isolated frame under a viewport point by `dy` CSS pixels,
+    /// clamped to that frame's own content. A wheel over a frame belongs to the
+    /// frame, not to the page it is embedded in. Returns whether a frame took
+    /// the scroll; when it returns false the embedder scrolls the page itself.
+    pub fn scroll_child_at(
+        &mut self,
+        x: f32,
+        y: f32,
+        dy: f32,
+        timeout: Duration,
+    ) -> bool {
+        let Some(node) = self.child_at(x, y) else {
+            return false;
+        };
+        let scrolled = {
+            let Some(child) = self.children.get_mut(&node) else {
+                return false;
+            };
+            let current = child.session.scroll_y();
+            // Only the frame's own document scrolls: the box is its viewport.
+            let max = (child.session.content_height() - child.height as f32).max(0.0);
+            let target = (current + dy).clamp(0.0, max);
+            if (target - current).abs() < 0.5 {
+                // At an end already: let the page have the scroll.
+                return false;
+            }
+            if child
+                .session
+                .query(QueryKind::SetScroll(target), timeout)
+                .is_err()
+            {
+                return false;
+            }
+            // The frame's new pixels arrive right after its answer; wait for
+            // them (bounded) so the shell's next copy is the scrolled frame.
+            let deadline = Instant::now() + Duration::from_millis(100);
+            loop {
+                match child.session.pump(Duration::from_millis(5)) {
+                    Ok(Some(_)) => break,
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            true
+        };
+        if scrolled {
+            self.recomposite(true);
+        }
+        scrolled
+    }
+
+    /// Deliver a click to an isolated frame, at frame-local coordinates, and
+    /// keep that frame's process: a link it follows is loaded into it.
+    fn click_child(
+        &mut self,
+        node: u32,
+        x: f32,
+        y: f32,
+        timeout: Duration,
+    ) -> Result<(), SessionError> {
+        self.focused_child = Some(node);
+        let Some(child) = self.children.get_mut(&node) else {
+            return Ok(());
+        };
+        let local = QueryKind::Click {
+            x: x - child.x as f32,
+            y: y - child.y as f32,
+        };
+        let followed = match child.session.query(local, timeout)? {
+            QueryValue::Text(url) => url,
+            _ => String::new(),
+        };
+        if !followed.is_empty() {
+            self.navigate_child(node, FrameRequest::get(followed));
+        }
+        Ok(())
+    }
+
+    /// Load a navigation the document asked for (`location.assign`) into this
+    /// session, through the browser's frame loader. The frame keeps its session:
+    /// only its document changes.
+    fn navigate_self(&mut self, request: FrameRequest) {
+        let url = request.url.clone();
+        let loaded = match &self.frame_loader {
+            Some(loader) => (loader.borrow_mut())(&request),
+            None => Err("no frame loader".to_string()),
+        };
+        match loaded {
+            Ok((final_url, reply)) => {
+                if let Err(err) = self.load(&final_url, &reply.body) {
+                    self.console
+                        .push(("error".into(), format!("frame {url}: {err}")));
+                }
+            }
+            Err(reason) => self
+                .console
+                .push(("error".into(), format!("frame {url}: {reason}"))),
+        }
+    }
+
+    /// Load a followed link into an isolated frame through the browser's frame
+    /// loader, then repaint with the frame's new document.
+    fn navigate_child(&mut self, node: u32, request: FrameRequest) {
+        let url = request.url.clone();
+        let loaded = match &self.frame_loader {
+            Some(loader) => (loader.borrow_mut())(&request),
+            None => Err("no frame loader".to_string()),
+        };
+        let (final_url, reply) = match loaded {
+            Ok(loaded) => loaded,
+            Err(reason) => {
+                self.console
+                    .push(("error".into(), format!("frame {url}: {reason}")));
+                return;
+            }
+        };
+        // A frame that navigates into a document refusing this ancestor keeps
+        // its old document.
+        let ancestor = self.committed_url().unwrap_or_default().to_string();
+        if let Some(policy) =
+            swiftforge_net::csp::framing_refused(&reply.headers, &ancestor, &final_url)
+        {
+            self.console.push((
+                "error".into(),
+                format!(
+                    "frame {final_url}: refused to be framed (Content-Security-Policy: {policy})"
+                ),
+            ));
+            return;
+        }
+        let outcome = {
+            let Some(child) = self.children.get_mut(&node) else {
+                return;
+            };
+            let loaded = child
+                .session
+                .load_with_headers(&final_url, &reply.body, reply.headers.clone());
+            if loaded.is_ok() {
+                // The frame's document moved; its `src` did not, so the parent's
+                // next report of the same box does not restart it.
+                child.url = final_url;
+            }
+            loaded
+        };
+        match outcome {
+            Ok(()) => self.recomposite(true),
+            Err(err) => self
+                .console
+                .push(("error".into(), format!("frame {url}: {err}"))),
+        }
+    }
+
+    /// Close every child renderer: its document is gone with this one.
+    fn drop_children(&mut self) {
+        for (_, mut child) in self.children.drain() {
+            child.session.close();
+        }
+    }
+
+    /// Ask the renderer a question and block until it answers. Frames that
+    /// arrive meanwhile are kept, so a repaint-triggering query leaves the
+    /// session with a fresh [`Self::frame`].
+    pub fn query(
+        &mut self,
+        kind: QueryKind,
+        timeout: Duration,
+    ) -> Result<QueryValue, SessionError> {
+        // An isolated frame owns the input over its box: the click is delivered
+        // in the frame's own coordinates and, if it follows a link, the frame
+        // navigates — never the tab. There is no answer for the shell because
+        // nothing about the top document changed.
+        if let QueryKind::Click { x, y } = &kind {
+            match self.child_at(*x, *y) {
+                Some(node) => {
+                    self.click_child(node, *x, *y, timeout)?;
+                    return Ok(QueryValue::Null);
+                }
+                // A click outside every frame takes the keyboard back.
+                None => self.focused_child = None,
+            }
+        }
+        let request_id = self.next_query;
+        self.next_query += 1;
+        self.send(Message::Query { request_id, kind })?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.pump_children();
+            match self.next_message() {
+                Ok(Some(Message::QueryResult {
+                    request_id: id,
+                    value,
+                })) if id == request_id => return Ok(value),
+                Ok(Some(Message::QueryFailed {
+                    request_id: id,
+                    reason,
+                })) if id == request_id => return Err(SessionError::QueryFailed(reason)),
+                Ok(Some(msg)) => self.handle(msg)?,
+                Ok(None) => {
+                    let exited = self.host.borrow_mut().exited()?;
+                    if let Some(status) = exited {
+                        self.renderer_died(format!("renderer exited: {status}"));
+                        return Err(SessionError::Ipc(IpcError::Disconnected));
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(SessionError::Timeout);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(SessionError::Ipc(IpcError::Disconnected)) => {
+                    self.renderer_died("renderer pipe closed".into());
+                    return Err(SessionError::Ipc(IpcError::Disconnected));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    /// Install the broker that answers subresource requests. Until then the
+    /// renderer gets `ResourceFailed` and renders without them.
+    pub fn set_resource_handler(
+        &mut self,
+        handler: Box<dyn FnMut(&ResourceRequest) -> Result<ResourceReply, String>>,
+    ) {
+        self.resource_handler = Some(Rc::new(RefCell::new(handler)));
     }
 
     pub fn state(&self) -> &SessionState {
@@ -226,6 +1531,48 @@ impl Session {
 
     pub fn frame(&self) -> Option<&Frame> {
         self.frame.as_ref()
+    }
+
+    /// Rects the last shared frame reported as changed; empty means the pixels
+    /// were identical to the previous frame.
+    pub fn last_damage(&self) -> &[Rect] {
+        &self.damage
+    }
+
+    /// Whether the last frame arrived through shared memory rather than being
+    /// copied over the pipe.
+    pub fn shared_frames(&self) -> bool {
+        self.shared_frames
+    }
+
+    /// The latest per-frame state, as reported with the last frame.
+    pub fn cached_state(&self) -> Option<FrameInfo> {
+        self.info
+    }
+
+    /// Scroll offset from the last frame (no round-trip).
+    pub fn scroll_y(&self) -> f32 {
+        self.info.map_or(0.0, |i| i.scroll_y)
+    }
+
+    /// Content height from the last frame (no round-trip).
+    pub fn content_height(&self) -> f32 {
+        self.info.map_or(0.0, |i| i.content_height)
+    }
+
+    /// Whether the last frame had a running animation (no round-trip).
+    pub fn has_animations(&self) -> bool {
+        self.info.is_some_and(|i| i.has_animations)
+    }
+
+    /// DOM node count from the last frame (no round-trip).
+    pub fn node_count(&self) -> usize {
+        self.info.map_or(0, |i| i.node_count as usize)
+    }
+
+    /// Display-item count from the last frame (no round-trip).
+    pub fn display_items(&self) -> usize {
+        self.info.map_or(0, |i| i.display_items as usize)
     }
 
     /// Console output forwarded by the renderer, as `(level, text)`.
@@ -238,42 +1585,48 @@ impl Session {
         self.committed.as_deref()
     }
 
+    /// The renderer process this document lives in. Two tabs of one site report
+    /// the same pid; that is what sharing a process means.
     pub fn pid(&self) -> u32 {
-        self.child.id()
+        self.host.borrow().child.id()
     }
 
     /// Resize the renderer's viewport. The next frame is drawn at the new size.
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), SessionError> {
         self.command.width = width;
         self.command.height = height;
-        self.transport.send(Message::Resize { width, height })?;
+        self.send(Message::Resize { width, height })?;
         Ok(())
     }
 
-    /// Kill the renderer. The next [`Self::pump`] reports it as crashed.
+    /// Kill the renderer process. Every document in it dies — the tabs that
+    /// shared it recover on their next pump. Closing one tab uses
+    /// [`Self::close`] instead.
     pub fn kill(&mut self) -> Result<(), SessionError> {
-        self.child.kill()?;
-        let _ = self.child.wait();
+        self.drop_children();
+        self.host.borrow_mut().kill()?;
         self.state = SessionState::Crashed("renderer killed".into());
         Ok(())
+    }
+
+    /// Let go of this document without disturbing other tabs of the site; the
+    /// process exits when this was its last document.
+    pub fn close(&mut self) {
+        if matches!(self.state, SessionState::Crashed(_)) {
+            return;
+        }
+        self.drop_children();
+        self.release_target();
     }
 
     /// Replace a crashed renderer and reload the last document. This is what a
     /// crash page's "Reload" does; the browser process is untouched.
     pub fn reload(&mut self) -> Result<(), SessionError> {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let (child, transport) = spawn_child(&self.command)?;
-        self.child = child;
-        self.transport = transport;
-        self.frame = None;
-        self.committed = None;
-        self.transport.send(Message::Resize {
-            width: self.command.width,
-            height: self.command.height,
-        })?;
+        self.start_renderer()?;
+        self.crash_page = false;
+        self.crashed_url = None;
         match self.last_document.clone() {
-            Some((url, body)) => self.load(&url, &body),
+            Some((url, body, headers)) => self.load_with_headers(&url, &body, headers),
             None => {
                 self.state = SessionState::Idle;
                 Ok(())
@@ -283,28 +1636,14 @@ impl Session {
 
     /// Ask the renderer to shut down cleanly.
     pub fn shutdown(&mut self) -> Result<(), SessionError> {
-        let _ = self.transport.send(Message::Shutdown);
-        let _ = self.child.wait();
+        self.release_target();
         Ok(())
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if matches!(self.state, SessionState::Crashed(_)) {
-            return;
-        }
-        let _ = self.transport.send(Message::Shutdown);
-        // Give the renderer a moment to exit before killing it.
-        let deadline = Instant::now() + Duration::from_millis(200);
-        while Instant::now() < deadline {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.close();
     }
 }
 
@@ -333,5 +1672,24 @@ pub fn full_damage(width: u32, height: u32) -> Rect {
         y: 0,
         width,
         height,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::buffer_owner;
+
+    #[test]
+    fn only_this_sessions_buffers_are_accepted() {
+        assert_eq!(buffer_owner("abc123", "/sf-abc123-0-1"), Some((0, 1)));
+        assert_eq!(buffer_owner("abc123", "/sf-abc123-7-42"), Some((7, 42)));
+        // Another session's token, a foreign name, a different shape.
+        assert_eq!(buffer_owner("abc123", "/sf-def456-0-1"), None);
+        assert_eq!(buffer_owner("abc123", "/swiftforge-1234-frame-1"), None);
+        assert_eq!(buffer_owner("abc123", "/sf-abc123--1"), None);
+        assert_eq!(buffer_owner("abc123", "/sf-abc123-0-"), None);
+        assert_eq!(buffer_owner("abc123", "/sf-abc123-x-1"), None);
+        assert_eq!(buffer_owner("abc123", "/sf-abc1234-0-1"), None);
+        assert_eq!(buffer_owner("abc123", "/sf-abc123-0-1x"), None);
     }
 }

@@ -15,4 +15,6 @@ workspace = true
 [dependencies]
 swiftforge-core = { path = "../swiftforge-core" }
 swiftforge-page = { path = "../swiftforge-page" }
+swiftforge-browser = { path = "../swiftforge-browser" }
+swiftforge-ipc = { path = "../swiftforge-ipc" }
 swiftforge-net = { path = "../swiftforge-net" }

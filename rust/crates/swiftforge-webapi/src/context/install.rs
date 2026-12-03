@@ -61,8 +61,10 @@ impl WebContext {
             frames: RefCell::new(std::collections::HashMap::new()),
             mirror_root: RefCell::new(".".to_string()),
             page_url: RefCell::new(String::new()),
+            connect_policy: RefCell::new(None),
             document_origin: RefCell::new(None),
             location_obj: RefCell::new(None),
+            pending_navigation: RefCell::new(None),
             perf_start: std::time::Instant::now(),
             pump_budget: std::cell::Cell::new(u64::MAX),
             pump_exhausted: std::cell::Cell::new(false),
@@ -131,6 +133,32 @@ impl WebContext {
         win_loc.as_object().borrow_mut().set("href", Value::string(""));
         win_loc.as_object().borrow_mut().set("pathname", Value::string("/"));
         win_loc.as_object().borrow_mut().set("search", Value::string(""));
+        // `location.assign`/`replace`/`reload`: the document asks to navigate,
+        // and the embedder (the browser's frame loader) loads the new document.
+        // `location.href = …` goes through `set_prop`, which recognises this very
+        // object and records the same request.
+        for method in ["assign", "replace"] {
+            let state = self.state.clone();
+            win_loc.as_object().borrow_mut().set(
+                method,
+                Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+                    if let Some(url) = args.first() {
+                        *state.pending_navigation.borrow_mut() =
+                            Some(NavigationRequest::get(url.to_string()));
+                    }
+                    Ok(Value::Undefined)
+                })))),
+            );
+        }
+        let state = self.state.clone();
+        win_loc.as_object().borrow_mut().set(
+            "reload",
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                let current = state.page_url.borrow().clone();
+                *state.pending_navigation.borrow_mut() = Some(NavigationRequest::get(current));
+                Ok(Value::Undefined)
+            })))),
+        );
         *self.state.location_obj.borrow_mut() = Some(win_loc.clone());
         window.as_object().borrow_mut().set("location", win_loc);
         window.as_object().borrow_mut().set("defaultView", window.clone());
@@ -216,7 +244,27 @@ impl WebContext {
                 resolve_against(&page, &url)
             };
             if std::env::var("SF_DEBUG_FETCH").is_ok() { eprintln!("FETCH url={:?} resolved={:?}", url, resolved); }
-            let (status, text, ok) = if resolved.starts_with("http://") || resolved.starts_with("https://") {
+            // `connect-src`: a refused destination is never contacted at all.
+            let refused_by_csp = {
+                let policy = state.connect_policy.borrow().clone();
+                match policy {
+                    Some(policy) => {
+                        let page = state.page_url.borrow().clone();
+                        if policy.allows_url(&resolved, &page) {
+                            false
+                        } else {
+                            state.console.borrow_mut().push(format!(
+                                "CSP: fetch blocked by connect-src ({resolved})"
+                            ));
+                            true
+                        }
+                    }
+                    None => false,
+                }
+            };
+            let (status, text, ok, blocked) = if refused_by_csp {
+                (0u16, String::new(), false, true)
+            } else if resolved.starts_with("http://") || resolved.starts_with("https://") {
                 // The engine supplies identity headers; page script cannot.
                 let mut req = swiftforge_net::FetchRequest::get(resolved.clone());
                 if let Some(origin) = state.document_origin.borrow().clone() {
@@ -236,10 +284,20 @@ impl WebContext {
                     .unwrap_or_else(|| Rc::new(swiftforge_net::UreqFetcher::new()));
                 match swiftforge_net::Fetcher::fetch_request(&*fetcher, &req) {
                     Ok(resp) => {
-                        let r = resp.into_resource();
-                        (200u16, r.text(), true)
+                        // CORS: a cross-origin response is readable only when it
+                        // says so. Same-origin responses need no header.
+                        let origin = state.document_origin.borrow().clone();
+                        if cors_allows(origin.as_ref(), &resp.url, &resp.headers) {
+                            let r = resp.into_resource();
+                            (200u16, r.text(), true, false)
+                        } else {
+                            state.console.borrow_mut().push(format!(
+                                "CORS: fetch to {resolved} blocked (no matching Access-Control-Allow-Origin)"
+                            ));
+                            (0u16, String::new(), false, true)
+                        }
                     }
-                    Err(_) => (404u16, String::new(), false),
+                    Err(_) => (404u16, String::new(), false, false),
                 }
             } else {
                 let root = state.mirror_root.borrow().clone();
@@ -247,12 +305,19 @@ impl WebContext {
                 match swiftforge_net::Fetcher::fetch(&fetcher, &resolved, swiftforge_net::RedirectPolicy::default()) {
                     Ok(resp) => {
                         let r = resp.into_resource();
-                        (200u16, r.text(), true)
+                        (200u16, r.text(), true, false)
                     }
-                    Err(_) => (404u16, String::new(), false),
+                    Err(_) => (404u16, String::new(), false, false),
                 }
             };
             let promise = it.new_promise();
+            if blocked {
+                // A blocked fetch is a rejected promise, not an empty response:
+                // a page must not be able to read a cross-origin body by
+                // ignoring the status.
+                it.reject_promise(promise.clone(), Value::string("TypeError: Failed to fetch"))?;
+                return Ok(Value::Promise(promise));
+            }
             let resp = Value::object();
             resp.as_object().borrow_mut().set("ok", Value::Bool(ok));
             resp.as_object().borrow_mut().set("status", Value::Number(status as f64));
@@ -827,4 +892,44 @@ impl WebContext {
     pub fn add_handler(&self, doc_key: usize, node: NodeId, event_type: String, cb: Value) {
         self.state.handlers.borrow_mut().push((doc_key, node, event_type, cb));
     }
+}
+
+/// Whether a `fetch` response may be read: same-origin always, cross-origin only
+/// when the response carries `Access-Control-Allow-Origin` matching the
+/// document's origin (or `*`).
+///
+/// Deliberate subset (ADR 0010, phase 5): there is no `mode`/`credentials`
+/// distinction yet (the engine always includes cookies, partitioned per site),
+/// so `*` is accepted as well as an exact echo; no preflight is sent.
+fn cors_allows(
+    doc_origin: Option<&swiftforge_origin::Origin>,
+    target: &str,
+    headers: &[(String, String)],
+) -> bool {
+    // A document with no comparable origin (mirror, file) reads anything, as
+    // before.
+    let Some(doc) = doc_origin else {
+        return true;
+    };
+    // A document with an opaque origin (a `file://` fixture, a mirror) can only
+    // ask for an unreadable answer anyway; it is not policed, as before.
+    if doc.is_opaque() {
+        return true;
+    }
+    let Ok(target) = swiftforge_origin::Origin::parse(target) else {
+        return true;
+    };
+    if doc.is_same_origin(&target) {
+        return true;
+    }
+    // The last header wins, as in a browser.
+    headers
+        .iter()
+        .rev()
+        .find(|(name, _)| name.eq_ignore_ascii_case("access-control-allow-origin"))
+        .map(|(_, value)| {
+            let value = value.trim();
+            value == "*" || value.eq_ignore_ascii_case(&doc.serialize())
+        })
+        .unwrap_or(false)
 }

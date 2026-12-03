@@ -10,6 +10,7 @@
 //! always on; certificate errors are never silently ignored.
 
 mod cache;
+pub mod csp;
 mod cookies;
 mod broker;
 mod fetcher;
@@ -22,7 +23,8 @@ mod response;
 pub use cache::{Cache, CacheEntry};
 pub use broker::{Credentials, FetcherBroker, ResourceKind, ResourceRequest};
 pub use cookies::CookieJar;
-pub use fetcher::{FetchError, FetchRequest, Fetcher, RedirectPolicy};
+pub use csp::{framing_refused, FrameAncestors, Source};
+pub use fetcher::{FetchError, FetchRequest, Fetcher, Method, RedirectPolicy};
 pub use file::FileFetcher;
 pub use mock::MockFetcher;
 pub use response::{Resource, Response};

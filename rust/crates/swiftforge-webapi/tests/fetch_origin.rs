@@ -11,6 +11,19 @@ use swiftforge_webapi::{EventLoop, WebContext};
 #[derive(Default)]
 struct RecordingFetcher {
     requests: RefCell<Vec<Vec<(String, String)>>>,
+    /// Extra headers every response carries (e.g. `access-control-allow-origin`).
+    response_headers: RefCell<Vec<(String, String)>>,
+}
+
+impl RecordingFetcher {
+    fn with_cors(value: &str) -> Self {
+        let fetcher = RecordingFetcher::default();
+        fetcher.response_headers.borrow_mut().push((
+            "access-control-allow-origin".to_string(),
+            value.to_string(),
+        ));
+        fetcher
+    }
 }
 
 impl Fetcher for RecordingFetcher {
@@ -20,10 +33,12 @@ impl Fetcher for RecordingFetcher {
 
     fn fetch_request(&self, req: &FetchRequest) -> Result<Response, FetchError> {
         self.requests.borrow_mut().push(req.headers());
+        let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
+        headers.extend(self.response_headers.borrow().iter().cloned());
         Ok(Response {
             status: 200,
             url: req.url.clone(),
-            headers: vec![("content-type".into(), "application/json".into())],
+            headers,
             body: b"{\"ok\":true}".to_vec(),
         })
     }
@@ -108,4 +123,79 @@ fn opaque_document_sends_null_origin_and_no_referrer() {
     let headers = &requests[0];
     assert_eq!(header(headers, "origin").as_deref(), Some("null"));
     assert_eq!(header(headers, "referer"), None);
+}
+
+/// Reads a fetch result the way a page would: resolves `ok`, rejects `blocked`.
+fn fetch_outcome(ctx: &WebContext, interp: &mut Interpreter<'static>, url: &str) -> String {
+    run(
+        ctx,
+        interp,
+        &format!(
+            "fetch('{url}').then(function(r){{\
+               document.getElementById('a').setAttribute('data-out', r.ok ? 'ok' : 'bad');\
+             }}, function(){{\
+               document.getElementById('a').setAttribute('data-out', 'blocked');\
+             }});"
+        ),
+    );
+    let prog = swiftforge_js::parse("document.getElementById('a').getAttribute('data-out')")
+        .expect("script parses");
+    EventLoop::run(interp, ctx, &prog)
+        .expect("script runs")
+        .to_string()
+}
+
+#[test]
+fn a_cross_origin_fetch_without_cors_is_refused() {
+    let (ctx, mut interp) = setup();
+    ctx.set_fetcher(Rc::new(RecordingFetcher::default()));
+    ctx.set_page_url("https://a.example/page".into());
+
+    assert_eq!(
+        fetch_outcome(&ctx, &mut interp, "https://b.example/api"),
+        "blocked",
+        "the body of a cross-origin response must not be readable"
+    );
+    let console = ctx.state.console.borrow().join("\n");
+    assert!(
+        console.contains("CORS: fetch to https://b.example/api blocked"),
+        "the refusal must be reported: {console}"
+    );
+}
+
+#[test]
+fn a_cross_origin_fetch_allowed_by_the_server_is_readable() {
+    let (ctx, mut interp) = setup();
+    ctx.set_fetcher(Rc::new(RecordingFetcher::with_cors("https://a.example")));
+    ctx.set_page_url("https://a.example/page".into());
+
+    assert_eq!(
+        fetch_outcome(&ctx, &mut interp, "https://b.example/api"),
+        "ok"
+    );
+}
+
+#[test]
+fn a_wildcard_allow_origin_is_accepted() {
+    let (ctx, mut interp) = setup();
+    ctx.set_fetcher(Rc::new(RecordingFetcher::with_cors("*")));
+    ctx.set_page_url("https://a.example/page".into());
+
+    assert_eq!(
+        fetch_outcome(&ctx, &mut interp, "https://b.example/api"),
+        "ok"
+    );
+}
+
+#[test]
+fn a_same_origin_fetch_needs_no_cors_header() {
+    let (ctx, mut interp) = setup();
+    ctx.set_fetcher(Rc::new(RecordingFetcher::default()));
+    ctx.set_page_url("https://a.example/page".into());
+
+    assert_eq!(
+        fetch_outcome(&ctx, &mut interp, "https://a.example/api"),
+        "ok",
+        "same-origin responses must not be blocked"
+    );
 }

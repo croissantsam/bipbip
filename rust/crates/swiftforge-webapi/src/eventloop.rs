@@ -3,7 +3,7 @@
 use swiftforge_js::{Interpreter, Value};
 
 use crate::context::WebContext;
-use crate::event::dispatch_dom_event;
+use crate::event::dispatch_dom_event_with;
 
 /// A unit of work for the loop.
 pub enum Task {
@@ -68,7 +68,18 @@ impl EventLoop {
         target: swiftforge_dom::NodeId,
         event_type: &str,
     ) {
+        Self::dispatch_with(interp, ctx, target, event_type, &[]);
+    }
+
+    /// Dispatch with extra string fields on the event object (`key` for keys).
+    pub fn dispatch_with(
+        interp: &mut Interpreter,
+        ctx: &WebContext,
+        target: swiftforge_dom::NodeId,
+        event_type: &str,
+        fields: &[(&str, &str)],
+    ) {
         let handlers = ctx.state.handlers.borrow().clone();
-        dispatch_dom_event(interp, &ctx.state.dom, target, event_type, &handlers);
+        dispatch_dom_event_with(interp, &ctx.state.dom, target, event_type, &handlers, fields);
     }
 }

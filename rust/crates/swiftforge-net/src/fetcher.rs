@@ -42,6 +42,14 @@ impl Default for RedirectPolicy {
     }
 }
 
+/// The method of a navigation or a fetch. Only a form can send a body; every
+/// resource the engine loads itself is a `get`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+}
+
 /// A fetch request as described by the engine, never by page script.
 ///
 /// The engine — not the renderer — decides which identity headers a request
@@ -52,6 +60,11 @@ impl Default for RedirectPolicy {
 pub struct FetchRequest {
     /// Absolute URL to fetch.
     pub url: String,
+    pub method: Method,
+    /// Request body (`post` only).
+    pub body: Option<Vec<u8>>,
+    /// `Content-Type` of `body`, if the request has one.
+    pub content_type: Option<String>,
     /// Origin of the document that initiated the request, if known.
     pub origin: Option<Origin>,
     /// Referrer URL to send, if the caller decided one is appropriate.
@@ -66,6 +79,27 @@ impl FetchRequest {
     pub fn get(url: impl Into<String>) -> Self {
         FetchRequest {
             url: url.into(),
+            method: Method::Get,
+            body: None,
+            content_type: None,
+            origin: None,
+            referer: None,
+            extra_headers: Vec::new(),
+            policy: RedirectPolicy::default(),
+        }
+    }
+
+    /// A form submission: a `post` with its encoded body.
+    pub fn post(
+        url: impl Into<String>,
+        body: impl Into<Vec<u8>>,
+        content_type: impl Into<String>,
+    ) -> Self {
+        FetchRequest {
+            url: url.into(),
+            method: Method::Post,
+            body: Some(body.into()),
+            content_type: Some(content_type.into()),
             origin: None,
             referer: None,
             extra_headers: Vec::new(),
@@ -107,6 +141,9 @@ impl FetchRequest {
         if let Some(referer) = &self.referer {
             out.push(("referer".to_string(), referer.clone()));
         }
+        if let Some(content_type) = &self.content_type {
+            out.push(("content-type".to_string(), content_type.clone()));
+        }
         out.extend(self.extra_headers.iter().cloned());
         out
     }
@@ -120,7 +157,13 @@ pub trait Fetcher {
 
     /// Fetch a described request. The default implementation ignores the
     /// request's identity headers; transports that can send them override this.
+    /// A transport that cannot send a body must refuse one rather than drop it.
     fn fetch_request(&self, req: &FetchRequest) -> Result<Response, FetchError> {
-        self.fetch(&req.url, req.policy)
+        match req.method {
+            Method::Get => self.fetch(&req.url, req.policy),
+            Method::Post => Err(FetchError::Transport(
+                "this transport cannot send a request body".into(),
+            )),
+        }
     }
 }

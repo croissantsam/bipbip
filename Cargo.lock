@@ -1182,6 +1182,8 @@ name = "swiftforge-browser"
 version = "0.1.0"
 dependencies = [
  "swiftforge-ipc",
+ "swiftforge-net",
+ "swiftforge-origin",
 ]
 
 [[package]]
@@ -1216,7 +1218,9 @@ version = "0.1.0"
 name = "swiftforge-ffi"
 version = "0.1.0"
 dependencies = [
+ "swiftforge-browser",
  "swiftforge-core",
+ "swiftforge-ipc",
  "swiftforge-net",
  "swiftforge-page",
 ]
@@ -1232,6 +1236,7 @@ dependencies = [
 name = "swiftforge-ipc"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "postcard",
  "serde",
 ]
@@ -1283,6 +1288,7 @@ dependencies = [
  "swiftforge-js",
  "swiftforge-layout",
  "swiftforge-net",
+ "swiftforge-origin",
  "swiftforge-render",
  "swiftforge-webapi",
  "tracing",
@@ -1308,9 +1314,15 @@ name = "swiftforge-renderer"
 version = "0.1.0"
 dependencies = [
  "swiftforge-browser",
+ "swiftforge-display",
+ "swiftforge-ffi",
+ "swiftforge-html",
  "swiftforge-ipc",
+ "swiftforge-net",
  "swiftforge-origin",
  "swiftforge-page",
+ "swiftforge-render",
+ "url",
 ]
 
 [[package]]

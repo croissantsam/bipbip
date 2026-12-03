@@ -281,6 +281,29 @@ final class Page {
         }
     }
 
+    /// Whether this page renders in its own process (ADR 0010).
+    var isRemote: Bool {
+        guard let handle else { return false }
+        return SFEngineThread.sync { sf_page_is_remote(handle) }
+    }
+
+    /// Turn out-of-process cross-site frames on for the documents loaded after
+    /// this call. Only a page running out of process can isolate its frames;
+    /// the in-process engine keeps rendering them itself and returns false.
+    @discardableResult
+    func setFrameIsolation(_ enabled: Bool) -> Bool {
+        guard let handle else { return false }
+        return SFEngineThread.sync {
+            sf_page_set_frame_isolation(handle, enabled).code == 0
+        }
+    }
+
+    /// How many cross-site frames are composited from their own processes.
+    var childFrames: Int {
+        guard let handle else { return 0 }
+        return SFEngineThread.sync { sf_page_child_frames(handle) }
+    }
+
     func setViewport(width: UInt32, height: UInt32, scale: Float) {
         guard let handle, let eng = engine.raw else { return }
         SFEngineThread.sync {
@@ -293,6 +316,24 @@ final class Page {
     func setScroll(_ y: Float) {
         guard let handle else { return }
         SFEngineThread.sync { sf_page_set_scroll(handle, y) }
+    }
+
+    /// Scroll the isolated cross-site frame under a point (CSS px) by `dy` CSS
+    /// pixels. True means a frame took the wheel, so the page must not move.
+    @discardableResult
+    func scrollChild(x: Float, y: Float, dy: Float) -> Bool {
+        guard let handle else { return false }
+        return SFEngineThread.sync { sf_page_scroll_child(handle, x, y, dy) }
+    }
+
+    /// Deliver one key to the page's focused element: a printable character, or
+    /// a named key (`Backspace`, `Enter`, `Escape`, arrows). True means a text
+    /// control took it, so the shell has nothing left to do with the key. When
+    /// the last click went into an isolated cross-site frame, the key goes there.
+    @discardableResult
+    func key(_ key: String) -> Bool {
+        guard let handle else { return false }
+        return SFEngineThread.sync { key.withCString { sf_page_key(handle, $0) } }
     }
 
     /// Re-run the full pipeline (style, layout, raster) to advance time-based

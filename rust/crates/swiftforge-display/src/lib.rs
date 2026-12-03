@@ -5,5 +5,5 @@
 
 mod builder;
 
-pub use builder::build_display_list;
-pub use builder::{DisplayItem, DisplayList, Paint, Rect};
+pub use builder::{build_display_list, build_display_list_with};
+pub use builder::{DisplayItem, DisplayList, FramePaint, Paint, Rect};

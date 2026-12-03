@@ -3,10 +3,11 @@
 //! one-shot `load_html` for pages that run scripts.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use swiftforge_css::parse_stylesheet;
-use swiftforge_display::{build_display_list, DisplayList};
+use swiftforge_display::{build_display_list_with, DisplayList, FramePaint};
 use swiftforge_dom::Document;
 use swiftforge_html::parse;
 use swiftforge_js::{Interpreter, Value};
@@ -16,6 +17,48 @@ use swiftforge_render::{render_without_text, collect_text_runs, Canvas, TextRun}
 use swiftforge_webapi::{EventLoop, WebContext};
 
 use crate::pipeline::Viewport;
+
+/// A classic `<script>` element in document order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageScript {
+    /// The script element (exposed as `document.currentScript` while it runs).
+    pub node: NodeId,
+    /// Absolute URL of `<script src>`; `None` for inline scripts.
+    pub src: Option<String>,
+    /// Inline source text; `None` for external scripts.
+    pub inline: Option<String>,
+}
+
+/// A rendered `<iframe>` document: its own page, the URL it came from, and the
+/// DOM fingerprint that page was last painted at, so a content change can be
+/// noticed without re-rendering every frame on every parent paint.
+struct FrameDoc {
+    page: InteractivePage,
+    url: String,
+    signature: u64,
+}
+
+/// An `<iframe>` from another site, which this page must not render: the
+/// renderer reports the box and another process draws the frame there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IsolatedFrame {
+    pub node: NodeId,
+    /// Absolute URL of the frame document.
+    pub url: String,
+    /// Box in document coordinates, like the layout it came from; the renderer
+    /// subtracts the scroll offset when it reports the box.
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// How many nested documents one page may render at once (a page with a
+/// thousand iframes must not fork a thousand engines).
+const MAX_FRAMES: usize = 16;
+/// How deeply frames may nest. A page that embeds itself, directly or through
+/// a cycle, stops rendering frames at this depth.
+const MAX_FRAME_DEPTH: usize = 4;
 
 /// An interactive page with a live DOM and JS runtime.
 pub struct InteractivePage {
@@ -53,6 +96,27 @@ pub struct InteractivePage {
     sheet_cache: Option<(String, swiftforge_css::Stylesheet)>,
     /// Source maps by module URL (for minified name linking).
     pub sourcemaps: RefCell<std::collections::HashMap<String, crate::sourcemap::SourceMap>>,
+    /// Nested documents of this page's `<iframe>` elements, by iframe node.
+    frames: HashMap<NodeId, FrameDoc>,
+    /// How deeply this page is nested in frames (0 = top-level document).
+    frame_depth: usize,
+    /// Script budget frame documents inherit (0 = the interpreter default).
+    step_budget: u64,
+    /// Whether cross-site frames are left to another process (out-of-process
+    /// iframes). Off by default: an embedder must be able to feed a child
+    /// renderer before this can help.
+    isolate_cross_site_frames: bool,
+    /// The cross-site frames of the last render, to be composited elsewhere.
+    isolated_frames: Vec<IsolatedFrame>,
+    /// The element a click last focused. Keys go here: a form control takes
+    /// focus, anything else clears it (an approximation of `activeElement`).
+    focus: Option<NodeId>,
+    /// The document's policy for scripts (CSP `script-src`), when it has one.
+    script_policy: Option<crate::csp::ScriptPolicy>,
+    frame_policy: Option<crate::csp::FramePolicy>,
+    img_policy: Option<crate::csp::SubresourcePolicy>,
+    style_policy: Option<crate::csp::SubresourcePolicy>,
+    csp_from_header: bool,
 }
 
 impl InteractivePage {
@@ -89,12 +153,24 @@ impl InteractivePage {
             layout: None,
             sheet_cache: None,
             sourcemaps: RefCell::new(std::collections::HashMap::new()),
+            frames: HashMap::new(),
+            frame_depth: 0,
+            step_budget: 0,
+            isolate_cross_site_frames: false,
+            isolated_frames: Vec::new(),
+            focus: None,
+            script_policy: None,
+            frame_policy: None,
+            img_policy: None,
+            style_policy: None,
+            csp_from_header: false,
         }
     }
 
     /// Bound synchronous execution for this page (watchdog against infinite
     /// loops in untrusted scripts). A spent budget surfaces as a JS error.
     pub fn set_step_budget(&mut self, budget: u64) {
+        self.step_budget = budget;
         self.interp.set_step_budget(budget);
     }
 
@@ -142,6 +218,7 @@ impl InteractivePage {
                             .get("type")
                             .map(|t| is_js_mime(t))
                             .unwrap_or(true)
+                        && self.allow_script(id, None)
                 })
                 .map(|id| (id, d.text_content(id)))
                 .collect()
@@ -158,6 +235,288 @@ impl InteractivePage {
                 } else {
                     errors.push(e);
                 }
+            }
+        }
+        errors
+    }
+
+    /// Classic scripts in document order. Module scripts and non-JS types are
+    /// skipped: they need the module graph, not a classic body.
+    /// Adopt the document's CSP for scripts, from a header or a `<meta>`.
+    /// Returns whether the policy says anything about scripts at all.
+    pub fn set_csp(&mut self, policy: &str) -> bool {
+        self.csp_from_header = true;
+        self.script_policy = crate::csp::ScriptPolicy::parse(policy);
+        self.frame_policy = crate::csp::FramePolicy::parse(policy);
+        self.img_policy = crate::csp::SubresourcePolicy::images(policy);
+        self.style_policy = crate::csp::SubresourcePolicy::styles(policy);
+        *self.ctx.state.connect_policy.borrow_mut() =
+            swiftforge_net::csp::ConnectPolicy::parse(policy);
+        self.script_policy.is_some() || self.frame_policy.is_some()
+            || self.ctx.state.connect_policy.borrow().is_some()
+    }
+
+    /// Whether a frame may load `url` under this document's `frame-src`; a
+    /// refusal is reported once, on the console.
+    pub fn allow_frame(&mut self, url: &str) -> bool {
+        let Some(policy) = self.frame_policy.clone() else {
+            return true;
+        };
+        let page_url = self.ctx.state.page_url.borrow().clone();
+        if policy.allows_url(url, &page_url) {
+            return true;
+        }
+        self.ctx
+            .state
+            .console
+            .borrow_mut()
+            .push(format!("CSP: frame blocked by frame-src ({url})"));
+        false
+    }
+
+    /// Push a line onto the document's console. Used when a check happens
+    /// before the page exists (a stylesheet fetched during navigation).
+    pub fn log(&mut self, line: String) {
+        self.ctx.state.console.borrow_mut().push(line);
+    }
+
+    /// Whether an image may load from `url`; a refusal is reported once.
+    pub fn allow_image(&mut self, url: &str) -> bool {
+        let page_url = self.ctx.state.page_url.borrow().clone();
+        let Some(policy) = self.img_policy.clone() else {
+            return true;
+        };
+        if policy.allows_url(url, &page_url) {
+            return true;
+        }
+        self.ctx.state.console.borrow_mut().push(format!(
+            "CSP: image blocked by {} ({url})",
+            policy.directive()
+        ));
+        false
+    }
+
+    /// Whether a stylesheet may load from `url`; a refusal is reported once.
+    pub fn allow_stylesheet(&mut self, url: &str) -> bool {
+        let page_url = self.ctx.state.page_url.borrow().clone();
+        let Some(policy) = self.style_policy.clone() else {
+            return true;
+        };
+        if policy.allows_url(url, &page_url) {
+            return true;
+        }
+        self.ctx.state.console.borrow_mut().push(format!(
+            "CSP: stylesheet blocked by {} ({url})",
+            policy.directive()
+        ));
+        false
+    }
+
+    /// A `<meta http-equiv="Content-Security-Policy">` adds a policy only when no
+    /// header carried one.
+    pub fn apply_meta_csp(&mut self) {
+        if self.csp_from_header {
+            return;
+        }
+        let content = {
+            let d = self.dom.borrow();
+            d.descendants(d.root()).into_iter().find_map(|id| {
+                let n = d.node(id);
+                if n.tag() != Some("meta") {
+                    return None;
+                }
+                let equiv = n.attributes().get("http-equiv")?;
+                if !equiv.eq_ignore_ascii_case("content-security-policy") {
+                    return None;
+                }
+                n.attributes().get("content").map(|c| c.to_string())
+            })
+        };
+        if let Some(content) = content {
+            self.set_csp(&content);
+        }
+    }
+
+    /// Whether an external script may load under the document's policy (the
+    /// embedder's own script fetching asks here, so a blocked script is never
+    /// fetched).
+    pub fn allow_external_script(&mut self, url: &str) -> bool {
+        self.allow_script(NodeId(0), Some(url))
+    }
+
+    /// The same for an inline script.
+    pub fn allow_inline_script(&mut self) -> bool {
+        self.allow_script(NodeId(0), None)
+    }
+
+    /// Whether the policy allows an inline script, without reporting anything
+    /// (used where a count is taken, so a block is reported once).
+    pub fn policy_allows_inline(&self) -> bool {
+        self.script_policy
+            .as_ref()
+            .map(|policy| policy.allows_inline())
+            .unwrap_or(true)
+    }
+
+    /// Whether a script may run under the document's policy. A blocked script is
+    /// reported on the console and never executed.
+    fn allow_script(&self, _node: NodeId, external: Option<&str>) -> bool {
+        let Some(policy) = &self.script_policy else {
+            return true;
+        };
+        let page_url = self.ctx.state.page_url.borrow().clone();
+        let allowed = match external {
+            Some(url) => policy.allows_url(url, &page_url),
+            None => policy.allows_inline(),
+        };
+        if !allowed {
+            self.ctx.state.console.borrow_mut().push(format!(
+                "CSP: script blocked by script-src ({})",
+                external.unwrap_or("inline")
+            ));
+        }
+        allowed
+    }
+
+    pub fn scripts(&self, base: &str) -> Vec<PageScript> {
+        let d = self.dom.borrow();
+        d.descendants(d.root())
+            .into_iter()
+            .filter_map(|id| {
+                let n = d.node(id);
+                if n.tag() != Some("script") {
+                    return None;
+                }
+                let attrs = n.attributes();
+                let ty = attrs.get("type");
+                if ty.map(|t| t.eq_ignore_ascii_case("module")).unwrap_or(false) {
+                    return None;
+                }
+                if !ty.map(is_js_mime).unwrap_or(true) {
+                    return None;
+                }
+                match attrs.get("src") {
+                    Some(src) if !src.is_empty() => {
+                        let url = resolve_url(base, src);
+                        if !self.allow_script(id, Some(&url)) {
+                            return None;
+                        }
+                        Some(PageScript {
+                            node: id,
+                            src: Some(url),
+                            inline: None,
+                        })
+                    }
+                    Some(_) => None,
+                    None => {
+                        if !self.allow_script(id, None) {
+                            return None;
+                        }
+                        Some(PageScript {
+                            node: id,
+                            src: None,
+                            inline: Some(d.text_content(id)),
+                        })
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// Run the document's classic scripts in order, taking external bodies from
+    /// `bodies` (keyed by absolute URL). A missing body is reported and skipped
+    /// rather than executed as empty source. Errors are returned in order.
+    pub fn run_scripts(
+        &mut self,
+        bodies: &std::collections::HashMap<String, Vec<u8>>,
+        base: &str,
+    ) -> Vec<String> {
+        let plan = self.scripts(base);
+        let mut errors = Vec::new();
+        for (i, script) in plan.into_iter().enumerate() {
+            let (label, body) = match (&script.src, &script.inline) {
+                (Some(url), _) => match bodies.get(url) {
+                    Some(bytes) => (url.clone(), String::from_utf8_lossy(bytes).into_owned()),
+                    None => {
+                        errors.push(format!("script not fetched: {url}"));
+                        continue;
+                    }
+                },
+                (None, Some(text)) => (format!("inline#{i}"), text.clone()),
+                _ => continue,
+            };
+            if let Err(e) = self.run_script_as(&body, script.node) {
+                errors.push(format!("{label}: {e}"));
+            }
+        }
+        errors
+    }
+
+    /// Run `<script type="module">` elements in document order. Each module's
+    /// import graph is loaded through the page's fetcher — in an out-of-process
+    /// renderer that is the browser, so module fetches are brokered too — and
+    /// then evaluated. Errors are returned in order.
+    pub fn run_module_scripts(&mut self, base: &str) -> Vec<String> {
+        let specs: Vec<(String, Option<String>)> = {
+            let d = self.dom.borrow();
+            d.descendants(d.root())
+                .into_iter()
+                .filter_map(|id| {
+                    let n = d.node(id);
+                    if n.tag() != Some("script") {
+                        return None;
+                    }
+                    let attrs = n.attributes();
+                    if !attrs
+                        .get("type")
+                        .map(|t| t.eq_ignore_ascii_case("module"))
+                        .unwrap_or(false)
+                    {
+                        return None;
+                    }
+                    Some(match attrs.get("src") {
+                        Some(src) if !src.is_empty() => {
+                            let url = resolve_url(base, src);
+                            if !self.allow_script(id, Some(&url)) {
+                                return None;
+                            }
+                            (url, None)
+                        }
+                        _ => {
+                            if !self.allow_script(id, None) {
+                                return None;
+                            }
+                            (String::new(), Some(d.text_content(id)))
+                        }
+                    })
+                })
+                .collect()
+        };
+        if specs.is_empty() {
+            return Vec::new();
+        }
+        let fetcher = self.ctx.state.fetcher.borrow().clone();
+        let Some(fetcher) = fetcher else {
+            return vec!["module scripts need a fetcher".to_string()];
+        };
+        let mut errors = Vec::new();
+        for (i, (url, inline)) in specs.into_iter().enumerate() {
+            let entry = match inline {
+                Some(src) => {
+                    let key = format!("{base}#inline-module-{i}");
+                    self.register_module(&key, &src);
+                    key
+                }
+                None => url,
+            };
+            if let Err(e) =
+                crate::navigation::load_module_graph(&mut *self, &*fetcher, &entry, "")
+            {
+                errors.push(e);
+                continue;
+            }
+            if let Err(e) = self.run_module(&entry) {
+                errors.push(format!("{entry}: module error: {e}"));
             }
         }
         errors
@@ -193,6 +552,18 @@ impl InteractivePage {
             &self.ctx,
             swiftforge_dom::NodeId(node),
             event_type,
+        );
+    }
+
+    /// Dispatch an event carrying string fields, so a handler sees
+    /// `event.key` on a key event.
+    fn dispatch_with(&mut self, node: u32, event_type: &str, fields: &[(&str, &str)]) {
+        EventLoop::dispatch_with(
+            &mut self.interp,
+            &self.ctx,
+            swiftforge_dom::NodeId(node),
+            event_type,
+            fields,
         );
     }
 
@@ -275,6 +646,12 @@ impl InteractivePage {
                 mix(t.as_bytes());
             }
         }
+        // A frame's document is part of this page's rendered output: a change
+        // inside a frame must count as a change here, or a click (or timer)
+        // that only touched the frame would not repaint.
+        for frame in self.frames.values() {
+            mix(&frame.page.dom_signature().to_le_bytes());
+        }
         h
     }
 
@@ -295,6 +672,10 @@ impl InteractivePage {
     /// layout, dispatches a `click` on the innermost element there (which
     /// bubbles to JS handlers), and returns the resolved URL of the nearest
     /// ancestor `<a href>` — `None` when the click was not on a link.
+    ///
+    /// A click inside an `<iframe>` is delivered to the frame's own document at
+    /// frame-local coordinates, and a link there navigates **the frame**, never
+    /// the top document (so this returns `None` for it).
     pub fn click_at(&mut self, x: f32, y: f32) -> Option<String> {
         let root = self.layout.clone()?;
         // Layout coordinates are document coordinates; the point is in the
@@ -302,9 +683,212 @@ impl InteractivePage {
         let mut best: Option<(usize, NodeId)> = None;
         hit_test(&root, x, y + self.scroll_y, 0, &mut best);
         let (_, node) = best?;
+        // The click moves focus the way a browser does: a form control or a link
+        // takes it, anything else clears it.
+        let tag = self.dom.borrow().node(node).tag().map(|t| t.to_string());
+        self.focus = matches!(
+            tag.as_deref(),
+            Some("input") | Some("textarea") | Some("button") | Some("a")
+        )
+        .then_some(node);
+        if tag.as_deref() == Some("iframe") {
+            if let Some(rect) = find_box(&root, node).map(|b| b.rect) {
+                let local_x = x - rect.x;
+                let local_y = y + self.scroll_y - rect.y;
+                if local_x >= 0.0
+                    && local_y >= 0.0
+                    && local_x <= rect.width
+                    && local_y <= rect.height
+                {
+                    let followed = self
+                        .frames
+                        .get_mut(&node)
+                        .and_then(|frame| frame.page.click_at(local_x, local_y));
+                    if let Some(url) = followed {
+                        self.navigate_frame(node, url);
+                    }
+                    return None;
+                }
+            }
+        }
         self.dispatch(node.0, "click");
+        // A submit control sends its form: the same request `form.submit()`
+        // makes, so the browser loads it (a frame in its own process).
+        if self.is_submit_control(node) {
+            if let Some(form) = self.form_of(node) {
+                self.submit_form_from(form, Some(node));
+                return None;
+            }
+        }
         let (_, href) = self.anchor_for(node)?;
         self.resolve_href(&href)
+    }
+
+    /// Submit `form` (a click on its submit button, Enter in a field, or a
+    /// script): the request is recorded exactly as `location.assign` records
+    /// one, so the embedder loads it. Returns whether it asked for anything.
+    pub fn submit_form(&mut self, form: NodeId) -> bool {
+        self.submit_form_from(form, None)
+    }
+
+    /// Submit `form` with `submitter` as the button that was pressed (a submit
+    /// button only sends its own name and value when it is the one pressed).
+    fn submit_form_from(&mut self, form: NodeId, submitter: Option<NodeId>) -> bool {
+        let before = self.ctx.state.pending_navigation.borrow().clone();
+        swiftforge_webapi::forms::submit_from(&self.dom, &self.ctx.state, form, submitter);
+        self.ctx.state.pending_navigation.borrow().clone() != before
+    }
+
+    /// The `<form>` a control belongs to, if any.
+    fn form_of(&self, node: NodeId) -> Option<NodeId> {
+        let d = self.dom.borrow();
+        let mut cur = d.node(node).parent();
+        while let Some(p) = cur {
+            let n = d.node(p);
+            if n.tag() == Some("form") {
+                return Some(p);
+            }
+            cur = n.parent();
+        }
+        None
+    }
+
+    /// Whether a click on `node` submits its form: a submit button, or a
+    /// `<button>` whose type is absent (its default) or `submit`.
+    fn is_submit_control(&self, node: NodeId) -> bool {
+        let d = self.dom.borrow();
+        let n = d.node(node);
+        match n.tag() {
+            Some("button") => !matches!(n.attributes().get("type"), Some("button") | Some("reset")),
+            Some("input") => matches!(n.attributes().get("type"), Some("submit") | Some("image")),
+            _ => false,
+        }
+    }
+
+    /// Deliver one key to the focused element, as a browser does: `keydown`
+    /// first, then the edit a text control makes of it (a printable character
+    /// is inserted, `Backspace` deletes one, `Enter` fires `change`). Returns
+    /// whether a text control took the key, so the shell knows the page consumed
+    /// it.
+    pub fn key(&mut self, key: &str) -> bool {
+        let Some(node) = self.focus else {
+            return false;
+        };
+        let tag = self.dom.borrow().node(node).tag().map(|t| t.to_string());
+        if tag.as_deref().is_none() {
+            return false;
+        }
+        self.dispatch_with(node.0, "keydown", &[("key", key)]);
+        if !matches!(tag.as_deref(), Some("input") | Some("textarea")) {
+            return false;
+        }
+        let current = self
+            .dom
+            .borrow()
+            .node(node)
+            .attributes()
+            .get("value")
+            .unwrap_or("")
+            .to_string();
+        if key == "Enter" {
+            // Enter in a textarea is a newline; in a field it submits the form.
+            if tag.as_deref() == Some("textarea") {
+                let next = format!("{current}\n");
+                self.dom
+                    .borrow_mut()
+                    .node_mut(node)
+                    .attributes_mut()
+                    .set("value".into(), next);
+                self.dispatch(node.0, "input");
+                return true;
+            }
+            self.dispatch(node.0, "change");
+            if let Some(form) = self.form_of(node) {
+                self.submit_form(form);
+            }
+            return true;
+        }
+        let next = match key {
+            "Backspace" => {
+                let mut s = current.clone();
+                s.pop();
+                s
+            }
+            other if other.chars().count() == 1 => format!("{current}{other}"),
+            // Named keys (arrows, modifiers, Escape) change no text.
+            _ => current.clone(),
+        };
+        if next != current {
+            self.dom
+                .borrow_mut()
+                .node_mut(node)
+                .attributes_mut()
+                .set("value".into(), next);
+            self.dispatch(node.0, "input");
+        }
+        true
+    }
+
+    /// The URL the document's script asked to navigate to (`location.assign`,
+    /// `replace`, `reload`), resolved against the page's own URL, if any.
+    ///
+    /// The embedder owns navigation: the renderer reports it, and the browser
+    /// loads the new document — a frame in its own process.
+    pub fn take_navigation(&mut self) -> Option<swiftforge_webapi::NavigationRequest> {
+        let mut nav = self.ctx.state.pending_navigation.borrow_mut().take()?;
+        let base = self.ctx.state.page_url.borrow().clone();
+        // `location.reload()` names the current URL; loading it again is the
+        // whole point, so a same-URL navigation is not filtered out here.
+        nav.url = resolve_url(&base, &nav.url);
+        Some(nav)
+    }
+
+    /// Load `url` into the frame at `node` (a link followed inside the frame),
+    /// through the page's fetcher, and keep its new document.
+    fn navigate_frame(&mut self, node: NodeId, url: String) -> bool {
+        let Some(fetcher) = self.ctx.state.fetcher.borrow().clone() else {
+            return false;
+        };
+        let viewport = match self.frames.get(&node) {
+            Some(frame) => frame.page.viewport(),
+            None => return false,
+        };
+        let Ok(response) = fetcher.fetch(&url, swiftforge_net::RedirectPolicy::default()) else {
+            return false;
+        };
+        // `frame-ancestors`: the frame's new document may refuse this page.
+        let page_url = self.ctx.state.page_url.borrow().clone();
+        if let Some(policy) =
+            swiftforge_net::csp::framing_refused(&response.headers, &page_url, &url)
+        {
+            self.ctx.state.console.borrow_mut().push(format!(
+                "frame {url}: refused to be framed (Content-Security-Policy: {policy})"
+            ));
+            return false;
+        }
+        let resource = response.into_resource();
+        let html = resource.text();
+        let final_url = resource.url;
+        let mut page = InteractivePage::new(&html, viewport);
+        page.frame_depth = self.frame_depth + 1;
+        page.set_page_url(final_url.clone());
+        page.set_fetcher(fetcher.clone());
+        page.load_linked_stylesheets(&*fetcher, &final_url);
+        page.run_frame_scripts(Some(&*fetcher), &final_url);
+        if self.step_budget > 0 {
+            page.set_step_budget(self.step_budget);
+        }
+        page.render();
+        let signature = page.dom_signature();
+        self.frames.insert(
+            node,
+            FrameDoc {
+                page,
+                url: final_url,
+                signature,
+            },
+        );
+        true
     }
 
     /// The nearest `<a href>` ancestor of `node` (or `node` itself).
@@ -350,6 +934,279 @@ impl InteractivePage {
     /// Set the document's absolute URL (for resolving relative fetch/import).
     pub fn set_page_url(&mut self, url: String) {
         self.ctx.set_page_url(url);
+    }
+
+    /// The number of `<iframe>` documents this page has rendered.
+    pub fn frame_count(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// The nested page of an `<iframe>` node, once it has loaded.
+    pub fn frame_document(&self, node: NodeId) -> Option<&InteractivePage> {
+        self.frames.get(&node).map(|frame| &frame.page)
+    }
+
+    /// The URL a rendered frame document came from (the parent's URL for
+    /// `srcdoc`).
+    pub fn frame_url(&self, node: NodeId) -> Option<&str> {
+        self.frames.get(&node).map(|frame| frame.url.as_str())
+    }
+
+    /// The first nested frame page, for tests and diagnostics.
+    pub fn first_frame(&self) -> Option<&InteractivePage> {
+        self.frames.values().next().map(|frame| &frame.page)
+    }
+
+    /// The node of the first rendered `<iframe>`, for tests and diagnostics.
+    pub fn first_frame_node(&self) -> Option<NodeId> {
+        self.frames.keys().next().copied()
+    }
+
+    /// Whether frames from another site are rendered in another process. When
+    /// on, this page paints nothing in their box and reports them through
+    /// [`Self::isolated_frames`]; same-site frames and `srcdoc` stay here.
+    pub fn set_isolate_cross_site_frames(&mut self, on: bool) {
+        self.isolate_cross_site_frames = on;
+    }
+
+    /// Cross-site frames of the last render, in viewport coordinates.
+    pub fn isolated_frames(&self) -> &[IsolatedFrame] {
+        &self.isolated_frames
+    }
+
+    /// The nested page of an `<iframe>` node, for scripted tests and
+    /// diagnostics that need to change the frame's document.
+    pub fn frame_document_mut(&mut self, node: NodeId) -> Option<&mut InteractivePage> {
+        self.frames.get_mut(&node).map(|frame| &mut frame.page)
+    }
+
+    /// Fetch and render the document of every `<iframe>` box in `root` that has
+    /// none yet.
+    ///
+    /// A frame is an ordinary page: its own DOM, JS context and viewport, sized
+    /// to its box so the content is clipped by construction. It shares the
+    /// parent's fetcher — in the renderer process that is the browser, so the
+    /// frame document and its subresources are brokered like everything else —
+    /// and the parent's script budget. `srcdoc` needs no fetch.
+    fn sync_frames(&mut self, root: &swiftforge_layout::LayoutBox) {
+        self.isolated_frames.clear();
+        if self.frame_depth >= MAX_FRAME_DEPTH {
+            return;
+        }
+        let mut boxes: Vec<(NodeId, f32, f32, f32, f32, String)> = Vec::new();
+        let mut stack = vec![root];
+        while let Some(b) = stack.pop() {
+            if b.kind == swiftforge_layout::BoxKind::Frame {
+                let r = b.rect;
+                boxes.push((b.node, r.x, r.y, r.width, r.height, b.frame_src.clone()));
+            }
+            for child in &b.children {
+                stack.push(child);
+            }
+        }
+        if boxes.is_empty() {
+            return;
+        }
+        let fetcher = self.ctx.state.fetcher.borrow().clone();
+        let base = self.ctx.state.page_url.borrow().clone();
+        let page_site = swiftforge_origin::Site::from_url_str(&base);
+        for (node, box_x, box_y, width, height, src) in boxes {
+            let srcdoc = {
+                let d = self.dom.borrow();
+                d.node(node).attributes().get("srcdoc").map(|s| s.to_string())
+            };
+            // A frame from another site is not this page's to render: report
+            // its box and leave the document to a process of its own.
+            if self.isolate_cross_site_frames && srcdoc.is_none() && !src.trim().is_empty() {
+                let url = resolve_url(&base, &src);
+                if !self.allow_frame(&url) {
+                    continue;
+                }
+                let isolated = match (&page_site, swiftforge_origin::Site::from_url_str(&url)) {
+                    (Some(here), Some(there)) => here != &there,
+                    // An opaque frame URL is not network content this page can
+                    // show; leave it to the browser too.
+                    _ => true,
+                };
+                if isolated {
+                    if self.isolated_frames.len() < MAX_FRAMES {
+                        self.frames.remove(&node);
+                        self.isolated_frames.push(IsolatedFrame {
+                            node,
+                            url,
+                            x: box_x,
+                            y: box_y,
+                            width,
+                            height,
+                        });
+                    }
+                    continue;
+                }
+            }
+            // `frame-src` governs a frame this page renders itself too.
+            if srcdoc.is_none() && !src.trim().is_empty() {
+                let url = resolve_url(&base, &src);
+                if !self.allow_frame(&url) {
+                    continue;
+                }
+            }
+            if self.frames.len() >= MAX_FRAMES {
+                break;
+            }
+            let viewport = Viewport {
+                width: width.max(1.0),
+                height: height.max(1.0),
+            };
+            // An existing frame is repainted only when its box changed size or
+            // its document changed (a handler ran, a timer fired, a link was
+            // followed). A static frame costs nothing on a parent repaint.
+            if let Some(frame) = self.frames.get_mut(&node) {
+                let resized = frame.page.viewport() != viewport;
+                if resized {
+                    frame.page.set_viewport(viewport);
+                }
+                if resized || frame.page.dom_signature() != frame.signature {
+                    frame.page.render();
+                    frame.signature = frame.page.dom_signature();
+                }
+                continue;
+            }
+            let (url, html) = match srcdoc {
+                Some(html) => (base.clone(), html),
+                None if !src.trim().is_empty() => {
+                    // No fetcher means no network: leave the frame blank instead
+                    // of rendering a document nobody fetched.
+                    let Some(fetcher) = fetcher.clone() else {
+                        continue;
+                    };
+                    let url = resolve_url(&base, &src);
+                    match fetcher.fetch(&url, swiftforge_net::RedirectPolicy::default()) {
+                        Ok(response) => {
+                            // `frame-ancestors`: the frame may refuse this page.
+                            if let Some(policy) =
+                                swiftforge_net::csp::framing_refused(&response.headers, &base, &url)
+                            {
+                                self.ctx.state.console.borrow_mut().push(format!(
+                                    "frame {url}: refused to be framed (Content-Security-Policy: {policy})"
+                                ));
+                                continue;
+                            }
+                            let resource = response.into_resource();
+                            let text = resource.text();
+                            (resource.url, text)
+                        }
+                        Err(_) => continue,
+                    }
+                }
+                _ => continue,
+            };
+            let mut page = InteractivePage::new(&html, viewport);
+            page.frame_depth = self.frame_depth + 1;
+            page.set_page_url(url.clone());
+            match fetcher.clone() {
+                Some(fetcher) => {
+                    page.set_fetcher(fetcher.clone());
+                    page.load_linked_stylesheets(&*fetcher, &url);
+                    page.run_frame_scripts(Some(&*fetcher), &url);
+                }
+                // A `srcdoc` frame needs no network, but its inline scripts
+                // are still its own and must run.
+                None => page.run_frame_scripts(None, &url),
+            }
+            if self.step_budget > 0 {
+                page.set_step_budget(self.step_budget);
+            }
+            page.render();
+            let signature = page.dom_signature();
+            self.frames.insert(
+                node,
+                FrameDoc {
+                    page,
+                    url,
+                    signature,
+                },
+            );
+        }
+    }
+
+    /// Apply a frame document's `<link rel=stylesheet>` sheets. Frames do not go
+    /// through `navigate`, so nobody else fetches these for them.
+    fn load_linked_stylesheets(&mut self, fetcher: &dyn swiftforge_net::Fetcher, base: &str) {
+        let hrefs: Vec<String> = {
+            let d = self.dom.borrow();
+            d.descendants(d.root())
+                .into_iter()
+                .filter_map(|id| {
+                    let n = d.node(id);
+                    if n.tag() != Some("link") {
+                        return None;
+                    }
+                    let attrs = n.attributes();
+                    let is_sheet = attrs
+                        .get("rel")
+                        .map(|rel| rel.split_whitespace().any(|t| t.eq_ignore_ascii_case("stylesheet")))
+                        .unwrap_or(false);
+                    if !is_sheet {
+                        return None;
+                    }
+                    attrs.get("href").map(|href| href.to_string())
+                })
+                .collect()
+        };
+        let mut css = String::new();
+        for href in hrefs {
+            let url = resolve_url(base, &href);
+            if !self.allow_stylesheet(&url) {
+                continue;
+            }
+            if let Ok(response) = fetcher.fetch(&url, swiftforge_net::RedirectPolicy::default()) {
+                css.push_str(&response.into_resource().text());
+                css.push('\n');
+            }
+        }
+        if !css.is_empty() {
+            self.add_author_css(&css);
+        }
+    }
+
+    /// Fetch and run a frame document's scripts. A frame's scripts are found by
+    /// walking its own document, not the parent's; errors do not stop the frame
+    /// from painting.
+    fn run_frame_scripts(&mut self, fetcher: Option<&dyn swiftforge_net::Fetcher>, base: &str) {
+        let plan = self.scripts(base);
+        let mut bodies = HashMap::new();
+        if let Some(fetcher) = fetcher {
+            for script in &plan {
+                if let Some(url) = &script.src {
+                    if let Ok(response) = fetcher.fetch(url, swiftforge_net::RedirectPolicy::default())
+                    {
+                        bodies.insert(url.clone(), response.into_resource().body);
+                    }
+                }
+            }
+        }
+        let errors = self.run_scripts(&bodies, base);
+        if std::env::var("SF_DEBUG_FRAMES").is_ok() {
+            eprintln!("frame {}: {} scripts, errors={errors:?}", base, plan.len());
+        }
+    }
+
+    /// Rendered frame pixels, keyed by iframe node, for the display list.
+    fn frame_paints(&self) -> HashMap<u32, FramePaint> {
+        let mut out = HashMap::new();
+        for (node, frame) in &self.frames {
+            if let Some(canvas) = frame.page.canvas() {
+                out.insert(
+                    node.0,
+                    FramePaint {
+                        pixels: canvas.pixels.clone(),
+                        width: canvas.width as u32,
+                        height: canvas.height as u32,
+                    },
+                );
+            }
+        }
+        out
     }
 
     /// Recompute styles, layout, display list and pixels from the current DOM.
@@ -407,7 +1264,10 @@ impl InteractivePage {
             layout_document(&d, &styles, self.viewport.width)
         };
         self.layout = Some(root.clone());
-        let mut list = build_display_list(&root);
+        // Nested documents first: they are laid out at their box size, and the
+        // display list composites their pixels in tree order below.
+        self.sync_frames(&root);
+        let mut list = build_display_list_with(&root, &self.frame_paints());
         // Emit images from <img> elements backed by cached decoded RGBA.
         add_image_paints(&root, &mut list);
         self.display_items = list.items.len();
@@ -481,6 +1341,13 @@ impl InteractivePage {
             }
         }
         css
+    }
+
+    /// The display list the canvas was rasterized from (screen coordinates,
+    /// scroll already applied). Identical lists paint identical pixels, so a
+    /// renderer can use a diff of two lists as its damage.
+    pub fn display_list(&self) -> Option<&DisplayList> {
+        self.display_list.as_ref()
     }
 
     pub fn canvas(&self) -> Option<&Canvas> {
@@ -715,6 +1582,17 @@ fn serialize_node(d: &swiftforge_dom::Document, id: swiftforge_dom::NodeId) -> S
 
 /// True if a `<script type>` MIME is JavaScript (or empty/omitted). Non-JS
 /// types like `application/ld+json` or `text/template` must not be executed.
+/// Resolve `href` against the document URL, keeping it as written when either
+/// side does not parse.
+fn resolve_url(base: &str, href: &str) -> String {
+    if let Ok(b) = url::Url::parse(base) {
+        if let Ok(u) = b.join(href) {
+            return u.to_string();
+        }
+    }
+    href.to_string()
+}
+
 fn is_js_mime(t: &str) -> bool {
     let t = t.trim().to_ascii_lowercase();
     t.is_empty()
@@ -725,6 +1603,19 @@ fn is_js_mime(t: &str) -> bool {
         || t == "application/ecmascript"
         || t == "text/jscript"
         || t == "text/livescript"
+}
+
+/// The layout box for `node`, if it is in this tree.
+fn find_box<'a>(b: &'a swiftforge_layout::LayoutBox, node: NodeId) -> Option<&'a swiftforge_layout::LayoutBox> {
+    if b.node == node {
+        return Some(b);
+    }
+    for child in &b.children {
+        if let Some(found) = find_box(child, node) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// Deepest layout box containing the point (document coordinates); later

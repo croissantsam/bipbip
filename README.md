@@ -61,6 +61,20 @@ The engine build writes `rust/target/swiftforge/libswiftforge_ffi.a` and
 `swiftforge_ffi.h`. The Xcode project links the static library and uses the
 generated header via a bridging header.
 
+`build-app.sh` also copies `swiftforge-renderer` into
+`SwiftForge.app/Contents/Resources`, the binary the shell runs when the
+out-of-process engine is selected (ADR 0010):
+
+```sh
+# render out of process: the page's engine runs in its own process
+SF_RENDERER=1 ./scripts/build-app.sh --run
+```
+
+Without `SF_RENDERER=1` the shell uses the in-process engine. `open` does not
+forward environment variables, so `build-app.sh --run` executes the bundle's
+binary directly when the flag is set. `SF_RENDERER_BIN=/path/to/swiftforge-renderer`
+overrides where the renderer is found.
+
 ## Test
 
 ```sh

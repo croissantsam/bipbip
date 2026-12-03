@@ -1,6 +1,8 @@
 # ADR 0010 — Process isolation, origin model, and target profile
 
-Status: **Proposed** (design accepted for discussion; no code changes yet)
+Status: **Accepted**; phases 1–3 implemented, phase 4 implemented except
+out-of-process iframes (each phase's status section records what is enforced and
+what is still open)
 Date: 2026-12-02
 Relates to: `docs/security/threat-model.md`, ADR 0009 (M10 usability & security)
 
@@ -349,8 +351,20 @@ Landed so far:
 - **`swiftforge-renderer`** (new crate + `swiftforge-renderer` binary): serves
   the protocol on stdin/stdout, renders `LoadDocument` with the existing engine
   (`InteractivePage`), and replies `DidCommit` + `FrameReady` + `Frame`
-  (RGBA8). Frames above half the IPC frame cap report `LimitExceeded` instead
-  of trying to send, and are the reason phase 3b needs shared memory.
+  (RGBA8 plus text runs). Frames above half the IPC frame cap report
+  `LimitExceeded` instead of trying to send, and are the reason phase 3b needs
+  shared memory.
+- **Subresources come from the browser** (3c core): after a document lands the
+  renderer lists its stylesheets and images (`renderer/src/resources.rs`),
+  sends `RequestResource` for each, applies the answers (author CSS, image
+  cache) and only then renders. `Session::set_resource_handler` is the browser
+  side: the handler owns the network and policy (a `FetcherBroker` in the real
+  browser; a closure in tests). Evidence:
+  `subresources_come_from_the_browser` — a page whose only green comes from
+  the browser-supplied stylesheet paints green, and both the stylesheet and the
+  image URL were requested. Classic scripts are deliberately **not** requested
+  yet: fetching without executing (or executing without a brokered network)
+  would be worse than the gap.
 
 Evidence (`swiftforge-renderer/tests/process.rs`, driving the real binary):
 
@@ -362,16 +376,700 @@ Evidence (`swiftforge-renderer/tests/process.rs`, driving the real binary):
 - `viewport_resize_reaches_the_renderer` — `Resize` produces a frame at the new
   size.
 
-Still open in phase 3: the shell still drives the in-process engine (the C ABI
-is unchanged, but wiring it to `Session` and shipping the renderer inside the
-app bundle is next); subresource fetches still happen in-process during
-navigation (3c); frames are copied over the pipe (3b). The renderer does not run
-page scripts yet and has no fetcher installed — its socket denial is the
-sandbox's job (phase 4), so no isolation of network authority is claimed here.
+- **Queries round-trip over the protocol** (prerequisite for the FFI swap): the
+  shell's synchronous reads (`sf_page_eval`, `eval_number`, `eval_string`,
+  `sf_page_click`, `scroll_y`, `content_height`, `has_animations`,
+  `node_count`, `display_items`, `set_scroll`, `render`, dispatch) are
+  `Message::Query { request_id, kind }` answered with `QueryResult` /
+  `QueryFailed`. `Session::query(kind, timeout)` blocks, keeps any frames that
+  arrive meanwhile, and returns `Timeout` or a crash error instead of hanging;
+  queries that can repaint (eval, click with a DOM change, scroll, dispatch,
+  render) send a fresh `Frame` right after the answer. Evidence:
+  `queries_round_trip_to_the_renderer` (eval number/string, node count,
+  animation flag, content height, scroll→scroll_y, click→resolved link URL,
+  script error→error) and `queries_fail_when_the_renderer_is_gone`.
 
-A CSS gap surfaced while testing the renderer: `background: #ff0000` (shorthand)
-paints nothing, while `background-color` paints correctly. Recorded in
-`docs/standards/css.md` rather than worked around.
+- **Classic scripts run in the renderer**: `InteractivePage::scripts()` lists
+  classic `<script>` elements in document order (inline bodies locally,
+  `src` resolved), the renderer requests external bodies like any other
+  subresource (`ResourceKind::Script`), and `run_scripts()` executes them in
+  order with `document.currentScript` set, reporting failures as console
+  messages without stopping later scripts. Evidence: `scripts_run_in_the_renderer`
+  (external body supplied by
+  the browser sets the background and a counter, the inline script that follows
+  increments it — `window.n == 2` — and the page paints green) and
+  `collects_classic_scripts_and_skips_modules`.
+- **Script `fetch` is brokered** (3c for scripts): the renderer's connection
+  (`Link`) is shared with the page's fetcher, so a `fetch` inside a running
+  script becomes `RequestResource` and blocks for the browser's answer with the
+  message loop's own reader; messages it reads that it was not waiting for are
+  deferred back to the loop, not dropped. Identity stays on the privileged side:
+  only the referrer travels, the browser derives `Origin` and attaches cookies.
+  With no link the page gets a `NoNetwork` fetcher instead — fail closed, never
+  a local HTTP client. Evidence: `script_fetch_goes_through_the_browser` (page
+  script `fetch('/data.txt')` reaches the browser's handler, the promise chain
+  resolves with the browser-supplied body, and the renderer logs no errors).
+  This also fixed a real defect: the renderer built pages without setting their
+  URL, so `document.URL`, `location.href` and every relative `fetch` resolved
+  against nothing; `set_page_url` is now applied on load and on rebuild.
+- **Module scripts run out of process** with a brokered import graph:
+  `InteractivePage::run_module_scripts` collects `<script type="module">`
+  (external and inline), and `load_module_graph` walks the imports through the
+  page's fetcher — the browser — registering each module and its source map.
+  An entry that is already registered (an inline module) is never fetched, so a
+  synthetic `#inline-module-N` URL cannot leak onto the wire. Evidence:
+  `module_scripts_load_through_the_browser` — an entry module importing
+  `./dep.mjs` has both URLs requested from the browser, the imported module runs
+  (`window.dep == 'yes'`), the entry runs (`window.m == 'ok'`), and no errors are
+  logged. Dynamic `import()` remains a *parser* gap, not a transport one: the JS
+  parser rejects `import(...)` as an expression (`expected import binding`) in
+  both classic and module scripts, so it cannot be brokered yet; the graph
+  loader does pre-scan such call sites textually, which is harmless but does not
+  make them run.
+
+- **The C ABI can drive the renderer** (`SF_RENDERER=1`): `SFPage` holds either
+  the in-process `InteractivePage` or a `RemotePage`, and every shell call
+  (`load`, `render`, `eval*`, `click`, `scroll*`, `node_count`, `dispatch`,
+  `copy_pixels`, `text_runs_json`, resize) is dispatched to whichever is
+  present. The host side owns the network: documents are fetched through a
+  `FetcherBroker` here, and the renderer's subresource/`fetch`/module requests
+  come back to it as `RequestResource`. Frames and glyph runs arrive as
+  protocol messages and are copied out through the same C functions as before,
+  so the Swift shell is unchanged. `sf_page_is_remote` reports which engine is
+  live. A renderer that cannot start falls back to the in-process engine and
+  leaves a message in `sf_engine_last_error` rather than breaking the app.
+  Evidence: `c_abi_runs_on_the_renderer_process` — through the C ABI only, a
+  file page's inline script paints green in the renderer and those pixels come
+  back via `sf_page_copy_pixels`, `sf_page_eval_number` returns `8`,
+  `sf_page_eval_string` returns `"7"`, `sf_page_node_count > 3`, and
+  `sf_page_is_remote` is true. The same test run with `SF_RENDERER_BIN` set to
+  the copy inside `SwiftForge.app/Contents/Resources` also passes, so the
+  packaged (release) renderer is not just present but functional.
+- **The renderer ships in the bundle**: `scripts/build-app.sh` builds
+  `swiftforge-renderer` for the host triple, copies it to
+  `SwiftForge.app/Contents/Resources`, and re-signs ad-hoc (adding a file
+  invalidates the app's signature). `--run` with `SF_RENDERER=1` executes the
+  bundle binary directly, because `open` does not forward the environment.
+- **A crash during load is contained**: the remote backend respawns the
+  renderer once and retries the document. The reload path itself is covered by
+  `killing_the_renderer_is_contained_and_reload_recovers`; the FFI-level crash
+  retry is *not* exercised by a test, because the C ABI exposes no way to kill
+  the child.
+
+- **Per-frame state travels with the frame**: the renderer sends
+  `Message::FrameState` (scroll offset, content height, animation flag, node and
+  display-item counts) immediately before the frame it describes, and the
+  browser caches it. `Session::scroll_y()`, `content_height()`,
+  `has_animations()`, `node_count()` and `display_items()` read that cache, so
+  the shell's per-frame polling costs no pipe round-trip; the remote backend
+  uses them, and repainting calls (`SetScroll`, `Render`, `Eval`, dispatch)
+  wait for the frame that carries the new state before returning. Evidence:
+  `frame_state_arrives_with_every_frame` (state present after load for a
+  2000 px page, and the cached offset follows a scroll) and the C-ABI test's
+  `sf_page_set_scroll(120)` → `sf_page_scroll_y() == 120`. Getting that test
+  right also showed the clamp works: a page shorter than the viewport scrolls to
+  0, which is why the test page is 2000 px tall.
+
+- **Frames travel through shared memory (3b)**: the renderer creates a POSIX
+  shared-memory region sized to its canvas (`swiftforge-ipc::shm`, `libc` on
+  unix), announces it once with `FrameBufferReady`, then writes each frame into
+  it and sends `FrameShared` — which carries only dimensions and glyph runs, no
+  pixels. The browser maps the region once and copies into its own buffer for
+  the host. The mechanism is behind `ServeOptions { shared_frames }`
+  (`--no-shared-frames` on the renderer binary): if a region cannot be created
+  or mapped, the renderer falls back to copied `Frame` messages rather than
+  painting nothing, and does not retry sharing for that connection. Evidence:
+  `create_then_open_sees_the_same_bytes` (the region really is shared between
+  two mappings), `frames_travel_through_shared_memory` (the shell-side frame is
+  flagged as shared and still shows the page's red box) and
+  `copied_frames_still_work_when_sharing_is_off` (the fallback path delivers the
+  same pixels). Not measured: the speedup. The 4 MB pipe payload per paint is
+  gone by construction (`FrameShared` has no pixel field), but no benchmark was
+  run, so no number is claimed.
+
+- **Damage comes from the display list, not from comparing pixels (3b)**: the
+  renderer keeps the display list its shared buffer holds and diffs the next
+  one against it (`list_damage`). Two identical lists rasterize to identical
+  pixels, so an unchanged repaint damages nothing and copies nothing; a changed
+  item contributes the bounding box of its paint op in both lists, so a box
+  that only changed colour ships that box rather than the frame. Overlapping
+  and touching rects are merged, up to 32 rects are shipped separately, and a
+  larger or mostly-covered damage collapses to one full frame. Text runs are
+  deliberately excluded: `render_without_text` paints no glyph pixels, the host
+  shapes them from `FrameShared`'s runs, so a text-only change is zero pixel
+  damage with fresh runs. Evidence: `identical_lists_damage_nothing`,
+  `a_changed_box_is_reported_tightly`, `far_apart_changes_stay_separate`,
+  `a_new_list_damages_everything`, `text_changes_paint_nothing` and
+  `shared_buffer_copies_the_rects_it_advertises` (unit), plus
+  `an_unchanged_repaint_damages_nothing`, `damage_only_covers_the_changed_area`
+  and `damage_keeps_far_apart_changes_separate` against a real renderer (two
+  20x20 boxes 130 px apart report two rects covering 800 px of 30000, and the
+  patched frame really shows both new colours). Not measured: the speedup. The
+  bytes are provably fewer (an unchanged repaint copies nothing), but no
+  benchmark was run, so no number is claimed.
+
+- **`Session::pump` now returns only a frame it actually received**: it
+  previously handed back the cached frame as soon as any message (such as
+  `FrameState`) was handled, which could report the previous paint as the
+  result of a repaint. A frame counter makes "new pixels" explicit.
+
+- **Scrolling is a shift, not a repaint (3b)**: `SetScroll` used to answer
+  "repaint" and go through `render()`, throwing away the fast re-rasterize
+  `InteractivePage::scroll_to` had just done (~1.5 ms of a ~35 ms full render).
+  The query now marks `scroll_repaint` and the serve loop ships
+  `frame_messages()` instead, which only reads the canvas the page already
+  produced — no cascade, no layout, no rebuild of the display list. The damage
+  for a translated list is not a full frame either: `list_damage` recognises
+  "the same list moved by one dy" (`translated_damage`) and reports the band
+  that scrolled into view, carrying the offset in `FrameShared.shift` so the
+  browser can move its own pixels (`shift_rows`) before restamping that band.
+  Evidence: `a_translated_list_damages_the_exposed_band` (unit: 40 px scroll →
+  band `{y:110,h:40}`, shift −40) and
+  `scrolling_damages_the_newly_exposed_band` (real renderer: one 200x40 band at
+  the bottom, `scroll_y` 40, and the shifted frame really shows the red box cut
+  off after 20 rows with white below). Not benchmarked; what changed is
+  structural (one call site no longer calls `page.render()`).
+- **List damage diffs head and tail, not indices (3b)**: before comparing, the
+  unchanged prefix and suffix are trimmed, so an inserted or removed item
+  damages itself rather than everything after it. Evidence:
+  `an_inserted_item_only_damages_itself` (inserting one 10x10 box in the middle
+  of a four-item list damages exactly that box).
+
+Still open in phase 3: the remote backend has only been exercised through tests,
+not through a full app session. Dynamic `import()` needs parser support before
+it can be brokered. Damage is still derived by comparing whole display lists
+rather than from per-node dirty flags out of the cascade and layout, so a change
+that leaves every item equal but moves many of them (a reflow above the
+viewport) damages each moved item and usually collapses to a full frame. Page
+scripts do run in the renderer and their network is brokered; what the renderer
+itself must not be able to do (open a socket) is the sandbox's job (phase 4),
+and `tests/sandbox.rs` asserts it.
+
+Two gaps surfaced while testing the renderer, both fixed with tests:
+
+- **Text never left the renderer.** The engine's canvas is produced by
+  `render_without_text`; the AppKit shell paints glyphs from
+  `sf_page_text_runs_json`. `Message::Frame` now carries `text_runs`
+  (`swiftforge_ipc::TextRun`: x, baseline, size, colour, text), so an
+  out-of-process page has words. `swiftforge-renderer/tests/process.rs::
+  text_runs_reach_the_browser` asserts the runs arrive with the styled size and
+  colour.
+- **`background: #ff0000` painted nothing** (while `background-color` worked):
+  the shorthand is stored as a colour, and `resolve_background` bailed out
+  before looking at the colour form. It now tries the colour value first and
+  then scans the token list, so `url(x.png) no-repeat #fff` also yields white.
+  Regression tests in `swiftforge-page/tests/background_shorthand.rs`;
+  `docs/standards/css.md` marks the shorthand supported again.
+
+## Phase 4 status (partial, 2026-12-02)
+
+The renderer is now confined by the OS, not only by the protocol.
+
+- **Seatbelt profile** (`swiftforge_renderer::sandbox`): `(deny default)` — an
+  allowlist, not a denylist — with the few capabilities the renderer actually
+  needs: two Mach services (`com.apple.system.notification_center`,
+  `com.apple.system.logger`), POSIX shared memory (frames, in all four
+  `ipc-posix-shm*` flavours), read access to `/usr/lib`, `/usr/local/lib`,
+  `/System/Library`, `/Library/Apple/System`, `/dev/urandom`, `/dev/random`,
+  `/dev/null`, write to `/dev/null`, `sysctl-read`, and signalling itself. No
+  network, no file writes, no other reads, no other Mach lookups. Applied with
+  `sandbox_init` in `serve_stdio_with` *before the first message is read*. This
+  is D6's "deny network, deny filesystem writes, allow read-only access to the
+  engine's runtime resources", tightened to the point where the profile is the
+  complete inventory of what the engine is allowed to do. Neither read denial
+  nor Mach-narrowing costs anything: page content arrives over the IPC pipe, the
+  engine crates contain no `fs::read`/`File::open`, the DOM exposes no
+  filesystem API, and the renderer talks to the browser over inherited pipes,
+  not through the bootstrap namespace.
+- **Fail-closed**: `sandbox::confine` is the only door in. If the profile cannot
+  be applied — rejected profile, or a platform with no sandbox implementation —
+  the renderer exits instead of serving pages unsandboxed. `--no-sandbox` is an
+  explicit, test-only escape hatch. (This replaces the earlier behaviour where a
+  non-macOS renderer printed "not sandboxed" and served anyway.)
+- **Evidence** — `the_renderer_cannot_reach_the_network_or_write_files` runs the
+  real binary with `--sandbox-check`, which applies the profile and then reports
+  what it may do: `tcp-connect=denied`, `file-read=denied`,
+  `file-write=denied`, `mach-lookup=denied`, `shared-memory=allowed`,
+  `runtime-read=allowed`. Two of those are deliberately paired against a
+  baseline so they cannot pass vacuously: `mach-lookup-before=found` records
+  that the probed service (`com.apple.system.DirectoryService.libinfo_v1`)
+  exists *before* confinement, so the later `denied` is the sandbox rather than
+  a missing service; `runtime-read=allowed` shows the read allowlist is neither
+  empty nor too tight for the process to run. Shared memory stays allowed
+  because frames travel through it. Every other test in
+  `swiftforge-renderer/tests/process.rs` spawns the renderer with no extra
+  flags, so the whole renderer suite (documents, subresources, scripts,
+  brokered `fetch`, modules, shared-memory frames, damage, scrolling, queries)
+  now runs inside the sandbox — a brokered `fetch` working while `socket()` is
+  denied is the point of phase 3c plus phase 4 together.
+- **Shared-memory objects are identified, not guessed (3b hardening)**: the
+  browser issues a per-session token in `Message::Attach` (over the pipe, never
+  argv or the environment), and the renderer must name its buffers
+  `/sf-<token>-<target>-<counter>` (the target was added when one process began
+  hosting several tabs). The browser maps only a name that matches its own
+  token *exactly* — another session's buffer, a foreign name, or a malformed one
+  is ignored with a console error instead of being mapped. A renderer that never
+  received a token sends copied frames rather than creating an object nobody can
+  attribute. Reads of the object are mapped read-only (`PROT_READ`, `O_RDONLY`),
+  so the browser cannot corrupt a renderer's buffer, and `open` requires the
+  object to be at least the announced size (`fstat`) because mapping past its
+  end would `SIGBUS` on first touch. Evidence:
+  `only_this_sessions_buffers_are_accepted`,
+  `shared_buffers_are_named_with_the_attached_token` (also asserts the name
+  fits Darwin's 31-character `PSHMNAMLEN`),
+  `frames_are_copied_without_a_session_token`, `only_the_creator_can_write` and
+  `a_region_that_is_too_small_does_not_open`. The token is 64 bits, not 128,
+  purely because of that 31-character name limit; the residual risk is a
+  same-user process guessing a live name and mapping that frame, which it could
+  already do by reading the browser's memory if it could read it at all.
+- **Process-per-site, shared by every tab of the site**: a renderer process is
+  bound to the site (`eTLD+1` via `swiftforge_origin::Site`) it was started for,
+  and every tab of that site lives in the same process as a *target* — a
+  document inside the process with its own page, counters and frame buffer.
+  The first tab of a site spawns the process; later tabs join it. A navigation
+  to a different site releases this tab's target and joins (or starts) the
+  process for the new site; the old process keeps the tabs still on its site
+  and is shut down when its last target closes. Messages about a target travel
+  inside `Message::ToTarget` / `Message::FromTarget`, and the renderer rejects a
+  malformed envelope (a wrapped verb the other side may not send, or nesting),
+  so a frame, query answer or resource reply cannot be handed to the wrong tab
+  (`a_renderer_rejects_an_envelope_it_may_not_receive`).
+  Shared-memory names gained the target
+  (`/sf-<token>-<target>-<counter>`) so two documents in one process cannot
+  announce the same buffer, and a session maps only its own. Closing a tab
+  (`Session::close`, what the shell's page teardown calls) frees that document;
+  only `Session::kill` takes the whole process down. Evidence:
+  `two_tabs_of_one_site_share_a_renderer_process` (same pid, the joined tab's
+  own document painted and committed, both tabs answer queries),
+  `closing_one_tab_keeps_the_shared_process_for_the_other` (the surviving tab
+  keeps the pid and still answers), `tabs_of_different_sites_get_different_processes`,
+  `a_cross_site_navigation_starts_a_new_renderer`,
+  `a_same_site_navigation_keeps_the_renderer`, and the unit test
+  `only_this_sessions_buffers_are_accepted` (which now also rejects a buffer
+  from another target of the same session).
+- **A killed renderer shows a crash page, and reload brings the page back**
+  (this closes phase 3's exit criterion, "killing the renderer reloads the
+  tab"): when the child exits or the pipe closes, `Session` starts a fresh
+  renderer for the same site and loads a stand-in document at the original URL —
+  a red banner, the URL, and "This page stopped responding". `reload()` then
+  starts another renderer and re-loads the real document. Recovery is not
+  attempted from the crash page itself, so a renderer that dies repeatedly
+  cannot loop; if the replacement cannot be spawned the session stays `Crashed`
+  and the failure is visible instead of hiding behind a blank frame. Evidence:
+  `a_killed_renderer_shows_a_crash_page_and_reload_brings_the_page_back` (kills
+  the renderer with `SIGKILL`, asserts a new pid, a painted banner and the
+  original URL, then reloads and asserts the real page is painted again). The
+  FFI backend dropped its own reload-once retry: recovery now happens one layer
+  down, in the session, and double-recovering only churned processes.
+- **Bug found by that work**: loading a document did not clear the renderer's
+  remembered display list, so under shared-memory frames a reload diffed the new
+  page against the old document's list, concluded "nothing changed", patched
+  nothing and showed a blank frame. `Renderer::handle(LoadDocument)` now clears
+  `painted`, so a new document repaints in full. The same-site test above is the
+  regression test (it failed before the fix).
+- **The packaged processes are signed with different entitlements**:
+  `macos/SwiftForge.entitlements` gives the browser process the network (and
+  user-driven file access); `macos/SwiftForgeRenderer.entitlements` is
+  deliberately empty, and `scripts/build-app.sh` signs the bundled renderer
+  with it and prints both entitlement sets. This matters for any future
+  hardened-runtime or distribution signature: the renderer must not inherit the
+  browser's authority. Today the enforcement is still the seatbelt profile —
+  entitlements only declare intent until the app is hardened/App-Sandboxed —
+  so this is a least-privilege declaration, not a new enforcement mechanism.
+  Verified by `codesign -d --entitlements -` on the built bundle (renderer
+  `<dict></dict>`, browser with `com.apple.security.network.client`); the
+  bundled renderer still passes `c_abi_runs_on_the_renderer_process`.
+- **A platform without a sandbox fails closed**: `sandbox::confine` is now the
+  single decision point. If confinement was not requested to be skipped and the
+  platform cannot confine (or the profile is rejected), the renderer exits with
+  an explanation instead of serving unconfined. `--no-sandbox` is the only way
+  past it, and it is documented as a test/debug flag. The policy is a pure
+  function so it can be tested without confining the test process; evidence:
+  `confinement_fails_closed_and_the_override_is_explicit`. This replaces the
+  previous behaviour where a non-macOS renderer printed "not sandboxed" and
+  served anyway. Non-macOS confinement itself is still unimplemented: the
+  renderer refuses to run there rather than pretending.
+- **In-process iframes render** — the prerequisite for isolating them. An
+  `<iframe>` is now a replaced box (`BoxKind::Frame`) with the HTML default
+  300x150 unless `width`/`height` attributes or CSS set another size. Its
+  nested document is a real page: own DOM, own JS context, own viewport equal to
+  the box (so content is clipped by construction), loaded through the page's
+  fetcher — in the renderer that is the browser, so the frame document, its
+  stylesheets and its scripts are brokered — or from `srcdoc` with no fetch.
+  Frame scripts (inline and external) run; a frame script error does not stop
+  the parent. The nested canvas is composited where the frame sits in paint
+  order (`build_display_list_with`), not appended at the end, so positioned
+  content after the frame still paints above it. Limits: at most 16 frames per
+  page and 4 levels of nesting, so a page that embeds itself (directly or
+  through a cycle) terminates. Evidence:
+  `a_frame_document_paints_inside_its_box` (green only inside the box, white
+  outside and below), `an_iframe_without_size_uses_the_html_default_300x150`,
+  `a_frame_document_is_fetched_through_the_page_fetcher`,
+  `a_frame_runs_its_own_scripts`,
+  `a_frame_document_is_fetched_once_not_on_every_render`,
+  `a_frame_that_cannot_be_fetched_leaves_the_box_blank`,
+  `a_frame_that_embeds_itself_stops_at_the_depth_limit`, and through the real
+  renderer `an_iframe_document_is_fetched_through_the_browser_and_painted` (the
+  browser's handler supplies the frame document; it paints 100x60 green and
+  nothing below the box).
+- **Frames repaint and take input.** A frame is repainted when its box is
+  resized or when its document changed — noticed by a DOM fingerprint compared
+  on each parent paint, so a static frame costs nothing — and a change inside a
+  frame counts as a change to the page (its fingerprint is folded into the
+  parent's), so a click that only touched the frame still repaints. A click in
+  the frame's box is hit-tested in the frame document at frame-local
+  coordinates, runs the frame's handlers, and a link there navigates **the
+  frame** (fetched through the page fetcher) rather than the top document.
+  Evidence: `a_frame_repaints_when_its_document_changes`,
+  `a_click_inside_a_frame_is_delivered_to_the_frame`,
+  `a_link_inside_a_frame_navigates_the_frame_not_the_top_document`, and through
+  the real renderer `a_click_inside_a_frame_repaints_through_the_renderer` (the
+  click returns no top-level URL, and the frame's green arrives in the shell's
+  next frame).
+- **Still absent for frames:** no scroll wheel, focus or keyboard inside a
+  frame; no `location`-driven navigation from frame script (only followed links);
+  a frame whose script changes on a timer repaints only on the next parent
+  paint, because there is no per-frame frame clock; and the script-level
+  `contentDocument`/`contentWindow` model in `swiftforge-webapi` is still a
+  separate same-process `Document`, not this nested page.
+- **Out-of-process iframes exist, and are opt-in.** With a frame loader
+  installed by the embedder (`Session::set_frame_loader`, which also turns
+  isolation on for that document), the renderer receives
+  `SetFrameIsolation { enabled: true }`; its pages then refuse to fetch or
+  render a frame from another site and report the frame's box through
+  `FrameBoxes` instead (node, absolute URL, viewport box). The browser matches
+  each box to a child `Session`: its own renderer for that site (joining the
+  site's process when one is already up, through the same `SITE_HOSTS`
+  registry), a viewport equal to the box, and the parent's resource broker. The
+  parent session pumps its children and composites each child's pixels — and
+  its glyph runs, offset by the box — over its own pixels, so the shell keeps
+  reading one frame. A box that moves (parent scroll) is a new offset only; a
+  new URL or size replaces the child; a box that disappears closes it.
+  Isolation is capped at 8 child frames and 3 levels of nesting. Evidence:
+  `a_cross_site_frame_runs_in_its_own_process_and_is_composited` (the browser,
+  not the parent, loads the frame document; the child pid differs from the
+  parent's; green inside the box, white below it),
+  `a_cross_site_frame_follows_the_parent_scroll` (the box follows a scroll
+  without restarting the child), `a_cross_site_frame_is_reported_and_not_rendered_here`
+  and `a_srcdoc_frame_stays_here_even_when_isolation_is_on` (page-level
+  policy), and the existing same-site iframe test, which now also asserts that
+  no child process was created.
+  The shell installs that loader. `Page.setFrameIsolation(true)`, i.e.
+  `sf_page_set_frame_isolation`, makes the browser fetch each cross-site frame
+  document itself (same broker as any document: cookies, redirects, final URL)
+  and composite it from the frame site's process; a load then waits — bounded
+  at 250 ms — for those frames to paint, so the first frame the shell shows has
+  no holes and a frame that never paints cannot hold the tab back. The C ABI
+  stays additive: without `SF_RENDERER` there is no second process, the call
+  reports `SF_ERR_UNIMPLEMENTED`, and the in-process engine keeps rendering
+  frames itself exactly as before. Evidence through the C ABI:
+  `c_abi_isolates_cross_site_frames` (a page on `127.0.0.1` embedding
+  `localhost` paints the frame's green inside its box and white below it,
+  `sf_page_child_frames` reports exactly one child process, and the same page
+  loaded without the call reports none, which is what keeps isolation opt-in).
+  Wiring the shell also exposed a real bug: the renderer's brokered fetcher sent
+  its `RequestResource` unscoped, so the second document of a site's process
+  (target != 0) waited forever for an answer the browser had queued for the
+  first. Requests and replies now carry the document's target
+  (`BrokeredFetch::new(link, target)`), and the control page in that test is
+  exactly that case.
+  **Input follows the boxes.** A click is hit-tested by the browser against the
+  boxes it composited (already adjusted for the parent's scroll) before the
+  parent's renderer is asked anything: a point inside an isolated frame is
+  delivered to that child at frame-local coordinates, and a link the frame
+  follows is fetched by the browser and loaded into the **same** child. The
+  child remembers the parent's `src` separately from its current document, so a
+  frame that navigated is not restarted by the parent's next report of the same
+  box. Evidence: `a_click_inside_an_isolated_frame_navigates_the_frame` (the
+  click answers `Null`, so the tab does not navigate; the frame's red document
+  replaces its green in the same box, white below it; one child frame remains;
+  the tab's committed URL is unchanged; and the browser loaded both frame
+  documents).
+  **Script navigation of an isolated frame.** `location.assign`, `replace`,
+  `reload` and the `location.href = …` assignment do not load anything
+  themselves: they record the requested URL on
+  the page, the renderer emits `NavigationRequested { url }`, and the browser
+  resolves and fetches it through its frame loader and loads it into the **same**
+  child session — so the frame keeps its box and its process (or moves to the
+  process of the site it navigates to, like any document). The assignment form
+  is a property write on a host object, so the context now recognises its own
+  `location` object and turns `href` into the same request (resolved against the
+  document's URL, and readable back at once, as a browser does), while an `href`
+  on any other object stays a plain property. That surfaced a second
+  interpreter bug: a host property write left the member-read inline cache
+  intact, so `location.href = x; location.href` answered the old URL; a host
+  write now invalidates the cache. A tab asking to
+  navigate itself is reported in the console instead of silently ignored: the
+  embedder owns top-level navigation. Evidence:
+  `a_frame_that_navigates_itself_is_loaded_by_the_browser` (a frame whose script
+  calls `location.assign('/next.html')` ends up showing the red document in the
+  same box, one child frame, both frame documents loaded by the browser, and the
+  tab's committed URL unchanged) and
+  `a_frame_navigates_itself_by_assigning_location_href` (the same document,
+  reached through `location.href = '/next.html'`); at page level,
+  `a_script_assignment_to_location_asks_for_a_navigation` and at the context
+  level `assigning_location_href_asks_to_navigate` plus
+  `an_href_on_another_object_is_just_a_property`.
+  **The wheel belongs to the frame under it.** Before scrolling the page, the
+  shell asks the engine which frame owns the point (`sf_page_scroll_child`,
+  i.e. `Session::scroll_child_at`). A point inside an isolated frame scrolls
+  that frame's own document — clamped to its content, with the box as its
+  viewport — and the composite is rebuilt from the frame's new pixels while the
+  page stays where it was. A point outside the boxes, or a frame already at an
+  end, answers false and the page scrolls exactly as before. Evidence:
+  `a_wheel_over_an_isolated_frame_scrolls_the_frame` (60 px of wheel brings the
+  frame's blue band into its box; the page below the box does not move and its
+  scroll offset stays 0; outside the box the call declines).
+  **A key follows focus, and focus follows the click.** The shell now has a
+  keyboard: `sf_page_key(page, key)` (= `Session::key`) carries one key — the
+  literal characters for printable input, or a name such as `Backspace`,
+  `Enter`, `Escape`, `ArrowLeft` — to the **focused** element. A click sets that
+  focus the way a browser approximates it: a form control or a link takes it,
+  anything else clears it. A text control that takes a key edits its own value
+  (a character is inserted, `Backspace` deletes one) and fires `keydown` first,
+  then `input`; `Enter` fires `change`; the renderer repaints only if the
+  document actually changed, and the answer says whether a control took the key,
+  so the shell can leave the rest alone. The key event now carries `key`, which
+  the event loop could not express before (`EventLoop::dispatch_with`). When the
+  last click went into an isolated cross-site frame, the browser sends the key
+  into that child's own renderer instead (`Session::focused_child`), and a click
+  outside every box gives the keyboard back to the page. The in-process engine
+  takes the same path, so `SF_RENDERER` unset behaves like the app. The shell
+  puts the page's keyboard **before** its old Google-only text hack — that
+  fallback now only runs for pages that do not take the key themselves, so the
+  demo search box still works. Evidence: `typing_edits_the_focused_input`,
+  `a_click_off_the_control_takes_the_keyboard_back`,
+  `a_key_event_carries_its_key_and_edits_precede_input`,
+  `a_named_key_edits_nothing_but_is_still_the_control_s_own` (page level), and
+  `a_key_goes_to_the_focused_frame` (process level: a click into the frame focuses
+  its control, the key reaches the frame's own document and an `input` handler
+  there repaints its box blue, while the page outside the box never changes; a
+  later click outside the box leaves the next key to nobody).
+  **Forms submit as navigation requests.** A `get` form (the default) is
+  encoded as `application/x-www-form-urlencoded` — every successful control in
+  document order (`input` of a data type, `checkbox`/`radio` only when checked,
+  `select` with its selected option, `textarea`), skipping nameless and disabled
+  ones — and resolved against the document's URL: the encoded query replaces the
+  action's own query and any fragment is dropped, exactly as a browser builds
+  it. The request is then recorded like `location.assign`, so the embedder loads
+  it and a form inside an isolated frame keeps that frame and its process. The
+  triggers are a click on a submit control (`input type=submit|image`, or a
+  `<button>` whose type is absent or `submit`), `Enter` in a field of a form
+  (`Enter` in a `textarea` is a newline) and `form.submit()`. A `post` form
+  sends the same encoding as its **body** with
+  `Content-Type: application/x-www-form-urlencoded`, never as a query — its
+  fields would otherwise land in URLs, history, logs and referrers. Only the
+  submit button that was actually pressed contributes its name and value
+  (`form.submit()` presses none). There is no draft/`enctype`/`formaction`/
+  `target`, no constraint validation, and since `preventDefault` does not exist a
+  handler cannot cancel a submit. Evidence:
+  `a_get_form_encodes_its_successful_controls`,
+  `a_get_form_without_action_goes_back_to_its_own_url`,
+  `a_post_form_sends_its_encoding_as_the_body`,
+  `form_submit_does_not_send_a_submit_button` and
+  `a_select_sends_its_selected_option` (context level),
+  `clicking_a_submit_button_sends_its_form`,
+  `enter_in_a_field_submits_its_form`,
+  `a_form_without_action_goes_back_to_its_own_url` and
+  `a_pressed_submit_button_sends_its_own_name_and_value` (page level), and
+  `a_form_in_an_isolated_frame_is_submitted_through_the_browser` plus
+  `a_post_form_in_an_isolated_frame_sends_its_body_through_the_browser` (process
+  level: clicking the frame's own submit button makes the browser fetch
+  `https://frame.test/result.html` — as a `POST` with body `go=send` for the
+  second — and load it into the **same** child: red in the frame's box, one
+  child frame, the tab's URL unchanged).
+  **A request can carry a body (post transport).** `FetchRequest` now describes
+  the method and the body, not just a URL: `ResourceRequest::post` carries the
+  encoded body, the broker adds `Content-Type: application/x-www-form-urlencoded`
+  and keeps attaching the engine's identity headers (`Origin`, `Referer`,
+  `Cookie`), and `UreqFetcher` sends it with `post`. A transport that cannot send
+  a body refuses the request instead of dropping it (the `Fetcher` default), and
+  a redirect after a submission is followed as a plain `GET` with no body, as a
+  browser does. The navigation request itself travels as
+  `NavigationRequested { url, method, body }` and reaches the frame loader as a
+  `FrameRequest`, so a form submitted in an isolated frame is fetched by the
+  browser's broker, in that frame's process, with no body passing through the
+  parent renderer. Evidence: `a_post_request_reaches_the_fetcher_with_its_body`
+  (the broker forwards method, body and content type, with the document's
+  origin) and the two process tests above.
+  **CSP: whether a script may run (first phase-5 slice).** A document's policy
+  comes from its `Content-Security-Policy` response header (several headers are
+  joined, and the first policy that says anything about scripts is the one
+  enforced) or, only when no header carried one, from a `<meta
+  http-equiv="Content-Security-Policy">`. `script-src` decides, with
+  `default-src` as its fallback for a policy that never names `script-src`. The
+  sources understood are `'none'`, `'self'`, `'unsafe-inline'`, `*`, a scheme
+  (`https:`), and a host with optional scheme and port (`cdn.example`,
+  `*.cdn.example`, `https://cdn.example:8443`); `'self'` compares origins, and
+  `*.cdn.example` matches subdomains only. Enforcement covers inline classic
+  scripts, external classic scripts and ES modules: a blocked script never runs
+  (an external one is not even fetched), the document's console gets
+  `CSP: script blocked by script-src (…)`, and `NavigationReport::scripts` counts
+  only what actually ran. Nonces, hashes and `'strict-dynamic'` are not
+  understood — they are ignored rather than honoured, so a policy that relies on
+  them restricts only what its listed sources allow and never widens. Evidence:
+  `an_inline_script_is_blocked_by_script_src_none`,
+  `an_inline_script_runs_with_unsafe_inline`, `a_meta_policy_blocks_inline_scripts`,
+  `a_policy_without_script_src_or_default_src_is_ignored`,
+  `default_src_is_the_fallback_for_scripts`,
+  `self_allows_the_documents_own_scripts_and_nothing_else`,
+  `a_scheme_source_allows_any_host_on_that_scheme`,
+  `a_host_source_carries_its_scheme_and_port`,
+  `a_wildcard_subdomain_source_matches_subdomains_only` and
+  `a_csp_header_blocks_the_page_scripts` (header → both inline and external
+  blocked, nothing counted, both blocks reported).
+  **A frame's policy governs what its process asks for.** A renderer lists its
+  document's subresources (`resources::collect`) and asks the browser for each
+  one; that list is now filtered by the document's own policy first
+  (`allow_stylesheet`, `allow_image`, `allow_external_script`), so a refused
+  stylesheet, image or classic script is **never requested** — the browser never
+  sees the URL — and the refusal is sent as `Message::Console`. Frames' console
+  output was invisible before: `Session::pump_children` now forwards each child's
+  new console lines into the tab's console, so a frame's policy refusals and
+  script errors are visible from the tab. Evidence:
+  `a_frame_policy_blocks_its_subresource_requests` (process: a frame served with
+  `style-src 'none'; img-src 'none'` never asks for its `/s.css` or `/a.png`,
+  both refusals reach the tab's console, and the frame still paints; the control
+  without the header asks for both).
+  **A document's policy travels with it into its process.** Until this step a
+  renderer-loaded document only ever saw its own `<meta>` policy: the response
+  header stayed with whoever fetched the document, so an isolated frame's header
+  CSP was lost on the way to its process and its scripts ran unrestricted. The
+  chain now carries it: `ResourceReply` keeps the frame's response headers, the
+  browser forwards them in `LoadDocument` (`Session::load_with_headers`,
+  also used for reloads), the renderer calls `set_csp` before anything runs (the
+  header wins over `<meta>`, as in `navigate`), and the shell does the same for a
+  top-level document (`RemotePage::load_url` passes the fetch's headers).
+  Evidence: `a_frame_header_policy_blocks_its_scripts` (process: a frame served
+  with `script-src 'none'` never navigates — the browser is asked for its
+  document only — while the same document without the header navigates the
+  frame, so the policy, not something else, is what stopped it). Subresources
+  and images of an isolated frame are still not fetched by its own process, so
+  there is nothing else for its policy to police there yet.
+  **`img-src` and `style-src`: passive subresources.** Same grammar, with
+  `default-src` as fallback; the message names the directive that actually
+  decided (`directive_sources` now returns it), so a page under `default-src`
+  reports `default-src`, not `img-src`. Images are checked **before** any bytes
+  are fetched and before a `data:` URL is decoded, so `img-src 'none'` blocks an
+  inline image too. Stylesheets are fetched during navigation, before the page
+  exists, so the policy is read there from the response header (or the `<meta>`
+  when the header carried none, read from the parsed document) and the refusals
+  are reported on the page's console once it exists. Inline `<style>` blocks and
+  `style` attributes are **not** policed (`style-src 'unsafe-inline'` semantics
+  are not implemented). Evidence: `img_and_style_policies_take_self_and_default_src`,
+  `a_data_image_is_blocked_by_img_src_none` (blocked: nothing decoded; control:
+  the same document decodes its image),
+  `an_image_from_a_disallowed_origin_is_not_fetched`,
+  `a_stylesheet_from_a_blocked_source_is_not_applied` (pixel stays white under
+  `style-src 'none'`, turns green without a policy) and
+  `a_meta_style_src_policy_blocks_a_stylesheet`.
+  **`connect-src`: what a document's script may reach.** Same grammar, with
+  `default-src` as fallback. The policy travels with the document: `set_csp`
+  installs it on the document's `WebState` (header and `<meta>` both), and
+  `fetch` consults it before anything else — a refused destination is **never
+  contacted**, the promise rejects with `TypeError: Failed to fetch` (a page must
+  not be able to read a body by ignoring the status) and the console gets
+  `CSP: fetch blocked by connect-src (<url>)`. `XMLHttpRequest` is a stub that
+  answers 200 without touching the network, so there is nothing for the policy to
+  police there yet. The directive lookup moved to one shared helper
+  (`swiftforge_net::csp::directive_sources`), used by `script-src`'s siblings:
+  `frame-src`, `frame-ancestors` and `connect-src`. Evidence:
+  `connect_src_none_refuses_every_destination`,
+  `connect_src_self_allows_only_the_documents_origin`,
+  `default_src_is_connect_src_fallback`, `connect_src_wins_over_default_src`,
+  `a_policy_without_connections_has_no_connect_policy` (net),
+  `a_fetch_to_a_refused_destination_is_never_made` (webapi: no request reaches
+  the fetcher, the refusal is reported and the promise rejects),
+  `a_fetch_to_an_allowed_destination_is_made`,
+  `a_document_without_a_connect_policy_is_unrestricted`, and
+  `a_connect_src_policy_reaches_the_documents_fetch` (page: the document's own
+  policy reaches its script's `fetch`).
+  **`frame-src`: what a document may frame.** The same source grammar, from the
+  *parent's* policy, with `child-src` and then `default-src` as fallbacks
+  (`frame-ancestors` has none). The page checks it itself, so a blocked frame is
+  never fetched, never rendered here and never handed to the browser as an
+  isolated frame: its box stays as the parent painted it and the console gets
+  `CSP: frame blocked by frame-src (<url>)`. `srcdoc` frames are not checked
+  (`about:srcdoc` is not a network URL). While wiring this we found and closed a
+  real gap: a document loaded by the renderer never had its `<meta>` policy
+  applied at all, so an isolated document's own `<meta>` CSP was ignored; the
+  renderer now applies it before anything runs, like the browser does for a
+  header. Evidence: `frame_src_blocks_a_frame_from_a_disallowed_origin`,
+  `child_src_and_default_src_are_frame_src_fallbacks`,
+  `a_policy_that_never_names_frames_leaves_them_alone`,
+  `an_isolated_frame_from_a_blocked_source_is_not_reported`,
+  `a_local_frame_from_a_blocked_source_is_not_created` (page) and
+  `a_meta_frame_src_policy_stops_the_isolated_frame` (process: `<meta>` policy,
+  no frame fetch, no child process, box white).
+  **`frame-ancestors`: whether a document may be embedded.** The same source
+  grammar as scripts, read from the frame document's own CSP header, with **no**
+  `default-src` fallback: `frame-ancestors 'none'` refuses every ancestor.
+  Enforcement sits with whoever holds both the frame's response headers and its
+  ancestor's URL — the page itself for a same-site frame it renders, and the
+  browser for an isolated frame (`ResourceReply` now carries the response
+  headers). A refused frame leaves its box as the parent painted it, no child
+  renderer is spawned, and the console gets `frame <url>: refused to be framed
+  (Content-Security-Policy: …)`; a frame that navigates into a refusing document
+  keeps its previous document. Limits: only the nearest ancestor is checked (the
+  chain is not walked), and a top-level document's `frame-ancestors` has no
+  effect because nothing embeds it. Evidence: `a_policy_without_frame_ancestors_allows_framing`,
+  `frame_ancestors_none_refuses_every_ancestor`,
+  `frame_ancestors_self_allows_the_documents_own_origin`,
+  `frame_ancestors_takes_hosts_and_wildcards`,
+  `framing_refused_reads_the_response_header` (net), and
+  `a_frame_that_refuses_its_ancestor_is_not_created` (page, with a control that
+  the same document *is* framed without the header) and
+  `a_frame_that_refuses_its_ancestor_is_not_composited` (process: reported, no
+  child process, box stays white).
+  **CORS on `fetch` (first phase-5 slice).** A `fetch` response is readable
+  when the target is same-origin, or when the response carries
+  `Access-Control-Allow-Origin` equal to the document's origin (or `*`, the last
+  header winning as in a browser). Otherwise the promise **rejects** with
+  `TypeError: Failed to fetch` and the refusal is written to the console
+  (`CORS: fetch to … blocked`), so a page cannot get a cross-origin body by
+  ignoring the status — the body never leaves the interpreting code. Identity
+  headers stay the engine's (`Origin`, `Referer`, cookies), unchanged by this
+  check. A document with an opaque origin (`file://` fixture, mirror) is not
+  policed, as before, so local pages still load their own data. Deliberate
+  subset: no preflight (`OPTIONS`), no `mode`/`credentials` distinction (the
+  engine's requests are always credentialed and the cookie jar is partitioned
+  per site, so `*` is accepted as well as an exact echo), no
+  `Access-Control-Expose-Headers`/`Max-Age`, and subresource loads (images,
+  scripts, styles, frame documents) are not CORS-checked yet. Evidence:
+  `a_cross_origin_fetch_without_cors_is_refused` (rejected + console line),
+  `a_cross_origin_fetch_allowed_by_the_server_is_readable`,
+  `a_wildcard_allow_origin_is_accepted` and
+  `a_same_origin_fetch_needs_no_cors_header`.
+  **Same-origin policy for frame access (first phase-5 slice).**
+  `contentDocument` and `contentWindow` answer `null` when the frame's URL is a
+  different origin from the reading document — whether the frame has loaded or
+  only carries a `src` attribute — instead of handing over a document. A frame
+  with no URL (`srcdoc`, `about:blank`) inherits its parent's origin and stays
+  readable, and mirror/path documents (fixtures) have no origin to compare and
+  stay readable, so only a real cross-origin frame is refused. Evidence:
+  `a_cross_origin_frame_is_not_readable_from_script` (both properties are
+  `null`) and `a_same_origin_frame_stays_readable`. This surfaced a bug in the
+  interpreter: a `null` returned by the host was treated as "property not
+  found" and fell through to the prototype chain, so no host property could
+  ever really be `null`; `None` now means "not found" and an explicit `null`
+  is a value. The whole workspace suite was re-run against that change.
+  What is still missing: `multipart/form-data` (a file input cannot be sent),
+  `enctype` or any encoding other than url-encoded, the
+  `formaction`/`target`/validation parts of the form model, cancelable submits,
+  `window.location = …`
+  and `location.hash = …` (writes to the window object, not to our location
+  object, so they are still plain properties); the keyboard has no caret,
+  no selection, no `preventDefault` and no `document.activeElement`, `Tab`
+  focus order is not walked, IME and dead keys are not composed, and a page with
+  no focused control receives no key events at all; `frame-ancestors` is not
+  enforced, the script-level frame model is still a same-process document (now
+  readable only same-origin), `script-src` is enforced for scripts, and the rest
+  of phase 5 (CORS preflight and subresources, CSP for other resource types,
+  mixed content) is absent. Invariant 1 therefore now holds by construction for the frame
+  *document* in the app (the parent's renderer never receives it), frame access
+  is policed, and keys reach a frame's document without passing through the
+  parent; it remains open for everything phase 5 owes. Blast
+  containment (invariant 2) remains met.
 
 ## Non-goals
 

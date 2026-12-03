@@ -19,6 +19,8 @@ pub enum BoxKind {
     Grid,
     /// An image element.
     Image,
+    /// An `<iframe>`: a nested document painted into the box.
+    Frame,
 }
 
 /// A layout box. Distinct from the DOM node; references it by id.
@@ -79,6 +81,8 @@ pub struct LayoutBox {
     pub grid_row_gap: f32,
     /// For image elements: source URL.
     pub image_src: String,
+    /// For `<iframe>` elements: the `src` as written (empty when absent).
+    pub frame_src: String,
     /// Position mode: 0=static,1=relative,2=absolute,3=fixed,4=sticky.
     pub position: u8,
     /// Offsets for positioned elements (NaN = auto).

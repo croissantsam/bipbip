@@ -10,3 +10,5 @@ workspace = true
 
 [dependencies]
 swiftforge-ipc = { path = "../swiftforge-ipc" }
+swiftforge-net = { path = "../swiftforge-net", default-features = false }
+swiftforge-origin = { path = "../swiftforge-origin" }

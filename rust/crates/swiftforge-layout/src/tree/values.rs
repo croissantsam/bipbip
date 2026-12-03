@@ -9,17 +9,28 @@ pub(crate) fn resolve_background(style: &ComputedStyle) -> Option<(u8, u8, u8, f
     if let Some(c) = style.get("background-color").and_then(|v| v.to_rgba()) {
         return Some(c);
     }
+    // `background: #ff0000` is stored as a colour, not as raw text, so the
+    // colour form has to be tried before giving up on the declaration.
+    if let Some(c) = style.get("background").and_then(|v| v.to_rgba()) {
+        return Some(c);
+    }
     let shorthand = style.get("background").and_then(css_text)?;
     if shorthand.to_ascii_lowercase().contains("gradient(") {
         return None;
     }
-    style
-        .get("background")
-        .and_then(|v| v.to_rgba())
-        .or_else(|| {
-            let first = pick_shorthand(&shorthand, 0);
-            swiftforge_css::parse_value(first.trim()).and_then(|v| v.to_rgba())
-        })
+    background_shorthand_color(&shorthand)
+}
+
+/// The colour layer of a `background` shorthand: the first token that parses
+/// as a colour, so `url(a.png) no-repeat #fff` still yields white.
+fn background_shorthand_color(shorthand: &str) -> Option<(u8, u8, u8, f32)> {
+    if let Some(c) = swiftforge_css::parse_value(shorthand).and_then(|v| v.to_rgba()) {
+        return Some(c);
+    }
+    shorthand
+        .split_whitespace()
+        .filter_map(|token| swiftforge_css::parse_value(token).and_then(|v| v.to_rgba()))
+        .next()
 }
 
 /// Resolve `background-image` (or a gradient in the `background` shorthand) to
@@ -349,6 +360,7 @@ pub(crate) fn make_text_box(text: String, lines: Vec<LineBox>, w: f32, h: f32, f
         grid_col_gap: 0.0,
         grid_row_gap: 0.0,
         image_src: String::new(),
+        frame_src: String::new(),
         position: 0,
         off_top: f32::NAN,
         off_left: f32::NAN,

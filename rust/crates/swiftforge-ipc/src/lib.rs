@@ -18,11 +18,15 @@
 mod codec;
 mod message;
 mod pipe;
+#[cfg(unix)]
+pub mod shm;
 mod transport;
 
 pub use codec::{decode_frame, encode_frame, FrameReader, FrameWriter, IpcError, MAX_FRAME_BYTES};
 pub use message::{
-    ConsoleLevel, Credentials, Direction, InputEvent, Message, Rect, RequestId, ResourceKind,
+    ConsoleLevel, Credentials, Direction, FrameBox, InputEvent, Message, NavMethod, QueryKind,
+    QueryValue,
+    Rect, RequestId, ResourceKind, TextRun,
 };
 pub use pipe::PipeTransport;
 pub use transport::{pair, Loopback, Transport};

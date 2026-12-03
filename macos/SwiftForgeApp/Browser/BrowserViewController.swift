@@ -44,6 +44,7 @@ final class BrowserViewController: NSViewController {
         buildContent()
 
         page = engine.makePage()
+        enableFrameIsolation()
         loadFixture()
     }
 
@@ -80,6 +81,18 @@ final class BrowserViewController: NSViewController {
         }
     }
 
+    /// ADR 0010: cross-site iframes run in their own renderer process once the
+    /// shell installs a frame loader. The in-process engine has no second
+    /// process to put them in, so isolation only applies to the out-of-process
+    /// backend; without it a frame of another site stays in the parent's
+    /// renderer, as before.
+    private func enableFrameIsolation() {
+        guard let page, page.isRemote else { return }
+        if !page.setFrameIsolation(true) {
+            NSLog("frame isolation unavailable: \(SFResult.lastError() ?? "unknown")")
+        }
+    }
+
     /// Load Google as the default home page, then render.
     private func loadFixture() {
         guard let page else { return }
@@ -108,8 +121,36 @@ final class BrowserViewController: NSViewController {
         view.window?.makeFirstResponder(contentView)
     }
 
+    /// The engine's name for a key event: the literal characters for printable
+    /// input, a named key for the ones a text control treats specially.
+    private static func engineKey(for event: NSEvent) -> String? {
+        switch event.keyCode {
+        case 51: return "Backspace"
+        case 36, 76: return "Enter"
+        case 53: return "Escape"
+        case 123: return "ArrowLeft"
+        case 124: return "ArrowRight"
+        case 125: return "ArrowDown"
+        case 126: return "ArrowUp"
+        default:
+            guard let chars = event.characters, !chars.isEmpty,
+                  chars.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7f })
+            else { return nil }
+            return chars
+        }
+    }
+
     private func handleKey(_ event: NSEvent) {
-        guard let page, searchNode > 0 else { return }
+        guard let page else { return }
+        // The page's own keyboard first: a click on a text control focuses it,
+        // and the engine edits it and repaints. What it takes, the shell leaves
+        // alone — the search-box fallback below is only for pages that do not
+        // take the key themselves.
+        if let key = Self.engineKey(for: event), page.key(key) {
+            presentCurrentFrame()
+            return
+        }
+        guard searchNode > 0 else { return }
         if event.keyCode == 13 { // Enter -> search
             let q = searchText.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
             searchText = ""
@@ -293,6 +334,19 @@ final class BrowserViewController: NSViewController {
         // Trackpads report pixel deltas; a classic wheel reports line counts
         // (±1 per notch), which would otherwise move the page by one pixel.
         let deltaY = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 24.0
+        // A wheel over an isolated cross-site frame scrolls that frame's own
+        // document (ADR 0010); only the rest of the surface scrolls the page.
+        // The surface is unflipped, so flip y the way hit-testing does.
+        let p = contentView.convert(event.locationInWindow, from: nil)
+        let scaleX = CGFloat(page.pixelWidth) / max(1, contentView.bounds.width)
+        let scaleY = CGFloat(page.pixelHeight) / max(1, contentView.bounds.height)
+        let pointX = Float(p.x * scaleX)
+        let pointY = Float((contentView.bounds.height - p.y) * scaleY)
+        if page.scrollChild(x: pointX, y: pointY, dy: -Float(deltaY)) {
+            lastScrollAt = Date()
+            presentCurrentFrame()
+            return
+        }
         let maxScroll = max(0, page.contentHeight - Float(contentView.bounds.height))
         let next = page.scrollY - Float(deltaY)
         // Engine-side scroll only re-rasterizes its cached layout (~1.5 ms), so

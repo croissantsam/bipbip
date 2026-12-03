@@ -87,3 +87,18 @@ fn non_html_is_error() {
     f.route("http://site.test/data", "application/json", "{}");
     assert!(navigate(&f, "http://site.test/data", vp()).is_err());
 }
+#[test]
+fn a_script_assignment_to_location_asks_for_a_navigation() {
+    let mut f = MockFetcher::new();
+    f.route(
+        "http://site.test/page.html",
+        "text/html",
+        "<html><body><script>location.href = '/next.html'</script></body></html>",
+    );
+    let (mut page, _) = navigate(&f, "http://site.test/page.html", vp()).unwrap();
+    assert_eq!(
+        page.take_navigation().map(|n| n.url).as_deref(),
+        Some("http://site.test/next.html"),
+        "the page must report the URL its script assigned"
+    );
+}

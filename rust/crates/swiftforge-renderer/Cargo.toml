@@ -9,12 +9,18 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+swiftforge-display = { path = "../swiftforge-display" }
+swiftforge-html = { path = "../swiftforge-html" }
 swiftforge-ipc = { path = "../swiftforge-ipc" }
+swiftforge-net = { path = "../swiftforge-net", default-features = false }
 swiftforge-origin = { path = "../swiftforge-origin" }
 swiftforge-page = { path = "../swiftforge-page" }
+swiftforge-render = { path = "../swiftforge-render" }
+url = "2"
 
 [dev-dependencies]
 swiftforge-browser = { path = "../swiftforge-browser" }
+swiftforge-ffi = { path = "../swiftforge-ffi" }
 
 [[bin]]
 name = "swiftforge-renderer"

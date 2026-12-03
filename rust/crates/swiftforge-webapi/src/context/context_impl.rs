@@ -19,6 +19,17 @@ impl Context for WebContext {
 
         // iframe nested-document model.
         let tag = self.dom_handle.doc(doc_key).borrow().node(node).tag().unwrap_or("").to_string();
+        // `form.submit()`: the request its submit button would make.
+        if key == "submit" && tag == "form" {
+            let state = self.state.clone();
+            let dom = self.dom_handle.doc(doc_key);
+            return Some(Value::Function(Rc::new(Function::Native(Box::new(
+                move |_i, _t, _a| {
+                    crate::forms::submit(&dom, &state, node);
+                    Ok(Value::Undefined)
+                },
+            )))));
+        }
         if tag == "template" && key == "content" {
             let dom = self.dom_handle.doc(doc_key);
             let kids: Vec<swiftforge_dom::NodeId> = { let d = dom.borrow(); d.node(node).children().to_vec() };
@@ -91,6 +102,20 @@ impl Context for WebContext {
     }
 
     fn set_prop(&self, object: &Value, key: &str, value: Value) -> bool {
+        // `location.href = …` is an assignment to an accessor in a browser, and
+        // it navigates. The location object is ours, so this write is where the
+        // request has to start.
+        if key == "href" && self.is_location(object) {
+            let base = self.state.page_url.borrow().clone();
+            let resolved = resolve_against(&base, &value.to_string());
+            // A browser shows the new URL straight away; the document itself
+            // moves when the embedder loads it.
+            if let Value::Object(obj) = object {
+                obj.borrow_mut().set("href", Value::string(resolved.clone()));
+            }
+            *self.state.pending_navigation.borrow_mut() = Some(NavigationRequest::get(resolved));
+            return true;
+        }
         let node = match unwrap_node(object) { Some(n) => n, None => return false };
         let doc_key = unwrap_doc_key(object);
         let tag = self.dom_handle.doc(doc_key).borrow().node(node).tag().unwrap_or("").to_string();
@@ -232,6 +257,16 @@ impl Context for WebContext {
     fn call_method(&self, this: &Value, method: &str, args: Vec<Value>) -> Option<swiftforge_js::Result<Value>> {
         let node = unwrap_node(this)?;
         let doc_key = unwrap_doc_key(this);
+
+        // `form.submit()`: encode the form and ask the embedder to load it.
+        if method == "submit" {
+            let dom = self.dom_handle.doc(doc_key);
+            let is_form = dom.borrow().node(node).tag() == Some("form");
+            if is_form {
+                crate::forms::submit(&dom, &self.state, node);
+                return Some(Ok(Value::Undefined));
+            }
+        }
 
         if method == "addEventListener" {
             let event_type = args.first().map(|v| v.to_string()).unwrap_or_default();
@@ -583,5 +618,16 @@ impl Context for WebContext {
             return timers.fire_due();
         }
         None
+    }
+}
+
+impl WebContext {
+    /// Whether `object` is the window's `location` (and not a plain object that
+    /// happens to have an `href`).
+    fn is_location(&self, object: &Value) -> bool {
+        match (object, self.state.location_obj.borrow().as_ref()) {
+            (Value::Object(a), Some(Value::Object(b))) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 }

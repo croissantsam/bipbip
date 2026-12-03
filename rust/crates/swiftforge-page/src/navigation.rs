@@ -32,6 +32,7 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
     let resp = fetcher
         .fetch(url, RedirectPolicy::default())
         .map_err(|e| e.to_string())?;
+    let response_headers = resp.headers.clone();
     let resource = resp.into_resource();
     let dbg = std::env::var("SF_DEBUG_TIME").is_ok();
     if dbg { eprintln!("[time] doc fetch {:?}", t0.elapsed()); }
@@ -59,6 +60,14 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
     let mut seen = HashSet::new();
 
     // Stylesheets: <link rel="stylesheet" href="...">
+    //
+    // CSP: stylesheets are fetched before the page exists, so the document's
+    // policy is read here (header first, `<meta>` only when the header carried
+    // none) and a refusal is reported once the page — and its console — does.
+    let style_policy = csp_header(&response_headers)
+        .or_else(|| meta_csp(&doc))
+        .and_then(|policy| crate::csp::SubresourcePolicy::styles(&policy));
+    let mut blocked_styles: Vec<(String, &'static str)> = Vec::new();
     let mut css = String::new();
     for id in doc.descendants(doc.root()) {
         let node = doc.node(id);
@@ -71,6 +80,12 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
             if is_sheet {
                 if let Some(href) = node.attributes().get("href") {
                     let abs = resolve(&base, href);
+                    if let Some(policy) = &style_policy {
+                        if !policy.allows_url(&abs, &final_url) {
+                            blocked_styles.push((abs.clone(), policy.directive()));
+                            continue;
+                        }
+                    }
                     if seen.insert(abs.clone()) {
                         match broker.fetch(&abs, RedirectPolicy::default()) {
                             Ok(r) => {
@@ -93,6 +108,17 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
     if dbg { eprintln!("[time] parse+css {:?}", t0.elapsed()); }
     page.set_fetcher(Rc::new(broker.clone()));
     page.set_page_url(final_url.clone());
+    // CSP: the response header is the document's policy, and a `<meta>` can add
+    // one only when the response carried none (ADR 0010, phase 5).
+    if let Some(policy) = csp_header(&response_headers) {
+        page.set_csp(&policy);
+    }
+    page.apply_meta_csp();
+    for (url, directive) in blocked_styles {
+        page.log(format!(
+            "CSP: stylesheet blocked by {directive} ({url})"
+        ));
+    }
     if !css.is_empty() {
         page.add_author_css(&css);
     }
@@ -110,7 +136,15 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
                     .map(|t| !t.eq_ignore_ascii_case("module"))
                     .unwrap_or(true)
         })
-        .filter_map(|id| doc.node(id).attributes().get("src").map(|s| (id, resolve(&base, s))))
+        .filter_map(|id| {
+            let src = doc.node(id).attributes().get("src")?;
+            let url = resolve(&base, src);
+            // CSP: a blocked script is never fetched.
+            if !page.allow_external_script(&url) {
+                return None;
+            }
+            Some((id, url))
+        })
         .collect();
     for (sid, src) in script_srcs {
         if !seen.insert(src.clone()) {
@@ -146,6 +180,9 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
                     .get("type")
                     .map(|t| !t.eq_ignore_ascii_case("module"))
                     .unwrap_or(true)
+                // A blocked script does not count as run (and is reported once,
+                // when the executor skips it).
+                && page.policy_allows_inline()
         })
         .count();
     if let Err(e) = page.run_inline_scripts_err() {
@@ -197,6 +234,10 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
         .collect();
     for (raw, abs) in img_srcs {
         if !seen.insert(abs.clone()) {
+            continue;
+        }
+        // `img-src` applies before the bytes are fetched — and to `data:` too.
+        if !page.allow_image(&abs) {
             continue;
         }
         // Inline `data:` images (e.g. base64 PNG) are decoded directly.
@@ -256,6 +297,10 @@ fn load_modules<F: Fetcher>(
         .collect();
     for src in specs {
         if let Some(url) = src {
+            // CSP applies to module scripts too.
+            if !page.allow_external_script(&url) {
+                continue;
+            }
             if !seen.insert(url.clone()) {
                 continue;
             }
@@ -309,7 +354,7 @@ fn resolve(base: &str, href: &str) -> String {
 /// Recursively fetch a module's import graph and register each module source
 /// under its absolute URL and its root-relative path, so relative and absolute
 /// import specifiers resolve. `root` is the suite root URL prefix to strip.
-pub fn load_module_graph<F: Fetcher>(
+pub fn load_module_graph<F: Fetcher + ?Sized>(
     page: &mut InteractivePage,
     fetcher: &F,
     entry_url: &str,
@@ -321,11 +366,17 @@ pub fn load_module_graph<F: Fetcher>(
         if !seen.insert(url.clone()) {
             continue;
         }
-        let resp = fetcher
-            .fetch(&url, RedirectPolicy::default())
-            .map_err(|e| format!("{url}: {e}"))?;
-        let res = resp.into_resource();
-        let source = res.text();
+        // An entry may already be registered (an inline module, whose source
+        // never came from the network): never fetch that synthetic URL.
+        let source = match page.module_source(&url) {
+            Some(src) => src,
+            None => {
+                let resp = fetcher
+                    .fetch(&url, RedirectPolicy::default())
+                    .map_err(|e| format!("{url}: {e}"))?;
+                resp.into_resource().text()
+            }
+        };
         // Register under absolute URL and root-relative path.
         page.register_module(&url, &source);
         // Load the source map (for minified name linking).
@@ -450,4 +501,37 @@ fn percent_decode_bytes(s: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+/// The document's `Content-Security-Policy` header, if any. Several headers are
+/// joined into a policy list, which the parser walks in order.
+/// The `Content-Security-Policy` a response carried, joined when there are
+/// several headers.
+pub fn csp_header(headers: &[(String, String)]) -> Option<String> {
+    let values: Vec<String> = headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("content-security-policy"))
+        .map(|(_, value)| value.clone())
+        .collect();
+    if values.is_empty() {
+        None
+    } else {
+        Some(values.join(", "))
+    }
+}
+
+/// The document's own `<meta http-equiv="content-security-policy">` policy, if
+/// any. A response header always wins, so this is only consulted without one.
+fn meta_csp(doc: &swiftforge_dom::Document) -> Option<String> {
+    doc.descendants(doc.root()).into_iter().find_map(|id| {
+        let node = doc.node(id);
+        if node.tag() != Some("meta") {
+            return None;
+        }
+        let equiv = node.attributes().get("http-equiv")?;
+        if !equiv.eq_ignore_ascii_case("content-security-policy") {
+            return None;
+        }
+        node.attributes().get("content").map(|c| c.to_string())
+    })
 }

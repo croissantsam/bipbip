@@ -13,6 +13,7 @@
 | Absolute positioning of children | ✅ | Single pass after build |
 | Flexbox (row/column, single line) | ✅ | content-sized children |
 | `display: none` | ✅ | removed from flow (zero size) |
+| Replaced boxes: `<img>`, `<svg>`, `<iframe>` | ✅ | iframe default 300x150; its nested page is rendered separately and clipped to the box (tests in `swiftforge-page/tests/iframes.rs`) |
 
 ## Not supported
 
