@@ -330,7 +330,19 @@ impl<'a> Builder<'a> {
                     .filter(|w| *w > 0.0)
             });
         if let Some(width) = declared {
-            return (width, width, edges);
+            // With `box-sizing: border-box` the authored width already includes the
+            // cell's padding and border; otherwise it is the content width.
+            let border_box = matches!(
+                style.get("box-sizing"),
+                Some(swiftforge_css::Value::Ident(s)) | Some(swiftforge_css::Value::Raw(s))
+                    if s.trim() == "border-box"
+            );
+            let inner = if border_box {
+                (width - edges).max(0.0)
+            } else {
+                width
+            };
+            return (inner, inner, edges);
         }
         let inherited = TextRunSpec {
             start: 0,

@@ -165,6 +165,36 @@ impl<'a> Builder<'a> {
         // shorthand (`1px solid #ccc`), not a spacing value.
         let resolved_border = resolve_border(&style, font_size, avail_width, color);
         let border = resolved_border.0;
+        // `box-sizing: border-box` measures `width`, `height`, `min-*` and `max-*`
+        // from the border box: padding and border come out of the authored size
+        // instead of adding to it. Every length below is therefore kept as a
+        // content-box length, with the edges subtracted once here.
+        let border_box = matches!(
+            style.get("box-sizing"),
+            Some(swiftforge_css::Value::Ident(s)) | Some(swiftforge_css::Value::Raw(s))
+                if s.trim() == "border-box"
+        );
+        let horizontal_edges = padding.horizontal() + border.horizontal();
+        let vertical_edges = padding.vertical() + border.vertical();
+        let content_size = |value: f32, edges: f32| {
+            if border_box {
+                (value - edges).max(0.0)
+            } else {
+                value
+            }
+        };
+        let min_width = content_size(min_width, horizontal_edges);
+        let max_width = if max_width.is_finite() {
+            content_size(max_width, horizontal_edges)
+        } else {
+            max_width
+        };
+        let min_height = content_size(min_height, vertical_edges);
+        let max_height = if max_height.is_finite() {
+            content_size(max_height, vertical_edges)
+        } else {
+            max_height
+        };
 
         // Resolve position offsets.
         let position = match style.get("position") {
@@ -215,6 +245,7 @@ impl<'a> Builder<'a> {
             .get("width")
             .map(|v| v.to_px(font_size, outer))
             .filter(|w| *w > 0.0)
+            .map(|w| content_size(w, horizontal_edges))
             .unwrap_or(content_width);
 
         // display:none removes the box from layout entirely.
@@ -566,12 +597,17 @@ impl<'a> Builder<'a> {
             .get("height")
             .map(|v| v.to_px(font_size, 0.0))
             .filter(|h| *h > 0.0)
+            .map(|h| content_size(h, vertical_edges))
             .unwrap_or(if is_image || is_frame { layout.rect.height } else { cursor_y });
         layout.rect.height = content_h.min(max_height).max(min_height);
         // Explicit width overrides content/intrinsic width (e.g. width:100%).
         // Percentages resolve against the available width, not the viewport: in
         // an intrinsic (width-0) container `width:100%` is indefinite, not 1280px.
-        let explicit_w = style.get("width").map(|v| v.to_px(font_size, outer)).filter(|w| *w > 0.0);
+        let explicit_w = style
+            .get("width")
+            .map(|v| v.to_px(font_size, outer))
+            .filter(|w| *w > 0.0)
+            .map(|w| content_size(w, horizontal_edges));
         if let Some(w) = explicit_w {
             layout.rect.width = w;
         }

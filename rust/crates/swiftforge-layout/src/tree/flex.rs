@@ -204,13 +204,29 @@ impl<'a> Builder<'a> {
             }
             layout.rect.height = cross_extent;
         }
+        // A `box-sizing: border-box` container measures its authored size from the
+        // border box, so its own edges come out of the width and height.
+        let border_box = matches!(
+            style.get("box-sizing"),
+            Some(swiftforge_css::Value::Ident(s)) | Some(swiftforge_css::Value::Raw(s))
+                if s.trim() == "border-box"
+        );
+        let edges_x = layout.padding.horizontal() + layout.border.horizontal();
+        let edges_y = layout.padding.vertical() + layout.border.vertical();
+        let content_of = |value: f32, edges: f32| {
+            if border_box {
+                (value - edges).max(0.0)
+            } else {
+                value
+            }
+        };
         // Explicit width (e.g. width:100%) resolves against the available width.
         if let Some(w) = style.get("width").map(|v| v.to_px(font_size, width)).filter(|w| *w > 0.0) {
-            layout.rect.width = w;
+            layout.rect.width = content_of(w, edges_x);
         }
         // Explicit height overrides the content/cross height.
         if let Some(h) = style.get("height").map(|v| v.to_px(font_size, pct_basis)).filter(|h| *h > 0.0) {
-            layout.rect.height = h;
+            layout.rect.height = content_of(h, edges_y);
         }
         // `min-width`/`max-width` and `min-height`/`max-height` bound the result
         // (min wins when a floor and a ceiling cross).
