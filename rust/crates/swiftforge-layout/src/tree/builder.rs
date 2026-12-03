@@ -241,11 +241,39 @@ impl<'a> Builder<'a> {
         let outer = avail_width;
         let used_by_edges = margin.horizontal() + padding.horizontal() + border.horizontal();
         let content_width = (outer - used_by_edges).max(0.0);
-        let width = style
+        // `aspect-ratio` supplies the dimension that was not authored: the ratio is
+        // width / height, written `16 / 9`, `16/9` or `1.5`.
+        let aspect_ratio = style
+            .get("aspect-ratio")
+            .and_then(|v| match v {
+                swiftforge_css::Value::Number(n) => Some(*n),
+                swiftforge_css::Value::Ident(s) | swiftforge_css::Value::Raw(s) => {
+                    let mut parts = s.split('/');
+                    let first = parts.next()?.trim().parse::<f32>().ok()?;
+                    match parts.next() {
+                        Some(second) => {
+                            let second = second.trim().parse::<f32>().ok()?;
+                            (second > 0.0).then_some(first / second)
+                        }
+                        None => Some(first),
+                    }
+                }
+                _ => None,
+            })
+            .filter(|ratio| *ratio > 0.0);
+        let declared_height = style
+            .get("height")
+            .map(|v| v.to_px(font_size, 0.0))
+            .filter(|h| *h > 0.0)
+            .map(|h| content_size(h, vertical_edges));
+        let declared_width = style
             .get("width")
             .map(|v| v.to_px(font_size, outer))
             .filter(|w| *w > 0.0)
-            .map(|w| content_size(w, horizontal_edges))
+            .map(|w| content_size(w, horizontal_edges));
+        // A lone height plus a ratio gives the width.
+        let width = declared_width
+            .or_else(|| aspect_ratio.zip(declared_height).map(|(ratio, h)| h * ratio))
             .unwrap_or(content_width);
 
         // display:none removes the box from layout entirely.
@@ -593,21 +621,18 @@ impl<'a> Builder<'a> {
         }
 
         // Explicit height overrides content height.
-        let content_h = style
-            .get("height")
-            .map(|v| v.to_px(font_size, 0.0))
-            .filter(|h| *h > 0.0)
-            .map(|h| content_size(h, vertical_edges))
-            .unwrap_or(if is_image || is_frame { layout.rect.height } else { cursor_y });
+        // A width plus a ratio gives the height; the ratio also beats an image's
+        // intrinsic height, as it does in CSS.
+        let content_h = declared_height.unwrap_or_else(|| match aspect_ratio {
+            Some(ratio) => width / ratio,
+            None if is_image || is_frame => layout.rect.height,
+            None => cursor_y,
+        });
         layout.rect.height = content_h.min(max_height).max(min_height);
         // Explicit width overrides content/intrinsic width (e.g. width:100%).
         // Percentages resolve against the available width, not the viewport: in
         // an intrinsic (width-0) container `width:100%` is indefinite, not 1280px.
-        let explicit_w = style
-            .get("width")
-            .map(|v| v.to_px(font_size, outer))
-            .filter(|w| *w > 0.0)
-            .map(|w| content_size(w, horizontal_edges));
+        let explicit_w = declared_width;
         if let Some(w) = explicit_w {
             layout.rect.width = w;
         }
