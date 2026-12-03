@@ -65,6 +65,10 @@ pub struct LayoutBox {
     /// For wrapping flex containers: how the lines share the cross axis.
     /// 0=stretch/start 1=center 2=end 3=space-between 4=space-around 5=space-evenly.
     pub align_content: u8,
+    /// For a flex item: its own cross-axis alignment, overriding the container's
+    /// `align-items`. `None` is `align-self: auto`.
+    /// 0=stretch 1=start 2=center 3=end.
+    pub align_self: Option<u8>,
     /// Gap between flex children (px).
     pub gap: f32,
     /// flex-grow (default 0): share of positive free space.

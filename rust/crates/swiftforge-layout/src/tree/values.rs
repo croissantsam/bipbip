@@ -423,6 +423,7 @@ pub(crate) fn make_text_box(
         justify_content: 0,
         align_items: 0,
         align_content: 0,
+        align_self: None,
         gap: 0.0,
         flex_grow: 0.0,
         flex_shrink: 1.0,

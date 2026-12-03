@@ -157,17 +157,19 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     if column {
         let mut offset = 0.0;
         for (i, child) in plant.children.iter_mut().enumerate() {
+            // `align-self` overrides the container's `align-items` for this item.
+            let align = child.align_self.unwrap_or(ai);
             // Default align-items:stretch — a column flex item fills the cross
             // (width) axis (the pct_basis-derived explicit width already set on
             // the box is preserved by taking the max).
-            if ai == 0 {
+            if align == 0 {
                 let stretched = (plant.rect.width - child.margin.horizontal() - child.padding.horizontal() - child.border.horizontal()).max(0.0);
                 if stretched > child.rect.width {
                     child.rect.width = stretched;
                 }
             }
             let cross_free = (plant.rect.width - (child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal())).max(0.0);
-            let cross_offset = match ai {
+            let cross_offset = match align {
                 1 => 0.0,
                 2 => cross_free / 2.0,
                 3 => cross_free,
@@ -365,8 +367,10 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             }
             // `align-items: stretch` (the default) fills the line's height: an
             // item shorter than its line grows to it, so rows of cards and columns
-            // of a toolbar line up. A taller item keeps its own size.
-            if ai == 0 {
+            // of a toolbar line up. A taller item keeps its own size, and
+            // `align-self` can send one item back to its own height.
+            let align = child.align_self.unwrap_or(ai);
+            if align == 0 {
                 let filled = (line_height
                     - child.margin.vertical()
                     - child.padding.vertical()
@@ -377,7 +381,7 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
                 }
             }
             let cross_free = (line_height - (child.rect.height + child.margin.vertical() + child.padding.vertical() + child.border.vertical())).max(0.0);
-            let cross_offset = match ai {
+            let cross_offset = match align {
                 1 => 0.0,
                 2 => cross_free / 2.0,
                 3 => cross_free,

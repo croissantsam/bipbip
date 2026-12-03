@@ -37,6 +37,7 @@ impl<'a> Builder<'a> {
                     justify_content: 0,
                     align_items: 0,
                     align_content: 0,
+                    align_self: None,
                     gap: 0.0,
                     flex_grow: 0.0,
                     flex_shrink: 1.0,
@@ -113,6 +114,18 @@ impl<'a> Builder<'a> {
         // `None` = auto (content size); `Some(0.0)` is a real basis from
         // `flex: 1`, which must replace the content size before flexing.
         let flex_basis = style.get("flex-basis").map(|v| v.to_px(font_size, avail_width));
+        // `align-self` overrides the container's `align-items` for this item; any
+        // other value (including `auto`) leaves the container's choice in place.
+        let align_self = match style.get("align-self") {
+            Some(swiftforge_css::Value::Ident(value)) => match value.trim() {
+                "stretch" => Some(0),
+                "flex-start" | "start" => Some(1),
+                "center" => Some(2),
+                "flex-end" | "end" => Some(3),
+                _ => None,
+            },
+            _ => None,
+        };
         let padding = self.spacing(&style, "padding", avail_width);
         // Borders need per-side width/style/color resolution: `border` is a
         // shorthand (`1px solid #ccc`), not a spacing value.
@@ -192,6 +205,7 @@ impl<'a> Builder<'a> {
                 justify_content: 0,
                 align_items: 0,
                 align_content: 0,
+                align_self: None,
                 gap: 0.0,
                 flex_grow: 0.0,
                 flex_shrink: 1.0,
@@ -264,6 +278,7 @@ impl<'a> Builder<'a> {
             justify_content: 0,
             align_items: 0,
             align_content: 0,
+            align_self,
             gap: 0.0,
             flex_grow,
             flex_shrink,
