@@ -23,6 +23,9 @@ struct TextRun {
     let g: UInt8
     let b: UInt8
     let text: String
+    /// The engine-space area the run must stay inside (`overflow: hidden`),
+    /// top-left origin; nil = unclipped.
+    let clip: CGRect?
 }
 
 final class PageSurfaceView: NSView {
@@ -159,6 +162,14 @@ final class PageSurfaceView: NSView {
             let x = CGFloat(run.x) * sx
             let baseline = CGFloat(run.y) * sy
             ctx?.saveGState()
+            // `overflow: hidden` clips the engine's text too. The context's y axis
+            // runs upwards here, so the engine's top-left rect is flipped.
+            if let clip = run.clip {
+                ctx?.clip(to: CGRect(x: clip.minX * sx,
+                                     y: bounds.height - clip.maxY * sy,
+                                     width: clip.width * sx,
+                                     height: clip.height * sy))
+            }
             ctx?.textMatrix = .identity
             ctx?.translateBy(x: x, y: bounds.height - baseline)
             if let ctx { CTLineDraw(line, ctx) }
@@ -183,7 +194,13 @@ final class PageSurfaceView: NSView {
                            r: UInt8((d["r"] as? NSNumber)?.intValue ?? 0),
                            g: UInt8((d["g"] as? NSNumber)?.intValue ?? 0),
                            b: UInt8((d["b"] as? NSNumber)?.intValue ?? 0),
-                           text: text)
+                           text: text,
+                           clip: (d["clip"] as? [NSNumber]).flatMap { c in
+                               c.count == 4
+                                   ? CGRect(x: CGFloat(c[0].floatValue), y: CGFloat(c[1].floatValue),
+                                            width: CGFloat(c[2].floatValue), height: CGFloat(c[3].floatValue))
+                                   : nil
+                           })
         }
     }
 }

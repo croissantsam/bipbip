@@ -314,6 +314,9 @@ pub struct TextRun {
     pub font: swiftforge_text::FontSpec,
     pub color: (u8, u8, u8),
     pub text: String,
+    /// The area the run must stay inside (`overflow: hidden` on an ancestor);
+    /// the host clips CoreText to it.
+    pub clip: Option<Rect>,
 }
 
 /// Collect text runs from a display list, in paint order.
@@ -328,6 +331,7 @@ pub fn collect_text_runs(list: &DisplayList) -> Vec<TextRun> {
                 font: font.clone(),
                 color: *color,
                 text: text.clone(),
+                clip: item.clip,
             });
         }
     }

@@ -1588,11 +1588,15 @@ impl InteractivePage {
         let mut out = String::from("[");
         for (i, r) in self.text_runs.iter().enumerate() {
             if i > 0 { out.push(','); }
+            let clip = match r.clip {
+                Some(c) => format!("[{},{},{},{}]", c.x, c.y, c.width, c.height),
+                None => "null".to_string(),
+            };
             out.push_str(&format!(
-                "{{\"x\":{},\"y\":{},\"size\":{},\"family\":{},\"weight\":{},\"italic\":{},\"r\":{},\"g\":{},\"b\":{},\"text\":{}}}",
+                "{{\"x\":{},\"y\":{},\"size\":{},\"family\":{},\"weight\":{},\"italic\":{},\"r\":{},\"g\":{},\"b\":{},\"text\":{},\"clip\":{}}}",
                 r.x, r.baseline_y, r.font_size, json_escape(&r.font.family), r.font.weight,
                 r.font.italic, r.color.0, r.color.1, r.color.2,
-                json_escape(&r.text)
+                json_escape(&r.text), clip
             ));
         }
         out.push(']');
