@@ -326,8 +326,48 @@ pub(crate) fn parse_transform(value: Option<&swiftforge_css::Value>, font_size: 
     (tx, ty, sx, sy)
 }
 
+/// The CSS text of a value, for properties that are read as plain strings
+/// (`font-family`, `font-weight`, `font-style`).
+pub(crate) fn value_text(value: &swiftforge_css::Value) -> Option<String> {
+    match value {
+        swiftforge_css::Value::Ident(s) | swiftforge_css::Value::Raw(s) => Some(s.clone()),
+        swiftforge_css::Value::Number(n) => Some(if n.fract() == 0.0 {
+            format!("{}", *n as i64)
+        } else {
+            n.to_string()
+        }),
+        swiftforge_css::Value::Length(n, _) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// The face a box's text is set in, resolved from `font-family`, `font-weight`
+/// and `font-style`. Absent properties keep the inherited/default face.
+pub(crate) fn resolve_font(style: &swiftforge_css::ComputedStyle) -> swiftforge_text::FontSpec {
+    let mut font = swiftforge_text::FontSpec::default();
+    if let Some(family) = style.get("font-family").and_then(value_text) {
+        font.family = swiftforge_text::parse_font_family(&family);
+    }
+    if let Some(weight) = style.get("font-weight").and_then(value_text) {
+        font.weight = swiftforge_text::parse_font_weight(&weight);
+    }
+    if let Some(style_kind) = style.get("font-style").and_then(value_text) {
+        font.italic = swiftforge_text::parse_font_style(&style_kind);
+    }
+    font
+}
+
 /// Build a text LayoutBox (for generated ::before/::after content).
-pub(crate) fn make_text_box(text: String, lines: Vec<LineBox>, w: f32, h: f32, font_size: f32, color: (u8,u8,u8)) -> LayoutBox {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn make_text_box(
+    text: String,
+    lines: Vec<LineBox>,
+    w: f32,
+    h: f32,
+    font_size: f32,
+    color: (u8, u8, u8),
+    font: swiftforge_text::FontSpec,
+) -> LayoutBox {
     LayoutBox {
         node: NodeId(0),
         kind: BoxKind::Text,
@@ -336,6 +376,7 @@ pub(crate) fn make_text_box(text: String, lines: Vec<LineBox>, w: f32, h: f32, f
         padding: Spacing::all(0.0),
         border: Spacing::all(0.0),
         font_size,
+        font,
         color,
         background: None,
         background_gradients: Vec::new(),

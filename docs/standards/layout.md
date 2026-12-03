@@ -9,7 +9,7 @@
 | Width resolution | ✅ | `width` or fill containing block |
 | Height (content) | ✅ | Sum of children; explicit `height` override |
 | Margin / padding / border | ✅ | Content-box; affects position & size |
-| Text wrapping | ✅ | Word-boundary wrap via built-in shaper |
+| Text wrapping | ✅ | Word-boundary wrap; line widths are measured on the whole line by the platform shaper (CoreText on macOS), so a wrapped line is as wide as it is drawn (ADR 0011) |
 | Absolute positioning of children | ✅ | Single pass after build |
 | Flexbox (row/column, single line) | ✅ | content-sized children |
 | `display: none` | ✅ | removed from flow (zero size) |

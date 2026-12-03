@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use swiftforge_css::{ComputedStyle, Value};
 use swiftforge_dom::{Document, NodeId, NodeKind};
-use swiftforge_text::{BuiltInShaper, Shaper};
+use swiftforge_text::{PlatformShaper, Shaper};
 
 use crate::layout_box::{BoxKind, LayoutBox, LineBox, Spacing};
 
@@ -16,7 +16,7 @@ pub fn layout_document(
     styles: &HashMap<NodeId, ComputedStyle>,
     viewport_width: f32,
 ) -> LayoutBox {
-    let shaper = BuiltInShaper::default();
+    let shaper = PlatformShaper::default();
     let mut builder = Builder {
         doc,
         styles,

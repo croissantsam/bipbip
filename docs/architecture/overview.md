@@ -33,8 +33,10 @@ Software rendering backend (Metal planned)
 - Milestones M0–M10 are implemented as documented in `README.md` and the ADRs
   in `docs/decisions/` (M10 single-process research browser).
 - Rendering is currently software-only (RGBA canvas); Metal backend is planned.
-- Text shaping uses a deterministic built-in shaper; CoreText is used by the
-  Swift shell for glyph rasterization.
+- Text is measured by the platform text system: layout asks CoreText for the
+  width, ascent/descent and per-character advances of the same system UI font
+  the Swift shell draws with, so computed and drawn widths agree (ADR 0011).
+  Elsewhere the deterministic built-in shaper keeps the engine headless.
 - JavaScript is a tree-walking interpreter (no JIT/GC tracing yet).
 - Networking uses a `Fetcher` trait with `MockFetcher` (tests) and
   `UreqFetcher` (production, rustls).

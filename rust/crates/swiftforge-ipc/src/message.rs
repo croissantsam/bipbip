@@ -55,6 +55,13 @@ pub struct TextRun {
     pub baseline_y: f32,
     /// Font size, in device pixels.
     pub font_size: f32,
+    /// The family the run is set in, already resolved from the CSS list (empty
+    /// means the system UI font).
+    pub family: String,
+    /// CSS `font-weight`, 1..=1000 (400 is normal).
+    pub weight: u16,
+    /// `font-style: italic`/`oblique`.
+    pub italic: bool,
     /// Fill colour.
     pub color: [u8; 3],
     pub text: String,
@@ -85,6 +92,9 @@ pub enum QueryKind {
     /// Whether the link the last click followed asked for `rel="noreferrer"`.
     /// Asked separately so the click's own answer keeps its wire shape.
     TakeLinkNoreferrer,
+    /// The pointer moved to a viewport point; the value says whether the page
+    /// changed (a `:hover` rule started or stopped matching).
+    Hover { x: f32, y: f32 },
     /// Scroll (fast path: re-rasterize the cached layout).
     SetScroll(f32),
     /// Re-run style, layout and raster (animation ticks).
@@ -571,6 +581,9 @@ pub fn sample_messages() -> Vec<Message> {
                 x: 4.0,
                 baseline_y: 18.0,
                 font_size: 16.0,
+                family: "Menlo".into(),
+                weight: 700,
+                italic: false,
                 color: [0, 0, 0],
                 text: "hi".into(),
             }],

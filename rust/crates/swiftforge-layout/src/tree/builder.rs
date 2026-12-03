@@ -25,6 +25,7 @@ impl<'a> Builder<'a> {
                     padding: Spacing::all(0.0),
                     border: Spacing::all(0.0),
                     font_size: 0.0,
+                    font: swiftforge_text::FontSpec::default(),
                     color: (0, 0, 0),
                     background: None,
                     background_gradients: Vec::new(),
@@ -73,6 +74,7 @@ impl<'a> Builder<'a> {
             .get("font-size")
             .map(|v| v.to_px(16.0, avail_width))
             .unwrap_or(16.0);
+        let font = resolve_font(&style);
         let color = style
             .get("color")
             .and_then(|v| v.to_rgb())
@@ -175,6 +177,7 @@ impl<'a> Builder<'a> {
                 padding: Spacing::all(0.0),
                 border: Spacing::all(0.0),
                 font_size,
+                font: font.clone(),
                 color,
                 background: None,
                 background_gradients: Vec::new(),
@@ -244,6 +247,7 @@ impl<'a> Builder<'a> {
             padding,
             border,
             font_size,
+            font: font.clone(),
             color,
             background,
             background_gradients,
@@ -305,7 +309,7 @@ impl<'a> Builder<'a> {
             // width <= 0 means "intrinsic" (e.g. a flex item): measure without
             // wrapping and shrink to the widest line.
             let measure_w = if width <= 0.0 { f32::MAX } else { width };
-            layout.lines = self.line_break(&text, font_size, measure_w);
+            layout.lines = self.line_break(&text, font_size, measure_w, &font);
             layout.rect.height = self.text_height(&layout.lines, font_size);
             if width <= 0.0 {
                 layout.rect.width = layout.lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
@@ -397,7 +401,7 @@ impl<'a> Builder<'a> {
                     && self.inline_only(child));
             if !inline_foldable {
                 self.flush_inline_text(
-                    &mut layout, &mut inline_buf, font_size, width, color, text_align, &mut cursor_y,
+                    &mut layout, &mut inline_buf, font_size, &font, width, color, text_align, &mut cursor_y,
                 );
                 let mut child_avail = width;
                 if !grid_sizes.is_empty() {
@@ -427,7 +431,7 @@ impl<'a> Builder<'a> {
             }
         }
         self.flush_inline_text(
-            &mut layout, &mut inline_buf, font_size, width, color, text_align, &mut cursor_y,
+            &mut layout, &mut inline_buf, font_size, &font, width, color, text_align, &mut cursor_y,
         );
 
         // Generate ::before / ::after content as text children.
@@ -436,10 +440,10 @@ impl<'a> Builder<'a> {
                 let raw = match v { swiftforge_css::Value::Ident(s) => s.clone(), swiftforge_css::Value::Raw(s) => s.clone(), _ => String::new() };
                 let t = raw.trim().trim_matches('"').to_string();
                 if !t.is_empty() && t != "none" {
-                    let lines = self.line_break(&t, font_size, if width <= 0.0 { f32::MAX } else { width });
+                    let lines = self.line_break(&t, font_size, if width <= 0.0 { f32::MAX } else { width }, &font);
                     let h = self.text_height(&lines, font_size);
                     let w = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
-                    let tb = make_text_box(t, lines, w, h, font_size, color);
+                    let tb = make_text_box(t, lines, w, h, font_size, color, font.clone());
                     if is_before { layout.children.insert(0, tb); } else { layout.children.push(tb); }
                 }
             }
@@ -518,7 +522,7 @@ impl<'a> Builder<'a> {
             if let Some(t) = ph {
                 if !t.is_empty() {
                     let avail = (layout.rect.width - 12.0).max(10.0);
-                    layout.lines = self.line_break(&t, font_size, avail);
+                    layout.lines = self.line_break(&t, font_size, avail, &font);
                     layout.text = t;
                     layout.color = (0x80, 0x80, 0x80);
                     let lh = font_size * 1.2;

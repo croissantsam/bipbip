@@ -57,6 +57,31 @@ impl Compound {
     }
 }
 
+thread_local! {
+    /// Elements `:hover` matches: the one under the pointer and its ancestors.
+    /// The page sets this before every cascade (like the animation clock), so a
+    /// later document can never inherit a stale pointer.
+    static HOVERED: std::cell::RefCell<Option<Vec<NodeId>>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+/// Set the elements `:hover` matches: the element under the pointer, innermost
+/// first, followed by its ancestors. `None` clears the pointer.
+pub fn set_hover_chain(nodes: Option<Vec<NodeId>>) {
+    HOVERED.with(|hovered| *hovered.borrow_mut() = nodes);
+}
+
+fn is_hovered(id: NodeId) -> bool {
+    HOVERED.with(|hovered| {
+        hovered
+            .borrow()
+            .as_ref()
+            .map(|nodes| nodes.contains(&id))
+            .unwrap_or(false)
+    })
+}
+
 /// Evaluate a supported pseudo-class on a node.
 fn matches_pseudo(doc: &Document, id: NodeId, pseudo: &str) -> bool {
     match pseudo {
@@ -75,7 +100,10 @@ fn matches_pseudo(doc: &Document, id: NodeId, pseudo: &str) -> bool {
                 false
             }
         }
-        "hover" | "focus" | "active" | "visited" | "checked" | "disabled" | "enabled" => false,
+        "hover" => is_hovered(id),
+        // Not tracked yet: the pointer is, the keyboard's focus/active state and
+        // visitedness are not.
+        "focus" | "active" | "visited" | "checked" | "disabled" | "enabled" => false,
         "" => true, // empty pseudo (from "::") — no-op
         "before" | "after" => true, // pseudo-elements: match the originating element
         _ => {

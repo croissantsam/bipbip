@@ -113,6 +113,9 @@ pub struct InteractivePage {
     /// The element a click last focused. Keys go here: a form control takes
     /// focus, anything else clears it (an approximation of `activeElement`).
     focus: Option<NodeId>,
+    /// The element under the pointer, if the embedder reports one. Drives
+    /// `:hover` through the cascade.
+    hover_node: Option<NodeId>,
     /// The document's policy for scripts (CSP `script-src`), when it has one.
     script_policy: Option<crate::csp::ScriptPolicy>,
     frame_policy: Option<crate::csp::FramePolicy>,
@@ -169,6 +172,7 @@ impl InteractivePage {
             isolate_cross_site_frames: false,
             isolated_frames: Vec::new(),
             focus: None,
+            hover_node: None,
             script_policy: None,
             frame_policy: None,
             img_policy: None,
@@ -776,6 +780,38 @@ impl InteractivePage {
             .insert(spec.to_string(), source.to_string());
     }
 
+    /// The element under the pointer and its ancestors, innermost first, as
+    /// `:hover` should match them.
+    fn hover_chain(&self) -> Option<Vec<NodeId>> {
+        let node = self.hover_node?;
+        let dom = self.dom.borrow();
+        let mut chain = vec![node];
+        let mut current = dom.node(node).parent();
+        while let Some(id) = current {
+            chain.push(id);
+            current = dom.node(id).parent();
+        }
+        Some(chain)
+    }
+
+    /// Move the pointer to a viewport point (CSS px): the element under it and
+    /// its ancestors match `:hover`, and a change repaints. Returns whether the
+    /// page changed (a repaint is waiting to be picked up).
+    pub fn set_hover_at(&mut self, x: f32, y: f32) -> bool {
+        let Some(root) = self.layout.clone() else {
+            return false;
+        };
+        let mut best: Option<(usize, NodeId)> = None;
+        hit_test(&root, x, y + self.scroll_y, 0, &mut best);
+        let node = best.map(|(_, node)| node);
+        if node == self.hover_node {
+            return false;
+        }
+        self.hover_node = node;
+        self.render();
+        true
+    }
+
     /// The link at a viewport point (CSS px), if any. Hit-tests the last
     /// layout, dispatches a `click` on the innermost element there (which
     /// bubbles to JS handlers), and returns the resolved URL of the nearest
@@ -1353,6 +1389,10 @@ impl InteractivePage {
     /// Recompute styles, layout, display list and pixels from the current DOM.
     pub fn render(&mut self) -> &Canvas {
         swiftforge_css::set_anim_time(self.created.elapsed().as_secs_f64() as f32 * 1000.0);
+        // `:hover` is a property of the document being cascaded, so the chain is
+        // rebuilt from this page's DOM on every render rather than left behind
+        // by whichever page rendered last.
+        swiftforge_css::set_hover_chain(self.hover_chain());
         // `style-src` without `'unsafe-inline'` suppresses `style` attributes;
         // `<style>` elements are skipped by `collect_css`.
         swiftforge_css::set_inline_styles(self.inline_styles_allowed());
@@ -1549,8 +1589,9 @@ impl InteractivePage {
         for (i, r) in self.text_runs.iter().enumerate() {
             if i > 0 { out.push(','); }
             out.push_str(&format!(
-                "{{\"x\":{},\"y\":{},\"size\":{},\"r\":{},\"g\":{},\"b\":{},\"text\":{}}}",
-                r.x, r.baseline_y, r.font_size, r.color.0, r.color.1, r.color.2,
+                "{{\"x\":{},\"y\":{},\"size\":{},\"family\":{},\"weight\":{},\"italic\":{},\"r\":{},\"g\":{},\"b\":{},\"text\":{}}}",
+                r.x, r.baseline_y, r.font_size, json_escape(&r.font.family), r.font.weight,
+                r.font.italic, r.color.0, r.color.1, r.color.2,
                 json_escape(&r.text)
             ));
         }

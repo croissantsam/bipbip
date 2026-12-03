@@ -323,6 +323,13 @@ impl Renderer {
                 self.scroll_repaint = true;
                 (Ok(QueryValue::Null), false)
             }
+            QueryKind::Hover { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return (Err("non-finite pointer".into()), false);
+                }
+                let changed = page.set_hover_at(*x, *y);
+                (Ok(QueryValue::Bool(changed)), changed)
+            }
             QueryKind::Render => (Ok(QueryValue::Null), true),
             QueryKind::ScrollY => (Ok(QueryValue::Number(page.scroll_y() as f64)), false),
             QueryKind::ContentHeight => {
@@ -552,6 +559,9 @@ impl Renderer {
                 x: run.x,
                 baseline_y: run.baseline_y,
                 font_size: run.font_size,
+                family: run.font.family.clone(),
+                weight: run.font.weight,
+                italic: run.font.italic,
                 color: [run.color.0, run.color.1, run.color.2],
                 text: run.text.clone(),
             })
@@ -1003,6 +1013,7 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
                 x: x1,
                 baseline_y: y1,
                 font_size: f1,
+                font: face1,
                 color: c1,
                 text: t1,
             },
@@ -1010,10 +1021,11 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
                 x: x2,
                 baseline_y: y2,
                 font_size: f2,
+                font: face2,
                 color: c2,
                 text: t2,
             },
-        ) if x1 == x2 && f1 == f2 && c1 == c2 && t1 == t2 => Some(y2 - y1),
+        ) if x1 == x2 && f1 == f2 && face1 == face2 && c1 == c2 && t1 == t2 => Some(y2 - y1),
         _ => None,
     }
 }
@@ -1560,6 +1572,7 @@ mod damage_tests {
                 x: 0.0,
                 baseline_y: 20.0,
                 font_size: 16.0,
+                font: Default::default(),
                 color: (0, 0, 0),
                 text: "hello".into(),
             },
@@ -1570,6 +1583,7 @@ mod damage_tests {
                 x: 0.0,
                 baseline_y: 20.0,
                 font_size: 16.0,
+                font: Default::default(),
                 color: (0, 0, 0),
                 text: "world".into(),
             },

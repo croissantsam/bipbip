@@ -35,6 +35,9 @@ pub struct LayoutBox {
     pub padding: Spacing,
     pub border: Spacing,
     pub font_size: f32,
+    /// The face this box's text is set in (family, weight, slope), resolved from
+    /// the cascade and carried to the display list unchanged.
+    pub font: swiftforge_text::FontSpec,
     pub color: (u8, u8, u8),
     pub background: Option<(u8, u8, u8, f32)>,
     /// `background-image` gradient layers, topmost first.
@@ -116,6 +119,9 @@ pub struct LineBox {
     /// line (and every folded inline fragment) on top of each other.
     pub start: usize,
     pub end: usize,
+    /// Ascent of the shaped line, so the baseline sits where the font puts it
+    /// rather than at a fixed fraction of the font size.
+    pub ascent: f32,
 }
 
 /// Edge spacing (top/right/bottom/left) in pixels.

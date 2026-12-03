@@ -1208,6 +1208,7 @@ version = "0.1.0"
 dependencies = [
  "swiftforge-css",
  "swiftforge-layout",
+ "swiftforge-text",
 ]
 
 [[package]]
@@ -1290,6 +1291,7 @@ dependencies = [
  "swiftforge-net",
  "swiftforge-origin",
  "swiftforge-render",
+ "swiftforge-text",
  "swiftforge-webapi",
  "tracing",
  "url",
@@ -1305,6 +1307,7 @@ dependencies = [
  "swiftforge-display",
  "swiftforge-html",
  "swiftforge-layout",
+ "swiftforge-text",
  "tiny-skia",
  "usvg",
 ]

@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 swiftforge-display = { path = "../swiftforge-display" }
 swiftforge-css = { path = "../swiftforge-css" }
+swiftforge-text = { path = "../swiftforge-text" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 resvg = { version = "0.42", default-features = false }
 usvg = { version = "0.42", default-features = false, features = ["text"] }
@@ -19,3 +20,4 @@ tiny-skia = "0.11"
 [dev-dependencies]
 swiftforge-html = { path = "../swiftforge-html" }
 swiftforge-layout = { path = "../swiftforge-layout" }
+swiftforge-text = { path = "../swiftforge-text" }

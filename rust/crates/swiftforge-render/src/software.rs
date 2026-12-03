@@ -254,6 +254,7 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
                 font_size,
                 color,
                 text,
+                ..
             } => {
                 draw_text(&mut canvas, *x, *baseline_y, *font_size, *color, text);
             }
@@ -294,6 +295,8 @@ pub struct TextRun {
     pub x: f32,
     pub baseline_y: f32,
     pub font_size: f32,
+    /// The face the host must draw this run with (family, weight, slope).
+    pub font: swiftforge_text::FontSpec,
     pub color: (u8, u8, u8),
     pub text: String,
 }
@@ -302,11 +305,12 @@ pub struct TextRun {
 pub fn collect_text_runs(list: &DisplayList) -> Vec<TextRun> {
     let mut out = Vec::new();
     for item in &list.items {
-        if let Paint::TextRun { x, baseline_y, font_size, color, text } = &item.paint {
+        if let Paint::TextRun { x, baseline_y, font_size, font, color, text } = &item.paint {
             out.push(TextRun {
                 x: *x,
                 baseline_y: *baseline_y,
                 font_size: *font_size,
+                font: font.clone(),
                 color: *color,
                 text: text.clone(),
             });

@@ -24,3 +24,5 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 swiftforge-net = { path = "../swiftforge-net", default-features = false }
+# Text metrics tests compare what layout computes to what the shaper measures.
+swiftforge-text = { path = "../swiftforge-text" }

@@ -48,6 +48,7 @@ fn text_run_marks_pixels() {
                 x: 1.0,
                 baseline_y: 12.0,
                 font_size: 16.0,
+                font: Default::default(),
                 color: (0, 0, 0),
                 text: "AB".to_string(),
             },

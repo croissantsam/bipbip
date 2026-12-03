@@ -1,0 +1,380 @@
+//! CoreText shaping: the engine measures text with the same text system the
+//! shell draws it with, so a line's computed width is the width on screen.
+//!
+//! The shell draws each run as a `CTLine` built from the font the cascade
+//! resolved (family, weight, slope), see `TextRunAttrs.make` in
+//! `PageSurfaceView.swift`. This module builds the same font through the same
+//! CoreText calls and reads the same numbers: `CTLineGetTypographicBounds` for the
+//! width and ascent/descent, and `CTLineGetOffsetForStringIndex` for per-character
+//! advances. Because the line is a CoreText line, missing glyphs cascade to
+//! fallback fonts exactly as they do when drawing — the advance of an emoji is the
+//! emoji's advance, not an estimate.
+
+use std::ffi::c_void;
+use std::ptr;
+
+use crate::shaper::{BuiltInShaper, FontSpec, ShapedText, Shaper};
+
+type CFTypeRef = *const c_void;
+type CFStringRef = *const c_void;
+type CFDictionaryRef = *const c_void;
+type CFAttributedStringRef = *const c_void;
+type CFAllocatorRef = *const c_void;
+type CTFontRef = *const c_void;
+type CTFontDescriptorRef = *const c_void;
+type CTLineRef = *const c_void;
+type CFIndex = isize;
+type CGFloat = f64;
+
+/// `kCTFontUIFontSystem`: the font the shell asks for when it draws.
+const UI_FONT_SYSTEM: u32 = 2;
+/// `kCTFontBoldTrait` / `kCTFontItalicTrait` (`CTFontSymbolicTraits`).
+const SYMBOLIC_BOLD: u32 = 1 << 1;
+const SYMBOLIC_ITALIC: u32 = 1 << 0;
+/// `CFNumberType`: `kCFNumberSInt32Type`, `kCFNumberFloat32Type`.
+const CF_NUMBER_SINT32: isize = 3;
+const CF_NUMBER_FLOAT32: isize = 5;
+/// `kCFStringEncodingUTF8`.
+const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+#[link(name = "CoreFoundation", kind = "framework")]
+#[link(name = "CoreText", kind = "framework")]
+extern "C" {
+    fn CFStringCreateWithCharacters(
+        alloc: CFAllocatorRef,
+        chars: *const u16,
+        num_chars: CFIndex,
+    ) -> CFStringRef;
+    fn CFAttributedStringCreate(
+        alloc: CFAllocatorRef,
+        string: CFStringRef,
+        attributes: CFDictionaryRef,
+    ) -> CFAttributedStringRef;
+    fn CFDictionaryCreate(
+        alloc: CFAllocatorRef,
+        keys: *const *const c_void,
+        values: *const *const c_void,
+        num_values: CFIndex,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> CFDictionaryRef;
+    fn CFRelease(cf: CFTypeRef);
+    fn CFNumberCreate(alloc: CFAllocatorRef, the_type: isize, value: *const c_void) -> CFTypeRef;
+    fn CFStringGetCString(
+        string: CFStringRef,
+        buffer: *mut u8,
+        buffer_size: CFIndex,
+        encoding: u32,
+    ) -> u8;
+
+    static kCTFontAttributeName: CFStringRef;
+    static kCTFontFamilyNameAttribute: CFStringRef;
+    static kCTFontTraitsAttribute: CFStringRef;
+    static kCTFontSymbolicTrait: CFStringRef;
+    static kCTFontWeightTrait: CFStringRef;
+    static kCFTypeDictionaryKeyCallBacks: u8;
+    static kCFTypeDictionaryValueCallBacks: u8;
+
+    fn CTFontCreateUIFontForLanguage(
+        ui_type: u32,
+        size: CGFloat,
+        language: CFStringRef,
+    ) -> CTFontRef;
+    fn CTFontCreateWithName(name: CFStringRef, size: CGFloat, matrix: *const c_void) -> CTFontRef;
+    fn CTFontCreateWithFontDescriptor(
+        descriptor: CTFontDescriptorRef,
+        size: CGFloat,
+        matrix: *const c_void,
+    ) -> CTFontRef;
+    fn CTFontCreateCopyWithSymbolicTraits(
+        font: CTFontRef,
+        size: CGFloat,
+        matrix: *const c_void,
+        sym_trait_value: u32,
+        sym_trait_mask: u32,
+    ) -> CTFontRef;
+    fn CTFontDescriptorCreateWithAttributes(attributes: CFDictionaryRef) -> CTFontDescriptorRef;
+    fn CTFontCopyPostScriptName(font: CTFontRef) -> CFStringRef;
+    fn CTLineCreateWithAttributedString(string: CFAttributedStringRef) -> CTLineRef;
+    fn CTLineGetTypographicBounds(
+        line: CTLineRef,
+        ascent: *mut CGFloat,
+        descent: *mut CGFloat,
+        leading: *mut CGFloat,
+    ) -> CGFloat;
+    fn CTLineGetOffsetForStringIndex(
+        line: CTLineRef,
+        index: CFIndex,
+        secondary: *mut CGFloat,
+    ) -> CGFloat;
+}
+
+/// The system UI font at `size`, or Helvetica if the system font cannot be had
+/// (the same fallback the shell uses, so the two cannot disagree).
+fn system_font(size: f32) -> CTFontRef {
+    unsafe {
+        let font = CTFontCreateUIFontForLanguage(UI_FONT_SYSTEM, size as CGFloat, ptr::null());
+        if !font.is_null() {
+            return font;
+        }
+        let name: Vec<u16> = "Helvetica".encode_utf16().collect();
+        let string =
+            CFStringCreateWithCharacters(ptr::null(), name.as_ptr(), name.len() as CFIndex);
+        if string.is_null() {
+            return ptr::null();
+        }
+        let font = CTFontCreateWithName(string, size as CGFloat, ptr::null());
+        CFRelease(string);
+        font
+    }
+}
+
+/// A `CFString` from a Rust string, or null.
+fn cf_string(text: &str) -> CFStringRef {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    unsafe { CFStringCreateWithCharacters(ptr::null(), units.as_ptr(), units.len() as CFIndex) }
+}
+
+/// The font a run is drawn with: the family and traits the cascade resolved.
+///
+/// `PageSurfaceView.swift` builds the same font with the same calls, so the font
+/// layout measures is the font the shell draws. A named family asks CoreText for
+/// the face matching the requested weight and slope; the system family (empty
+/// name) starts from the system UI font and asks for its bold/italic faces.
+fn font_for(spec: &FontSpec, size: f32) -> CTFontRef {
+    unsafe {
+        if spec.family.is_empty() {
+            let base = system_font(size);
+            if base.is_null() || (!spec.is_bold() && !spec.italic) {
+                return base;
+            }
+            let traits = (if spec.is_bold() { SYMBOLIC_BOLD } else { 0 })
+                | (if spec.italic { SYMBOLIC_ITALIC } else { 0 });
+            let styled = CTFontCreateCopyWithSymbolicTraits(
+                base,
+                size as CGFloat,
+                ptr::null(),
+                traits,
+                traits,
+            );
+            if styled.is_null() {
+                return base;
+            }
+            CFRelease(base);
+            return styled;
+        }
+
+        let family = cf_string(&spec.family);
+        if family.is_null() {
+            return system_font(size);
+        }
+        // `kCTFontTraitsAttribute` carries the weight (a float in -1..1) and the
+        // symbolic bits, which together pick the family's nearest face.
+        let weight = spec.weight_trait();
+        let weight_number = CFNumberCreate(
+            ptr::null(),
+            CF_NUMBER_FLOAT32,
+            &weight as *const f32 as *const c_void,
+        );
+        let symbolic = (if spec.is_bold() { SYMBOLIC_BOLD } else { 0 })
+            | (if spec.italic { SYMBOLIC_ITALIC } else { 0 });
+        let symbolic_number = CFNumberCreate(
+            ptr::null(),
+            CF_NUMBER_SINT32,
+            &symbolic as *const u32 as *const c_void,
+        );
+        if weight_number.is_null() || symbolic_number.is_null() {
+            CFRelease(family);
+            return system_font(size);
+        }
+        let trait_keys = [kCTFontWeightTrait, kCTFontSymbolicTrait];
+        let trait_values = [weight_number, symbolic_number];
+        let traits = CFDictionaryCreate(
+            ptr::null(),
+            trait_keys.as_ptr() as *const *const c_void,
+            trait_values.as_ptr() as *const *const c_void,
+            2,
+            &kCFTypeDictionaryKeyCallBacks as *const u8 as *const c_void,
+            &kCFTypeDictionaryValueCallBacks as *const u8 as *const c_void,
+        );
+        CFRelease(weight_number);
+        CFRelease(symbolic_number);
+        if traits.is_null() {
+            CFRelease(family);
+            return system_font(size);
+        }
+        let keys = [kCTFontFamilyNameAttribute, kCTFontTraitsAttribute];
+        let values = [family, traits];
+        let attributes = CFDictionaryCreate(
+            ptr::null(),
+            keys.as_ptr() as *const *const c_void,
+            values.as_ptr() as *const *const c_void,
+            2,
+            &kCFTypeDictionaryKeyCallBacks as *const u8 as *const c_void,
+            &kCFTypeDictionaryValueCallBacks as *const u8 as *const c_void,
+        );
+        CFRelease(family);
+        CFRelease(traits);
+        if attributes.is_null() {
+            return system_font(size);
+        }
+        let descriptor = CTFontDescriptorCreateWithAttributes(attributes);
+        CFRelease(attributes);
+        if descriptor.is_null() {
+            return system_font(size);
+        }
+        let font = CTFontCreateWithFontDescriptor(descriptor, size as CGFloat, ptr::null());
+        CFRelease(descriptor);
+        if font.is_null() {
+            return system_font(size);
+        }
+        font
+    }
+}
+
+/// Shapes text with CoreText using the shell's system UI font.
+///
+/// Shaping a line is a text-system call, so repeated words — and every word of
+/// a re-laid-out box — would pay for it again; a bounded cache keyed by text,
+/// size and font keeps layout cost proportional to the distinct text on the page.
+#[derive(Debug, Default)]
+pub struct CoreTextShaper {
+    cache: std::cell::RefCell<std::collections::HashMap<(String, u32, FontSpec), ShapedText>>,
+}
+
+impl CoreTextShaper {
+    /// The largest number of shaped strings kept before the cache is dropped.
+    const CACHE_LIMIT: usize = 4096;
+    /// A string longer than this is measured but not cached: a page's enormous
+    /// unbreakable run must not pin megabytes of text in a lookup table.
+    const CACHE_TEXT_LIMIT: usize = 64 * 1024;
+    /// Up to this many characters, every character's advance is reported. Above
+    /// it the line's width is still exact, but the per-character detail — which
+    /// only glyph-level rendering would read — is skipped: asking CoreText for
+    /// five million offsets costs minutes and buys nothing.
+    const ADVANCES_LIMIT: usize = 8192;
+}
+
+impl Shaper for CoreTextShaper {
+    fn shape(&self, text: &str, font_size: f32, font: &FontSpec) -> ShapedText {
+        let key = (text.to_string(), font_size.to_bits(), font.clone());
+        if let Some(hit) = self.cache.borrow().get(&key) {
+            return hit.clone();
+        }
+        let shaped = self.shape_uncached(text, font_size, font);
+        if text.len() <= Self::CACHE_TEXT_LIMIT {
+            let mut cache = self.cache.borrow_mut();
+            if cache.len() >= Self::CACHE_LIMIT {
+                cache.clear();
+            }
+            cache.insert(key, shaped.clone());
+        }
+        shaped
+    }
+}
+
+impl CoreTextShaper {
+    /// The PostScript name CoreText resolves for a spec at a size — the face the
+    /// shell will draw with. Diagnostics and tests only: the engine itself never
+    /// branches on a font name.
+    pub fn resolved_face(&self, font: &FontSpec, size: f32) -> Option<String> {
+        unsafe {
+            let face = font_for(font, size);
+            if face.is_null() {
+                return None;
+            }
+            let name = CTFontCopyPostScriptName(face);
+            CFRelease(face);
+            if name.is_null() {
+                return None;
+            }
+            let mut buffer = [0u8; 256];
+            let ok = CFStringGetCString(
+                name,
+                buffer.as_mut_ptr(),
+                buffer.len() as CFIndex,
+                CF_STRING_ENCODING_UTF8,
+            );
+            CFRelease(name);
+            if ok == 0 {
+                return None;
+            }
+            let len = buffer.iter().position(|&b| b == 0).unwrap_or(buffer.len());
+            Some(String::from_utf8_lossy(&buffer[..len]).into_owned())
+        }
+    }
+
+    fn shape_uncached(&self, text: &str, font_size: f32, spec: &FontSpec) -> ShapedText {
+        // A size of zero or below has no glyphs to measure; the built-in shaper
+        // is the honest answer there (and keeps degenerate cases finite).
+        if text.is_empty() || !(font_size > 0.0) {
+            return BuiltInShaper::default().shape(text, font_size.max(0.0), spec);
+        }
+        unsafe {
+            let fallback = || BuiltInShaper::default().shape(text, font_size, spec);
+            let font = font_for(spec, font_size);
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let cf_text =
+                CFStringCreateWithCharacters(ptr::null(), units.as_ptr(), units.len() as CFIndex);
+            if font.is_null() || cf_text.is_null() {
+                return fallback();
+            }
+            let keys = [kCTFontAttributeName];
+            let values = [font];
+            let attributes = CFDictionaryCreate(
+                ptr::null(),
+                keys.as_ptr() as *const *const c_void,
+                values.as_ptr() as *const *const c_void,
+                1,
+                &kCFTypeDictionaryKeyCallBacks as *const u8 as *const c_void,
+                &kCFTypeDictionaryValueCallBacks as *const u8 as *const c_void,
+            );
+            if attributes.is_null() {
+                CFRelease(cf_text);
+                CFRelease(font);
+                return fallback();
+            }
+            let attributed = CFAttributedStringCreate(ptr::null(), cf_text, attributes);
+            CFRelease(attributes);
+            CFRelease(cf_text);
+            if attributed.is_null() {
+                CFRelease(font);
+                return fallback();
+            }
+            let line = CTLineCreateWithAttributedString(attributed);
+            CFRelease(attributed);
+            CFRelease(font);
+            if line.is_null() {
+                return fallback();
+            }
+
+            let (mut ascent, mut descent, mut leading) = (0.0 as CGFloat, 0.0, 0.0);
+            let width = CTLineGetTypographicBounds(line, &mut ascent, &mut descent, &mut leading);
+
+            // Advances in UTF-16 index space, one entry per `char`: CoreText
+            // places every glyph of the line (including fallback glyphs and
+            // combining marks) and its offsets are the positions drawn.
+            let chars = text.chars().count();
+            let mut advances = Vec::new();
+            if chars <= Self::ADVANCES_LIMIT {
+                advances.reserve(chars);
+                let mut index: CFIndex = 0;
+                for ch in text.chars() {
+                    let before = CTLineGetOffsetForStringIndex(line, index, ptr::null_mut());
+                    index += ch.len_utf16() as CFIndex;
+                    let after = CTLineGetOffsetForStringIndex(line, index, ptr::null_mut());
+                    advances.push((after - before) as f32);
+                }
+            }
+            CFRelease(line);
+
+            ShapedText {
+                text: text.to_string(),
+                width: width as f32,
+                ascent: ascent as f32,
+                descent: descent as f32,
+                advances,
+            }
+        }
+    }
+}

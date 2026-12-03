@@ -9,6 +9,7 @@ impl<'a> Builder<'a> {
         layout: &mut LayoutBox,
         buf: &mut String,
         font_size: f32,
+        font: &swiftforge_text::FontSpec,
         width: f32,
         color: (u8, u8, u8),
         text_align: u8,
@@ -20,12 +21,12 @@ impl<'a> Builder<'a> {
         }
         let text = std::mem::take(buf);
         let measure_w = if width <= 0.0 { f32::MAX } else { width };
-        let lines = self.line_break(&text, font_size, measure_w);
+        let lines = self.line_break(&text, font_size, measure_w, font);
         let h = self.text_height(&lines, font_size);
         let max_w = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
         // Full content width keeps `text-align` centring relative to the box.
         let box_w = if width > 0.0 { width } else { max_w };
-        let mut tb = make_text_box(text, lines, box_w, h, font_size, color);
+        let mut tb = make_text_box(text, lines, box_w, h, font_size, color, font.clone());
         tb.text_align = text_align;
         layout.children.push(tb);
         *cursor_y += h;
@@ -87,51 +88,77 @@ impl<'a> Builder<'a> {
         }
     }
 
-    pub(crate) fn line_break(&self, text: &str, font_size: f32, width: f32) -> Vec<LineBox> {
+    pub(crate) fn line_break(
+        &self,
+        text: &str,
+        font_size: f32,
+        width: f32,
+        font: &swiftforge_text::FontSpec,
+    ) -> Vec<LineBox> {
         if text.is_empty() {
-            return vec![LineBox { y: 0.0, width: 0.0, start: 0, end: 0 }];
+            return vec![LineBox { y: 0.0, width: 0.0, start: 0, end: 0, ascent: 0.0 }];
         }
-        let mut lines = Vec::new();
+        // Break on whitespace, accumulating the advance of each word (which
+        // carries the space that follows it). Then measure every line once, on
+        // its whole text: that slice is what gets drawn, so its shaped width is
+        // the width that matters — kerning across a line end included.
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        let mut current: Option<(usize, usize)> = None;
         let mut current_width = 0.0;
-        let mut y = 0.0;
-        let line_height = font_size * 1.2;
-        // Byte range covered by the line being assembled.
-        let mut line_start = 0usize;
-        let mut line_end = 0usize;
-        let mut has_word = false;
-
-        // Wrap on whitespace boundaries.
         for (word, word_start) in split_keep_space(text) {
             let word_end = word_start + word.len();
-            let shaped = self.shaper.shape(word, font_size);
-            if has_word && current_width + shaped.width > width {
-                lines.push(LineBox {
-                    y,
-                    width: current_width,
-                    start: line_start,
-                    end: line_end,
-                });
-                y += line_height;
-                current_width = 0.0;
-                has_word = false;
-                // Trim a leading space on the new line.
-                if word.starts_with(|c: char| c.is_whitespace()) {
-                    continue;
+            let shaped = self.shaper.shape(word, font_size, font);
+            match current {
+                None => {
+                    // A space never starts a line; it belongs to the break.
+                    if word.starts_with(|c: char| c.is_whitespace()) {
+                        continue;
+                    }
+                    current = Some((word_start, word_end));
+                    current_width = shaped.width;
+                }
+                Some((start, _)) => {
+                    if current_width + shaped.width > width {
+                        ranges.push((start, word_start));
+                        current = None;
+                        current_width = 0.0;
+                        if word.starts_with(|c: char| c.is_whitespace()) {
+                            continue;
+                        }
+                        current = Some((word_start, word_end));
+                        current_width = shaped.width;
+                    } else {
+                        current = Some((start, word_end));
+                        current_width += shaped.width;
+                    }
                 }
             }
-            if !has_word {
-                line_start = word_start;
-                has_word = true;
-            }
-            current_width += shaped.width;
-            line_end = word_end;
         }
-        lines.push(LineBox {
-            y,
-            width: current_width,
-            start: line_start,
-            end: line_end,
-        });
+        if let Some(range) = current {
+            ranges.push(range);
+        }
+
+        let line_height = font_size * 1.2;
+        let mut lines = Vec::with_capacity(ranges.len());
+        for (index, (start, end)) in ranges.iter().copied().enumerate() {
+            let shaped = self.shaper.shape(&text[start..end], font_size, font);
+            lines.push(LineBox {
+                y: index as f32 * line_height,
+                width: shaped.width,
+                start,
+                end,
+                ascent: shaped.ascent,
+            });
+        }
+        if lines.is_empty() {
+            lines.push(LineBox {
+                y: 0.0,
+                width: 0.0,
+                start: 0,
+                end: 0,
+                ascent: 0.0,
+            });
+        }
         lines
     }
 

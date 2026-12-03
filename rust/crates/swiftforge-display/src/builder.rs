@@ -53,6 +53,8 @@ pub enum Paint {
         x: f32,
         baseline_y: f32,
         font_size: f32,
+        /// The face this run is drawn with; the shell shapes with the same one.
+        font: swiftforge_text::FontSpec,
         color: (u8, u8, u8),
         text: String,
     },
@@ -211,7 +213,11 @@ fn collect(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FramePai
                 Some(t) if !t.trim().is_empty() => t,
                 _ => continue,
             };
-            let baseline = b.rect.y + line.y + b.font_size * 0.8;
+            // The font's own ascent, measured by the shaper; the old fixed
+            // 0.8 em put the baseline in the wrong place for most fonts.
+            let baseline = b.rect.y
+                + line.y
+                + if line.ascent > 0.0 { line.ascent } else { b.font_size * 0.8 };
             let x = match b.text_align {
                 1 => b.rect.x + (b.rect.width - line.width).max(0.0) / 2.0,
                 2 => b.rect.x + (b.rect.width - line.width).max(0.0),
@@ -223,6 +229,7 @@ fn collect(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FramePai
                     x,
                     baseline_y: baseline,
                     font_size: b.font_size,
+                    font: b.font.clone(),
                     color: b.color,
                     text: text.to_string(),
                 },
