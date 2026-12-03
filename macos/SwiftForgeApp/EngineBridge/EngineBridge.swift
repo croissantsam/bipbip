@@ -457,6 +457,13 @@ final class Page {
         let referrerPolicy: String?
     }
 
+    /// Move the pointer to a viewport point (CSS px, top-left origin): `:hover`
+    /// follows it. Returns whether the engine repainted.
+    func mouseMoved(x: Float, y: Float) -> Bool {
+        guard let handle else { return false }
+        return SFEngineThread.sync { sf_page_hover(handle, x, y) }
+    }
+
     /// Hit-test a viewport point (CSS px, top-left origin) and follow any link
     /// there, reporting the whole navigation the page asked for.
     func click(x: Float, y: Float) -> ClickNavigation? {

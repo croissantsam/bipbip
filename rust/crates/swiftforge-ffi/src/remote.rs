@@ -237,6 +237,20 @@ impl RemotePage {
         }
     }
 
+    /// Move the pointer to a viewport point in the renderer's document.
+    /// Returns whether the page repainted (`:hover` started or stopped
+    /// matching), in which case the new frame has been picked up.
+    pub fn hover(&mut self, x: f32, y: f32) -> bool {
+        let changed = matches!(
+            self.ask(QueryKind::Hover { x, y }),
+            Ok(QueryValue::Bool(true))
+        );
+        if changed {
+            let _ = self.wait_for_frame();
+        }
+        changed
+    }
+
     /// Whether the link the last click followed asked for `rel="noreferrer"`
     /// in the renderer's document.
     pub fn link_noreferrer(&mut self) -> bool {
@@ -328,10 +342,13 @@ impl RemotePage {
                 out.push(',');
             }
             out.push_str(&format!(
-                "{{\"x\":{},\"y\":{},\"size\":{},\"r\":{},\"g\":{},\"b\":{},\"text\":{}}}",
+                "{{\"x\":{},\"y\":{},\"size\":{},\"family\":{},\"weight\":{},\"italic\":{},\"r\":{},\"g\":{},\"b\":{},\"text\":{}}}",
                 run.x,
                 run.baseline_y,
                 run.font_size,
+                json_escape(&run.family),
+                run.weight,
+                run.italic,
                 run.color[0],
                 run.color[1],
                 run.color[2],

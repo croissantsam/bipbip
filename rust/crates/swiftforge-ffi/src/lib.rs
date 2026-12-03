@@ -835,6 +835,24 @@ pub extern "C" fn sf_page_click(page: *mut SFPage, x: f32, y: f32) -> *const c_c
     navigation.url
 }
 
+/// Move the pointer to a viewport point (CSS px): `:hover` matches the element
+/// there and its ancestors, and the page repaints when that set changes.
+/// Returns whether the page changed.
+#[no_mangle]
+pub extern "C" fn sf_page_hover(page: *mut SFPage, x: f32, y: f32) -> bool {
+    if page.is_null() || !x.is_finite() || !y.is_finite() {
+        return false;
+    }
+    let page = unsafe { &mut *page };
+    if let Some(renderer) = &mut page.remote {
+        return renderer.hover(x, y);
+    }
+    page.page
+        .as_mut()
+        .map(|ip| ip.set_hover_at(x, y))
+        .unwrap_or(false)
+}
+
 /// Hit-test a viewport point (CSS px) and follow links, reporting the whole
 /// navigation the embedder must perform: the resolved URL and the referrer
 /// policy the link named (`no-referrer` for `rel="noreferrer"`), if any.

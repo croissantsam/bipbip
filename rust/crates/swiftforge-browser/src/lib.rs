@@ -1513,6 +1513,15 @@ impl Session {
                 }
             }
         }
+        // The pointer over an isolated frame belongs to the frame's document,
+        // so that document's `:hover` rules are the ones that apply.
+        if let QueryKind::Hover { x, y } = &kind {
+            if let Some(node) = self.child_at(*x, *y) {
+                if let Some(child) = self.children.get_mut(&node) {
+                    return child.session.query(kind.clone(), timeout);
+                }
+            }
+        }
         if let QueryKind::Click { x, y } = &kind {
             match self.child_at(*x, *y) {
                 Some(node) => {

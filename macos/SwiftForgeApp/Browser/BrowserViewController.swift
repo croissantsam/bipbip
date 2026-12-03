@@ -291,6 +291,10 @@ final class BrowserViewController: NSViewController {
         // viewport-sized buffer; we translate the page by the scroll offset).
         contentView.onScroll = { [weak self] event in self?.handleScroll(event) }
 
+        // Pointer moves drive `:hover`; the engine repaints only when the
+        // element under the pointer changes.
+        contentView.onMouseMove = { [weak self] point in self?.handleMouseMove(point) }
+
         NSLayoutConstraint.activate([
             contentView.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 8),
             contentView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -311,6 +315,18 @@ final class BrowserViewController: NSViewController {
         let x = Float(p.x * scaleX)
         let y = Float((contentView.bounds.height - p.y) * scaleY)
         follow(linkAtX: x, y: y)
+    }
+
+    /// Hands a pointer position to the engine so `:hover` rules follow it.
+    private func handleMouseMove(_ p: NSPoint) {
+        guard !loading, let page else { return }
+        let scaleX = CGFloat(page.pixelWidth) / max(1, contentView.bounds.width)
+        let scaleY = CGFloat(page.pixelHeight) / max(1, contentView.bounds.height)
+        let x = Float(p.x * scaleX)
+        let y = Float((contentView.bounds.height - p.y) * scaleY)
+        if page.mouseMoved(x: x, y: y) {
+            presentCurrentFrame()
+        }
     }
 
     /// Follows a link when the click landed on one; otherwise shows whatever the

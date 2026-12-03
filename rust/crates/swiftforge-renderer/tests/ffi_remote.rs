@@ -14,9 +14,10 @@ use std::time::{Duration, Instant};
 use swiftforge_ffi::{
     sf_engine_create, sf_engine_destroy, sf_engine_last_error, sf_page_child_frames,
     sf_page_click_navigation, sf_page_copy_pixels, sf_page_create, sf_page_destroy,
-    sf_page_eval_number, sf_page_eval_string, sf_page_height, sf_page_is_remote,
+    sf_page_eval_number, sf_page_eval_string, sf_page_height, sf_page_hover, sf_page_is_remote,
     sf_page_load_file, sf_page_load_url, sf_page_load_url_with_referrer_policy,
     sf_page_node_count, sf_page_render, sf_page_scroll_y, sf_page_set_frame_isolation,
+    sf_page_text_runs_json,
     sf_page_set_scroll, sf_page_width, SFEngine, SFEngineConfig, SFNavigation, SFPage,
 };
 
@@ -582,6 +583,87 @@ fn a_top_level_link_carries_its_policy_to_the_load() {
         "the link's no-referrer policy did not reach the document request: {:?}",
         server.referers_for("/noref")
     );
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}
+
+/// `:hover` crosses the process split: the renderer decides what is under the
+/// pointer, and the repaint it triggers reaches the shell's pixels.
+#[test]
+fn a_hover_rule_repaints_the_renderers_page() {
+    let _serial = serial();
+    let server = TestServer::bind();
+    let port = server.port();
+    server.route(
+        "/",
+        "<!doctype html><html><body style='margin:0'><style>\
+         div { width: 200px; height: 150px; background: #ff0000 }\
+         div:hover { background: #00ff00 }\
+         </style><div></div></body></html>",
+    );
+
+    let (engine, page) = remote_page();
+    let url = CString::new(format!("http://127.0.0.1:{port}/")).unwrap();
+    assert_eq!(
+        sf_page_load_url(engine, page, url.as_ptr()).code,
+        0,
+        "load failed: {}",
+        last_error()
+    );
+
+    let (width, height) = (sf_page_width(page), sf_page_height(page));
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    let copied = sf_page_copy_pixels(page, pixels.as_mut_ptr(), pixels.len());
+    assert_eq!(copied, pixels.len(), "pixel copy was short");
+    assert_eq!(green(&pixels), 0, "the div starts red");
+
+    assert!(sf_page_hover(page, 10.0, 10.0), "the hover must repaint");
+    let copied = sf_page_copy_pixels(page, pixels.as_mut_ptr(), pixels.len());
+    assert_eq!(copied, pixels.len(), "pixel copy was short");
+    assert!(
+        green(&pixels) > 1000,
+        "the hover rule did not reach the shell's pixels: {} green",
+        green(&pixels)
+    );
+
+    assert!(
+        !sf_page_hover(page, 15.0, 15.0),
+        "the same element under the pointer must not repaint again"
+    );
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}
+
+/// The face crosses the process split: the renderer's frame carries the family,
+/// weight and slope through IPC, and the JSON the shell reads has them.
+#[test]
+fn the_resolved_face_crosses_the_process_split() {
+    let _serial = serial();
+    let server = TestServer::bind();
+    let port = server.port();
+    server.route(
+        "/",
+        "<!doctype html><p style='font-family: Menlo; font-weight: 700; font-style: italic; \
+         margin: 0'>Face</p>",
+    );
+
+    let (engine, page) = remote_page();
+    let url = CString::new(format!("http://127.0.0.1:{port}/")).unwrap();
+    assert_eq!(
+        sf_page_load_url(engine, page, url.as_ptr()).code,
+        0,
+        "load failed: {}",
+        last_error()
+    );
+
+    let json = unsafe { CStr::from_ptr(sf_page_text_runs_json(page)) }
+        .to_string_lossy()
+        .into_owned();
+    assert!(json.contains("\"family\":\"Menlo\""), "{json}");
+    assert!(json.contains("\"weight\":700"), "{json}");
+    assert!(json.contains("\"italic\":true"), "{json}");
 
     sf_page_destroy(engine, page);
     sf_engine_destroy(engine);

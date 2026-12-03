@@ -14,6 +14,11 @@ struct TextRun {
     let x: Float
     let y: Float
     let size: Float
+    /// Family already resolved by the engine's cascade ("" = system UI font).
+    let family: String
+    /// CSS font-weight (400 is normal).
+    let weight: UInt16
+    let italic: Bool
     let r: UInt8
     let g: UInt8
     let b: UInt8
@@ -35,12 +40,38 @@ final class PageSurfaceView: NSView {
     private struct LineKey: Hashable {
         let text: String
         let size: Int
+        let family: String
+        let weight: UInt16
+        let italic: Bool
         let r: UInt8
         let g: UInt8
         let b: UInt8
     }
+    /// Called when the pointer moves over the surface, in view coordinates.
+    var onMouseMove: ((NSPoint) -> ())?
+    private var trackingArea: NSTrackingArea?
+
     override var acceptsFirstResponder: Bool { true }
     override func keyDown(with event: NSEvent) { onKey?(event) }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    /// The engine turns this into `:hover` state and repaints only when the
+    /// element under the pointer changes.
+    override func mouseMoved(with event: NSEvent) {
+        onMouseMove?(convert(event.locationInWindow, from: nil))
+    }
     override func scrollWheel(with event: NSEvent) { onScroll?(event) }
 
     override init(frame frameRect: NSRect) {
@@ -106,13 +137,18 @@ final class PageSurfaceView: NSView {
         if lineCache.count > 4096 { lineCache.removeAll(keepingCapacity: true) }
         for run in runs {
             let size = (CGFloat(run.size) * scale).rounded()
-            let key = LineKey(text: run.text, size: Int(size), r: run.r, g: run.g, b: run.b)
+            let key = LineKey(text: run.text, size: Int(size), family: run.family,
+                              weight: run.weight, italic: run.italic,
+                              r: run.r, g: run.g, b: run.b)
             let line: CTLine
             if let cached = lineCache[key] {
                 line = cached
             } else {
                 let attr = TextRunAttrs.make(text: run.text,
                                              size: size,
+                                             family: run.family,
+                                             weight: run.weight,
+                                             italic: run.italic,
                                              color: NSColor(red: CGFloat(run.r)/255.0,
                                                             green: CGFloat(run.g)/255.0,
                                                             blue: CGFloat(run.b)/255.0,
@@ -141,6 +177,9 @@ final class PageSurfaceView: NSView {
                   let size = (d["size"] as? NSNumber)?.floatValue,
                   let text = d["text"] as? String else { return nil }
             return TextRun(x: x, y: y, size: size,
+                           family: d["family"] as? String ?? "",
+                           weight: UInt16(clamping: (d["weight"] as? NSNumber)?.intValue ?? 400),
+                           italic: (d["italic"] as? NSNumber)?.boolValue ?? false,
                            r: UInt8((d["r"] as? NSNumber)?.intValue ?? 0),
                            g: UInt8((d["g"] as? NSNumber)?.intValue ?? 0),
                            b: UInt8((d["b"] as? NSNumber)?.intValue ?? 0),
@@ -150,8 +189,44 @@ final class PageSurfaceView: NSView {
 }
 
 private enum TextRunAttrs {
-    static func make(text: String, size: CGFloat, color: NSColor) -> NSAttributedString {
-        let font = CTFontCreateUIFontForLanguage(.system, size, nil) ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+    /// The face a run is drawn with.
+    ///
+    /// This mirrors `font_for` in `swiftforge-text/src/coretext.rs` call for
+    /// call — the same descriptor attributes for a named family, the same
+    /// symbolic-trait copy of the system font — so the font layout measured is
+    /// the font drawn here.
+    static func font(size: CGFloat, family: String, weight: UInt16, italic: Bool) -> CTFont {
+        let bold = weight >= 600
+        var traits: CTFontSymbolicTraits = []
+        if bold { traits.insert(.boldTrait) }
+        if italic { traits.insert(.italicTrait) }
+
+        if family.isEmpty {
+            let base = CTFontCreateUIFontForLanguage(.system, size, nil)
+                ?? CTFontCreateWithName("Helvetica" as CFString, size, nil)
+            if traits.isEmpty { return base }
+            if let styled = CTFontCreateCopyWithSymbolicTraits(base, size, nil, traits, traits) {
+                return styled
+            }
+            return base
+        }
+
+        // `kCTFontTraitsAttribute` carries the weight (a float in -1..1) and the
+        // symbolic bits, which together pick the family's nearest face.
+        let attributes: [CFString: Any] = [
+            kCTFontFamilyNameAttribute: family,
+            kCTFontTraitsAttribute: [
+                kCTFontWeightTrait: NSNumber(value: (Float(weight) - 400) / 750),
+                kCTFontSymbolicTrait: NSNumber(value: traits.rawValue),
+            ],
+        ]
+        let descriptor = CTFontDescriptorCreateWithAttributes(attributes as CFDictionary)
+        return CTFontCreateWithFontDescriptor(descriptor, size, nil)
+    }
+
+    static func make(text: String, size: CGFloat, family: String, weight: UInt16,
+                     italic: Bool, color: NSColor) -> NSAttributedString {
+        let font = font(size: size, family: family, weight: weight, italic: italic)
         return NSAttributedString(
             string: text,
             attributes: [.font: font, .foregroundColor: color]
