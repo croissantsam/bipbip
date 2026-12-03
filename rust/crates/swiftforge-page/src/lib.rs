@@ -10,5 +10,7 @@ pub use swiftforge_webapi::sourcemap;
 pub use swiftforge_webapi::NavigationRequest;
 
 pub use interactive::InteractivePage;
-pub use navigation::{csp_header, navigate, load_module_graph, NavigationReport};
+pub use navigation::{
+    csp_header, load_module_graph, navigate, referrer_policy_header, NavigationReport,
+};
 pub use pipeline::{load_html, RenderOutput, Viewport};

@@ -210,6 +210,11 @@ impl Renderer {
                 if let Some(policy) = swiftforge_page::csp_header(headers) {
                     page.set_csp(&policy);
                 }
+                // The document's `Referrer-Policy` decides what its own
+                // requests (script `fetch`) may say about where they came from.
+                if let Some(policy) = swiftforge_page::referrer_policy_header(headers) {
+                    page.set_referrer_policy(policy);
+                }
                 page.apply_meta_csp();
                 page.set_isolate_cross_site_frames(self.isolate_frames);
                 self.install_fetcher(&mut page);
@@ -328,9 +333,10 @@ impl Renderer {
         let nav = self.page.as_mut()?.take_navigation()?;
         Some(Message::NavigationRequested {
             url: nav.url,
+            // A navigation is a `GET` unless a form submitted a body.
             method: match nav.method {
-                swiftforge_net::Method::Get => swiftforge_ipc::NavMethod::Get,
                 swiftforge_net::Method::Post => swiftforge_ipc::NavMethod::Post,
+                _ => swiftforge_ipc::NavMethod::Get,
             },
             body: nav.body,
         })

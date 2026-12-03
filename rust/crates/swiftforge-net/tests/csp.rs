@@ -44,7 +44,7 @@ fn framing_refused_reads_the_response_header() {
         "frame-ancestors 'none'".to_string(),
     )];
     assert!(
-        framing_refused(&refusing, "https://a.example/page", "https://b.example/frame").is_some(),
+        framing_refused(&refusing, &["https://a.example/page"], "https://b.example/frame").is_some(),
         "a refusing document must be reported"
     );
 
@@ -52,14 +52,14 @@ fn framing_refused_reads_the_response_header() {
         "content-security-policy".to_string(),
         "frame-ancestors https://a.example".to_string(),
     )];
-    assert!(framing_refused(&allowing, "https://a.example/page", "https://b.example/frame").is_none());
+    assert!(framing_refused(&allowing, &["https://a.example/page"], "https://b.example/frame").is_none());
 
     let unrelated = vec![(
         "Content-Security-Policy".to_string(),
         "default-src 'self'".to_string(),
     )];
     assert!(
-        framing_refused(&unrelated, "https://a.example/page", "https://b.example/frame").is_none(),
+        framing_refused(&unrelated, &["https://a.example/page"], "https://b.example/frame").is_none(),
         "default-src is not a fallback for frame-ancestors"
     );
 }
@@ -106,4 +106,34 @@ fn a_policy_without_connections_has_no_connect_policy() {
     use swiftforge_net::csp::ConnectPolicy;
 
     assert!(ConnectPolicy::parse("script-src 'none'").is_none());
+}
+
+#[test]
+fn an_outer_ancestor_can_refuse_the_frame() {
+    // The policy lists the immediate parent only: a document framed by the tab
+    // through that parent must still be refused.
+    let headers = vec![(
+        "Content-Security-Policy".to_string(),
+        "frame-ancestors https://b.example".to_string(),
+    )];
+    assert!(
+        framing_refused(
+            &headers,
+            &["https://a.example/", "https://b.example/frame"],
+            "https://c.example/frame"
+        )
+        .is_some(),
+        "an allowed parent does not make the grandparent allowed"
+    );
+    // Listing both is what a two-level embedding needs.
+    let headers = vec![(
+        "Content-Security-Policy".to_string(),
+        "frame-ancestors https://a.example https://b.example".to_string(),
+    )];
+    assert!(framing_refused(
+        &headers,
+        &["https://a.example/", "https://b.example/frame"],
+        "https://c.example/frame"
+    )
+    .is_none());
 }

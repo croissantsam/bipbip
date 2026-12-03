@@ -918,6 +918,17 @@ The renderer is now confined by the OS, not only by the protocol.
   `a_wildcard_subdomain_source_matches_subdomains_only` and
   `a_csp_header_blocks_the_page_scripts` (header → both inline and external
   blocked, nothing counted, both blocks reported).
+  **Inline styles need `'unsafe-inline'`.** A `<style>` element is dropped by
+  `collect_css` (reported once, `CSP: style element blocked by <directive>
+  (missing 'unsafe-inline')`) and a `style` attribute is skipped by the cascade
+  (`swiftforge_css::set_inline_styles`, set on every render from the document's
+  policy, restored to true by the static `load_html` path, which has no policy).
+  The attribute stays readable from script — only its effect is suppressed — and
+  nonces/hashes are not understood, so `'unsafe-inline'` is the only way a page
+  gets inline styles back. Evidence: `a_style_element_needs_unsafe_inline`
+  (white under `style-src 'self'`, green with `'unsafe-inline'`, block reported),
+  `a_style_attribute_needs_unsafe_inline` (`style-src 'none'` white, adding
+  `'unsafe-inline'` green) and `without_a_style_policy_inline_styles_apply`.
   **A frame's policy governs what its process asks for.** A renderer lists its
   document's subresources (`resources::collect`) and asks the browser for each
   one; that list is now filtered by the document's own policy first
@@ -929,8 +940,10 @@ The renderer is now confined by the OS, not only by the protocol.
   script errors are visible from the tab. Evidence:
   `a_frame_policy_blocks_its_subresource_requests` (process: a frame served with
   `style-src 'none'; img-src 'none'` never asks for its `/s.css` or `/a.png`,
-  both refusals reach the tab's console, and the frame still paints; the control
-  without the header asks for both).
+  both refusals reach the tab's console, and the frame still exists as a child
+  process — its own `style-src 'none'` also drops the inline `style` that painted
+  it, which the test now respects; the control without the header asks for both
+  and paints).
   **A document's policy travels with it into its process.** Until this step a
   renderer-loaded document only ever saw its own `<meta>` policy: the response
   header stayed with whoever fetched the document, so an isolated frame's header
@@ -984,6 +997,22 @@ The renderer is now confined by the OS, not only by the protocol.
   `a_document_without_a_connect_policy_is_unrestricted`, and
   `a_connect_src_policy_reaches_the_documents_fetch` (page: the document's own
   policy reaches its script's `fetch`).
+  **Mixed content is blocked, not policed by policy.** `swiftforge_origin::is_mixed_content(document, target)`
+  answers whether an `https` document is loading `http` (or `ws`) content. It is
+  checked **before** any policy, at every place a document loads something:
+  classic scripts, stylesheets during navigation, images, frames, and `fetch` (a
+  refused fetch is still a rejected promise). No policy can re-enable it, and it
+  reports `Mixed content: blocked <url> (loaded by an https document)`. The
+  renderer inherits the checks through the page's own `allow_*` methods, so an
+  isolated frame is covered too. Evidence:
+  `an_http_script_is_not_fetched_by_an_https_document`,
+  `an_http_stylesheet_is_not_applied` (white, block reported),
+  `an_http_image_is_not_fetched`, `an_http_frame_is_not_created` and
+  `an_https_subresource_of_an_https_document_is_fine` (page), plus
+  `an_https_document_cannot_fetch_http` and
+  `an_http_document_may_still_fetch_http` (webapi). Top-level navigation to
+  `http` is not mixed content and is left alone; there is no upgrade-insecure-
+  requests, so an `http://` subresource is blocked rather than retried over TLS.
   **`frame-src`: what a document may frame.** The same source grammar, from the
   *parent's* policy, with `child-src` and then `default-src` as fallbacks
   (`frame-ancestors` has none). The page checks it itself, so a blocked frame is
@@ -1010,9 +1039,19 @@ The renderer is now confined by the OS, not only by the protocol.
   headers). A refused frame leaves its box as the parent painted it, no child
   renderer is spawned, and the console gets `frame <url>: refused to be framed
   (Content-Security-Policy: …)`; a frame that navigates into a refusing document
-  keeps its previous document. Limits: only the nearest ancestor is checked (the
-  chain is not walked), and a top-level document's `frame-ancestors` has no
-  effect because nothing embeds it. Evidence: `a_policy_without_frame_ancestors_allows_framing`,
+  keeps its previous document.   **Every** ancestor must be allowed, not just the nearest one: each session
+  knows the documents above it (`ancestors`, outermost first, empty for a tab),
+  the browser passes the chain down to a child frame, and a page passes it to a
+  frame it renders itself. A document that lists only the frame embedding it
+  directly is therefore still refused when the tab two levels up is not listed.
+  A top-level document's `frame-ancestors` has no effect because nothing embeds
+  it (an empty chain allows). Evidence: `an_outer_ancestor_can_refuse_the_frame`
+  (net: same headers, allowed with one ancestor and refused with two),
+  `a_nested_frame_must_be_allowed_by_every_ancestor` (page: tab → b.test →
+  c.test rendered in-process, white until the tab is listed) and
+  `a_nested_isolated_frame_must_be_allowed_by_every_ancestor` (process: two
+  levels of isolated frames, the grandchild requested in both cases and only
+  composited green when both ancestors are listed). Evidence: `a_policy_without_frame_ancestors_allows_framing`,
   `frame_ancestors_none_refuses_every_ancestor`,
   `frame_ancestors_self_allows_the_documents_own_origin`,
   `frame_ancestors_takes_hosts_and_wildcards`,
@@ -1021,6 +1060,50 @@ The renderer is now confined by the OS, not only by the protocol.
   the same document *is* framed without the header) and
   `a_frame_that_refuses_its_ancestor_is_not_composited` (process: reported, no
   child process, box stays white).
+  **CORS preflight for non-simple requests.** `fetch(url, init)` reads
+  `init.method`, `init.body` and `init.headers`. A method the engine does not
+  know falls back to `GET`. `GET`/`HEAD`/`POST` are CORS-simple and are sent
+  directly, unless the page also sets a header outside the CORS safelist
+  (`accept`, `accept-language`, `content-language`, and `content-type` only for
+  `application/x-www-form-urlencoded`, `multipart/form-data` or `text/plain`).
+  Any other cross-origin request is preflighted: an `OPTIONS` carrying `Origin`,
+  `Access-Control-Request-Method` and — when the page set unsafe headers —
+  `Access-Control-Request-Headers` (lowercase names, sorted, deduplicated) goes
+  first, and the real request is sent **only** when that answer is 2xx, has an
+  `Access-Control-Allow-Origin` matching the document, an
+  `Access-Control-Allow-Headers` covering every requested header (or `*`) and,
+  for a non-simple method, an `Access-Control-Allow-Methods` listing it (or
+  `*`). A header-only preflight therefore needs no `Allow-Methods` entry: adding
+  a header to a simple method cannot make it more dangerous. Otherwise the
+  promise rejects with `TypeError: Failed to fetch` and the console gets
+  `CORS: preflight for PUT <url> blocked (<why>)`. Same-origin requests are never
+  preflighted, and `Access-Control-Max-Age` is ignored (every non-simple request
+  asks again). A header the engine owns is **dropped, not honoured** — `cookie`,
+  `host`, `origin`, `referer`, `content-length`, `connection`, `te`, `trailer`,
+  `transfer-encoding`, `upgrade`, `via`, `date`, `keep-alive`, `accept-charset`,
+  `accept-encoding`, the two `access-control-request-*`, and anything starting
+  `proxy-` or `sec-` — so the page cannot become the source of its own identity
+  headers. `swiftforge_net::Method` grew `Head`/`Put`/`Delete`/`Patch`/
+  `Options` with `as_str`/`is_simple`/`parse`; the ureq client sends all of them,
+  `OPTIONS` included (ureq has no `options` builder, so the preflight is built
+  from its `http` types and run through the agent — same headers, no body).
+  Evidence:
+  `a_simple_get_is_not_preflighted`,
+  `a_cross_origin_put_is_preflighted_and_needs_allow_methods` (only `OPTIONS` is
+  sent, the refusal is reported),
+  `a_preflight_that_allows_the_method_lets_the_put_through` (`OPTIONS` then
+  `PUT`, body carried, nothing logged), `a_same_origin_put_skips_the_preflight`
+  and `an_unknown_method_falls_back_to_get`;
+  `a_safelisted_header_needs_no_preflight`,
+  `a_custom_header_is_preflighted_and_needs_allow_headers` (only `OPTIONS`, with
+  `Access-Control-Request-Headers: x-token`, and a refusal naming the header),
+  `a_preflight_that_allows_the_header_lets_the_request_through`,
+  `a_forbidden_header_cannot_be_set` (`cookie`/`host`/`origin` never reach the
+  wire and are not even asked for) and `a_non_simple_content_type_is_preflighted`;
+  `the_http_client_sends_an_options_preflight` and
+  `the_http_client_sends_a_put_with_its_body` drive `UreqFetcher` against a
+  loopback server, which receives `OPTIONS /api` with `Origin` and
+  `Access-Control-Request-Method: PUT`, then `PUT /api` with its body.
   **CORS on `fetch` (first phase-5 slice).** A `fetch` response is readable
   when the target is same-origin, or when the response carries
   `Access-Control-Allow-Origin` equal to the document's origin (or `*`, the last
@@ -1035,11 +1118,87 @@ The renderer is now confined by the OS, not only by the protocol.
   engine's requests are always credentialed and the cookie jar is partitioned
   per site, so `*` is accepted as well as an exact echo), no
   `Access-Control-Expose-Headers`/`Max-Age`, and subresource loads (images,
-  scripts, styles, frame documents) are not CORS-checked yet. Evidence:
+  scripts, styles, frame documents) are not CORS-checked — see the next
+  subsection for why that is the browser's behaviour and not a hole. Evidence:
   `a_cross_origin_fetch_without_cors_is_refused` (rejected + console line),
   `a_cross_origin_fetch_allowed_by_the_server_is_readable`,
   `a_wildcard_allow_origin_is_accepted` and
   `a_same_origin_fetch_needs_no_cors_header`.
+  **Subresources are not CORS-checked, and nothing can read them back.** A
+  cross-origin `<script src>`, `<link rel=stylesheet>` or `<img>` loads without
+  CORS, exactly as on the web: CORS on those would break every CDN page, and the
+  spec only demands it for `@font-face` and for read-back surfaces. So the
+  question is not "are subresources CORS-checked" but "can page script read a
+  cross-origin subresource's bytes", and today it cannot: there is no
+  `document.styleSheets` and no `cssRules` (`CSSStyleSheet` is a stub with
+  `replaceSync`/`insertRule`), no script-visible `<canvas>` and no
+  `CanvasRenderingContext2D`, and an external script's element holds the markup,
+  never the fetched body. `fetch` stays the single read path and it is
+  CORS-checked. Evidence: `cross_origin_subresources_load_without_cors` (the
+  cross-origin script runs, the cross-origin stylesheet paints, not one `CORS`
+  line) and `page_script_cannot_read_a_cross_origin_subresource` (all four read
+  surfaces absent). That second test is a **guard**: adding a canvas, `cssRules`
+  or a fonts pipeline makes it fail, which is the moment `@font-face` must be
+  given a CORS check before the surface ships.
+  **Referrer policy (phase 5).** A document now decides how much of its URL
+  travels with its requests. `ReferrerPolicy` (in `swiftforge-origin`) is the
+  eight policies of the spec, parsed from a header whose **last understood**
+  token wins (an unknown token never cancels an earlier one), and the engine
+  default stays `strict-origin-when-cross-origin`. The decision lives in one
+  function, `referrer_for_policy`, which both the broker (subresources, form
+  submissions, frame documents) and the page's `fetch` call, so the response
+  header a document arrived with decides for every request it makes:
+  `no-referrer` sends nothing, `origin` sends the origin even same-origin,
+  `same-origin` sends nothing cross-origin, `unsafe-url` sends the full URL, and
+  every `*origin*` policy refuses to leak a URL from https to http. A full-URL
+  referrer is stripped of its fragment and userinfo before it is ever sent
+  (the old fixed policy passed the initiator URL through untouched). A policy
+  belongs to one document: a new document starts from the engine default, so a
+  navigation cannot inherit the last page's choice. Script cannot choose one —
+  `referer` named in `init.headers` is dropped as engine-owned, and nothing a
+  page sets can raise its own policy. Evidence: `referrer_policy_matrix`,
+  `a_full_url_referrer_drops_fragment_and_userinfo`,
+  `opaque_initiators_never_send_a_referrer`,
+  `a_policy_header_is_a_list_and_the_last_understood_token_wins` (origin crate);
+  `the_documents_referrer_policy_is_honoured`,
+  `a_downgrading_request_sends_no_referrer_by_default` (broker);
+  `the_documents_referrer_policy_reaches_its_subresources` (navigation);
+  `no_referrer_sends_nothing_at_all`,
+  `origin_sends_only_the_origin_same_origin`,
+  `same_origin_policy_withholds_the_referrer_cross_origin`,
+  `unsafe_url_sends_the_full_url_cross_origin`,
+  `a_page_cannot_override_the_referrer_with_a_header` (script `fetch`).
+  What is still missing: `<meta name="referrer">` and `rel="noreferrer"` are
+  not read, so a document can only set its policy from the response header, and
+  a nested frame document does not get a policy of its own (it shares the
+  browsing context's `page_url` and policy, exactly as it already shares the
+  URL it resolves against).
+  **Storage quotas (phase 5).** The two places a page accumulates data are now
+  bounded, and each bound is enforced where the data lives rather than inside
+  the renderer. Web Storage keeps one budget of 5 MiB per origin and per area
+  (`localStorage` and `sessionStorage` never share a backend, and neither do
+  two origins), counting keys and values in UTF-16 code units — the encoding
+  the API stores — with the running total maintained on every write instead of
+  recomputed, because a page writing many small keys would otherwise pay a
+  full scan per write, which is the denial of service the quota exists to
+  prevent. A `setItem` that would exceed the budget raises
+  `QuotaExceededError` and leaves the store untouched (the size of the value
+  being replaced is freed first, so rewriting a key at the same size always
+  fits), while `removeItem` and `clear` always work, so a full origin can
+  always make room. The cookie jar rejects a `name=value` pair over 4096 bytes
+  (`CookieError::TooLarge`), keeps at most 180 cookies per domain and 3000
+  overall, and when it must evict drops expired cookies first and then the ones
+  stored longest ago (re-setting a cookie counts as fresh). Evidence:
+  `a_cookie_over_the_size_cap_is_rejected`,
+  `the_per_domain_cap_evicts_that_domains_oldest_cookie`,
+  `the_total_cap_evicts_the_oldest_cookies_overall`,
+  `expired_cookies_are_evicted_before_live_ones` (jar);
+  `a_write_past_the_quota_throws_and_changes_nothing`,
+  `a_refused_overwrite_leaves_the_previous_value`, `the_quota_is_per_origin`,
+  `local_and_session_storage_have_separate_budgets` (Web Storage). What is still
+  missing: nothing evicts *Web Storage* entries on its own (the spec leaves that
+  to the user agent, and there is no per-profile budget to account against), and
+  the limits are fixed constants rather than a configured quota.
   **Same-origin policy for frame access (first phase-5 slice).**
   `contentDocument` and `contentWindow` answer `null` when the frame's URL is a
   different origin from the reading document — whether the frame has loaded or
@@ -1061,11 +1220,14 @@ The renderer is now confined by the OS, not only by the protocol.
   object, so they are still plain properties); the keyboard has no caret,
   no selection, no `preventDefault` and no `document.activeElement`, `Tab`
   focus order is not walked, IME and dead keys are not composed, and a page with
-  no focused control receives no key events at all; `frame-ancestors` is not
-  enforced, the script-level frame model is still a same-process document (now
-  readable only same-origin), `script-src` is enforced for scripts, and the rest
-  of phase 5 (CORS preflight and subresources, CSP for other resource types,
-  mixed content) is absent. Invariant 1 therefore now holds by construction for the frame
+  no focused control receives no key events at all; the script-level frame model
+  is still a same-process document (readable only same-origin). What has landed
+  since is listed above: `frame-ancestors` checked against every ancestor,
+  `frame-src`/`connect-src`/`img-src`/`style-src`, mixed content, CORS with
+  preflight and page-set request headers, `Referrer-Policy`, and bounded storage.
+  Still absent:
+  permission prompts, a caret/selection, `<meta name="referrer">`
+  and `rel="noreferrer"`. Invariant 1 therefore now holds by construction for the frame
   *document* in the app (the parent's renderer never receives it), frame access
   is policed, and keys reach a frame's document without passing through the
   parent; it remains open for everything phase 5 owes. Blast

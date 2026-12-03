@@ -206,7 +206,8 @@ fn a_connect_src_policy_reaches_the_documents_fetch() {
     let mut fetcher = MockFetcher::new();
     fetcher.route("https://api.test/x", "application/json", "{\"ok\":true}");
     page.set_fetcher(Rc::new(fetcher.clone()));
-    page.run_script("fetch('https://api.test/x')");
+    page.run_script("fetch('https://api.test/x')")
+        .expect("the fetch call runs");
 
     let console = page.console_output().join("\n");
     assert!(
@@ -343,4 +344,88 @@ fn a_meta_style_src_policy_blocks_a_stylesheet() {
         console.contains("CSP: stylesheet blocked by style-src (http://site.test/s.css)"),
         "the block must be reported: {console}"
     );
+}
+
+/// Pixel at (2, 2) as RGB, for style tests.
+fn corner(page: &InteractivePage) -> [u8; 3] {
+    let canvas = page.canvas().expect("canvas");
+    [canvas.pixels[0], canvas.pixels[1], canvas.pixels[2]]
+}
+
+#[test]
+fn a_style_element_needs_unsafe_inline() {
+    let html = "<html><head>\
+                <style>div { width: 100px; height: 60px; background-color: #00ff00; }</style>\
+                </head><body style='margin:0'><div></div></body></html>";
+
+    let mut blocked = MockFetcher::new();
+    blocked.route_with_headers(
+        "http://site.test/",
+        "text/html",
+        html,
+        &[("Content-Security-Policy", "style-src 'self'")],
+    );
+    let (page, _) = navigate(&blocked, "http://site.test/", vp()).expect("navigate");
+    assert_eq!(
+        corner(&page),
+        [255, 255, 255],
+        "a `<style>` block must not apply without 'unsafe-inline'"
+    );
+    let console = page.console_output().join("\n");
+    assert!(
+        console.contains("CSP: style element blocked by style-src (missing 'unsafe-inline')"),
+        "the block must be reported: {console}"
+    );
+
+    let mut allowed = MockFetcher::new();
+    allowed.route_with_headers(
+        "http://site.test/",
+        "text/html",
+        html,
+        &[("Content-Security-Policy", "style-src 'self' 'unsafe-inline'")],
+    );
+    let (page, _) = navigate(&allowed, "http://site.test/", vp()).expect("navigate");
+    assert_eq!(corner(&page), [0, 255, 0], "'unsafe-inline' must allow it");
+}
+
+#[test]
+fn a_style_attribute_needs_unsafe_inline() {
+    let html = "<html><body style='margin:0'>\
+                <div style='width:100px;height:60px;background-color:#00ff00'></div>\
+                </body></html>";
+
+    let mut blocked = MockFetcher::new();
+    blocked.route_with_headers(
+        "http://site.test/",
+        "text/html",
+        html,
+        &[("Content-Security-Policy", "style-src 'none'")],
+    );
+    let (page, _) = navigate(&blocked, "http://site.test/", vp()).expect("navigate");
+    assert_eq!(
+        corner(&page),
+        [255, 255, 255],
+        "a `style` attribute must not apply under style-src 'none'"
+    );
+
+    let mut allowed = MockFetcher::new();
+    allowed.route_with_headers(
+        "http://site.test/",
+        "text/html",
+        html,
+        &[("Content-Security-Policy", "style-src 'none' 'unsafe-inline'")],
+    );
+    let (page, _) = navigate(&allowed, "http://site.test/", vp()).expect("navigate");
+    assert_eq!(corner(&page), [0, 255, 0], "'unsafe-inline' must allow it");
+}
+
+#[test]
+fn without_a_style_policy_inline_styles_apply() {
+    let html = "<html><body style='margin:0'>\
+                <div style='width:100px;height:60px;background-color:#00ff00'></div>\
+                </body></html>";
+    let mut fetcher = MockFetcher::new();
+    fetcher.route("http://site.test/", "text/html", html);
+    let (page, _) = navigate(&fetcher, "http://site.test/", vp()).expect("navigate");
+    assert_eq!(corner(&page), [0, 255, 0]);
 }

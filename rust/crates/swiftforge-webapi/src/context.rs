@@ -192,6 +192,10 @@ pub struct WebState {
     /// Origin of the current document, updated with the page URL. Storage
     /// and (later) policy decisions key off it; `None` before any load.
     pub document_origin: RefCell<Option<swiftforge_origin::Origin>>,
+    /// The document's `Referrer-Policy`, when it named one. `fetch` uses it to
+    /// decide how much of the page URL travels with a request; `None` means the
+    /// engine default (`strict-origin-when-cross-origin`).
+    pub referrer_policy: RefCell<Option<swiftforge_origin::ReferrerPolicy>>,
     /// The `window.location` object, kept so `set_page_url` can populate
     /// href/pathname/search/hash once the document URL is known.
     pub location_obj: RefCell<Option<Value>>,

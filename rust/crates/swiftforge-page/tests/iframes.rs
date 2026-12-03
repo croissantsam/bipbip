@@ -483,3 +483,54 @@ fn a_local_frame_from_a_blocked_source_is_not_created() {
         [255, 255, 255, 255]
     );
 }
+
+#[test]
+fn a_nested_frame_must_be_allowed_by_every_ancestor() {
+    // The tab frames b.test, which frames c.test — all rendered in this page.
+    let html = "<html><body style='margin:0'>\
+                <iframe src='https://b.test/b.html' width='100' height='60'></iframe>\
+                </body></html>";
+    let nested = "<html><body style='margin:0'>\
+                  <iframe src='https://c.test/c.html' width='100' height='60'></iframe>\
+                  </body></html>";
+
+    let mut blocked = MockFetcher::new();
+    blocked.route("https://b.test/b.html", "text/html", nested);
+    blocked.route_with_headers(
+        "https://c.test/c.html",
+        "text/html",
+        &doc_with_box(100, 60, "#00ff00"),
+        &[("Content-Security-Policy", "frame-ancestors https://b.test")],
+    );
+    let mut page = self::page(html);
+    page.set_isolate_cross_site_frames(false);
+    page.set_fetcher(Rc::new(blocked.clone()));
+    page.render();
+    assert_eq!(
+        pixel(page.canvas().expect("canvas"), 50, 30),
+        [255, 255, 255, 255],
+        "the grandparent was not listed, so the frame must be refused"
+    );
+
+    // Listing both ancestors is what a two-level embedding needs.
+    let mut allowed = MockFetcher::new();
+    allowed.route("https://b.test/b.html", "text/html", nested);
+    allowed.route_with_headers(
+        "https://c.test/c.html",
+        "text/html",
+        &doc_with_box(100, 60, "#00ff00"),
+        &[(
+            "Content-Security-Policy",
+            "frame-ancestors https://b.test https://site.test",
+        )],
+    );
+    let mut page = self::page(html);
+    page.set_isolate_cross_site_frames(false);
+    page.set_fetcher(Rc::new(allowed.clone()));
+    page.render();
+    assert_eq!(
+        pixel(page.canvas().expect("canvas"), 50, 30),
+        [0, 255, 0, 255],
+        "with both ancestors listed the frame renders"
+    );
+}

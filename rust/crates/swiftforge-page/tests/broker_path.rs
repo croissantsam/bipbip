@@ -10,6 +10,8 @@ use swiftforge_page::{navigate, Viewport};
 #[derive(Clone, Default)]
 struct RecordingFetcher {
     seen: Rc<RefCell<Vec<FetchRequest>>>,
+    /// `Referrer-Policy` the document response carries, when a test sets one.
+    referrer_policy: Rc<RefCell<Option<String>>>,
 }
 
 impl RecordingFetcher {
@@ -31,6 +33,11 @@ impl RecordingFetcher {
         let mut headers = vec![("content-type".to_string(), content_type.to_string())];
         for cookie in cookies {
             headers.push(("set-cookie".to_string(), cookie.to_string()));
+        }
+        if url == "https://site.test/" {
+            if let Some(policy) = self.referrer_policy.borrow().clone() {
+                headers.push(("referrer-policy".to_string(), policy));
+            }
         }
         Ok(Response {
             status: 200,
@@ -67,6 +74,27 @@ fn header(req: &FetchRequest, name: &str) -> Option<String> {
         .into_iter()
         .find(|(k, _)| k == name)
         .map(|(_, v)| v)
+}
+
+#[test]
+fn the_documents_referrer_policy_reaches_its_subresources() {
+    let fetcher = RecordingFetcher::default();
+    *fetcher.referrer_policy.borrow_mut() = Some("no-referrer".to_string());
+    let seen = fetcher.seen.clone();
+
+    let (_page, report) = navigate(&fetcher, "https://site.test/", vp()).expect("navigate");
+    assert!(report.failed.is_empty(), "failed: {:?}", report.failed);
+
+    let requests = seen.borrow();
+    assert_eq!(requests.len(), 3, "document, stylesheet, image");
+    for request in requests.iter().skip(1) {
+        assert_eq!(
+            header(request, "referer"),
+            None,
+            "{} carried a referrer against the document's policy",
+            request.url
+        );
+    }
 }
 
 #[test]

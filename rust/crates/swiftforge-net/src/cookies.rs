@@ -5,13 +5,26 @@
 //! key), plus the lookups a renderer needs: the network `Cookie` header and the
 //! `document.cookie` view (which must never include `HttpOnly` cookies).
 //!
-//! Deliberately not implemented in this phase: `Expires` date parsing (such
-//! cookies are treated as session cookies), the public-suffix list (domain
-//! cookies must be at least two labels, which rejects `Domain=com`), and
-//! eviction policy for size limits (documented as a gap, phase 5).
+//! Deliberately not implemented: `Expires` date parsing (such cookies are
+//! treated as session cookies) and the public-suffix list (domain cookies must
+//! be at least two labels, which rejects `Domain=com`).
+//!
+//! The jar is bounded (phase 5). A `name=value` pair larger than
+//! [`MAX_COOKIE_BYTES`] is rejected, and once a cookie would leave more than
+//! [`MAX_COOKIES_PER_DOMAIN`] cookies for its domain or [`MAX_COOKIES_TOTAL`]
+//! overall, expired cookies are dropped first and then the ones stored longest
+//! ago. The jar therefore has a fixed ceiling: a server that keeps answering
+//! `Set-Cookie` cannot grow it without bound.
 
 use swiftforge_origin::Site;
 use url::Url;
+
+/// Largest accepted `name=value` pair, in bytes (the 4096 bytes browsers use).
+pub const MAX_COOKIE_BYTES: usize = 4096;
+/// Most cookies kept for a single domain.
+pub const MAX_COOKIES_PER_DOMAIN: usize = 180;
+/// Most cookies kept overall, across every domain and partition.
+pub const MAX_COOKIES_TOTAL: usize = 3000;
 
 /// `SameSite` attribute. `Lax` is the default for cookies that do not say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +84,8 @@ pub enum CookieError {
     PartitionedWithoutSecure,
     /// A `Partitioned` cookie arrived without a top-level site to key it to.
     PartitionedWithoutTopLevelSite,
+    /// The `name=value` pair is larger than [`MAX_COOKIE_BYTES`].
+    TooLarge,
     /// `Domain` does not domain-match the request host, or is a bare TLD.
     InvalidDomain,
 }
@@ -86,6 +101,7 @@ impl std::fmt::Display for CookieError {
             CookieError::PartitionedWithoutTopLevelSite => {
                 "partitioned cookie without a top-level site"
             }
+            CookieError::TooLarge => "cookie larger than the size cap",
             CookieError::InvalidDomain => "invalid cookie domain",
         };
         f.write_str(s)
@@ -240,6 +256,11 @@ impl CookieJar {
         if delete {
             return Ok(());
         }
+        // A cookie over the size cap is ignored, as in browsers: one header
+        // must not be able to cost the jar arbitrary memory.
+        if name.len() + value.trim().len() > MAX_COOKIE_BYTES {
+            return Err(CookieError::TooLarge);
+        }
 
         self.cookies.push(Cookie {
             name: name.to_string(),
@@ -253,6 +274,7 @@ impl CookieJar {
             same_site,
             partition: partition_key,
         });
+        self.enforce_limits(now);
         Ok(())
     }
 
@@ -310,6 +332,40 @@ impl CookieJar {
         self.cookies
             .retain(|c| c.partition.as_deref() != Some(key.as_str()));
         before - self.cookies.len()
+    }
+
+    /// Keep the jar inside its caps (see [`MAX_COOKIES_PER_DOMAIN`] and
+    /// [`MAX_COOKIES_TOTAL`]). Only the domain of the cookie just stored can
+    /// have grown, so only that domain's count is checked here.
+    fn enforce_limits(&mut self, now: i64) {
+        let Some(last) = self.cookies.last() else {
+            return;
+        };
+        let domain = last.domain.clone();
+        let per_domain = self.cookies.iter().filter(|c| c.domain == domain).count();
+        if self.cookies.len() <= MAX_COOKIES_TOTAL && per_domain <= MAX_COOKIES_PER_DOMAIN {
+            return;
+        }
+        // An expired cookie is worth less than a live one, whoever set it.
+        self.remove_expired(now);
+        // Per-domain cap: drop that domain's oldest cookies. `cookies` keeps
+        // insertion order, and re-storing a cookie moves it to the end, so the
+        // front of the domain's run is the oldest.
+        let mut count = self.cookies.iter().filter(|c| c.domain == domain).count();
+        let mut i = 0;
+        while count > MAX_COOKIES_PER_DOMAIN && i < self.cookies.len() {
+            if self.cookies[i].domain == domain {
+                self.cookies.remove(i);
+                count -= 1;
+            } else {
+                i += 1;
+            }
+        }
+        // Then the global cap, oldest first across every domain.
+        if self.cookies.len() > MAX_COOKIES_TOTAL {
+            let excess = self.cookies.len() - MAX_COOKIES_TOTAL;
+            self.cookies.drain(..excess);
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -602,5 +658,98 @@ mod tests {
             jar.request_header("https://example.com/", None, 0).as_deref(),
             Some("a=2")
         );
+    }
+
+    #[test]
+    fn a_cookie_over_the_size_cap_is_rejected() {
+        let mut jar = CookieJar::new();
+        // The cap counts `name=value`, as browsers do.
+        let huge = "v".repeat(MAX_COOKIE_BYTES);
+        assert_eq!(
+            jar.store(&format!("a={huge}"), "https://example.com/", None, 0),
+            Err(CookieError::TooLarge)
+        );
+        assert!(jar.is_empty());
+        // One that exactly fits is stored.
+        let fits = "v".repeat(MAX_COOKIE_BYTES - 2);
+        jar.store(&format!("a={fits}"), "https://example.com/", None, 0)
+            .unwrap();
+        assert_eq!(jar.len(), 1);
+    }
+
+    #[test]
+    fn the_per_domain_cap_evicts_that_domains_oldest_cookie() {
+        let mut jar = CookieJar::new();
+        jar.store("other=1", "https://other.example/", None, 0)
+            .unwrap();
+        for i in 0..=MAX_COOKIES_PER_DOMAIN {
+            jar.store(&format!("c{i}=1"), "https://a.example/", None, 0)
+                .unwrap();
+        }
+        assert_eq!(jar.len(), MAX_COOKIES_PER_DOMAIN + 1);
+        let names: Vec<&str> = jar
+            .cookies()
+            .iter()
+            .filter(|c| c.domain == "a.example")
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(names.len(), MAX_COOKIES_PER_DOMAIN);
+        // `c0` was stored first, so it is the one that went; the next oldest and
+        // the cookie just set both survive.
+        assert!(!names.contains(&"c0"));
+        assert!(names.contains(&"c1"));
+        assert!(names.contains(&format!("c{MAX_COOKIES_PER_DOMAIN}").as_str()));
+        // Another domain's cookies are untouched by this domain's cap.
+        assert_eq!(
+            jar.request_header("https://other.example/", None, 0)
+                .as_deref(),
+            Some("other=1")
+        );
+    }
+
+    #[test]
+    fn the_total_cap_evicts_the_oldest_cookies_overall() {
+        let mut jar = CookieJar::new();
+        // Twenty domains, each kept under the per-domain cap, so only the global
+        // cap can fire.
+        for i in 0..(MAX_COOKIES_TOTAL + 10) {
+            let url = format!("https://d{}.example/", i % 20);
+            jar.store(&format!("c{i}=1"), &url, None, 0).unwrap();
+        }
+        assert_eq!(jar.len(), MAX_COOKIES_TOTAL);
+        // The ten stored longest ago are the ones that went.
+        let names: Vec<&str> = jar.cookies().iter().map(|c| c.name.as_str()).collect();
+        assert!(!names.contains(&"c0"));
+        assert!(!names.contains(&"c9"));
+        assert!(names.contains(&"c10"));
+        assert!(names.contains(&format!("c{}", MAX_COOKIES_TOTAL + 9).as_str()));
+    }
+
+    #[test]
+    fn expired_cookies_are_evicted_before_live_ones() {
+        let mut jar = CookieJar::new();
+        // Twenty cookies that will be expired at the moment the cap is hit.
+        for i in 0..20 {
+            jar.store(
+                &format!("e{i}=1; Max-Age=1"),
+                "https://a.example/",
+                None,
+                0,
+            )
+            .unwrap();
+        }
+        for i in 0..(MAX_COOKIES_PER_DOMAIN - 20) {
+            jar.store(&format!("l{i}=1"), "https://a.example/", None, 0)
+                .unwrap();
+        }
+        assert_eq!(jar.len(), MAX_COOKIES_PER_DOMAIN);
+        // One more cookie, now past the expiry of the `Max-Age` ones: those go
+        // instead of a live cookie, including the oldest live one.
+        jar.store("fresh=1", "https://a.example/", None, 1000)
+            .unwrap();
+        assert_eq!(jar.len(), MAX_COOKIES_PER_DOMAIN - 19);
+        assert!(jar.cookies().iter().all(|c| !c.name.starts_with('e')));
+        assert!(jar.cookies().iter().any(|c| c.name == "l0"));
+        assert!(jar.cookies().iter().any(|c| c.name == "fresh"));
     }
 }

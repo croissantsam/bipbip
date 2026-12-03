@@ -26,6 +26,12 @@ impl WebContext {
         }
     }
 
+    /// Adopt the document's `Referrer-Policy` for `fetch`. Without one the
+    /// engine default applies (`strict-origin-when-cross-origin`).
+    pub fn set_referrer_policy(&self, policy: swiftforge_origin::ReferrerPolicy) {
+        *self.state.referrer_policy.borrow_mut() = Some(policy);
+    }
+
     /// Register a source map for a module URL.
     pub fn set_sourcemap(&self, url: String, sm: crate::sourcemap::SourceMap) {
         self.state.sourcemaps.borrow_mut().insert(url, sm);
@@ -63,6 +69,7 @@ impl WebContext {
             page_url: RefCell::new(String::new()),
             connect_policy: RefCell::new(None),
             document_origin: RefCell::new(None),
+            referrer_policy: RefCell::new(None),
             location_obj: RefCell::new(None),
             pending_navigation: RefCell::new(None),
             perf_start: std::time::Instant::now(),
@@ -244,6 +251,17 @@ impl WebContext {
                 resolve_against(&page, &url)
             };
             if std::env::var("SF_DEBUG_FETCH").is_ok() { eprintln!("FETCH url={:?} resolved={:?}", url, resolved); }
+            // Mixed content: an https document may not reach http, whatever its
+            // policy says.
+            let mixed = {
+                let page = state.page_url.borrow().clone();
+                swiftforge_origin::is_mixed_content(&page, &resolved)
+            };
+            if mixed {
+                state.console.borrow_mut().push(format!(
+                    "Mixed content: blocked {resolved} (loaded by an https document)"
+                ));
+            }
             // `connect-src`: a refused destination is never contacted at all.
             let refused_by_csp = {
                 let policy = state.connect_policy.borrow().clone();
@@ -262,19 +280,15 @@ impl WebContext {
                     None => false,
                 }
             };
-            let (status, text, ok, blocked) = if refused_by_csp {
+            // `fetch(url, init)`: the page picks a method, a body and a few
+            // headers. Identity headers stay the engine's.
+            let (method, body_bytes, script_headers) = fetch_init(args.get(1));
+            let (status, text, ok, blocked) = if mixed {
+                (0u16, String::new(), false, true)
+            } else if refused_by_csp {
                 (0u16, String::new(), false, true)
             } else if resolved.starts_with("http://") || resolved.starts_with("https://") {
                 // The engine supplies identity headers; page script cannot.
-                let mut req = swiftforge_net::FetchRequest::get(resolved.clone());
-                if let Some(origin) = state.document_origin.borrow().clone() {
-                    req = req.with_origin(origin);
-                }
-                if let Some(referrer) =
-                    swiftforge_origin::referrer_for(&state.page_url.borrow(), &resolved)
-                {
-                    req = req.with_referer(referrer);
-                }
                 // Use the host's fetcher when one was installed (tests, hosts
                 // with a custom transport); otherwise the built-in HTTP client.
                 let fetcher: Rc<dyn swiftforge_net::Fetcher> = state
@@ -282,22 +296,85 @@ impl WebContext {
                     .borrow()
                     .clone()
                     .unwrap_or_else(|| Rc::new(swiftforge_net::UreqFetcher::new()));
-                match swiftforge_net::Fetcher::fetch_request(&*fetcher, &req) {
-                    Ok(resp) => {
-                        // CORS: a cross-origin response is readable only when it
-                        // says so. Same-origin responses need no header.
-                        let origin = state.document_origin.borrow().clone();
-                        if cors_allows(origin.as_ref(), &resp.url, &resp.headers) {
-                            let r = resp.into_resource();
-                            (200u16, r.text(), true, false)
-                        } else {
-                            state.console.borrow_mut().push(format!(
-                                "CORS: fetch to {resolved} blocked (no matching Access-Control-Allow-Origin)"
-                            ));
-                            (0u16, String::new(), false, true)
+                let doc_origin = state.document_origin.borrow().clone();
+                // CORS preflight: a non-simple method across origins is asked for
+                // first, and the real request is not sent until the answer allows
+                // it.
+                let mut refusal: Option<String> = None;
+                let unsafe_headers = unsafe_request_headers(&script_headers);
+                if is_cross_origin(doc_origin.as_ref(), &resolved)
+                    && (!method.is_simple() || !unsafe_headers.is_empty())
+                {
+                    let mut preflight = swiftforge_net::FetchRequest::new(
+                        resolved.clone(),
+                        swiftforge_net::Method::Options,
+                    );
+                    if let Some(origin) = doc_origin.clone() {
+                        preflight = preflight.with_origin(origin);
+                    }
+                    preflight.extra_headers.push((
+                        "access-control-request-method".to_string(),
+                        method.as_str().to_string(),
+                    ));
+                    if !unsafe_headers.is_empty() {
+                        preflight.extra_headers.push((
+                            "access-control-request-headers".to_string(),
+                            unsafe_headers.join(", "),
+                        ));
+                    }
+                    match swiftforge_net::Fetcher::fetch_request(&*fetcher, &preflight) {
+                        Ok(resp) => {
+                            refusal =
+                                preflight_refusal(&resp, doc_origin.as_ref(), &method, &unsafe_headers)
+                        }
+                        Err(e) => refusal = Some(format!("preflight failed: {e}")),
+                    }
+                }
+                if let Some(why) = refusal {
+                    state.console.borrow_mut().push(format!(
+                        "CORS: preflight for {} {resolved} blocked ({why})",
+                        method.as_str()
+                    ));
+                    (0u16, String::new(), false, true)
+                } else {
+                    let mut req = swiftforge_net::FetchRequest::new(resolved.clone(), method.clone());
+                    if let Some(body) = body_bytes {
+                        req.body = Some(body);
+                        // A `content-type` the page set wins over the default.
+                        if !script_headers
+                            .iter()
+                            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+                        {
+                            req.content_type = Some("text/plain;charset=UTF-8".to_string());
                         }
                     }
-                    Err(_) => (404u16, String::new(), false, false),
+                    req.extra_headers.extend(script_headers);
+                    if let Some(origin) = doc_origin.clone() {
+                        req = req.with_origin(origin);
+                    }
+                    if let Some(referrer) = swiftforge_origin::referrer_for_policy(
+                        state.referrer_policy.borrow().unwrap_or_default(),
+                        &state.page_url.borrow(),
+                        &resolved,
+                    ) {
+                        req = req.with_referer(referrer);
+                    }
+                    match swiftforge_net::Fetcher::fetch_request(&*fetcher, &req) {
+                        Ok(resp) => {
+                            // CORS: a cross-origin response is readable only when
+                            // it says so. Same-origin responses need no header.
+                            if cors_allows(doc_origin.as_ref(), &resp.url, &resp.headers) {
+                                let r = resp.into_resource();
+                                (200u16, r.text(), true, false)
+                            } else {
+                                state.console.borrow_mut().push(format!(
+                                    "CORS: fetch to {resolved} blocked (no matching Access-Control-Allow-Origin)"
+                                ));
+                                (0u16, String::new(), false, true)
+                            }
+                        }
+                        Err(_) => (404u16, String::new(), false, false),
+                    }
                 }
             } else {
                 let root = state.mirror_root.borrow().clone();
@@ -900,7 +977,8 @@ impl WebContext {
 ///
 /// Deliberate subset (ADR 0010, phase 5): there is no `mode`/`credentials`
 /// distinction yet (the engine always includes cookies, partitioned per site),
-/// so `*` is accepted as well as an exact echo; no preflight is sent.
+/// so `*` is accepted as well as an exact echo. A non-simple cross-origin
+/// request is preflighted first (see `preflight_refusal`).
 fn cors_allows(
     doc_origin: Option<&swiftforge_origin::Origin>,
     target: &str,
@@ -932,4 +1010,188 @@ fn cors_allows(
             value == "*" || value.eq_ignore_ascii_case(&doc.serialize())
         })
         .unwrap_or(false)
+}
+
+/// The method and body `fetch(url, init)` asks for. A method the engine does not
+/// know falls back to `GET` (never to something the page did not ask for), and
+/// page script cannot set request headers at all.
+fn fetch_init(init: Option<&Value>) -> (swiftforge_net::Method, Option<Vec<u8>>, Vec<(String, String)>) {
+    let Some(Value::Object(obj)) = init else {
+        return (swiftforge_net::Method::Get, None, Vec::new());
+    };
+    let b = obj.borrow();
+    let method = b
+        .get("method")
+        .map(|v| v.to_string())
+        .and_then(|name| swiftforge_net::Method::parse(&name))
+        .unwrap_or(swiftforge_net::Method::Get);
+    let body = match b.get("body") {
+        None | Some(Value::Undefined) | Some(Value::Null) => None,
+        Some(value) => Some(value.to_string().into_bytes()),
+    };
+    (method, body, script_headers(&b))
+}
+
+/// The headers the page asked for, minus the ones that are the engine's to set.
+/// A forbidden name is dropped rather than honoured: the page cannot become the
+/// source of `Origin`, `Cookie` or `Host`.
+fn script_headers(init: &swiftforge_js::Object) -> Vec<(String, String)> {
+    let Some(Value::Object(headers)) = init.get("headers") else {
+        return Vec::new();
+    };
+    headers
+        .borrow()
+        .ordered()
+        .into_iter()
+        .filter(|(name, _)| !is_forbidden_header(name))
+        .filter_map(|(name, value)| match value {
+            Value::Undefined | Value::Null => None,
+            other => Some((name, other.to_string())),
+        })
+        .collect()
+}
+
+/// A header the page may never set: the engine's identity and transport ones.
+fn is_forbidden_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if name.starts_with("proxy-") || name.starts_with("sec-") {
+        return true;
+    }
+    matches!(
+        name.as_str(),
+        "accept-charset"
+            | "accept-encoding"
+            | "access-control-request-headers"
+            | "access-control-request-method"
+            | "connection"
+            | "content-length"
+            | "cookie"
+            | "cookie2"
+            | "date"
+            | "host"
+            | "keep-alive"
+            | "origin"
+            | "referer"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+            | "via"
+    )
+}
+
+/// A CORS-safelisted request header: setting one never triggers a preflight.
+fn is_safelisted_header(name: &str, value: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if matches!(name.as_str(), "accept" | "accept-language" | "content-language") {
+        return true;
+    }
+    if name != "content-type" {
+        return false;
+    }
+    let essence = value
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        essence.as_str(),
+        "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain"
+    )
+}
+
+/// The lowercase names of the page's headers that a preflight must ask for, in a
+/// stable order (sorted, deduplicated).
+fn unsafe_request_headers(headers: &[(String, String)]) -> Vec<String> {
+    let mut names: Vec<String> = headers
+        .iter()
+        .filter(|(name, value)| !is_safelisted_header(name, value))
+        .map(|(name, _)| name.to_ascii_lowercase())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Whether `target` is another origin than the document's. A document with no
+/// comparable origin (mirror, file) is never cross-origin here: its fetches are
+/// already unpoliced, as before.
+fn is_cross_origin(doc: Option<&swiftforge_origin::Origin>, target: &str) -> bool {
+    let Some(doc) = doc else { return false };
+    if doc.is_opaque() {
+        return false;
+    }
+    match swiftforge_origin::Origin::parse(target) {
+        Ok(target) => !doc.is_same_origin(&target),
+        Err(_) => false,
+    }
+}
+
+/// Why a preflight answer does not allow `method`, if it does not.
+fn preflight_refusal(
+    resp: &swiftforge_net::Response,
+    doc: Option<&swiftforge_origin::Origin>,
+    method: &swiftforge_net::Method,
+    requested_headers: &[String],
+) -> Option<String> {
+    if !(200..300).contains(&resp.status) {
+        return Some(format!("status {}", resp.status));
+    }
+    if !cors_allows(doc, &resp.url, &resp.headers) {
+        return Some("no matching Access-Control-Allow-Origin".to_string());
+    }
+    if !requested_headers.is_empty() {
+        let allowed = resp
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("access-control-allow-headers"))
+            .map(|(_, value)| value.clone());
+        if let Some(missing) = match allowed {
+            Some(list) => {
+                let list: Vec<String> = list
+                    .split(',')
+                    .map(|entry| entry.trim().to_ascii_lowercase())
+                    .collect();
+                if list.iter().any(|entry| entry == "*") {
+                    None
+                } else {
+                    requested_headers
+                        .iter()
+                        .find(|name| !list.contains(name))
+                        .cloned()
+                }
+            }
+            None => requested_headers.first().cloned(),
+        } {
+            return Some(format!("Access-Control-Allow-Headers does not allow {missing}"));
+        }
+    }
+    // A simple method needs no entry: the page may only make it safer (`GET`,
+    // `HEAD`, `POST` with a form/plain body) by adding a header.
+    if method.is_simple() {
+        return None;
+    }
+    let methods = resp
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("access-control-allow-methods"))
+        .map(|(_, value)| value.clone());
+    match methods {
+        Some(value)
+            if value
+                .split(',')
+                .any(|allowed| {
+                    let allowed = allowed.trim();
+                    allowed == "*" || allowed.eq_ignore_ascii_case(method.as_str())
+                }) =>
+        {
+            None
+        }
+        Some(_) => Some(format!(
+            "Access-Control-Allow-Methods does not allow {}",
+            method.as_str()
+        )),
+        None => Some("no Access-Control-Allow-Methods".to_string()),
+    }
 }

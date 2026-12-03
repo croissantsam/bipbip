@@ -54,30 +54,83 @@ impl UreqFetcher {
             const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
             const ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
             const ACCEPT_LANG: &str = "fr-FR,fr;q=0.9,en;q=0.8";
-            let http_resp = match method {
-                Method::Get => {
-                    let mut request = self
-                        .agent
-                        .get(current.clone())
-                        .header("user-agent", UA)
-                        .header("accept", ACCEPT)
-                        .header("accept-language", ACCEPT_LANG);
+            // ureq's builders are distinct types per method, so the header setup
+            // is spelled out for each. `OPTIONS` (a CORS preflight) is not
+            // available here: an engine-level preflight over the real client is
+            // refused rather than silently sent as something else.
+            macro_rules! call {
+                ($builder:expr) => {{
+                    let mut request = $builder;
                     for (name, value) in extra {
                         request = request.header(name, value);
                     }
                     request.call()
-                }
-                Method::Post => {
-                    let mut request = self
-                        .agent
-                        .post(current.clone())
-                        .header("user-agent", UA)
-                        .header("accept", ACCEPT)
-                        .header("accept-language", ACCEPT_LANG);
+                }};
+            }
+            macro_rules! send {
+                ($builder:expr) => {{
+                    let mut request = $builder;
                     for (name, value) in extra {
                         request = request.header(name, value);
                     }
                     request.send(body.unwrap_or(&[]))
+                }};
+            }
+            let http_resp = match method {
+                Method::Get => call!(self
+                    .agent
+                    .get(current.clone())
+                    .header("user-agent", UA)
+                    .header("accept", ACCEPT)
+                    .header("accept-language", ACCEPT_LANG)),
+                Method::Head => call!(self
+                    .agent
+                    .head(current.clone())
+                    .header("user-agent", UA)
+                    .header("accept", ACCEPT)
+                    .header("accept-language", ACCEPT_LANG)),
+                Method::Post => send!(self
+                    .agent
+                    .post(current.clone())
+                    .header("user-agent", UA)
+                    .header("accept", ACCEPT)
+                    .header("accept-language", ACCEPT_LANG)),
+                Method::Put => send!(self
+                    .agent
+                    .put(current.clone())
+                    .header("user-agent", UA)
+                    .header("accept", ACCEPT)
+                    .header("accept-language", ACCEPT_LANG)),
+                Method::Delete => call!(self
+                    .agent
+                    .delete(current.clone())
+                    .header("user-agent", UA)
+                    .header("accept", ACCEPT)
+                    .header("accept-language", ACCEPT_LANG)),
+                Method::Patch => send!(self
+                    .agent
+                    .patch(current.clone())
+                    .header("user-agent", UA)
+                    .header("accept", ACCEPT)
+                    .header("accept-language", ACCEPT_LANG)),
+                Method::Options => {
+                    // ureq has no `options` builder: the preflight is assembled
+                    // from its `http` types, the only way to send it over the
+                    // real client. A failure here fails closed (the caller treats
+                    // it as a refused preflight).
+                    let mut builder = ureq::http::Request::builder()
+                        .method("OPTIONS")
+                        .uri(current.as_str())
+                        .header("user-agent", UA)
+                        .header("accept", ACCEPT)
+                        .header("accept-language", ACCEPT_LANG);
+                    for (name, value) in extra {
+                        builder = builder.header(name, value);
+                    }
+                    match builder.body(()) {
+                        Ok(request) => self.agent.run(request),
+                        Err(e) => return Err(FetchError::Transport(e.to_string())),
+                    }
                 }
             };
             let http_resp = match http_resp {

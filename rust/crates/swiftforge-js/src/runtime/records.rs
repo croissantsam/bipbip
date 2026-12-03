@@ -156,7 +156,10 @@ pub fn take_observer_records(obs: &Value) -> Vec<Value> {
 /// Turn a Rust `Error` into a throwable JS error value (`e.name`, `e.message`).
 pub(crate) fn error_as_value(e: &Error) -> Value {
     let (name, message) = match e.message.split_once(':') {
-        Some((n, rest)) if matches!(n, "TypeError" | "RangeError" | "ReferenceError" | "SyntaxError" | "EvalError" | "URIError") => {
+        // `QuotaExceededError` is a DOM exception rather than a core JS error,
+        // but it reaches a page the same way: a native refusal must stay
+        // catchable and keep its `name`, which is what pages test.
+        Some((n, rest)) if matches!(n, "TypeError" | "RangeError" | "ReferenceError" | "SyntaxError" | "EvalError" | "URIError" | "QuotaExceededError") => {
             (n.to_string(), rest.trim().to_string())
         }
         _ => ("Error".to_string(), e.message.clone()),

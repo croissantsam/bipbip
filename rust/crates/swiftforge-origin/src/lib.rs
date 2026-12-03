@@ -275,6 +275,32 @@ impl std::fmt::Display for Site {
     }
 }
 
+/// Whether loading `target` from a document at `document_url` is mixed content.
+///
+/// An `https` document may not load `http` (or `ws`) content: the resource is
+/// not fetched at all. Signed-into sites would otherwise be downgraded by one
+/// stray `http://` URL in their markup, and the network in between could rewrite
+/// the response. Phase 5 covers subresources and `fetch`; top-level navigations
+/// are not mixed content and are left alone.
+pub fn is_mixed_content(document_url: &str, target: &str) -> bool {
+    let (Ok(document), Ok(target)) = (Origin::parse(document_url), Origin::parse(target)) else {
+        return false;
+    };
+    match (document, target) {
+        (
+            Origin::Tuple {
+                scheme: Scheme::Https,
+                ..
+            },
+            Origin::Tuple {
+                scheme: Scheme::Http | Scheme::Ws,
+                ..
+            },
+        ) => true,
+        _ => false,
+    }
+}
+
 /// Normalize a host for origin comparison: lowercase, strip a trailing dot, and
 /// reject anything that could be used to confuse a comparison (whitespace,
 /// control characters, delimiters that should have been parsed as a userinfo,
@@ -308,11 +334,93 @@ pub fn partition_key_for(url: &str) -> Option<String> {
     Site::from_url_str(url).map(|s| s.serialize())
 }
 
-/// Referrer to send for a request, per a phase-1 subset of
-/// `strict-origin-when-cross-origin`: the full URL for same-origin requests,
+/// A `Referrer-Policy` value. The eight policies of the spec; a document that
+/// names none gets [`ReferrerPolicy::default`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReferrerPolicy {
+    NoReferrer,
+    NoReferrerWhenDowngrade,
+    Origin,
+    OriginWhenCrossOrigin,
+    SameOrigin,
+    StrictOrigin,
+    /// The default when a document says nothing.
+    #[default]
+    StrictOriginWhenCrossOrigin,
+    UnsafeUrl,
+}
+
+impl ReferrerPolicy {
+    /// The wire token, as it appears in a `Referrer-Policy` header.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ReferrerPolicy::NoReferrer => "no-referrer",
+            ReferrerPolicy::NoReferrerWhenDowngrade => "no-referrer-when-downgrade",
+            ReferrerPolicy::Origin => "origin",
+            ReferrerPolicy::OriginWhenCrossOrigin => "origin-when-cross-origin",
+            ReferrerPolicy::SameOrigin => "same-origin",
+            ReferrerPolicy::StrictOrigin => "strict-origin",
+            ReferrerPolicy::StrictOriginWhenCrossOrigin => "strict-origin-when-cross-origin",
+            ReferrerPolicy::UnsafeUrl => "unsafe-url",
+        }
+    }
+
+    /// Parse one policy token, case-insensitively. An unknown token is `None`:
+    /// the spec has the UA ignore it, never guess at what it meant.
+    pub fn parse(token: &str) -> Option<ReferrerPolicy> {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "no-referrer" => Some(ReferrerPolicy::NoReferrer),
+            "no-referrer-when-downgrade" => Some(ReferrerPolicy::NoReferrerWhenDowngrade),
+            "origin" => Some(ReferrerPolicy::Origin),
+            "origin-when-cross-origin" => Some(ReferrerPolicy::OriginWhenCrossOrigin),
+            "same-origin" => Some(ReferrerPolicy::SameOrigin),
+            "strict-origin" => Some(ReferrerPolicy::StrictOrigin),
+            "strict-origin-when-cross-origin" => {
+                Some(ReferrerPolicy::StrictOriginWhenCrossOrigin)
+            }
+            "unsafe-url" => Some(ReferrerPolicy::UnsafeUrl),
+            _ => None,
+        }
+    }
+
+    /// Parse a `Referrer-Policy` header value: a list whose **last** token the
+    /// engine understands wins, an unknown token never cancelling an earlier
+    /// one.
+    pub fn from_header(value: &str) -> Option<ReferrerPolicy> {
+        value.split(',').filter_map(ReferrerPolicy::parse).last()
+    }
+}
+
+/// The `Referrer-Policy` a response asked for, if it named one. Several headers
+/// are treated as one list, last understood token winning.
+pub fn referrer_policy_from_headers(headers: &[(String, String)]) -> Option<ReferrerPolicy> {
+    headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("referrer-policy"))
+        .filter_map(|(_, value)| ReferrerPolicy::from_header(value))
+        .last()
+}
+
+/// Referrer to send for a request under the default policy
+/// (`strict-origin-when-cross-origin`): the full URL for same-origin requests,
 /// only the origin for cross-origin ones, and nothing at all when the
-/// initiator is opaque (local files, `data:` URLs).
+/// initiator is opaque (local files, `data:` URLs) or the request downgrades
+/// https to http.
 pub fn referrer_for(initiator_url: &str, target_url: &str) -> Option<String> {
+    referrer_for_policy(ReferrerPolicy::default(), initiator_url, target_url)
+}
+
+/// Referrer to send for a request under `policy`.
+///
+/// The initiator's origin is the unit of decision: a full-URL referrer has its
+/// fragment and userinfo stripped (they are never sent), and nothing at all is
+/// sent for an opaque initiator. A target the engine cannot parse is treated as
+/// a cross-origin, insecure one, which is the conservative reading.
+pub fn referrer_for_policy(
+    policy: ReferrerPolicy,
+    initiator_url: &str,
+    target_url: &str,
+) -> Option<String> {
     if initiator_url.is_empty() {
         return None;
     }
@@ -320,12 +428,84 @@ pub fn referrer_for(initiator_url: &str, target_url: &str) -> Option<String> {
     if initiator.is_opaque() {
         return None;
     }
-    let target = Origin::parse(target_url).ok()?;
-    if initiator.is_same_origin(&target) {
-        Some(initiator_url.to_string())
-    } else {
-        Some(initiator.serialize())
+    let target = Origin::parse(target_url).ok();
+    let same_origin = target
+        .as_ref()
+        .map(|target| initiator.is_same_origin(target))
+        .unwrap_or(false);
+    let downgrade = target
+        .as_ref()
+        .map(|target| is_downgrade(&initiator, target))
+        .unwrap_or(true);
+
+    let origin = initiator.serialize();
+    let full = || full_referrer(initiator_url);
+    match policy {
+        ReferrerPolicy::NoReferrer => None,
+        ReferrerPolicy::NoReferrerWhenDowngrade => {
+            if downgrade {
+                None
+            } else {
+                full()
+            }
+        }
+        ReferrerPolicy::Origin => Some(origin),
+        ReferrerPolicy::OriginWhenCrossOrigin => {
+            if same_origin {
+                full()
+            } else {
+                Some(origin)
+            }
+        }
+        ReferrerPolicy::SameOrigin => {
+            if same_origin {
+                full()
+            } else {
+                None
+            }
+        }
+        ReferrerPolicy::StrictOrigin => {
+            if downgrade {
+                None
+            } else {
+                Some(origin)
+            }
+        }
+        ReferrerPolicy::StrictOriginWhenCrossOrigin => {
+            if same_origin {
+                full()
+            } else if downgrade {
+                None
+            } else {
+                Some(origin)
+            }
+        }
+        ReferrerPolicy::UnsafeUrl => full(),
     }
+}
+
+/// Whether a referrer would cross from a secure scheme to a non-secure one.
+fn is_downgrade(initiator: &Origin, target: &Origin) -> bool {
+    match (initiator.tuple(), target.tuple()) {
+        (Some((initiator_scheme, _, _)), Some((target_scheme, _, _))) => {
+            initiator_scheme.is_secure() && !target_scheme.is_secure()
+        }
+        (Some((initiator_scheme, _, _)), None) => initiator_scheme.is_secure(),
+        _ => false,
+    }
+}
+
+/// A full-URL referrer: no fragment, no userinfo (they are never sent).
+fn full_referrer(url: &str) -> Option<String> {
+    let mut parsed = Url::parse(url).ok()?;
+    parsed.set_fragment(None);
+    if !parsed.username().is_empty() {
+        let _ = parsed.set_username("");
+    }
+    if parsed.password().is_some() {
+        let _ = parsed.set_password(None);
+    }
+    Some(parsed.to_string())
 }
 
 #[cfg(test)]
@@ -450,6 +630,116 @@ mod tests {
         );
         assert_eq!(referrer_for("file:///tmp/a.html", "https://a.example/"), None);
         assert_eq!(referrer_for("", "https://a.example/"), None);
+    }
+
+    #[test]
+    fn referrer_policy_matrix() {
+        let same = ("https://a.example/deep/page?q=1", "https://a.example/api");
+        let cross = ("https://a.example/deep/page?q=1", "https://b.example/api");
+        let downgrade = ("https://a.example/deep/page?q=1", "http://a.example/api");
+        let full: Option<String> = Some("https://a.example/deep/page?q=1".to_string());
+        let origin: Option<String> = Some("https://a.example".to_string());
+        let f = |policy, (initiator, target): (&str, &str)| {
+            referrer_for_policy(policy, initiator, target)
+        };
+
+        use ReferrerPolicy::*;
+        assert_eq!(f(NoReferrer, same), None);
+        assert_eq!(f(NoReferrer, cross), None);
+        assert_eq!(f(NoReferrerWhenDowngrade, same), full);
+        assert_eq!(f(NoReferrerWhenDowngrade, cross), full);
+        assert_eq!(f(NoReferrerWhenDowngrade, downgrade), None);
+        assert_eq!(f(Origin, same), origin);
+        assert_eq!(f(Origin, cross), origin);
+        assert_eq!(f(OriginWhenCrossOrigin, same), full);
+        assert_eq!(f(OriginWhenCrossOrigin, cross), origin);
+        assert_eq!(f(OriginWhenCrossOrigin, downgrade), origin);
+        assert_eq!(f(SameOrigin, same), full);
+        assert_eq!(f(SameOrigin, cross), None);
+        assert_eq!(f(SameOrigin, downgrade), None);
+        assert_eq!(f(StrictOrigin, same), origin);
+        assert_eq!(f(StrictOrigin, cross), origin);
+        assert_eq!(f(StrictOrigin, downgrade), None);
+        assert_eq!(f(StrictOriginWhenCrossOrigin, same), full);
+        assert_eq!(f(StrictOriginWhenCrossOrigin, cross), origin);
+        assert_eq!(f(StrictOriginWhenCrossOrigin, downgrade), None);
+        assert_eq!(f(UnsafeUrl, same), full);
+        assert_eq!(f(UnsafeUrl, cross), full);
+        assert_eq!(f(UnsafeUrl, downgrade), full);
+
+        // The default is what the engine used before policies existed.
+        assert_eq!(
+            referrer_for(cross.0, cross.1),
+            f(StrictOriginWhenCrossOrigin, cross)
+        );
+    }
+
+    #[test]
+    fn a_full_url_referrer_drops_fragment_and_userinfo() {
+        assert_eq!(
+            referrer_for_policy(
+                ReferrerPolicy::UnsafeUrl,
+                "https://a.example/p?q=1#section",
+                "https://b.example/api"
+            )
+            .as_deref(),
+            Some("https://a.example/p?q=1")
+        );
+        assert_eq!(
+            referrer_for_policy(
+                ReferrerPolicy::UnsafeUrl,
+                "https://user:secret@a.example/p",
+                "https://b.example/api"
+            )
+            .as_deref(),
+            Some("https://a.example/p")
+        );
+    }
+
+    #[test]
+    fn opaque_initiators_never_send_a_referrer() {
+        for policy in [
+            ReferrerPolicy::UnsafeUrl,
+            ReferrerPolicy::Origin,
+            ReferrerPolicy::NoReferrerWhenDowngrade,
+        ] {
+            assert_eq!(
+                referrer_for_policy(policy, "file:///tmp/page.html", "https://a.example/"),
+                None,
+                "{policy:?} sent a referrer for an opaque initiator"
+            );
+        }
+    }
+
+    #[test]
+    fn a_policy_header_is_a_list_and_the_last_understood_token_wins() {
+        assert_eq!(
+            ReferrerPolicy::from_header("no-referrer, origin"),
+            Some(ReferrerPolicy::Origin)
+        );
+        assert_eq!(
+            ReferrerPolicy::from_header("nonsense, strict-origin, also-nonsense"),
+            Some(ReferrerPolicy::StrictOrigin)
+        );
+        assert_eq!(ReferrerPolicy::from_header("nonsense"), None);
+        assert_eq!(
+            ReferrerPolicy::parse("  NO-REFERRER "),
+            Some(ReferrerPolicy::NoReferrer)
+        );
+
+        let headers = vec![
+            ("referrer-policy".to_string(), "origin".to_string()),
+            ("Referrer-Policy".to_string(), "no-referrer".to_string()),
+            ("content-type".to_string(), "text/html".to_string()),
+        ];
+        assert_eq!(
+            referrer_policy_from_headers(&headers),
+            Some(ReferrerPolicy::NoReferrer)
+        );
+        assert_eq!(
+            referrer_policy_from_headers(&[("content-type".to_string(), "text/html".to_string())]),
+            None
+        );
     }
 
     #[test]

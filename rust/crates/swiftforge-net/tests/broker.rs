@@ -93,6 +93,75 @@ fn cross_origin_referrer_is_trimmed_to_the_origin() {
 }
 
 #[test]
+fn the_documents_referrer_policy_is_honoured() {
+    let fetcher = RecordingFetcher::default();
+    let rec = fetcher.clone();
+    let broker = FetcherBroker::new(fetcher);
+    let policy = |value: &str| vec![("referrer-policy".to_string(), value.to_string())];
+
+    // `no-referrer`: nothing at all travels, same-origin included.
+    broker.set_document_with_headers("https://a.example/deep/page", &policy("no-referrer"));
+    broker
+        .fetch("https://a.example/app.js", RedirectPolicy::default())
+        .expect("same-origin");
+    assert_eq!(header(&rec.requests()[0], "referer"), None);
+
+    // `origin`: the origin only, even for a same-origin request.
+    broker.set_document_with_headers("https://a.example/deep/page", &policy("origin"));
+    broker
+        .fetch("https://a.example/app.js", RedirectPolicy::default())
+        .expect("same-origin");
+    assert_eq!(
+        header(&rec.requests()[1], "referer").as_deref(),
+        Some("https://a.example")
+    );
+
+    // `unsafe-url`: the whole URL, on a cross-origin request too.
+    broker.set_document_with_headers("https://a.example/deep/page", &policy("unsafe-url"));
+    broker
+        .fetch("https://cdn.example/lib.js", RedirectPolicy::default())
+        .expect("cross-origin");
+    assert_eq!(
+        header(&rec.requests()[2], "referer").as_deref(),
+        Some("https://a.example/deep/page")
+    );
+
+    // A new document without the header goes back to the engine default.
+    broker.set_document("https://a.example/deep/page");
+    broker
+        .fetch("https://cdn.example/lib.js", RedirectPolicy::default())
+        .expect("cross-origin");
+    assert_eq!(
+        header(&rec.requests()[3], "referer").as_deref(),
+        Some("https://a.example"),
+        "a policy must not leak into the next document"
+    );
+}
+
+#[test]
+fn a_downgrading_request_sends_no_referrer_by_default() {
+    let fetcher = RecordingFetcher::default();
+    let rec = fetcher.clone();
+    let broker = FetcherBroker::new(fetcher);
+    broker.set_document("https://a.example/page");
+
+    broker
+        .fetch("http://a.example/insecure", RedirectPolicy::default())
+        .expect("http");
+
+    assert_eq!(
+        header(&rec.requests()[0], "referer"),
+        None,
+        "an https document must not leak its URL to an http request"
+    );
+    assert_eq!(
+        header(&rec.requests()[0], "origin"),
+        Some("https://a.example".to_string()),
+        "the origin header is not a referrer and is unaffected"
+    );
+}
+
+#[test]
 fn top_level_request_has_no_identity_headers() {
     let fetcher = RecordingFetcher::default();
     let rec = fetcher.clone();

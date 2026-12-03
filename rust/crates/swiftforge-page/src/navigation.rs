@@ -50,6 +50,12 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
     // Origin/Referer that belong to this document. Page script cannot.
     let broker = swiftforge_net::FetcherBroker::new(fetcher.clone());
     broker.set_document(&final_url);
+    // The document's own `Referrer-Policy` decides how much of its URL each
+    // request carries (ADR 0010). Without one, the engine default applies.
+    let referrer_policy = referrer_policy_header(&response_headers);
+    if let Some(policy) = referrer_policy {
+        broker.set_referrer_policy(policy);
+    }
 
     let doc = parse(&html);
     let base = final_url.clone();
@@ -68,6 +74,7 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
         .or_else(|| meta_csp(&doc))
         .and_then(|policy| crate::csp::SubresourcePolicy::styles(&policy));
     let mut blocked_styles: Vec<(String, &'static str)> = Vec::new();
+    let mut mixed_styles: Vec<String> = Vec::new();
     let mut css = String::new();
     for id in doc.descendants(doc.root()) {
         let node = doc.node(id);
@@ -80,6 +87,11 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
             if is_sheet {
                 if let Some(href) = node.attributes().get("href") {
                     let abs = resolve(&base, href);
+                    // Mixed content first: no policy can re-enable it.
+                    if swiftforge_origin::is_mixed_content(&final_url, &abs) {
+                        mixed_styles.push(abs);
+                        continue;
+                    }
                     if let Some(policy) = &style_policy {
                         if !policy.allows_url(&abs, &final_url) {
                             blocked_styles.push((abs.clone(), policy.directive()));
@@ -113,10 +125,18 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
     if let Some(policy) = csp_header(&response_headers) {
         page.set_csp(&policy);
     }
+    if let Some(policy) = referrer_policy {
+        page.set_referrer_policy(policy);
+    }
     page.apply_meta_csp();
     for (url, directive) in blocked_styles {
         page.log(format!(
             "CSP: stylesheet blocked by {directive} ({url})"
+        ));
+    }
+    for url in mixed_styles {
+        page.log(format!(
+            "Mixed content: blocked {url} (loaded by an https document)"
         ));
     }
     if !css.is_empty() {
@@ -503,10 +523,16 @@ fn percent_decode_bytes(s: &str) -> Vec<u8> {
     out
 }
 
-/// The document's `Content-Security-Policy` header, if any. Several headers are
-/// joined into a policy list, which the parser walks in order.
+/// The document's `Referrer-Policy`, if its response named one. Several
+/// headers form one list, the last token the engine understands winning.
+pub fn referrer_policy_header(
+    headers: &[(String, String)],
+) -> Option<swiftforge_origin::ReferrerPolicy> {
+    swiftforge_origin::referrer_policy_from_headers(headers)
+}
+
 /// The `Content-Security-Policy` a response carried, joined when there are
-/// several headers.
+/// several headers: the parser walks the list in order.
 pub fn csp_header(headers: &[(String, String)]) -> Option<String> {
     let values: Vec<String> = headers
         .iter()

@@ -47,15 +47,56 @@ impl Default for RedirectPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Get,
+    Head,
     Post,
+    Put,
+    Delete,
+    Patch,
+    Options,
+}
+
+impl Method {
+    /// The wire method.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::Head => "HEAD",
+            Method::Post => "POST",
+            Method::Put => "PUT",
+            Method::Delete => "DELETE",
+            Method::Patch => "PATCH",
+            Method::Options => "OPTIONS",
+        }
+    }
+
+    /// A CORS-simple method: a cross-origin request using it needs no preflight
+    /// (page script cannot set headers, so headers never trigger one either).
+    pub fn is_simple(&self) -> bool {
+        matches!(self, Method::Get | Method::Head | Method::Post)
+    }
+
+    /// Parse an HTTP method name, case-insensitively. Unknown names are `None`,
+    /// never a silently coerced `GET`.
+    pub fn parse(name: &str) -> Option<Method> {
+        match name.to_ascii_uppercase().as_str() {
+            "GET" => Some(Method::Get),
+            "HEAD" => Some(Method::Head),
+            "POST" => Some(Method::Post),
+            "PUT" => Some(Method::Put),
+            "DELETE" => Some(Method::Delete),
+            "PATCH" => Some(Method::Patch),
+            "OPTIONS" => Some(Method::Options),
+            _ => None,
+        }
+    }
 }
 
 /// A fetch request as described by the engine, never by page script.
 ///
 /// The engine — not the renderer — decides which identity headers a request
-/// carries, so a page cannot forge `Origin` or `Referer`. Phase 1 covers the two
-/// headers needed for origin-correct requests; CORS modes, credentials and
-/// referrer policy are phase 5 (ADR 0010).
+/// carries, so a page cannot forge `Origin` or `Referer`. The `Referer` follows
+/// the document's `Referrer-Policy` (ADR 0010); CORS `mode` and credentials
+/// remain engine-side policy too, never request fields a page can set.
 #[derive(Debug, Clone)]
 pub struct FetchRequest {
     /// Absolute URL to fetch.
@@ -80,6 +121,20 @@ impl FetchRequest {
         FetchRequest {
             url: url.into(),
             method: Method::Get,
+            body: None,
+            content_type: None,
+            origin: None,
+            referer: None,
+            extra_headers: Vec::new(),
+            policy: RedirectPolicy::default(),
+        }
+    }
+
+    /// A request with an explicit method and no body yet.
+    pub fn new(url: impl Into<String>, method: Method) -> Self {
+        FetchRequest {
+            url: url.into(),
+            method,
             body: None,
             content_type: None,
             origin: None,
@@ -161,7 +216,7 @@ pub trait Fetcher {
     fn fetch_request(&self, req: &FetchRequest) -> Result<Response, FetchError> {
         match req.method {
             Method::Get => self.fetch(&req.url, req.policy),
-            Method::Post => Err(FetchError::Transport(
+            _ => Err(FetchError::Transport(
                 "this transport cannot send a request body".into(),
             )),
         }

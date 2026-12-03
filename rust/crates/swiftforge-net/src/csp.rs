@@ -119,8 +119,8 @@ impl FrameAncestors {
     /// policy mentions `frame-ancestors`, which means framing is unrestricted —
     /// unlike `script-src`, there is no `default-src` fallback.
     pub fn parse(policy_list: &str) -> Option<FrameAncestors> {
-        directive_sources(policy_list, &["frame-ancestors"])
-            .map(|(_, sources)| FrameAncestors { sources })
+        directive(policy_list, &["frame-ancestors"])
+            .map(|directive| FrameAncestors { sources: directive.sources })
     }
 
     /// Whether `ancestor_url` may embed the document served at `document_url`.
@@ -131,11 +131,13 @@ impl FrameAncestors {
     }
 }
 
-/// Whether a document's response headers refuse to be framed by `ancestor`.
-/// `Some(header value)` when they do, for the console message.
+/// Whether a document's response headers refuse to be framed by `ancestors`
+/// (outermost first). Every ancestor must be allowed: a document that lists only
+/// its immediate parent can still forbid the tab two levels up.
+/// `Some(header value)` when they refuse, for the console message.
 pub fn framing_refused(
     headers: &[(String, String)],
-    ancestor: &str,
+    ancestors: &[&str],
     document: &str,
 ) -> Option<String> {
     let policies: Vec<String> = headers
@@ -147,8 +149,8 @@ pub fn framing_refused(
         return None;
     }
     let joined = policies.join(", ");
-    let ancestors = FrameAncestors::parse(&joined)?;
-    if ancestors.allows(ancestor, document) {
+    let policy = FrameAncestors::parse(&joined)?;
+    if ancestors.iter().all(|ancestor| policy.allows(ancestor, document)) {
         None
     } else {
         Some(joined)
@@ -170,8 +172,9 @@ pub struct ConnectPolicy {
 impl ConnectPolicy {
     /// `None` when no policy says anything about connections.
     pub fn parse(policy_list: &str) -> Option<ConnectPolicy> {
-        directive_sources(policy_list, &["connect-src", "default-src"])
-            .map(|(_, sources)| ConnectPolicy { sources })
+        directive(policy_list, &["connect-src", "default-src"]).map(|directive| ConnectPolicy {
+            sources: directive.sources,
+        })
     }
 
     /// Whether a request to `url` may be made from a document at `page_url`.
@@ -182,26 +185,36 @@ impl ConnectPolicy {
     }
 }
 
-/// The directive that decided and its source list: the first of `names` (in that
-/// priority order) that the first policy in `policy_list` naming one of them
-/// lists. `None` when none does, so the caller can leave the destination
-/// unrestricted. The name returned is the directive that matched, not the one
-/// asked for, so a message can name the real rule.
-pub fn directive_sources(
-    policy_list: &str,
-    names: &[&'static str],
-) -> Option<(&'static str, Vec<Source>)> {
+/// One directive as the policy wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Directive {
+    /// The directive that matched, not the one asked for, so a message can name
+    /// the real rule.
+    pub name: &'static str,
+    pub sources: Vec<Source>,
+    /// Whether the directive allowed inline content (`'unsafe-inline'`).
+    pub inline: bool,
+}
+
+/// The first of `names` (in that priority order) that the first policy in
+/// `policy_list` naming one of them lists. `None` when none does, so the caller
+/// can leave the destination unrestricted.
+pub fn directive(policy_list: &str, names: &[&'static str]) -> Option<Directive> {
     for policy in policy_list.split(',') {
         for name in names {
-            if let Some(sources) = directive_in(policy, name) {
-                return Some((name, sources));
+            if let Some((sources, inline)) = directive_in(policy, name) {
+                return Some(Directive {
+                    name,
+                    sources,
+                    inline,
+                });
             }
         }
     }
     None
 }
 
-fn directive_in(policy: &str, name: &str) -> Option<Vec<Source>> {
+fn directive_in(policy: &str, name: &'static str) -> Option<(Vec<Source>, bool)> {
     for directive in policy.split(';') {
         let mut tokens = directive.split_whitespace();
         let Some(dir) = tokens.next() else { continue };
@@ -209,12 +222,14 @@ fn directive_in(policy: &str, name: &str) -> Option<Vec<Source>> {
             continue;
         }
         let mut list = Vec::new();
+        let mut inline = false;
         for token in tokens {
             match token.to_ascii_lowercase().as_str() {
                 // `'none'` on its own allows nothing.
                 "'none'" => {}
                 "'self'" => list.push(Source::SelfOrigin),
                 "*" => list.push(Source::Any),
+                "'unsafe-inline'" => inline = true,
                 // Any other keyword (nonce, hash, 'strict-dynamic', …) is not a
                 // source and does not widen the policy.
                 _ if token.starts_with('\'') => {}
@@ -225,7 +240,7 @@ fn directive_in(policy: &str, name: &str) -> Option<Vec<Source>> {
                 }
             }
         }
-        return Some(list);
+        return Some((list, inline));
     }
     None
 }

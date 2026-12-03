@@ -24,7 +24,10 @@ pub struct RenderOutput {
 
 /// Load an HTML string (with optional inline CSS) and render it at the given
 /// viewport. This is the one code path for all rendering.
+/// Static render, used by hosts and tests: no document policy, so author
+/// inline styles apply.
 pub fn load_html(html: &str, inline_css: &str, viewport: Viewport) -> RenderOutput {
+    swiftforge_css::set_inline_styles(true);
     tracing::info!(viewport = ?viewport, "pipeline: parse");
     let document = parse(html);
 

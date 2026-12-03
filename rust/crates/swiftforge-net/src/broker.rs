@@ -14,7 +14,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use swiftforge_origin::{referrer_for, Origin, Site};
+use swiftforge_origin::{
+    referrer_for_policy, referrer_policy_from_headers, Origin, ReferrerPolicy, Site,
+};
 use url::Url;
 
 use crate::cookies::CookieJar;
@@ -102,6 +104,9 @@ struct Context {
     origin: Option<Origin>,
     url: Option<String>,
     partition: Option<Site>,
+    /// The document's `Referrer-Policy`, when it named one. `None` means the
+    /// engine default (`strict-origin-when-cross-origin`).
+    referrer_policy: Option<ReferrerPolicy>,
     /// Overrides the system clock for cookie expiry, for tests.
     now: Option<i64>,
 }
@@ -134,6 +139,23 @@ impl<F: Fetcher> FetcherBroker<F> {
         ctx.origin = Some(Origin::from_page_url(document_url));
         ctx.url = Some(document_url.to_string());
         ctx.partition = Site::from_url_str(document_url);
+        // A policy belongs to one document: a new document starts without one.
+        ctx.referrer_policy = None;
+    }
+
+    /// Make `document_url` the document this broker serves, with the response
+    /// headers it arrived with: its `Referrer-Policy` then decides which
+    /// referrer its requests carry.
+    pub fn set_document_with_headers(&self, document_url: &str, headers: &[(String, String)]) {
+        self.set_document(document_url);
+        if let Some(policy) = referrer_policy_from_headers(headers) {
+            self.set_referrer_policy(policy);
+        }
+    }
+
+    /// Adopt the document's `Referrer-Policy`.
+    pub fn set_referrer_policy(&self, policy: ReferrerPolicy) {
+        self.context.borrow_mut().referrer_policy = Some(policy);
     }
 
     /// Forget the current document (no identity headers will be sent).
@@ -142,6 +164,7 @@ impl<F: Fetcher> FetcherBroker<F> {
         ctx.origin = None;
         ctx.url = None;
         ctx.partition = None;
+        ctx.referrer_policy = None;
     }
 
     /// Freeze the clock used to evaluate cookie expiry.
@@ -203,6 +226,7 @@ impl<F: Fetcher> FetcherBroker<F> {
                 req.body.clone().unwrap_or_default(),
                 "application/x-www-form-urlencoded",
             ),
+            other => FetchRequest::new(req.url.clone(), other),
         }
         .with_policy(req.policy);
 
@@ -212,9 +236,12 @@ impl<F: Fetcher> FetcherBroker<F> {
                 request = request.with_origin(origin);
             }
             // No referrer for the document request itself (ctx is unset until
-            // the document has landed) or when the initiator is opaque.
+            // the document has landed) or when the initiator is opaque. The
+            // document's own `Referrer-Policy` decides how much of its URL is
+            // sent.
             if let Some(document) = &ctx.url {
-                if let Some(referrer) = referrer_for(document, &req.url) {
+                let policy = ctx.referrer_policy.unwrap_or_default();
+                if let Some(referrer) = referrer_for_policy(policy, document, &req.url) {
                     request = request.with_referer(referrer);
                 }
             }

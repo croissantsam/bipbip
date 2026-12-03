@@ -1900,13 +1900,18 @@ fn a_frame_policy_blocks_its_subresource_requests() {
                   </body></html>",
             )
             .expect("load");
-        let frame = wait_for(&mut session, |frame| {
-            frame.pixel(50, 30) == Some([0, 255, 0, 255])
-        });
-        // Leave room for any request the frame might still make.
-        for _ in 0..4 {
+        // A refused `style-src` also removes the frame document's `style`
+        // attributes, so the frame is waited for as a frame, not as green.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline && session.child_frame_count() == 0 {
             session.pump(Duration::from_millis(100)).expect("pump");
         }
+        // Leave room for the frame to composite and for any request it might
+        // still make.
+        for _ in 0..6 {
+            session.pump(Duration::from_millis(100)).expect("pump");
+        }
+        let pixel = session.frame().and_then(|frame| frame.pixel(50, 30));
         let console = session
             .console()
             .iter()
@@ -1914,11 +1919,17 @@ fn a_frame_policy_blocks_its_subresource_requests() {
             .collect::<Vec<_>>()
             .join("\n");
         let requests = seen.borrow().clone();
-        (frame, requests, console)
+        (pixel, requests, console)
     };
 
-    // Control: without a policy the frame's process asks for both.
-    let (_, seen, _) = run(false);
+    // Control: without a policy the frame's process asks for both, and the
+    // frame paints its green block.
+    let (control_pixel, seen, _) = run(false);
+    assert_eq!(
+        control_pixel,
+        Some([0, 255, 0, 255]),
+        "the control frame did not render"
+    );
     assert!(
         seen.iter().any(|url| url.ends_with("/s.css")),
         "the frame never asked for its stylesheet: {seen:?}"
@@ -1930,12 +1941,7 @@ fn a_frame_policy_blocks_its_subresource_requests() {
 
     // With `style-src 'none'; img-src 'none'` neither is requested, and both
     // refusals reach the browser's console.
-    let (frame, seen, console) = run(true);
-    assert_eq!(
-        frame.pixel(50, 30),
-        Some([0, 255, 0, 255]),
-        "the frame stopped rendering"
-    );
+    let (_, seen, console) = run(true);
     assert!(
         !seen.iter().any(|url| url.ends_with("/s.css")),
         "a blocked stylesheet was requested: {seen:?}"
@@ -1951,5 +1957,88 @@ fn a_frame_policy_blocks_its_subresource_requests() {
     assert!(
         console.contains("CSP: image blocked by img-src (https://frame.test/a.png)"),
         "the image refusal must be reported: {console}"
+    );
+}
+
+/// Two levels of isolated frames: the grandchild's `frame-ancestors` must allow
+/// the tab too, not only the frame that embeds it directly.
+#[test]
+fn a_nested_isolated_frame_must_be_allowed_by_every_ancestor() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use swiftforge_browser::ResourceReply;
+
+    const GREEN: &str = "<html><body style='margin:0'>\
+         <div style='width:100px;height:60px;background-color:#00ff00'></div>\
+         </body></html>";
+    const B_DOC: &str = "<html><body style='margin:0'>\
+         <iframe src='https://c.test/c.html' width='100' height='60'></iframe>\
+         </body></html>";
+
+    let run = |grandchild_policy: &'static str| {
+        let mut session = Session::spawn(command()).expect("spawn renderer");
+        let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+        let loaded = seen.clone();
+        session.set_frame_loader(Box::new(move |req: &swiftforge_browser::FrameRequest| {
+            let url = req.url.clone();
+            loaded.borrow_mut().push(url.clone());
+            let mut reply = if url.ends_with("/c.html") {
+                ResourceReply::new("text/html", GREEN)
+            } else {
+                ResourceReply::new("text/html", B_DOC)
+            };
+            if url.ends_with("/c.html") {
+                reply = reply.with_headers(vec![(
+                    "Content-Security-Policy".to_string(),
+                    grandchild_policy.to_string(),
+                )]);
+            } else {
+                // The frame in the middle is allowed by the tab.
+                reply = reply.with_headers(vec![(
+                    "Content-Security-Policy".to_string(),
+                    "frame-ancestors https://site.test".to_string(),
+                )]);
+            }
+            Ok((url, reply))
+        }));
+        session
+            .load(
+                "https://site.test/",
+                b"<html><body style='margin:0'>\
+                  <iframe src='https://b.test/b.html' width='100' height='60'></iframe>\
+                  </body></html>",
+            )
+            .expect("load");
+        // Let the frames settle: first b.test, then c.test inside it.
+        for _ in 0..20 {
+            session.pump(Duration::from_millis(100)).expect("pump");
+        }
+        let pixel = session.frame().and_then(|frame| frame.pixel(50, 30));
+        let urls = seen.borrow().clone();
+        (pixel, urls)
+    };
+
+    // Allowing only the immediate parent is not enough: the tab is not listed.
+    let (pixel, urls) = run("frame-ancestors https://b.test");
+    assert!(
+        urls.iter().any(|url| url.ends_with("/c.html")),
+        "the grandchild was never requested: {urls:?}"
+    );
+    assert_eq!(
+        pixel,
+        Some([255, 255, 255, 255]),
+        "a grandchild that does not list the tab must be refused"
+    );
+
+    // Listing both ancestors lets it render.
+    let (pixel, urls) = run("frame-ancestors https://b.test https://site.test");
+    assert!(
+        urls.iter().any(|url| url.ends_with("/c.html")),
+        "the grandchild was never requested: {urls:?}"
+    );
+    assert_eq!(
+        pixel,
+        Some([0, 255, 0, 255]),
+        "both ancestors listed: the grandchild renders"
     );
 }

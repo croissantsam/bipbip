@@ -40,6 +40,18 @@ thread_local! {
 
 /// Set the animation clock (ms).
 pub fn set_anim_time(ms: f32) { ANIM_MS.with(|c| c.set(ms)); }
+
+thread_local! {
+    /// Whether `style` attributes are applied at all. A document whose policy
+    /// does not allow inline styles (`style-src` without `'unsafe-inline'`)
+    /// still carries the attribute; it just has no effect.
+    static INLINE_STYLES: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Allow or suppress author `style` attributes (`style-src`).
+pub fn set_inline_styles(enabled: bool) { INLINE_STYLES.with(|c| c.set(enabled)); }
+
+fn inline_styles() -> bool { INLINE_STYLES.with(|c| c.get()) }
 use crate::value::Value;
 
 /// Properties that inherit from the parent by default.
@@ -306,10 +318,13 @@ fn compute_subtree(
         }
     }
 
-    // Inline `style` declarations are author-level and win over the sheet.
-    if let Some(inline) = doc.node(id).attributes().get("style") {
-        for decl in crate::parser::parse_inline_style(inline) {
-            apply_declaration(&mut style, parent, &decl.name, decl.value);
+    // Inline `style` declarations are author-level and win over the sheet — when
+    // the document's policy allows them at all.
+    if inline_styles() {
+        if let Some(inline) = doc.node(id).attributes().get("style") {
+            for decl in crate::parser::parse_inline_style(inline) {
+                apply_declaration(&mut style, parent, &decl.name, decl.value);
+            }
         }
     }
 

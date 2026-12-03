@@ -71,28 +71,60 @@ phase 5. Treat it as untrusted-input research software.
 
 ## Known gaps / risks
 
-- No same-origin policy for most operations, no CSP beyond scripts, and no
-  mixed-content enforcement (phase 5): the renderer is isolated, but code inside
-  it is not yet fully *policed*. What is enforced: frame access
+- Mixed content is blocked (an `https` document may not load `http` scripts,
+  styles, images, frames or `fetch`), and scripts are policed by CSP. No
+  same-origin policy for most operations and no CSP beyond the directives listed
+  below (phase 5): the renderer is isolated, but code inside it is not yet fully
+  *policed*. What is enforced: frame access
   `contentDocument`/`contentWindow` answer `null` for a frame of another origin;
-  a cross-origin `fetch` response is readable only when it carries a matching
-  `Access-Control-Allow-Origin` (no preflight yet, and subresource loads are not
-  checked); and a document's `script-src` (header or `<meta>`) decides whether an
+  a   cross-origin `fetch` response is readable only when it carries a matching
+  `Access-Control-Allow-Origin`; a cross-origin non-simple request (`PUT`,
+  `DELETE`, `PATCH`) is preflighted with `OPTIONS` and refused unless the answer
+  allows the method; page-set request headers are limited to a safelist-plus-opt-in
+  (a header the engine owns is dropped, an unsafe one must be allowed by
+  `Access-Control-Allow-Headers`); subresource loads (images, scripts, styles)
+  are not CORS-checked, as on the web, and no read-back surface exists for them
+  (no `document.styleSheets`/`cssRules`, no script canvas, no `@font-face`) —
+  `fetch` is the only read path and it is checked; and a document's
+  `Referrer-Policy` decides how much of its own URL its requests carry (a
+  `no-referrer` document sends none at all, a full-URL referrer never includes
+  the fragment or the userinfo, no policy leaks an https URL to an http
+  request, and script cannot raise it or set `referer` itself); and a
+  document's `script-src` (header or `<meta>`) decides whether an
   inline, external or module script may run — a blocked script is never
   executed. Nonces, hashes and `'strict-dynamic'` are not understood, so a page
   relying on them gets only what its sources allow. A document can also refuse
   to be embedded (`frame-ancestors`), which the page and the browser both
-  honour — only the nearest ancestor is checked — and a page's `frame-src`
+  honour, with **every** ancestor checked (a frame that lists only its immediate
+  parent is still refused when the tab above it is not listed), and a page's `frame-src`
   decides which URLs it may frame, so a blocked frame is never fetched. A
   renderer-loaded document now applies its `<meta>` policy too (it did not
   before). `connect-src` keeps a document's script from reaching a destination
   it was not given: a blocked `fetch` never leaves the engine. `img-src` and
   `style-src` do the same for images (including `data:`) and external
-  stylesheets; inline `<style>` and `style` attributes are not yet policed. The
+  stylesheets, and inline `<style>`/`style` attributes are suppressed unless
+  `style-src 'unsafe-inline'` allows them. The
   policy also follows a document into its own process, so an isolated frame is
   policed by its own header CSP rather than only by its `<meta>`, and its process
   asks the browser for nothing its policy refuses. A frame's console (policy
   refusals, script errors) now reaches the tab's console. See ADR 0010.
+- **Bounded storage** (phase 5): what a page can accumulate is capped where the
+  data lives, not by the renderer. Web Storage allows 5 MiB per origin per area
+  (keys and values counted as UTF-16), throws `QuotaExceededError` when a write
+  would exceed it, and leaves the store untouched when it does; `localStorage`
+  and `sessionStorage` have separate budgets, as do two origins. The cookie jar
+  rejects a `name=value` pair over 4096 bytes, keeps at most 180 cookies per
+  domain and 3000 overall, and evicts expired cookies before the oldest live
+  ones, so a server that keeps answering `Set-Cookie` cannot grow it without
+  bound. Evidence: the `cookies.rs` tests
+  (`a_cookie_over_the_size_cap_is_rejected`,
+  `the_per_domain_cap_evicts_that_domains_oldest_cookie`,
+  `the_total_cap_evicts_the_oldest_cookies_overall`,
+  `expired_cookies_are_evicted_before_live_ones`) and
+  `swiftforge-webapi/tests/storage_quota.rs`
+  (`a_write_past_the_quota_throws_and_changes_nothing`,
+  `a_refused_overwrite_leaves_the_previous_value`, `the_quota_is_per_origin`,
+  `local_and_session_storage_have_separate_budgets`). See ADR 0010.
 - Cross-site frames are isolated only when the embedder installs a frame
   loader, and the Swift shell now does (`sf_page_set_frame_isolation(true)` on
   the out-of-process page; the browser fetches the frame document through its
@@ -129,7 +161,9 @@ phase 5. Treat it as untrusted-input research software.
 - Reference-counted JS memory (no GC) — long-running pages can grow unbounded
   within the node cap; cycles leak.
 - Parsers are subsets; fuzzing is not yet wired (planned: HTML/CSS/JS/URL).
-- No certificate pinning, HSTS, or mixed-content blocking yet.
+- No certificate pinning and no HSTS yet; mixed content is blocked (see above).
+- `Referrer-Policy` is only read from the response header: `<meta
+  name="referrer">` and `rel="noreferrer"` are not implemented.
 
 ## Fuzzing (planned)
 

@@ -546,6 +546,8 @@ pub struct Session {
     frame_loader: Option<SharedFrameLoader>,
     /// How many levels of isolated frames this document is nested in.
     frame_depth: usize,
+    /// The documents embedding this one, outermost first (empty for a tab).
+    ancestors: Vec<String>,
 }
 
 impl Session {
@@ -580,6 +582,7 @@ impl Session {
             resource_handler: None,
             frame_loader: None,
             frame_depth: 0,
+            ancestors: Vec::new(),
         })
     }
 
@@ -1219,9 +1222,11 @@ impl Session {
                 return None;
             }
         };
-        // `frame-ancestors`: a document may refuse to be embedded by this page.
-        let ancestor = self.committed_url().unwrap_or_default().to_string();
-        if let Some(policy) = swiftforge_net::csp::framing_refused(&reply.headers, &ancestor, &url) {
+        // `frame-ancestors`: a document may refuse to be embedded by this page —
+        // or by anything framing the page above it.
+        let ancestors = self.ancestor_chain();
+        let chain: Vec<&str> = ancestors.iter().map(|url| url.as_str()).collect();
+        if let Some(policy) = swiftforge_net::csp::framing_refused(&reply.headers, &chain, &url) {
             self.console.push((
                 "error".into(),
                 format!("frame {url}: refused to be framed (Content-Security-Policy: {policy})"),
@@ -1240,6 +1245,7 @@ impl Session {
         session.resource_handler = self.resource_handler.clone();
         session.frame_loader = self.frame_loader.clone();
         session.frame_depth = self.frame_depth + 1;
+        session.ancestors = ancestors.clone();
         if let Err(err) = session.load_with_headers(&url, &reply.body, reply.headers.clone()) {
             self.console
                 .push(("error".into(), format!("frame {url}: {err}")));
@@ -1256,6 +1262,15 @@ impl Session {
             y: frame_box.y,
             session,
         })
+    }
+
+    /// This document and everything framing it, outermost first.
+    fn ancestor_chain(&self) -> Vec<String> {
+        let mut chain = self.ancestors.clone();
+        if let Some(url) = self.committed_url() {
+            chain.push(url.to_string());
+        }
+        chain
     }
 
     /// The isolated frame whose box contains a viewport point. The boxes are
@@ -1417,10 +1432,9 @@ impl Session {
         };
         // A frame that navigates into a document refusing this ancestor keeps
         // its old document.
-        let ancestor = self.committed_url().unwrap_or_default().to_string();
-        if let Some(policy) =
-            swiftforge_net::csp::framing_refused(&reply.headers, &ancestor, &final_url)
-        {
+        let ancestors = self.ancestor_chain();
+        let chain: Vec<&str> = ancestors.iter().map(|url| url.as_str()).collect();
+        if let Some(policy) = swiftforge_net::csp::framing_refused(&reply.headers, &chain, &final_url) {
             self.console.push((
                 "error".into(),
                 format!(

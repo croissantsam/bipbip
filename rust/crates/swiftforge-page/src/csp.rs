@@ -81,11 +81,13 @@ pub struct FramePolicy {
 
 impl FramePolicy {
     pub fn parse(policy_list: &str) -> Option<FramePolicy> {
-        swiftforge_net::csp::directive_sources(
+        swiftforge_net::csp::directive(
             policy_list,
             &["frame-src", "child-src", "default-src"],
         )
-        .map(|(_, sources)| FramePolicy { sources })
+        .map(|directive| FramePolicy {
+            sources: directive.sources,
+        })
     }
 
     /// Whether a frame may load `url` in a document at `page_url`.
@@ -103,6 +105,8 @@ pub struct SubresourcePolicy {
     sources: Vec<Source>,
     /// The directive that decided, for the console message.
     directive: &'static str,
+    /// Whether inline content of this kind is allowed (`'unsafe-inline'`).
+    inline: bool,
 }
 
 impl SubresourcePolicy {
@@ -117,12 +121,23 @@ impl SubresourcePolicy {
     }
 
     fn parse(policy_list: &str, directive: &'static str) -> Option<SubresourcePolicy> {
-        swiftforge_net::csp::directive_sources(policy_list, &[directive, "default-src"])
-            .map(|(directive, sources)| SubresourcePolicy { sources, directive })
+        swiftforge_net::csp::directive(policy_list, &[directive, "default-src"]).map(|found| {
+            SubresourcePolicy {
+                sources: found.sources,
+                directive: found.name,
+                inline: found.inline,
+            }
+        })
     }
 
     pub fn directive(&self) -> &'static str {
         self.directive
+    }
+
+    /// Whether inline content of this kind may be used — a `<style>` block or a
+    /// `style` attribute needs `'unsafe-inline'`.
+    pub fn allows_inline(&self) -> bool {
+        self.inline
     }
 
     /// Whether `url` may load in a document at `page_url`.

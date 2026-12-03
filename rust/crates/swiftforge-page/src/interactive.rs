@@ -100,6 +100,8 @@ pub struct InteractivePage {
     frames: HashMap<NodeId, FrameDoc>,
     /// How deeply this page is nested in frames (0 = top-level document).
     frame_depth: usize,
+    /// The documents embedding this one, outermost first.
+    ancestors: Vec<String>,
     /// Script budget frame documents inherit (0 = the interpreter default).
     step_budget: u64,
     /// Whether cross-site frames are left to another process (out-of-process
@@ -116,6 +118,8 @@ pub struct InteractivePage {
     frame_policy: Option<crate::csp::FramePolicy>,
     img_policy: Option<crate::csp::SubresourcePolicy>,
     style_policy: Option<crate::csp::SubresourcePolicy>,
+    /// Whether a blocked `<style>` element was already reported.
+    inline_style_refusal: std::cell::Cell<bool>,
     csp_from_header: bool,
 }
 
@@ -155,6 +159,7 @@ impl InteractivePage {
             sourcemaps: RefCell::new(std::collections::HashMap::new()),
             frames: HashMap::new(),
             frame_depth: 0,
+            ancestors: Vec::new(),
             step_budget: 0,
             isolate_cross_site_frames: false,
             isolated_frames: Vec::new(),
@@ -163,6 +168,7 @@ impl InteractivePage {
             frame_policy: None,
             img_policy: None,
             style_policy: None,
+            inline_style_refusal: std::cell::Cell::new(false),
             csp_from_header: false,
         }
     }
@@ -256,9 +262,19 @@ impl InteractivePage {
             || self.ctx.state.connect_policy.borrow().is_some()
     }
 
+    /// Adopt the document's `Referrer-Policy` for the requests its script
+    /// makes (`fetch`). Subresource loads are the broker's job and get the same
+    /// policy where the document is loaded.
+    pub fn set_referrer_policy(&mut self, policy: swiftforge_origin::ReferrerPolicy) {
+        self.ctx.set_referrer_policy(policy);
+    }
+
     /// Whether a frame may load `url` under this document's `frame-src`; a
     /// refusal is reported once, on the console.
     pub fn allow_frame(&mut self, url: &str) -> bool {
+        if self.is_mixed_content(url) {
+            return false;
+        }
         let Some(policy) = self.frame_policy.clone() else {
             return true;
         };
@@ -280,8 +296,47 @@ impl InteractivePage {
         self.ctx.state.console.borrow_mut().push(line);
     }
 
+    /// The documents that embed this one, outermost first, plus this document
+    /// itself: everything `frame-ancestors` of a frame must allow.
+    fn ancestor_chain(&self) -> Vec<String> {
+        let mut chain = self.ancestors.clone();
+        chain.push(self.ctx.state.page_url.borrow().clone());
+        chain
+    }
+
+    /// The documents embedding this page (a frame knows its own lineage).
+    pub fn set_ancestors(&mut self, ancestors: Vec<String>) {
+        self.ancestors = ancestors;
+    }
+
+    /// Whether `url` is mixed content for this document: an `https` document
+    /// may not load `http` subresources. Reported once per load attempt, and
+    /// checked before the policy, because no policy can re-enable it.
+    fn is_mixed_content(&mut self, url: &str) -> bool {
+        let page_url = self.ctx.state.page_url.borrow().clone();
+        if !swiftforge_origin::is_mixed_content(&page_url, url) {
+            return false;
+        }
+        self.ctx.state.console.borrow_mut().push(format!(
+            "Mixed content: blocked {url} (loaded by an https document)"
+        ));
+        true
+    }
+
+    /// Whether the document's policy allows inline styles at all: a `<style>`
+    /// element or a `style` attribute needs `style-src 'unsafe-inline'`.
+    pub fn inline_styles_allowed(&self) -> bool {
+        self.style_policy
+            .as_ref()
+            .map(|policy| policy.allows_inline())
+            .unwrap_or(true)
+    }
+
     /// Whether an image may load from `url`; a refusal is reported once.
     pub fn allow_image(&mut self, url: &str) -> bool {
+        if self.is_mixed_content(url) {
+            return false;
+        }
         let page_url = self.ctx.state.page_url.borrow().clone();
         let Some(policy) = self.img_policy.clone() else {
             return true;
@@ -298,6 +353,9 @@ impl InteractivePage {
 
     /// Whether a stylesheet may load from `url`; a refusal is reported once.
     pub fn allow_stylesheet(&mut self, url: &str) -> bool {
+        if self.is_mixed_content(url) {
+            return false;
+        }
         let page_url = self.ctx.state.page_url.borrow().clone();
         let Some(policy) = self.style_policy.clone() else {
             return true;
@@ -341,6 +399,9 @@ impl InteractivePage {
     /// embedder's own script fetching asks here, so a blocked script is never
     /// fetched).
     pub fn allow_external_script(&mut self, url: &str) -> bool {
+        if self.is_mixed_content(url) {
+            return false;
+        }
         self.allow_script(NodeId(0), Some(url))
     }
 
@@ -856,10 +917,11 @@ impl InteractivePage {
         let Ok(response) = fetcher.fetch(&url, swiftforge_net::RedirectPolicy::default()) else {
             return false;
         };
-        // `frame-ancestors`: the frame's new document may refuse this page.
-        let page_url = self.ctx.state.page_url.borrow().clone();
-        if let Some(policy) =
-            swiftforge_net::csp::framing_refused(&response.headers, &page_url, &url)
+        // `frame-ancestors`: the frame's new document may refuse this page — or
+        // anything framing it.
+        let chain = self.ancestor_chain();
+        let ancestors: Vec<&str> = chain.iter().map(|url| url.as_str()).collect();
+        if let Some(policy) = swiftforge_net::csp::framing_refused(&response.headers, &ancestors, &url)
         {
             self.ctx.state.console.borrow_mut().push(format!(
                 "frame {url}: refused to be framed (Content-Security-Policy: {policy})"
@@ -871,6 +933,7 @@ impl InteractivePage {
         let final_url = resource.url;
         let mut page = InteractivePage::new(&html, viewport);
         page.frame_depth = self.frame_depth + 1;
+        page.set_ancestors(chain);
         page.set_page_url(final_url.clone());
         page.set_fetcher(fetcher.clone());
         page.load_linked_stylesheets(&*fetcher, &final_url);
@@ -1082,10 +1145,16 @@ impl InteractivePage {
                     let url = resolve_url(&base, &src);
                     match fetcher.fetch(&url, swiftforge_net::RedirectPolicy::default()) {
                         Ok(response) => {
-                            // `frame-ancestors`: the frame may refuse this page.
-                            if let Some(policy) =
-                                swiftforge_net::csp::framing_refused(&response.headers, &base, &url)
-                            {
+                            // `frame-ancestors`: the frame may refuse this page
+                            // or anything framing it.
+                            let chain = self.ancestor_chain();
+                            let ancestors: Vec<&str> =
+                                chain.iter().map(|url| url.as_str()).collect();
+                            if let Some(policy) = swiftforge_net::csp::framing_refused(
+                                &response.headers,
+                                &ancestors,
+                                &url,
+                            ) {
                                 self.ctx.state.console.borrow_mut().push(format!(
                                     "frame {url}: refused to be framed (Content-Security-Policy: {policy})"
                                 ));
@@ -1102,6 +1171,7 @@ impl InteractivePage {
             };
             let mut page = InteractivePage::new(&html, viewport);
             page.frame_depth = self.frame_depth + 1;
+            page.set_ancestors(self.ancestor_chain());
             page.set_page_url(url.clone());
             match fetcher.clone() {
                 Some(fetcher) => {
@@ -1212,6 +1282,9 @@ impl InteractivePage {
     /// Recompute styles, layout, display list and pixels from the current DOM.
     pub fn render(&mut self) -> &Canvas {
         swiftforge_css::set_anim_time(self.created.elapsed().as_secs_f64() as f32 * 1000.0);
+        // `style-src` without `'unsafe-inline'` suppresses `style` attributes;
+        // `<style>` elements are skipped by `collect_css`.
+        swiftforge_css::set_inline_styles(self.inline_styles_allowed());
         let css = self.collect_css();
         let sheet = match self.sheet_cache.take() {
             Some((text, sheet)) if text == css => sheet,
@@ -1332,9 +1405,24 @@ impl InteractivePage {
     }
 
     fn collect_css(&self) -> String {
+        let allowed = self.inline_styles_allowed();
         let d = self.dom.borrow();
         let mut css = String::new();
         for id in d.descendants(d.root()) {
+            if !allowed {
+                if d.node(id).tag() == Some("style") && !self.inline_style_refusal.get() {
+                    self.inline_style_refusal.set(true);
+                    let directive = self
+                        .style_policy
+                        .as_ref()
+                        .map(|policy| policy.directive())
+                        .unwrap_or("style-src");
+                    self.ctx.state.console.borrow_mut().push(format!(
+                        "CSP: style element blocked by {directive} (missing 'unsafe-inline')"
+                    ));
+                }
+                continue;
+            }
             if d.node(id).tag() == Some("style") {
                 css.push_str(&d.text_content(id));
                 css.push('\n');

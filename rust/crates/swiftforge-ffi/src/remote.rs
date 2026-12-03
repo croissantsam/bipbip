@@ -144,7 +144,9 @@ impl RemotePage {
         body: &[u8],
         headers: Vec<(String, String)>,
     ) -> Result<(), String> {
-        self.broker.borrow().set_document(url);
+        // The response headers carry the document's `Referrer-Policy`, which
+        // its subresource requests must obey.
+        self.broker.borrow().set_document_with_headers(url, &headers);
         self.session
             .load_with_headers(url, body, headers)
             .map_err(|e| e.to_string())?;
