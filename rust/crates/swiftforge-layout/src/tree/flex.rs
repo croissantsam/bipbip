@@ -212,7 +212,9 @@ impl<'a> Builder<'a> {
         if let Some(h) = style.get("height").map(|v| v.to_px(font_size, pct_basis)).filter(|h| *h > 0.0) {
             layout.rect.height = h;
         }
-        // `min-height`/`max-height` bound the result (min wins when they cross).
+        // `min-width`/`max-width` and `min-height`/`max-height` bound the result
+        // (min wins when a floor and a ceiling cross).
+        layout.rect.width = layout.rect.width.min(layout.max_width).max(layout.min_width);
         layout.rect.height = layout.rect.height.min(layout.max_height).max(layout.min_height);
         layout
     }

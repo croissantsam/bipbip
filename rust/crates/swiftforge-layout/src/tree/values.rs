@@ -425,6 +425,8 @@ pub(crate) fn make_text_box(
         align_content: 0,
         align_self: None,
         min_height: 0.0,
+        min_width: 0.0,
+        max_width: f32::INFINITY,
         max_height: f32::INFINITY,
         gap: 0.0,
         flex_grow: 0.0,

@@ -39,6 +39,8 @@ impl<'a> Builder<'a> {
                     align_content: 0,
                     align_self: None,
                     min_height: 0.0,
+                    min_width: 0.0,
+                    max_width: f32::INFINITY,
                     max_height: f32::INFINITY,
                     gap: 0.0,
                     flex_grow: 0.0,
@@ -116,6 +118,18 @@ impl<'a> Builder<'a> {
         // `None` = auto (content size); `Some(0.0)` is a real basis from
         // `flex: 1`, which must replace the content size before flexing.
         let flex_basis = style.get("flex-basis").map(|v| v.to_px(font_size, avail_width));
+        // `min-width`/`max-width` bound the used width, like the height bounds below.
+        let min_width = style
+            .get("min-width")
+            .map(|v| v.to_px(font_size, avail_width))
+            .unwrap_or(0.0)
+            .max(0.0);
+        let max_width = style
+            .get("max-width")
+            .filter(|v| !matches!(v, swiftforge_css::Value::Ident(s) if s.trim() == "none"))
+            .map(|v| v.to_px(font_size, avail_width))
+            .filter(|w| *w > 0.0)
+            .unwrap_or(f32::INFINITY);
         // `min-height`/`max-height` bound the used height whatever its source:
         // an authored height, the content's height, or a stretch.
         let min_height = style
@@ -227,6 +241,8 @@ impl<'a> Builder<'a> {
                 align_content: 0,
                 align_self: None,
                 min_height: 0.0,
+                min_width: 0.0,
+                max_width: f32::INFINITY,
                 max_height: f32::INFINITY,
                 gap: 0.0,
                 flex_grow: 0.0,
@@ -302,6 +318,8 @@ impl<'a> Builder<'a> {
             align_content: 0,
             align_self,
             min_height,
+            min_width,
+            max_width,
             max_height,
             gap: 0.0,
             flex_grow,
@@ -557,12 +575,9 @@ impl<'a> Builder<'a> {
         if let Some(w) = explicit_w {
             layout.rect.width = w;
         }
-        // max-width caps the used width (e.g. a centered search box).
-        if let Some(mw) = style.get("max-width").map(|v| v.to_px(font_size, outer)).filter(|w| *w > 0.0) {
-            if layout.rect.width > mw {
-                layout.rect.width = mw;
-            }
-        }
+        // min-width/max-width bound the used width (they beat the authored width,
+        // and min wins when the two cross).
+        layout.rect.width = layout.rect.width.min(max_width).max(min_width);
         // visibility:hidden — skip painting this box (children may override).
         layout.hidden = inline_hidden || matches!(style.get("visibility"), Some(swiftforge_css::Value::Ident(s)) if s.trim() == "hidden");
         // `clip-path: inset(50%)` (Tailwind's `.sr-only`) clips the box to zero

@@ -163,7 +163,11 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             // (width) axis (the pct_basis-derived explicit width already set on
             // the box is preserved by taking the max).
             if align == 0 {
-                let stretched = (plant.rect.width - child.margin.horizontal() - child.padding.horizontal() - child.border.horizontal()).max(0.0);
+                // Its own min-width/max-width still bound what it can fill.
+                let stretched = (plant.rect.width - child.margin.horizontal() - child.padding.horizontal() - child.border.horizontal())
+                    .max(0.0)
+                    .min(child.max_width)
+                    .max(child.min_width);
                 if stretched > child.rect.width {
                     child.rect.width = stretched;
                 }
@@ -298,7 +302,9 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
                     let s = weight(&plant.children[idx]);
                     if s > 0.0 {
                         let w = plant.children[idx].rect.width - overflow * (s / total_shrink);
-                        plant.children[idx].rect.width = w.max(0.0);
+                        // flex-shrink stops at the item's min-width.
+                        let floor = plant.children[idx].min_width;
+                        plant.children[idx].rect.width = w.max(0.0).max(floor);
                     }
                 }
                 line_main = container_width;
@@ -318,7 +324,10 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
                 for &idx in line {
                     let g = plant.children[idx].flex_grow;
                     if g > 0.0 {
-                        plant.children[idx].rect.width += free * (g / total_grow);
+                        // Growing respects the item's own max-width/min-width.
+                        let child = &mut plant.children[idx];
+                        let grown = child.rect.width + free * (g / total_grow);
+                        child.rect.width = grown.min(child.max_width).max(child.min_width);
                     }
                 }
                 grew = true;
