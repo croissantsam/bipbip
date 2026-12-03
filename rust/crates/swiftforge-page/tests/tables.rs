@@ -54,6 +54,36 @@ fn cell_backgrounds_paint_side_by_side() {
 }
 
 #[test]
+fn a_colspan_cell_paints_across_its_columns() {
+    let page = page(
+        "<table style='margin: 0'>\
+         <tr><td colspan='2' style='background: #ff0000; height: 40px'>top</td></tr>\
+         <tr><td style='background: #00ff00; height: 40px'>left</td>\
+         <td style='background: #0000ff; height: 40px'>right</td></tr>\
+         </table>",
+    );
+    let red = span(&page, [255, 0, 0]).expect("the spanning cell's background");
+    let green = span(&page, [0, 255, 0]).expect("the left cell's background");
+    let blue = span(&page, [0, 0, 255]).expect("the right cell's background");
+    assert!(
+        red.0 <= green.0 && red.1 >= blue.1,
+        "the spanning cell covers both columns: red {}..{}, green {}..{}, blue {}..{}",
+        red.0,
+        red.1,
+        green.0,
+        green.1,
+        blue.0,
+        blue.1
+    );
+    assert!(
+        blue.0 > green.1,
+        "the two cells below are still side by side: green ends at {}, blue starts at {}",
+        green.1,
+        blue.0
+    );
+}
+
+#[test]
 fn cell_text_is_on_one_line() {
     let page = page(
         "<table style='margin: 0'><tr><td>left</td><td>right</td></tr></table>",

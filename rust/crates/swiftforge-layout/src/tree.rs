@@ -120,36 +120,21 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     }
 }
 
-/// Position table rows and their cells: cells sit side by side along a row, and
-/// rows stack by their height. A cell's box was sized (and stretched to its
-/// row's height) when the table was built.
+/// Position table rows and their cells. The table builder already placed every
+/// row and cell relative to the table's content origin (it is the only place
+/// that knows the column widths and row heights, spans included), so this pass
+/// only moves them into absolute coordinates and lays out what each cell holds.
 fn position_table(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
-    let mut y = content_y;
     for row in &mut plant.children {
-        let mut x = content_x;
-        let mut row_height = 0.0f32;
+        row.rect.x += content_x;
+        row.rect.y += content_y;
         for cell in &mut row.children {
-            cell.rect.x = x + cell.margin.left + cell.border.left + cell.padding.left;
-            cell.rect.y = y + cell.margin.top + cell.border.top + cell.padding.top;
+            cell.rect.x += content_x;
+            cell.rect.y += content_y;
             let cx = cell.rect.x;
             let cy = cell.rect.y;
             position_children(cell, cx, cy);
-            row_height = row_height.max(
-                cell.margin.vertical()
-                    + cell.border.vertical()
-                    + cell.padding.vertical()
-                    + cell.rect.height,
-            );
-            x += cell.margin.horizontal()
-                + cell.border.horizontal()
-                + cell.padding.horizontal()
-                + cell.rect.width;
         }
-        row.rect.x = content_x;
-        row.rect.y = y;
-        row.rect.width = plant.rect.width;
-        row.rect.height = row_height;
-        y += row_height;
     }
 }
 

@@ -157,6 +157,107 @@ fn header_and_body_rows_are_rows_of_the_table() {
 }
 
 #[test]
+fn a_colspan_cell_covers_its_columns() {
+    let root = layout(
+        "<table style='width: 300px'><tr><td colspan='2'>wide</td></tr>\
+         <tr><td>a</td><td>b</td></tr></table>",
+        400.0,
+    );
+    let table = the_table(&root);
+    let cells = cells(table);
+    assert_eq!(cells.len(), 3, "two cells on the second row, one above them");
+    let both = cells[1].rect.width + cells[2].rect.width;
+    assert!(
+        (cells[0].rect.width - both).abs() < 0.5,
+        "the spanning cell is as wide as the two columns: {} vs {both}",
+        cells[0].rect.width
+    );
+    assert!(
+        cells[2].rect.x > cells[1].rect.x,
+        "the columns below it are still two: {} vs {}",
+        cells[2].rect.x,
+        cells[1].rect.x
+    );
+    assert!(
+        cells[1].rect.y > cells[0].rect.y + cells[0].rect.height - 0.5,
+        "the second row starts below the spanning cell"
+    );
+}
+
+#[test]
+fn a_rowspan_cell_covers_its_rows() {
+    let root = layout(
+        "<table><tr><td rowspan='2'>tall</td><td>a</td></tr>\
+         <tr><td>b</td></tr></table>",
+        400.0,
+    );
+    let table = the_table(&root);
+    let cells = cells(table);
+    assert_eq!(cells.len(), 3, "the spanning cell belongs to the first row only");
+    let (tall, _first, second) = (cells[0], cells[1], cells[2]);
+    let rows = &table.children;
+    let both = rows[0].rect.height + rows[1].rect.height;
+    assert!(
+        (tall.rect.height - both).abs() < 0.5,
+        "the row-spanning cell is as tall as both rows: {} vs {both}",
+        tall.rect.height
+    );
+    assert!(
+        second.rect.x >= tall.rect.x + tall.rect.width - 0.5,
+        "the cell below it sits beside, not under: {} vs {}",
+        second.rect.x,
+        tall.rect.x + tall.rect.width
+    );
+    assert!(
+        second.rect.y >= tall.rect.y + rows[0].rect.height - 0.5,
+        "and on the second row: {} vs {}",
+        second.rect.y,
+        tall.rect.y + rows[0].rect.height
+    );
+}
+
+#[test]
+fn rowspan_zero_runs_to_the_end_of_the_table() {
+    let root = layout(
+        "<table><tr><td rowspan='0'>all</td><td>a</td></tr>\
+         <tr><td>b</td></tr><tr><td>c</td></tr></table>",
+        400.0,
+    );
+    let table = the_table(&root);
+    let cells = cells(table);
+    assert_eq!(cells.len(), 4);
+    assert!(
+        (cells[0].rect.height - table.rect.height).abs() < 0.5,
+        "the cell runs the table's height: {} vs {}",
+        cells[0].rect.height,
+        table.rect.height
+    );
+}
+
+#[test]
+fn a_span_wider_than_the_grid_still_lays_out() {
+    let root = layout(
+        "<table><tr><td colspan='4' rowspan='3'>huge</td></tr><tr><td>a</td></tr></table>",
+        400.0,
+    );
+    let table = the_table(&root);
+    let cells = cells(table);
+    assert_eq!(cells.len(), 2);
+    assert!(
+        cells[0].rect.width > cells[1].rect.width,
+        "the span widens the grid: {} vs {}",
+        cells[0].rect.width,
+        cells[1].rect.width
+    );
+    assert!(
+        cells[1].rect.x > cells[0].rect.x,
+        "the second row's cell skips the slots the span took: {} vs {}",
+        cells[1].rect.x,
+        cells[0].rect.x
+    );
+}
+
+#[test]
 fn a_table_shrinks_to_its_content() {
     let root = layout("<table><tr><td>short</td></tr></table>", 800.0);
     let table = the_table(&root);

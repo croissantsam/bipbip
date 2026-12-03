@@ -1,12 +1,28 @@
-//! Table layout: rows of cells, column widths taken from what the cells hold.
+//! Table layout: rows of cells on a grid, column widths taken from what the
+//! cells hold, and cells that span columns or rows.
 //!
 //! A deliberate slice of the CSS table model: a `display: table` box gets
 //! `display: table-row` children (through header/footer groups) whose
-//! `display: table-cell` children are placed side by side — each column as wide
-//! as its widest cell, each row as tall as its tallest. `colspan`/`rowspan`,
+//! `display: table-cell` children are placed on a grid — each cell takes the
+//! first free slot of its row and marks the slots its `colspan`/`rowspan`
+//! covers — and the grid then gives columns their widths and rows their heights.
 //! `border-collapse` and caption placement are not implemented yet.
 
 use super::*;
+
+/// A cell and the grid slots it occupies.
+struct Placed {
+    node: NodeId,
+    col: usize,
+    row: usize,
+    colspan: usize,
+    rowspan: usize,
+    /// Width of its own padding and border, which its column width includes.
+    edges: f32,
+    /// Preferred and narrowest outer widths (content plus `edges`).
+    wanted: f32,
+    narrowest: f32,
+}
 
 impl<'a> Builder<'a> {
     /// Lay out a `display: table` box in place of the normal block flow.
@@ -29,24 +45,31 @@ impl<'a> Builder<'a> {
             return table;
         }
 
-        // Column widths: the widest cell in each column, with an explicit width
-        // acting as a floor. The table shrinks to fit its content when it has no
-        // declared width, and is scaled to the space it was given when it does.
-        let columns = rows
+        let placed = self.place_cells(&rows, font_size, width);
+        let columns = placed
             .iter()
-            .map(|(_, cells)| cells.len())
+            .map(|cell| cell.col + cell.colspan)
             .max()
             .unwrap_or(0);
+
+        // Column widths: the widest single-column cell in each column, plus any
+        // extra a spanning cell needs spread over the columns it covers.
         let mut wanted = vec![0.0f32; columns];
         let mut narrowest = vec![0.0f32; columns];
-        for (_, cells) in &rows {
-            for (col, &cell) in cells.iter().enumerate() {
-                let (cell_min, cell_pref, edges) = self.cell_width(cell, font_size, width);
-                narrowest[col] = narrowest[col].max(cell_min + edges);
-                wanted[col] = wanted[col].max(cell_pref + edges);
-            }
+        for cell in placed.iter().filter(|cell| cell.colspan == 1) {
+            wanted[cell.col] = wanted[cell.col].max(cell.wanted);
+            narrowest[cell.col] = narrowest[cell.col].max(cell.narrowest);
         }
+        let mut spanning: Vec<&Placed> = placed.iter().filter(|cell| cell.colspan > 1).collect();
+        spanning.sort_by_key(|cell| cell.colspan);
+        for cell in spanning {
+            spread(&mut wanted, cell.col, cell.colspan, cell.wanted);
+            spread(&mut narrowest, cell.col, cell.colspan, cell.narrowest);
+        }
+
         let total: f32 = wanted.iter().sum();
+        // A table with no declared width shrinks to its content, up to the space
+        // it was given; a declared width is honoured even past the container.
         let table_width = if style.get("width").is_some() {
             width
         } else {
@@ -54,40 +77,75 @@ impl<'a> Builder<'a> {
         };
         let widths = fit_columns(&wanted, &narrowest, table_width);
 
-        let row_template = table.clone();
-        let mut y = 0.0;
-        for (row_id, cells) in &rows {
-            let mut laid = Vec::with_capacity(cells.len());
-            for (col, &cell_id) in cells.iter().enumerate() {
-                let column = widths.get(col).copied().unwrap_or(0.0);
-                // A cell is handed its column's outer width; its own padding and
-                // border come out of that.
-                let mut cell = self.build_box(cell_id, column, 0.0, pct_basis);
-                cell.rect.width = column.max(cell.rect.width);
-                laid.push(cell);
-            }
-            // A row is as tall as its tallest cell, and every cell stretches to
-            // the row: that is what makes a table look like a table.
-            let row_height = laid.iter().fold(0.0f32, |height, cell| {
-                height.max(
-                    cell.margin.vertical()
-                        + cell.border.vertical()
-                        + cell.padding.vertical()
-                        + cell.rect.height,
-                )
-            });
-            for cell in &mut laid {
-                let inner = row_height
-                    - cell.margin.vertical()
-                    - cell.border.vertical()
-                    - cell.padding.vertical();
-                cell.rect.height = inner.max(cell.rect.height);
-            }
+        // Build every cell at the width of the columns it covers.
+        let mut built: Vec<LayoutBox> = Vec::with_capacity(placed.len());
+        for cell in &placed {
+            let column: f32 = widths.iter().skip(cell.col).take(cell.colspan).sum();
+            let mut laid = self.build_box(cell.node, column, 0.0, pct_basis);
+            laid.rect.width = column.max(laid.rect.width).max(0.0);
+            built.push(laid);
+        }
 
+        // Row heights: the tallest single-row cell, plus any extra a row-spanning
+        // cell needs spread over the rows it covers.
+        let mut row_heights = vec![0.0f32; rows.len()];
+        for (cell, laid) in placed.iter().zip(&built) {
+            if cell.rowspan == 1 {
+                row_heights[cell.row] = row_heights[cell.row].max(outer_height(laid));
+            }
+        }
+        let mut spanning_rows: Vec<usize> = (0..placed.len())
+            .filter(|&index| placed[index].rowspan > 1)
+            .collect();
+        spanning_rows.sort_by_key(|&index| placed[index].rowspan);
+        for index in spanning_rows {
+            let cell = &placed[index];
+            let needed = outer_height(&built[index]);
+            let have: f32 = row_heights
+                .iter()
+                .skip(cell.row)
+                .take(cell.rowspan)
+                .sum();
+            let extra = needed - have;
+            if extra > 0.0 {
+                let span = cell.rowspan.min(row_heights.len() - cell.row).max(1);
+                let share = extra / span as f32;
+                for row in cell.row..cell.row + span {
+                    row_heights[row] += share;
+                }
+            }
+        }
+
+        // Offsets, relative to the table's content origin; the second pass adds
+        // the origin itself.
+        let mut column_offsets = vec![0.0f32; columns + 1];
+        let mut x = 0.0;
+        for (index, column_width) in widths.iter().enumerate() {
+            column_offsets[index] = x;
+            x += column_width;
+        }
+        column_offsets[columns] = x;
+        let mut row_offsets = vec![0.0f32; rows.len()];
+        let mut y = 0.0;
+        for (index, height) in row_heights.iter().enumerate() {
+            row_offsets[index] = y;
+            y += height;
+        }
+
+        // Row boxes first (they paint nothing), then cells into the row they
+        // start on.
+        let row_template = table.clone();
+        let mut row_boxes: Vec<LayoutBox> = Vec::with_capacity(rows.len());
+        for (index, (row_id, _)) in rows.iter().enumerate() {
             let mut row = row_template.clone();
             row.kind = BoxKind::TableRow;
             row.node = *row_id;
-            row.rect = crate::geometry::Rect::new(0.0, 0.0, table_width, row_height);
+            row.rect = crate::geometry::Rect::new(
+                0.0,
+                row_offsets[index],
+                table_width,
+                row_heights[index],
+            );
             row.margin = Spacing::all(0.0);
             row.padding = Spacing::all(0.0);
             row.border = Spacing::all(0.0);
@@ -98,14 +156,88 @@ impl<'a> Builder<'a> {
             row.text.clear();
             row.lines.clear();
             row.runs.clear();
-            row.children = laid;
-            table.children.push(row);
-            y += row_height;
+            row_boxes.push(row);
+        }
+        for (cell, mut laid) in placed.iter().zip(built) {
+            let span_height: f32 = row_heights
+                .iter()
+                .skip(cell.row)
+                .take(cell.rowspan)
+                .sum();
+            laid.rect.x = column_offsets[cell.col]
+                + laid.margin.left
+                + laid.border.left
+                + laid.padding.left;
+            laid.rect.y = row_offsets[cell.row]
+                + laid.margin.top
+                + laid.border.top
+                + laid.padding.top;
+            let inner = span_height
+                - laid.margin.vertical()
+                - laid.border.vertical()
+                - laid.padding.vertical();
+            laid.rect.height = inner.max(laid.rect.height);
+            let span_width =
+                column_offsets[(cell.col + cell.colspan).min(columns)] - column_offsets[cell.col];
+            laid.rect.width = span_width.max(laid.rect.width);
+            row_boxes[cell.row].children.push(laid);
         }
 
+        table.children = row_boxes;
         table.rect.width = table_width;
         table.rect.height = y;
         table
+    }
+
+    /// Place every cell on the grid: the first free slot of its row, extended by
+    /// its `colspan` and `rowspan`.
+    fn place_cells(
+        &self,
+        rows: &[(NodeId, Vec<NodeId>)],
+        font_size: f32,
+        avail: f32,
+    ) -> Vec<Placed> {
+        let mut placed = Vec::new();
+        let mut taken: Vec<Vec<bool>> = Vec::new();
+        for (row, (_, cells)) in rows.iter().enumerate() {
+            let mut col = 0usize;
+            for &cell in cells {
+                while is_taken(&taken, row, col) {
+                    col += 1;
+                }
+                let attributes = self.doc.node(cell).attributes();
+                let colspan = span_attribute(attributes.get("colspan")).unwrap_or(1).max(1);
+                let left = rows.len() - row;
+                // An absent `rowspan` is 1, an explicit `rowspan="0"` runs to the
+                // end of the group, and either way a cell cannot run past the
+                // table.
+                let rowspan = match attributes.get("rowspan") {
+                    None => 1,
+                    Some(_) => match span_attribute(attributes.get("rowspan")) {
+                        None | Some(0) => left,
+                        Some(span) => span.clamp(1, left),
+                    },
+                };
+                for dr in 0..rowspan {
+                    for dc in 0..colspan {
+                        mark(&mut taken, row + dr, col + dc);
+                    }
+                }
+                let (narrowest, wanted, edges) = self.cell_width(cell, font_size, avail);
+                placed.push(Placed {
+                    node: cell,
+                    col,
+                    row,
+                    colspan,
+                    rowspan,
+                    edges,
+                    wanted: wanted + edges,
+                    narrowest: narrowest + edges,
+                });
+                col += colspan;
+            }
+        }
+        placed
     }
 
     /// The table's rows in document order, as (row node, its cells). Header and
@@ -159,8 +291,8 @@ impl<'a> Builder<'a> {
             .collect()
     }
 
-    /// The narrowest and preferred outer widths of a cell (content plus its own
-    /// padding and border), and those edges.
+    /// The narrowest and preferred content widths of a cell, and the width of its
+    /// own padding and border.
     fn cell_width(&self, id: NodeId, font_size: f32, avail: f32) -> (f32, f32, f32) {
         let style = self.style(id).cloned().unwrap_or_default();
         let cell_size = style
@@ -203,11 +335,60 @@ impl<'a> Builder<'a> {
             return (0.0, 0.0, edges);
         }
         let preferred = self.measure_between(&text, 0, text.len(), &runs);
-        let narrowest = split_keep_space(&text).iter().fold(0.0f32, |widest, (word, start)| {
-            widest.max(self.measure_between(&text, *start, start + word.len(), &runs))
-        });
+        let narrowest = split_keep_space(&text)
+            .iter()
+            .fold(0.0f32, |widest, (word, start)| {
+                widest.max(self.measure_between(&text, *start, start + word.len(), &runs))
+            });
         (narrowest, preferred, edges)
     }
+}
+
+/// A `colspan`/`rowspan` attribute: `None` when absent or unusable.
+fn span_attribute(value: Option<&str>) -> Option<usize> {
+    value.and_then(|text| text.trim().parse::<usize>().ok())
+}
+
+fn is_taken(taken: &[Vec<bool>], row: usize, col: usize) -> bool {
+    taken
+        .get(row)
+        .and_then(|columns| columns.get(col))
+        .copied()
+        .unwrap_or(false)
+}
+
+fn mark(taken: &mut Vec<Vec<bool>>, row: usize, col: usize) {
+    if taken.len() <= row {
+        taken.resize(row + 1, Vec::new());
+    }
+    let columns = &mut taken[row];
+    if columns.len() <= col {
+        columns.resize(col + 1, false);
+    }
+    columns[col] = true;
+}
+
+/// Give a spanning cell the width it wants: any shortfall over the columns it
+/// covers is shared equally between them.
+fn spread(columns: &mut [f32], start: usize, count: usize, want: f32) {
+    let end = (start + count).min(columns.len());
+    if start >= end {
+        return;
+    }
+    let have: f32 = columns[start..end].iter().sum();
+    let extra = want - have;
+    if extra <= 0.0 {
+        return;
+    }
+    let share = extra / (end - start) as f32;
+    for column in &mut columns[start..end] {
+        *column += share;
+    }
+}
+
+/// A box's height including its own padding, border and margin.
+fn outer_height(b: &LayoutBox) -> f32 {
+    b.margin.vertical() + b.border.vertical() + b.padding.vertical() + b.rect.height
 }
 
 /// Scale columns to the table's width: proportionally, but never below the
