@@ -31,23 +31,39 @@ between them. A single line keeps the old behaviour exactly.
 then takes `max(current height, last line's bottom)`, with the trailing gap
 removed. Taking the max means an explicit `height` that is *larger* still wins.
 
+**`align-content` shares the spare height between the lines.** A wrapping
+container taller than its lines (an explicit `height`, or a box stretched by its
+parent) distributes the free cross-axis space according to `align-content`:
+`flex-start` packs at the top, `center` splits it above and below, `flex-end`
+packs at the bottom, `space-between` puts it all between the lines,
+`space-around` gives each line an equal share split at its edges, and
+`space-evenly` makes every gap (edges included) the same. The default `stretch`
+has nothing to stretch (the container was sized to its lines), so it packs like
+`flex-start`.
+
 ## Consequences
 
 - Tests: `swiftforge-layout/tests/flex_wrap.rs` (5 — items wrap onto further lines
   and the fourth starts a new line at the left; the container is as tall as its
   lines and the last line fits inside it; a gap counts once between lines; without
   `flex-wrap` nothing breaks; a wrapped flex inside a table cell makes the row two
-  lines tall) and `swiftforge-page/tests/flex_wrap.rs` (1 — the container's
-  background covers both 40px lines in pixels and the block after it starts below).
+  lines tall), `swiftforge-layout/tests/align_content.rs` (7 — flex-start, center,
+  flex-end, space-between, space-around and space-evenly place the two lines of a
+  200px container at 0/40, 60/100, 120/160, 0/160, 30/130 and 40/120; and a
+  container as tall as its lines ignores it) and `swiftforge-page/tests/flex_wrap.rs`
+  plus `swiftforge-page/tests/align_content.rs` (3 — the container's background
+  covers both 40px lines, the block after it starts below, and `center` paints the
+  lines 60px from each edge while `flex-start` packs them at the top).
 
 ## Limits
 
 - **Row direction only.** `flex-wrap` on a `column` container is ignored: columns
   never wrap, so a column flex box taller than its container overflows.
 - **`wrap-reverse`** is parsed as "wrap" and stacks lines downwards, not upwards.
-- **`align-content`** is not implemented: lines are packed from the top, so a
-  container taller than its content leaves the free space at the bottom rather
-  than distributing it.
+- **`align-content: stretch` does not stretch lines.** It packs them from the top;
+  only a line stretched by its own content (`align-items`) grows.
+- `align-content` applies to row containers only, since column containers never
+  wrap.
 - An explicit `height` smaller than the lines is overridden by them (the box grows
   to fit) instead of letting them overflow.
 - Lines are broken on the items' content sizes at build time; an item that grows

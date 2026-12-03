@@ -45,6 +45,18 @@ impl<'a> Builder<'a> {
             _ => 0,
         };
 
+        // How a wrapping container shares the cross-axis space between its lines.
+        // `stretch` is the default, but a container sized to its lines has no
+        // space to stretch, so it packs like `flex-start`.
+        let align_content = match ident_str("align-content").as_deref() {
+            Some("center") => 1,
+            Some("flex-end") | Some("end") => 2,
+            Some("space-between") => 3,
+            Some("space-around") => 4,
+            Some("space-evenly") => 5,
+            _ => 0,
+        };
+
         let gap = style
             .get("gap")
             .map(|v| v.to_px(font_size, width))
@@ -137,6 +149,7 @@ impl<'a> Builder<'a> {
         layout.flex_wrap = flex_wrap;
         layout.justify_content = justify_content;
         layout.align_items = align_items;
+        layout.align_content = align_content;
         layout.gap = gap;
         // Cross-axis size: a row container is as tall as its tallest item, a
         // column container as wide as its widest item. Without this every row

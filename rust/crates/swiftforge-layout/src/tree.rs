@@ -231,8 +231,45 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         lines.push(current);
     }
 
+    // `align-content`: a wrapping container that is taller than its lines shares
+    // the extra cross-axis space between them — centred, pushed to the end, or
+    // spread out. `stretch` has nothing to give (the build sized the container to
+    // its lines), so it packs from the top like `flex-start`.
+    let line_heights: Vec<f32> = lines
+        .iter()
+        .map(|line| {
+            line.iter().fold(0.0f32, |height, &idx| {
+                let c = &plant.children[idx];
+                height.max(
+                    c.rect.height + c.margin.vertical() + c.padding.vertical() + c.border.vertical(),
+                )
+            })
+        })
+        .collect();
+    let lines_used: f32 =
+        line_heights.iter().sum::<f32>() + gap * lines.len().saturating_sub(1) as f32;
+    let free_cross = (plant.rect.height - lines_used).max(0.0);
+    let (line_offset, line_extra_gap) = if !plant.flex_wrap || lines.len() < 2 || free_cross <= 0.0 {
+        (0.0, 0.0)
+    } else {
+        match plant.align_content {
+            1 => (free_cross / 2.0, 0.0),
+            2 => (free_cross, 0.0),
+            3 => (0.0, free_cross / (lines.len() as f32 - 1.0)),
+            4 => {
+                let share = free_cross / lines.len() as f32;
+                (share / 2.0, share)
+            }
+            5 => {
+                let share = free_cross / (lines.len() as f32 + 1.0);
+                (share, share)
+            }
+            _ => (0.0, 0.0),
+        }
+    };
+
     // Position each line.
-    let mut y_offset = 0.0;
+    let mut y_offset = line_offset;
     let mut max_line_height: f32 = 0.0;
     for line in &lines {
         let line_count = line.len();
@@ -351,13 +388,14 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
                 offset += gap + extra_gap;
             }
         }
-        y_offset += line_height + gap;
+        y_offset += line_height + gap + line_extra_gap;
         if line_height > max_line_height { max_line_height = line_height; }
     }
     // The container grows to hold the lines it made. `y_offset` carries a gap
-    // after the last line too, which the height must not count.
+    // (and, when lines were spread out, another one) after the last line, which
+    // the height must not count.
     if lines.len() > 1 {
-        plant.rect.height = plant.rect.height.max(y_offset - gap);
+        plant.rect.height = plant.rect.height.max(y_offset - gap - line_extra_gap);
     }
 }
 
