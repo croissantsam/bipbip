@@ -234,6 +234,36 @@ final class Page {
         }
     }
 
+    /// Load a URL under the referrer policy its navigation named (`no-referrer`
+    /// for `rel="noreferrer"`); nil keeps the engine default.
+    func loadURLAsync(
+        _ url: String,
+        referrerPolicy: String?,
+        completion: @escaping (String?) -> Void
+    ) {
+        guard let handle, let eng = engine.raw else {
+            completion("invalid handle")
+            return
+        }
+        let done = UncheckedSendable(value: completion)
+        SFEngineThread.async {
+            var code: Int32?
+            url.withCString { target in
+                if let policy = referrerPolicy {
+                    policy.withCString { policyPtr in
+                        code = sf_page_load_url_with_referrer_policy(
+                            eng, handle, target, policyPtr
+                        ).code
+                    }
+                } else {
+                    code = sf_page_load_url_with_referrer_policy(eng, handle, target, nil).code
+                }
+            }
+            let failure = (code ?? -1) == 0 ? nil : (SFResult.lastError() ?? "navigation failed")
+            DispatchQueue.main.async { done.value(failure) }
+        }
+    }
+
     /// Load a local file path directly.
     func loadFile(_ path: String) -> SFResult {
         guard let handle, let eng = engine.raw else { return SFResult(code: .invalidHandle) }
@@ -420,14 +450,26 @@ final class Page {
         }
     }
 
+    /// The navigation a click asked for: where to go, and the referrer policy
+    /// the link named (`no-referrer` for `rel="noreferrer"`), if any.
+    struct ClickNavigation {
+        let url: String
+        let referrerPolicy: String?
+    }
+
     /// Hit-test a viewport point (CSS px, top-left origin) and follow any link
-    /// there. Returns the resolved URL of the nearest `<a href>`, or nil.
-    func click(x: Float, y: Float) -> String? {
+    /// there, reporting the whole navigation the page asked for.
+    func click(x: Float, y: Float) -> ClickNavigation? {
         guard let handle else { return nil }
         return SFEngineThread.sync {
-            guard let p = sf_page_click(handle, x, y) else { return nil }
-            let target = String(cString: p)
-            return target.isEmpty ? nil : target
+            var navigation = SFNavigation(url: nil, referrer_policy: nil)
+            guard sf_page_click_navigation(handle, x, y, &navigation),
+                  let target = navigation.url
+            else { return nil }
+            let url = String(cString: target)
+            guard !url.isEmpty else { return nil }
+            let policy = navigation.referrer_policy.map { String(cString: $0) }
+            return ClickNavigation(url: url, referrerPolicy: policy)
         }
     }
 

@@ -162,8 +162,19 @@ phase 5. Treat it as untrusted-input research software.
   within the node cap; cycles leak.
 - Parsers are subsets; fuzzing is not yet wired (planned: HTML/CSS/JS/URL).
 - No certificate pinning and no HSTS yet; mixed content is blocked (see above).
-- `Referrer-Policy` is only read from the response header: `<meta
-  name="referrer">` and `rel="noreferrer"` are not implemented.
+- `Referrer-Policy` is read from the response header and, only when no header
+  named one, from the document's `<meta name="referrer">` (last understood
+  `<meta>` in tree order, unknown content ignored). In the app the renderer's
+  commit carries the document's effective policy over IPC, so the browser
+  broker applies a `<meta>` to the subresources it fetches for that document
+  too — while still composing the referrer itself, so a renderer picks among
+  the eight policies but cannot forge a value. A link with `rel="noreferrer"`
+  is honoured on both paths: inside a frame the engine loads the document
+  itself with `no-referrer`, and a top-level link reaches the embedder as
+  `SFNavigation { url, referrer_policy }`, which
+  `sf_page_load_url_with_referrer_policy` applies to the document request (the
+  one that would otherwise carry the previous page's URL). Still open:
+  `rel="noreferrer"` on a `<form>`, and `rel` on `<area>`.
 
 ## Fuzzing (planned)
 

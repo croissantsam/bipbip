@@ -23,6 +23,8 @@ mod response;
 pub use cache::{Cache, CacheEntry};
 pub use broker::{Credentials, FetcherBroker, ResourceKind, ResourceRequest};
 pub use cookies::CookieJar;
+/// The document policy the broker applies to the requests it makes.
+pub use swiftforge_origin::ReferrerPolicy;
 pub use csp::{framing_refused, FrameAncestors, Source};
 pub use fetcher::{FetchError, FetchRequest, Fetcher, Method, RedirectPolicy};
 pub use file::FileFetcher;

@@ -12,18 +12,18 @@ struct RecordingFetcher {
     seen: Rc<RefCell<Vec<FetchRequest>>>,
     /// `Referrer-Policy` the document response carries, when a test sets one.
     referrer_policy: Rc<RefCell<Option<String>>>,
+    /// The document body, when a test needs a different `<head>`.
+    html: Rc<RefCell<Option<String>>>,
 }
 
 impl RecordingFetcher {
     fn respond(&self, url: &str) -> Result<Response, FetchError> {
-        let (content_type, body, cookies): (&str, Vec<u8>, &[&str]) = match url {
-            "https://site.test/" => (
-                "text/html",
-                b"<html><head><link rel='stylesheet' href='/style.css'></head>\
+        let default_html = "<html><head><link rel='stylesheet' href='/style.css'></head>\
                   <body><img src='/logo.png'></body></html>"
-                    .to_vec(),
-                &[],
-            ),
+            .to_string();
+        let document = self.html.borrow().clone().unwrap_or(default_html);
+        let (content_type, body, cookies): (&str, Vec<u8>, &[&str]) = match url {
+            "https://site.test/" => ("text/html", document.into_bytes(), &[]),
             "https://site.test/style.css" => ("text/css", b"body { color: #123456; }".to_vec(), &[
                 "theme=dark; Path=/",
             ]),
@@ -97,6 +97,73 @@ fn the_documents_referrer_policy_reaches_its_subresources() {
     }
 }
 
+/// A document whose `<meta name="referrer">` says `no-referrer`, with the two
+/// subresources the fixture loads.
+fn document_with_meta_referrer(content: &str) -> String {
+    format!(
+        "<html><head><meta name='referrer' content='{content}'>\
+         <link rel='stylesheet' href='/style.css'></head>\
+         <body><img src='/logo.png'></body></html>"
+    )
+}
+
+/// The `Referer` every subresource of a navigation carried.
+fn subresource_referers(fetcher: &RecordingFetcher) -> Vec<Option<String>> {
+    fetcher
+        .seen
+        .borrow()
+        .iter()
+        .skip(1)
+        .map(|request| header(request, "referer"))
+        .collect()
+}
+
+#[test]
+fn a_meta_referrer_policy_applies_when_no_header_did() {
+    let fetcher = RecordingFetcher::default();
+    *fetcher.html.borrow_mut() = Some(document_with_meta_referrer("no-referrer"));
+
+    let (_page, report) = navigate(&fetcher, "https://site.test/", vp()).expect("navigate");
+    assert!(report.failed.is_empty(), "failed: {:?}", report.failed);
+    assert_eq!(
+        subresource_referers(&fetcher),
+        vec![None, None],
+        "the document's <meta> policy was ignored"
+    );
+}
+
+#[test]
+fn a_response_header_beats_the_meta_referrer() {
+    let fetcher = RecordingFetcher::default();
+    // The document says `no-referrer`; the header says `unsafe-url`.
+    *fetcher.html.borrow_mut() = Some(document_with_meta_referrer("no-referrer"));
+    *fetcher.referrer_policy.borrow_mut() = Some("unsafe-url".to_string());
+
+    let (_page, report) = navigate(&fetcher, "https://site.test/", vp()).expect("navigate");
+    assert!(report.failed.is_empty(), "failed: {:?}", report.failed);
+    // Same-origin under `unsafe-url`: the full URL, as the header asked.
+    assert_eq!(
+        subresource_referers(&fetcher),
+        vec![Some("https://site.test/".into()), Some("https://site.test/".into())]
+    );
+}
+
+#[test]
+fn an_unknown_meta_referrer_leaves_the_engine_default() {
+    let fetcher = RecordingFetcher::default();
+    *fetcher.html.borrow_mut() = Some(document_with_meta_referrer("whatever"));
+
+    let (_page, report) = navigate(&fetcher, "https://site.test/", vp()).expect("navigate");
+    assert!(report.failed.is_empty(), "failed: {:?}", report.failed);
+    // The engine default (`strict-origin-when-cross-origin`) still applies: a
+    // same-origin subresource carries the full URL.
+    assert_eq!(
+        subresource_referers(&fetcher),
+        vec![Some("https://site.test/".into()), Some("https://site.test/".into())]
+    );
+}
+
+#[test]
 #[test]
 fn every_navigation_load_goes_through_the_broker() {
     let fetcher = RecordingFetcher::default();

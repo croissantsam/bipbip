@@ -82,6 +82,9 @@ pub enum QueryKind {
     /// Hit-test a viewport point and follow links; the value is the URL or
     /// `Null`.
     Click { x: f32, y: f32 },
+    /// Whether the link the last click followed asked for `rel="noreferrer"`.
+    /// Asked separately so the click's own answer keeps its wire shape.
+    TakeLinkNoreferrer,
     /// Scroll (fast path: re-rasterize the cached layout).
     SetScroll(f32),
     /// Re-run style, layout and raster (animation ticks).
@@ -240,7 +243,16 @@ pub enum Message {
     NeedPermission { origin: String, feature: String },
     Console { level: ConsoleLevel, text: String },
     /// The renderer committed a new document at `url`.
-    DidCommit { url: String, origin: String },
+    DidCommit {
+        url: String,
+        origin: String,
+        /// The document's effective `Referrer-Policy`, as its wire token, when
+        /// it named one (response header, or `<meta name="referrer">` when the
+        /// header did not). Only the renderer reads the document, so it is the
+        /// only side that knows a `<meta>`; the browser applies the policy to
+        /// the subresources it fetches, and still composes the value itself.
+        referrer_policy: Option<String>,
+    },
     /// The cross-site frames of the current canvas, which this renderer did not
     /// render. Sent before the frame they belong to; the browser composites the
     /// child processes' pixels into those boxes.
@@ -504,6 +516,7 @@ pub fn sample_messages() -> Vec<Message> {
         Message::DidCommit {
             url: "https://a.example/".into(),
             origin: "https://a.example".into(),
+            referrer_policy: Some("no-referrer".into()),
         },
         Message::Attach {
             token: "session-token".into(),

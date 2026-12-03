@@ -58,6 +58,7 @@ const SF_ERR_INVALID_UTF8: i32 = 2;
 const SF_ERR_UNIMPLEMENTED: i32 = 3;
 const SF_ERR_INTERNAL: i32 = 4;
 const SF_ERR_IO: i32 = 5;
+const SF_ERR_INVALID_ARG: i32 = 6;
 
 thread_local! {
     static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
@@ -83,6 +84,19 @@ fn err(code: i32, msg: &str) -> SFStatus {
 pub struct SFEngineConfig {
     pub user_agent: *const c_char,
     pub diagnostics: bool,
+}
+
+/// A navigation the embedder must perform, such as a followed link.
+///
+/// Both strings are borrowed: they stay valid until the next engine call on
+/// this thread, and must be copied if kept.
+#[repr(C)]
+pub struct SFNavigation {
+    /// The resolved URL to load.
+    pub url: *const c_char,
+    /// The referrer policy the navigation named (`no-referrer` for a link with
+    /// `rel="noreferrer"`), or null when the document's own policy applies.
+    pub referrer_policy: *const c_char,
 }
 
 #[no_mangle]
@@ -341,6 +355,20 @@ pub extern "C" fn sf_page_load_url(
     page: *mut SFPage,
     utf8_url: *const c_char,
 ) -> SFStatus {
+    sf_page_load_url_with_referrer_policy(engine, page, utf8_url, ptr::null())
+}
+
+/// Navigate to a URL under the referrer policy its navigation named (the
+/// `referrer_policy` of `sf_page_click_navigation`). A null or empty policy
+/// means the engine default. The policy governs the document request itself;
+/// once committed, the new document's own `Referrer-Policy` takes over.
+#[no_mangle]
+pub extern "C" fn sf_page_load_url_with_referrer_policy(
+    engine: *mut SFEngine,
+    page: *mut SFPage,
+    utf8_url: *const c_char,
+    utf8_referrer_policy: *const c_char,
+) -> SFStatus {
     if engine.is_null() || page.is_null() || utf8_url.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null engine, page, or url");
     }
@@ -348,13 +376,34 @@ pub extern "C" fn sf_page_load_url(
         Ok(s) => s,
         Err(_) => return err(SF_ERR_INVALID_UTF8, "url not utf-8"),
     };
+    let referrer_policy = if utf8_referrer_policy.is_null() {
+        None
+    } else {
+        let token = match unsafe { CStr::from_ptr(utf8_referrer_policy) }.to_str() {
+            Ok(s) => s,
+            Err(_) => return err(SF_ERR_INVALID_UTF8, "referrer policy not utf-8"),
+        };
+        if token.is_empty() {
+            None
+        } else {
+            match swiftforge_net::ReferrerPolicy::parse(token) {
+                Some(policy) => Some(policy),
+                None => {
+                    return err(
+                        SF_ERR_INVALID_ARG,
+                        &format!("unknown referrer policy: {token}"),
+                    )
+                }
+            }
+        }
+    };
     let page = unsafe { &mut *page };
 
     if let Some(path) = url.strip_prefix("file://") {
         return load_file(page, path);
     }
     if url.starts_with("http://") || url.starts_with("https://") {
-        return load_http(page, url);
+        return load_http(page, url, referrer_policy);
     }
     err(
         SF_ERR_UNIMPLEMENTED,
@@ -363,9 +412,13 @@ pub extern "C" fn sf_page_load_url(
 }
 
 /// Navigate to an HTTP(S) URL, loading subresources, then render.
-fn load_http(page: &mut SFPage, url: &str) -> SFStatus {
+fn load_http(
+    page: &mut SFPage,
+    url: &str,
+    referrer_policy: Option<swiftforge_net::ReferrerPolicy>,
+) -> SFStatus {
     if let Some(renderer) = &mut page.remote {
-        return match renderer.load_url(url) {
+        return match renderer.load_url_with_referrer_policy(url, referrer_policy) {
             Ok(()) => {
                 page.source = Some(Source::Url(url.to_string()));
                 page.commit_history(url);
@@ -385,6 +438,10 @@ fn load_http(page: &mut SFPage, url: &str) -> SFStatus {
             width: 1280.0,
             height: 800.0,
         });
+    // In process the document is fetched by a transport with no identity: it
+    // carries no `Referer` at all, so a navigation's policy has nothing to
+    // suppress here. Only the out-of-process browser has a document to refer to.
+    let _ = referrer_policy;
     let fetcher = swiftforge_net::UreqFetcher::new();
     match swiftforge_page::navigate(&fetcher, url, vp) {
         Ok((ip, report)) => {
@@ -644,10 +701,11 @@ pub extern "C" fn sf_page_go_forward(engine: *mut SFEngine, page: *mut SFPage) -
     st
 }
 
-/// Load a URL/path without touching history.
+/// Load a URL/path without touching history. History navigation replays an
+/// entry, so no link named a policy for it.
 fn load_target(page: &mut SFPage, target: &str) -> SFStatus {
     if target.starts_with("http://") || target.starts_with("https://") {
-        load_http(page, target)
+        load_http(page, target, None)
     } else {
         load_file(page, target)
     }
@@ -762,17 +820,49 @@ pub extern "C" fn sf_page_dispatch_event(
 /// Hit-test a viewport point (CSS px) and follow links: dispatches a `click`
 /// on the element under the point and returns the resolved URL of the nearest
 /// `<a href>` as a UTF-8 string, or null when the click was not on a link.
+///
+/// The policy the link named is dropped here: use
+/// `sf_page_click_navigation` to carry it with the URL.
 #[no_mangle]
 pub extern "C" fn sf_page_click(page: *mut SFPage, x: f32, y: f32) -> *const c_char {
-    thread_local! {
-        static BUF: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
-    }
-    if page.is_null() || !x.is_finite() || !y.is_finite() {
+    let mut navigation = SFNavigation {
+        url: ptr::null(),
+        referrer_policy: ptr::null(),
+    };
+    if !sf_page_click_navigation(page, x, y, &mut navigation) {
         return ptr::null();
     }
+    navigation.url
+}
+
+/// Hit-test a viewport point (CSS px) and follow links, reporting the whole
+/// navigation the embedder must perform: the resolved URL and the referrer
+/// policy the link named (`no-referrer` for `rel="noreferrer"`), if any.
+/// Returns false when the point is not on a link.
+#[no_mangle]
+pub extern "C" fn sf_page_click_navigation(
+    page: *mut SFPage,
+    x: f32,
+    y: f32,
+    out: *mut SFNavigation,
+) -> bool {
+    thread_local! {
+        static URL: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
+        static POLICY: std::cell::RefCell<Option<CString>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    if out.is_null() || page.is_null() || !x.is_finite() || !y.is_finite() {
+        return false;
+    }
     let page = unsafe { &mut *page };
-    let url = if let Some(renderer) = &mut page.remote {
-        renderer.click(x, y)
+    let target = if let Some(renderer) = &mut page.remote {
+        match renderer.click(x, y) {
+            Some(url) => {
+                let no_referrer = renderer.link_noreferrer();
+                Some((url, no_referrer))
+            }
+            None => None,
+        }
     } else if let Some(ip) = &mut page.page {
         let before = ip.dom_signature();
         let target = ip.click_at(x, y);
@@ -781,14 +871,28 @@ pub extern "C" fn sf_page_click(page: *mut SFPage, x: f32, y: f32) -> *const c_c
         if ip.dom_signature() != before {
             ip.render();
         }
-        target
+        let no_referrer = ip.take_link_noreferrer();
+        target.map(|url| (url, no_referrer))
     } else {
         None
     };
-    BUF.with(|b| {
-        *b.borrow_mut() = url.and_then(|u| CString::new(u).ok());
+    let Some((url, no_referrer)) = target else {
+        return false;
+    };
+    let navigation = unsafe { &mut *out };
+    navigation.url = URL.with(|b| {
+        *b.borrow_mut() = CString::new(url).ok();
         b.borrow().as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null())
-    })
+    });
+    navigation.referrer_policy = POLICY.with(|b| {
+        *b.borrow_mut() = if no_referrer {
+            CString::new("no-referrer").ok()
+        } else {
+            None
+        };
+        b.borrow().as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null())
+    });
+    true
 }
 
 /// Evaluate a script string in the page, then re-render. On error, returns

@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use swiftforge_net::{
-    Credentials, FetchError, FetchRequest, Fetcher, FetcherBroker, RedirectPolicy, ResourceKind,
-    ResourceRequest, Response,
+    Credentials, FetchError, FetchRequest, Fetcher, FetcherBroker, RedirectPolicy, ReferrerPolicy,
+    ResourceKind, ResourceRequest, Response,
 };
 
 #[derive(Clone, Default)]
@@ -45,6 +45,46 @@ impl Fetcher for RecordingFetcher {
             body: b"ok".to_vec(),
         })
     }
+}
+
+#[test]
+fn the_policy_the_documents_process_reports_is_applied() {
+    let fetcher = RecordingFetcher::default();
+    let rec = fetcher.clone();
+    let broker = FetcherBroker::new(fetcher);
+    broker.set_document("https://a.example/page");
+
+    // Without a reported policy the engine default applies: same-origin, so the
+    // full document URL travels.
+    broker
+        .fetch_resource(&ResourceRequest::get("https://a.example/x", ResourceKind::Image))
+        .unwrap();
+    assert_eq!(
+        header(&rec.requests()[0], "referer").as_deref(),
+        Some("https://a.example/page")
+    );
+
+    // A policy the document's own process read from `<meta>` and reported.
+    broker
+        .fetch_resource_with_policy(
+            &ResourceRequest::get("https://a.example/y", ResourceKind::Image),
+            Some(ReferrerPolicy::NoReferrer),
+        )
+        .unwrap();
+    assert_eq!(header(&rec.requests()[1], "referer"), None);
+
+    // The broker still composes the value: `origin` sends the origin only, even
+    // same-origin, so the renderer cannot forge a referrer of its own.
+    broker
+        .fetch_resource_with_policy(
+            &ResourceRequest::get("https://a.example/z", ResourceKind::Image),
+            Some(ReferrerPolicy::Origin),
+        )
+        .unwrap();
+    assert_eq!(
+        header(&rec.requests()[2], "referer").as_deref(),
+        Some("https://a.example")
+    );
 }
 
 fn header(req: &FetchRequest, name: &str) -> Option<String> {

@@ -216,6 +216,13 @@ impl Renderer {
                     page.set_referrer_policy(policy);
                 }
                 page.apply_meta_csp();
+                // Its `<meta name="referrer">`, when the response named none.
+                page.apply_meta_referrer_policy();
+                // Only this process read the document, so only it can tell the
+                // browser what policy its subresources must follow.
+                let referrer_policy = page
+                    .referrer_policy()
+                    .map(|policy| policy.as_str().to_string());
                 page.set_isolate_cross_site_frames(self.isolate_frames);
                 self.install_fetcher(&mut page);
                 self.page = Some(page);
@@ -231,6 +238,7 @@ impl Renderer {
                 vec![Message::DidCommit {
                     url: url.clone(),
                     origin: self.origin.clone(),
+                    referrer_policy,
                 }]
             }
             Message::Resize { width, height } => {
@@ -296,6 +304,9 @@ impl Renderer {
                     None => QueryValue::Null,
                 };
                 (Ok(value), repaint)
+            }
+            QueryKind::TakeLinkNoreferrer => {
+                (Ok(QueryValue::Bool(page.take_link_noreferrer())), false)
             }
             QueryKind::Key { key } => {
                 // A text control that takes the key changes the document; a key
@@ -1260,6 +1271,12 @@ impl Documents {
             return Ok(());
         }
         let mut out = renderer.handle(&msg);
+        // The commit goes out before the subresources it governs: the browser
+        // applies the document's referrer policy to them, and a script's `fetch`
+        // runs below, before the first frame exists.
+        for reply in out.drain(..) {
+            self.send(target, reply)?;
+        }
         if renderer.needs_render(&msg) {
             // Ask the browser for the document's subresources, then apply the
             // answers before painting.

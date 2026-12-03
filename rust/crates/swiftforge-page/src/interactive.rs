@@ -121,6 +121,11 @@ pub struct InteractivePage {
     /// Whether a blocked `<style>` element was already reported.
     inline_style_refusal: std::cell::Cell<bool>,
     csp_from_header: bool,
+    /// Whether the response named a `Referrer-Policy`, which then beats any
+    /// `<meta name="referrer">` in the document.
+    referrer_policy_from_header: bool,
+    /// Whether the link the last click followed asked for `rel="noreferrer"`.
+    link_no_referrer: bool,
 }
 
 impl InteractivePage {
@@ -170,6 +175,8 @@ impl InteractivePage {
             style_policy: None,
             inline_style_refusal: std::cell::Cell::new(false),
             csp_from_header: false,
+            referrer_policy_from_header: false,
+            link_no_referrer: false,
         }
     }
 
@@ -266,7 +273,47 @@ impl InteractivePage {
     /// makes (`fetch`). Subresource loads are the broker's job and get the same
     /// policy where the document is loaded.
     pub fn set_referrer_policy(&mut self, policy: swiftforge_origin::ReferrerPolicy) {
+        self.referrer_policy_from_header = true;
         self.ctx.set_referrer_policy(policy);
+    }
+
+    /// A `<meta name="referrer">` sets the policy only when no response header
+    /// carried one. Several such elements are read in tree order, the last one
+    /// the engine understands winning, and an unknown `content` leaves the
+    /// engine default in place rather than guessing.
+    pub fn apply_meta_referrer_policy(&mut self) {
+        if self.referrer_policy_from_header {
+            return;
+        }
+        let policy = {
+            let d = self.dom.borrow();
+            d.descendants(d.root())
+                .into_iter()
+                .filter_map(|id| {
+                    let n = d.node(id);
+                    if n.tag() != Some("meta") {
+                        return None;
+                    }
+                    let name = n.attributes().get("name")?;
+                    if !name.eq_ignore_ascii_case("referrer") {
+                        return None;
+                    }
+                    let content = n.attributes().get("content")?;
+                    swiftforge_origin::ReferrerPolicy::from_header(content)
+                })
+                .last()
+        };
+        if let Some(policy) = policy {
+            // Straight to the context: a `<meta>` must not make a later header
+            // look like it was overridden.
+            self.ctx.set_referrer_policy(policy);
+        }
+    }
+
+    /// The document's current referrer policy, if it named one (tests and
+    /// diagnostics; the engine derives the default when this is `None`).
+    pub fn referrer_policy(&self) -> Option<swiftforge_origin::ReferrerPolicy> {
+        *self.ctx.state.referrer_policy.borrow()
     }
 
     /// Whether a frame may load `url` under this document's `frame-src`; a
@@ -761,12 +808,12 @@ impl InteractivePage {
                     && local_x <= rect.width
                     && local_y <= rect.height
                 {
-                    let followed = self
-                        .frames
-                        .get_mut(&node)
-                        .and_then(|frame| frame.page.click_at(local_x, local_y));
-                    if let Some(url) = followed {
-                        self.navigate_frame(node, url);
+                    let followed = self.frames.get_mut(&node).and_then(|frame| {
+                        let url = frame.page.click_at(local_x, local_y)?;
+                        Some((url, frame.page.take_link_noreferrer()))
+                    });
+                    if let Some((url, no_referrer)) = followed {
+                        self.navigate_frame(node, url, no_referrer);
                     }
                     return None;
                 }
@@ -781,7 +828,10 @@ impl InteractivePage {
                 return None;
             }
         }
-        let (_, href) = self.anchor_for(node)?;
+        let (_, href, no_referrer) = self.anchor_for(node)?;
+        // A top-level link is loaded by the embedder, which can read this
+        // through `take_link_noreferrer`.
+        self.link_no_referrer = no_referrer;
         self.resolve_href(&href)
     }
 
@@ -906,7 +956,7 @@ impl InteractivePage {
 
     /// Load `url` into the frame at `node` (a link followed inside the frame),
     /// through the page's fetcher, and keep its new document.
-    fn navigate_frame(&mut self, node: NodeId, url: String) -> bool {
+    fn navigate_frame(&mut self, node: NodeId, url: String, no_referrer: bool) -> bool {
         let Some(fetcher) = self.ctx.state.fetcher.borrow().clone() else {
             return false;
         };
@@ -914,7 +964,14 @@ impl InteractivePage {
             Some(frame) => frame.page.viewport(),
             None => return false,
         };
-        let Ok(response) = fetcher.fetch(&url, swiftforge_net::RedirectPolicy::default()) else {
+        // The link's `rel="noreferrer"` is a policy for this one navigation;
+        // the broker still decides every other identity header.
+        let referrer_policy = no_referrer.then_some(swiftforge_origin::ReferrerPolicy::NoReferrer);
+        let Ok(response) = fetcher.fetch_with_referrer_policy(
+            &url,
+            swiftforge_net::RedirectPolicy::default(),
+            referrer_policy,
+        ) else {
             return false;
         };
         // `frame-ancestors`: the frame's new document may refuse this page — or
@@ -955,7 +1012,7 @@ impl InteractivePage {
     }
 
     /// The nearest `<a href>` ancestor of `node` (or `node` itself).
-    fn anchor_for(&self, node: NodeId) -> Option<(NodeId, String)> {
+    fn anchor_for(&self, node: NodeId) -> Option<(NodeId, String, bool)> {
         let d = self.dom.borrow();
         let mut cur = Some(node);
         while let Some(id) = cur {
@@ -963,13 +1020,27 @@ impl InteractivePage {
             if n.tag() == Some("a") {
                 if let Some(href) = n.attributes().get("href") {
                     if !href.trim().is_empty() {
-                        return Some((id, href.to_string()));
+                        let no_referrer = n
+                            .attributes()
+                            .get("rel")
+                            .map(|rel| {
+                                rel.split_whitespace()
+                                    .any(|token| token.eq_ignore_ascii_case("noreferrer"))
+                            })
+                            .unwrap_or(false);
+                        return Some((id, href.to_string(), no_referrer));
                     }
                 }
             }
             cur = n.parent();
         }
         None
+    }
+
+    /// Whether the link the last click followed asked for `rel="noreferrer"`,
+    /// cleared by the read so a later click starts from `false`.
+    pub fn take_link_noreferrer(&mut self) -> bool {
+        std::mem::take(&mut self.link_no_referrer)
     }
 
     /// Resolve a link target against the page URL. In-page fragments and

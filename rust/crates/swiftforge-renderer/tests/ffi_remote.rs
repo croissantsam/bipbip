@@ -13,11 +13,24 @@ use std::time::{Duration, Instant};
 
 use swiftforge_ffi::{
     sf_engine_create, sf_engine_destroy, sf_engine_last_error, sf_page_child_frames,
-    sf_page_copy_pixels, sf_page_create, sf_page_destroy, sf_page_eval_number,
-    sf_page_eval_string, sf_page_height, sf_page_is_remote, sf_page_load_file, sf_page_load_url,
+    sf_page_click_navigation, sf_page_copy_pixels, sf_page_create, sf_page_destroy,
+    sf_page_eval_number, sf_page_eval_string, sf_page_height, sf_page_is_remote,
+    sf_page_load_file, sf_page_load_url, sf_page_load_url_with_referrer_policy,
     sf_page_node_count, sf_page_render, sf_page_scroll_y, sf_page_set_frame_isolation,
-    sf_page_set_scroll, sf_page_width, SFEngineConfig,
+    sf_page_set_scroll, sf_page_width, SFEngine, SFEngineConfig, SFNavigation, SFPage,
 };
+
+/// The path of a request target, which may be origin-form (`/plain`) or
+/// absolute-form (`http://host/plain`, as a proxy-style client sends it).
+fn request_path(target: &str) -> &str {
+    match target.find("://") {
+        Some(at) => {
+            let rest = &target[at + 3..];
+            rest.find('/').map(|slash| &rest[slash..]).unwrap_or("/")
+        }
+        None => target,
+    }
+}
 
 fn green(pixels: &[u8]) -> usize {
     pixels
@@ -36,6 +49,14 @@ fn green_in(px: [u8; 4]) -> bool {
     px[1] > 150 && px[0] < 90 && px[2] < 90
 }
 
+/// These tests each spawn renderer processes and run their own loopback server.
+/// One at a time keeps their deadlines (10 s) about behaviour rather than about
+/// how many processes the machine happened to run at once.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn last_error() -> String {
     let p = sf_engine_last_error();
     if p.is_null() {
@@ -49,6 +70,8 @@ fn last_error() -> String {
 struct TestServer {
     addr: SocketAddr,
     routes: Arc<Mutex<HashMap<String, String>>>,
+    /// The request head of every request served, in order.
+    seen: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -59,13 +82,15 @@ impl TestServer {
         listener.set_nonblocking(true).expect("non-blocking listener");
         let addr = listener.local_addr().expect("server address");
         let routes: Arc<Mutex<HashMap<String, String>>> = Arc::default();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
         let thread_routes = routes.clone();
+        let thread_seen = seen.clone();
         let thread_stop = stop.clone();
         let thread = std::thread::spawn(move || {
             while !thread_stop.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((stream, _)) => serve(stream, &thread_routes),
+                    Ok((stream, _)) => serve(stream, &thread_routes, &thread_seen),
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(2));
                     }
@@ -76,9 +101,31 @@ impl TestServer {
         TestServer {
             addr,
             routes,
+            seen,
             stop,
             thread: Some(thread),
         }
+    }
+
+    /// The `Referer` header of every request for `path`, in order (`None` when
+    /// that request carried none).
+    fn referers_for(&self, path: &str) -> Vec<Option<String>> {
+        let seen = self.seen.lock().expect("seen");
+        seen.iter()
+            .filter(|head| {
+                head.lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .map(|target| request_path(target) == path)
+                    .unwrap_or(false)
+            })
+            .map(|head| {
+                head.lines()
+                    .find(|line| line.to_ascii_lowercase().starts_with("referer:"))
+                    .and_then(|line| line.split_once(':'))
+                    .map(|(_, value)| value.trim().to_string())
+            })
+            .collect()
     }
 
     fn port(&self) -> u16 {
@@ -102,17 +149,46 @@ impl Drop for TestServer {
     }
 }
 
-fn serve(mut stream: TcpStream, routes: &Arc<Mutex<HashMap<String, String>>>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-    let mut buf = [0u8; 2048];
-    let n = stream.read(&mut buf).unwrap_or(0);
-    let request = String::from_utf8_lossy(&buf[..n]);
+fn serve(
+    mut stream: TcpStream,
+    routes: &Arc<Mutex<HashMap<String, String>>>,
+    seen: &Arc<Mutex<Vec<String>>>,
+) {
+    // Read the head to its terminator: a client can be descheduled between
+    // connecting and writing, and a half-read head would look like a request
+    // for `/`. A connection that never speaks is not a request at all.
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 2048];
+    while Instant::now() < deadline {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            Err(ref e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => break,
+        }
+    }
+    if buf.is_empty() {
+        return;
+    }
+    let request = String::from_utf8_lossy(&buf).into_owned();
     let path = request
         .lines()
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .unwrap_or("/")
         .to_string();
+    seen.lock().expect("seen").push(request);
     let body = routes.lock().expect("routes").get(&path).cloned();
     let response = match body {
         Some(body) => format!(
@@ -129,6 +205,7 @@ fn serve(mut stream: TcpStream, routes: &Arc<Mutex<HashMap<String, String>>>) {
 
 #[test]
 fn c_abi_runs_on_the_renderer_process() {
+    let _serial = serial();
     // The shell's switch and a renderer it can find.
     std::env::set_var("SF_RENDERER", "1");
     // An explicitly selected renderer (e.g. the copy inside the app bundle)
@@ -206,6 +283,7 @@ fn c_abi_runs_on_the_renderer_process() {
 /// the frame the shell reads.
 #[test]
 fn c_abi_isolates_cross_site_frames() {
+    let _serial = serial();
     std::env::set_var("SF_RENDERER", "1");
     let renderer = std::env::var("SF_RENDERER_BIN")
         .ok()
@@ -306,6 +384,205 @@ fn c_abi_isolates_cross_site_frames() {
     );
 
     sf_page_destroy(engine, control);
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}
+
+/// An engine whose pages render out of process: the C ABI is pointed at the
+/// renderer binary built next to this test binary.
+fn remote_page() -> (*mut SFEngine, *mut SFPage) {
+    std::env::set_var("SF_RENDERER", "1");
+    let renderer = std::env::var("SF_RENDERER_BIN")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_swiftforge-renderer")));
+    std::env::set_var("SF_RENDERER_BIN", &renderer);
+
+    let user_agent = CString::new("swiftforge-test").unwrap();
+    let config = SFEngineConfig {
+        user_agent: user_agent.as_ptr(),
+        diagnostics: false,
+    };
+    let engine = sf_engine_create(&config);
+    assert!(!engine.is_null(), "engine creation failed");
+    let page = sf_page_create(engine);
+    assert!(!page.is_null(), "page creation failed");
+    assert!(sf_page_is_remote(page), "this test needs the renderer process");
+    (engine, page)
+}
+
+/// Load `html` in a fresh renderer process behind a loopback server, ask the
+/// document for `/api`, and return the document's URL plus the `Referer` each
+/// such request carried.
+fn subresource_referers(html: &str) -> (String, Vec<Option<String>>) {
+    let server = TestServer::bind();
+    let port = server.port();
+    server.route("/api", "ok");
+    server.route("/", html);
+
+    let (engine, page) = remote_page();
+
+    let document = format!("http://127.0.0.1:{port}/");
+    let url = CString::new(document.clone()).unwrap();
+    let status = sf_page_load_url(engine, page, url.as_ptr());
+    assert_eq!(status.code, 0, "load failed: {}", last_error());
+
+    // A page-script `fetch` is a subresource request the browser makes for the
+    // renderer. Running it through `eval` keeps the session pumped while it is
+    // answered, so the test does not race the load.
+    let fetch = CString::new("fetch('/api')").unwrap();
+    assert!(
+        !sf_page_eval_string(page, fetch.as_ptr()).is_null(),
+        "the fetch did not run: {}",
+        last_error()
+    );
+
+    // The first `fetch` can be lost while the two processes settle, so it is
+    // re-issued until one lands: this test is about the `Referer` a request
+    // carries, not about how many attempts deliver it.
+    // A hang guard, not a latency budget: the run just after a rebuild starts
+    // processes while the disk is still busy writing them.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while server.referers_for("/api").is_empty() {
+        let _ = sf_page_eval_string(page, fetch.as_ptr());
+        sf_page_render(page);
+        assert!(
+            Instant::now() < deadline,
+            "the fetch was never requested: {}",
+            last_error()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let referers = server.referers_for("/api");
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+    (document, referers)
+}
+
+/// A document's `<meta name="referrer">`, read by the renderer, reaches the
+/// browser broker: the subresource request the browser makes for it carries no
+/// `Referer`.
+#[test]
+fn meta_referrer_policy_reaches_the_browser_broker() {
+    let _serial = serial();
+    let (_document, referers) = subresource_referers(
+        "<!doctype html><html><head><meta name='referrer' content='no-referrer'></head><body></body></html>",
+    );
+    assert!(
+        referers.iter().all(Option::is_none),
+        "the <meta> policy did not reach the browser broker: {referers:?}"
+    );
+}
+
+/// The control: the same document without a `<meta>` referrer sends the engine
+/// default, so the empty header above is a policy at work and not a request
+/// that never happened.
+#[test]
+fn a_document_without_a_meta_referrer_sends_the_default_referrer() {
+    let _serial = serial();
+    let (document, referers) =
+        subresource_referers("<!doctype html><html><body></body></html>");
+    assert!(
+        !referers.is_empty() && referers.iter().all(|referer| referer.as_deref() == Some(&document)),
+        "the default policy must send the document URL ({document}): {referers:?}"
+    );
+}
+
+/// A top-level link's `rel="noreferrer"` travels with the navigation the
+/// embedder receives, and suppresses the `Referer` of the document request it
+/// asks the browser to make — while the same link without it sends the current
+/// document's URL.
+#[test]
+fn a_top_level_link_carries_its_policy_to_the_load() {
+    let _serial = serial();
+    let server = TestServer::bind();
+    let port = server.port();
+    let document = format!("http://127.0.0.1:{port}/");
+    server.route(
+        "/",
+        "<!doctype html><html><body style='margin:0'>\
+         <a rel='noreferrer' href='/noref' style='display:block;width:200px;height:100px'>a</a>\
+         <a href='/plain' style='display:block;width:200px;height:100px'>b</a>\
+         </body></html>",
+    );
+    server.route("/noref", "<!doctype html><html><body>noref</body></html>");
+    server.route("/plain", "<!doctype html><html><body>plain</body></html>");
+
+    let (engine, page) = remote_page();
+    let url = CString::new(document.clone()).unwrap();
+    assert_eq!(
+        sf_page_load_url(engine, page, url.as_ptr()).code,
+        0,
+        "load failed: {}",
+        last_error()
+    );
+
+    let mut navigation = SFNavigation {
+        url: std::ptr::null(),
+        referrer_policy: std::ptr::null(),
+    };
+
+    // The link without `rel` names no policy, so the load sends the document's
+    // URL as before.
+    assert!(sf_page_click_navigation(page, 10.0, 150.0, &mut navigation));
+    assert!(
+        navigation.referrer_policy.is_null(),
+        "a link without rel named a policy"
+    );
+    let plain = unsafe { CStr::from_ptr(navigation.url) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(plain.ends_with("/plain"), "unexpected target: {plain}");
+    let plain = CString::new(plain).unwrap();
+    assert_eq!(
+        sf_page_load_url(engine, page, plain.as_ptr()).code,
+        0,
+        "{}",
+        last_error()
+    );
+    assert_eq!(
+        server.referers_for("/plain"),
+        vec![Some(document.clone())],
+        "the default policy must send the document URL"
+    );
+
+    // The `rel="noreferrer"` link: the navigation carries its policy, and the
+    // document request it governs carries no `Referer`.
+    let url = CString::new(document.clone()).unwrap();
+    assert_eq!(
+        sf_page_load_url(engine, page, url.as_ptr()).code,
+        0,
+        "{}",
+        last_error()
+    );
+    assert!(sf_page_click_navigation(page, 10.0, 10.0, &mut navigation));
+    let policy = unsafe { CStr::from_ptr(navigation.referrer_policy) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(policy, "no-referrer");
+    let target = unsafe { CStr::from_ptr(navigation.url) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(target.ends_with("/noref"), "unexpected target: {target}");
+    let target = CString::new(target).unwrap();
+    let policy = CString::new(policy).unwrap();
+    assert_eq!(
+        sf_page_load_url_with_referrer_policy(engine, page, target.as_ptr(), policy.as_ptr()).code,
+        0,
+        "{}",
+        last_error()
+    );
+    assert!(
+        server.referers_for("/noref").iter().all(Option::is_none),
+        "the link's no-referrer policy did not reach the document request: {:?}",
+        server.referers_for("/noref")
+    );
+
     sf_page_destroy(engine, page);
     sf_engine_destroy(engine);
 }

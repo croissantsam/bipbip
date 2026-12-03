@@ -89,3 +89,72 @@ fn last_err() -> String {
 
 #[allow(dead_code)]
 fn _touch(_: *const c_char) {}
+fn link_fixture() -> String {
+    format!(
+        "file://{}/../../../fixtures/link-policy.html",
+        env!("CARGO_MANIFEST_DIR")
+    )
+}
+
+#[test]
+fn a_link_with_rel_noreferrer_reports_its_policy() {
+    let (engine, page) = make_page();
+    let url = cstr(&link_fixture());
+    assert_eq!(
+        sf_page_load_url(engine, page, url.as_ptr()).code,
+        0,
+        "{:?}",
+        last_err()
+    );
+
+    let mut navigation = SFNavigation {
+        url: std::ptr::null(),
+        referrer_policy: std::ptr::null(),
+    };
+    assert!(sf_page_click_navigation(page, 10.0, 10.0, &mut navigation));
+    let target = unsafe { CStr::from_ptr(navigation.url) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(target.ends_with("/noref.html"), "unexpected target: {target}");
+    let policy = unsafe { CStr::from_ptr(navigation.referrer_policy) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        policy, "no-referrer",
+        "the link's rel did not reach the embedder"
+    );
+
+    // The older entry point still answers with the URL alone.
+    let url_only = sf_page_click(page, 10.0, 10.0);
+    assert_eq!(unsafe { CStr::from_ptr(url_only) }.to_str().unwrap(), target);
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}
+
+#[test]
+fn a_link_without_rel_noreferrer_names_no_policy() {
+    let (engine, page) = make_page();
+    let url = cstr(&link_fixture());
+    assert_eq!(sf_page_load_url(engine, page, url.as_ptr()).code, 0);
+
+    let mut navigation = SFNavigation {
+        url: std::ptr::null(),
+        referrer_policy: std::ptr::null(),
+    };
+    assert!(sf_page_click_navigation(page, 10.0, 150.0, &mut navigation));
+    let target = unsafe { CStr::from_ptr(navigation.url) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(target.ends_with("/plain.html"), "unexpected target: {target}");
+    assert!(
+        navigation.referrer_policy.is_null(),
+        "a link without rel named a policy"
+    );
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}

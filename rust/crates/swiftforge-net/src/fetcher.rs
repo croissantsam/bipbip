@@ -210,6 +210,19 @@ pub trait Fetcher {
     /// Fetch `url` as a GET request, following redirects per `policy`.
     fn fetch(&self, url: &str, policy: RedirectPolicy) -> Result<Response, FetchError>;
 
+    /// Fetch `url` for a navigation that named a policy of its own
+    /// (`rel="noreferrer"` on the link asks for `no-referrer`). Only a fetcher
+    /// that decides referrers itself has anything to do with it; the default
+    /// just fetches, which is right for a transport without identity.
+    fn fetch_with_referrer_policy(
+        &self,
+        url: &str,
+        policy: RedirectPolicy,
+        _referrer_policy: Option<swiftforge_origin::ReferrerPolicy>,
+    ) -> Result<Response, FetchError> {
+        self.fetch(url, policy)
+    }
+
     /// Fetch a described request. The default implementation ignores the
     /// request's identity headers; transports that can send them override this.
     /// A transport that cannot send a body must refuse one rather than drop it.

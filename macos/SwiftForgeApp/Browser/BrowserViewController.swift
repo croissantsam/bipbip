@@ -317,13 +317,19 @@ final class BrowserViewController: NSViewController {
     /// page's own click handlers changed.
     private func follow(linkAtX x: Float, y: Float) {
         guard let page else { return }
-        guard let url = page.click(x: x, y: y) else {
+        guard let navigation = page.click(x: x, y: y) else {
             presentCurrentFrame()
             updateStatus()
             return
         }
-        addressBar.stringValue = url
-        performLoad("Loading \(url)…", { done in page.loadURLAsync(url, completion: done) })
+        addressBar.stringValue = navigation.url
+        performLoad("Loading \(navigation.url)…", { done in
+            page.loadURLAsync(
+                navigation.url,
+                referrerPolicy: navigation.referrerPolicy,
+                completion: done
+            )
+        })
     }
 
     /// Accumulate the wheel delta into the engine scroll offset and present the

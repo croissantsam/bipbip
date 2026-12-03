@@ -1168,11 +1168,59 @@ The renderer is now confined by the OS, not only by the protocol.
   `same_origin_policy_withholds_the_referrer_cross_origin`,
   `unsafe_url_sends_the_full_url_cross_origin`,
   `a_page_cannot_override_the_referrer_with_a_header` (script `fetch`).
-  What is still missing: `<meta name="referrer">` and `rel="noreferrer"` are
-  not read, so a document can only set its policy from the response header, and
-  a nested frame document does not get a policy of its own (it shares the
-  browsing context's `page_url` and policy, exactly as it already shares the
-  URL it resolves against).
+  A document can also set its policy with `<meta name="referrer">`. The meta is
+  read only when the response carried no `Referrer-Policy` (a header always
+  wins), its `content` is parsed like a header value (a list, last understood
+  token winning), the last such `<meta>` in tree order wins, and an unknown
+  `content` leaves the engine default in place rather than guessing. Evidence:
+  `a_meta_referrer_policy_applies_when_no_header_did`,
+  `a_response_header_beats_the_meta_referrer`,
+  `an_unknown_meta_referrer_leaves_the_engine_default` (navigation) and
+  `the_meta_sets_the_documents_policy`, `a_response_header_still_wins`,
+  `the_last_understood_meta_wins_and_an_unknown_one_is_skipped`,
+  `a_meta_that_is_not_about_the_referrer_is_ignored` (page).
+  In the app the policy also crosses the process boundary. The renderer is the
+  only side that parses the document, so its commit message now carries the
+  document's effective policy as its wire token (`DidCommit { …, referrer_policy }`),
+  the browser keeps it for the session, attaches it to every subresource request
+  it makes for that document, and the broker composes the referrer from the
+  document URL and that policy (`fetch_resource_with_policy`). A renderer
+  therefore chooses among the eight policies for its own document but never
+  hands over a referrer value, and the policy cannot make it send another
+  origin's URL. The commit is now sent **before** the resources it governs: it
+  used to leave with the first frame, after the subresource requests (and a
+  script's `fetch`) had already been made, which is too late for a policy to
+  apply. Evidence: `the_policy_the_documents_process_reports_is_applied`
+  (broker); `meta_referrer_policy_reaches_the_browser_broker` and
+  `a_document_without_a_meta_referrer_sends_the_default_referrer` (the whole
+  chain — C ABI, browser, real renderer process, loopback server: a document's
+  subresource request carries no `Referer` under the meta, and the document URL
+  without it).
+  `rel="noreferrer"` on a link is read wherever a navigation happens. A link
+  followed **inside a frame** is loaded by the engine, which asks for
+  `no-referrer` for that one document request
+  (`Fetcher::fetch_with_referrer_policy`, which the broker implements by passing
+  the policy to `fetch_resource_with_policy` while still composing every other
+  identity header). A **top-level** link is loaded by the embedder, so the
+  navigation now travels whole: `sf_page_click_navigation` fills an
+  `SFNavigation { url, referrer_policy }` (`sf_page_click` keeps answering with
+  the URL alone, so its ABI is unchanged), and
+  `sf_page_load_url_with_referrer_policy` applies that policy to the document
+  request — the one place a top-level navigation would otherwise leak the
+  previous document's URL. Under `SF_RENDERER` the flag crosses the IPC as
+  `QueryKind::TakeLinkNoreferrer`, asked right after the click, so the
+  `DidCommit` policy chain is untouched. In process the document request is made
+  by a transport with no identity, so there the policy has nothing to suppress.
+  Evidence: `a_top_level_link_carries_its_policy_to_the_load` (remote: the plain
+  link sends the document URL, the `rel` link sends nothing),
+  `a_link_with_rel_noreferrer_reports_its_policy` and
+  `a_link_without_rel_noreferrer_names_no_policy` (C ABI), plus
+  `a_frame_link_with_noreferrer_asks_for_no_referrer` and
+  `a_frame_link_without_noreferrer_sends_the_documents_referrer` (page).
+  What is still missing: `rel="noreferrer"` on a `<form>` is not read; `rel` is
+  read on `<a>` only, not on `<area>`; and a nested frame document does not get
+  a policy of its own (it shares the browsing context's `page_url` and policy,
+  exactly as it already shares the URL it resolves against).
   **Storage quotas (phase 5).** The two places a page accumulates data are now
   bounded, and each bound is enforced where the data lives rather than inside
   the renderer. Web Storage keeps one budget of 5 MiB per origin and per area

@@ -48,16 +48,20 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
     // Everything after the document goes through the broker (ADR 0010,
     // phase 2): it owns the cookie jar for this navigation and attaches the
     // Origin/Referer that belong to this document. Page script cannot.
+    let doc = parse(&html);
+
     let broker = swiftforge_net::FetcherBroker::new(fetcher.clone());
     broker.set_document(&final_url);
     // The document's own `Referrer-Policy` decides how much of its URL each
-    // request carries (ADR 0010). Without one, the engine default applies.
-    let referrer_policy = referrer_policy_header(&response_headers);
+    // request carries (ADR 0010). A response header wins; only without one does
+    // the document's `<meta name="referrer">` apply. Without either, the engine
+    // default applies.
+    let referrer_policy =
+        referrer_policy_header(&response_headers).or_else(|| meta_referrer(&doc));
     if let Some(policy) = referrer_policy {
         broker.set_referrer_policy(policy);
     }
 
-    let doc = parse(&html);
     let base = final_url.clone();
     let mut report = NavigationReport {
         final_url: base.clone(),
@@ -544,6 +548,30 @@ pub fn csp_header(headers: &[(String, String)]) -> Option<String> {
     } else {
         Some(values.join(", "))
     }
+}
+
+/// The document's own `<meta name="referrer">` policy, if any. A response
+/// header always wins, so this is only consulted without one; the `content` is
+/// parsed like a header value (a list, last understood token winning) and the
+/// last such `<meta>` in tree order wins, as in the HTML processing model.
+fn meta_referrer(
+    doc: &swiftforge_dom::Document,
+) -> Option<swiftforge_origin::ReferrerPolicy> {
+    doc.descendants(doc.root())
+        .into_iter()
+        .filter_map(|id| {
+            let node = doc.node(id);
+            if node.tag() != Some("meta") {
+                return None;
+            }
+            let name = node.attributes().get("name")?;
+            if !name.eq_ignore_ascii_case("referrer") {
+                return None;
+            }
+            let content = node.attributes().get("content")?;
+            swiftforge_origin::ReferrerPolicy::from_header(content)
+        })
+        .last()
 }
 
 /// The document's own `<meta http-equiv="content-security-policy">` policy, if

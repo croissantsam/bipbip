@@ -205,6 +205,23 @@ impl<F: Fetcher> FetcherBroker<F> {
 
     /// Fetch a described resource, attaching and storing identity.
     pub fn fetch_resource(&self, req: &ResourceRequest) -> Result<Response, FetchError> {
+        self.fetch_resource_with_policy(req, None)
+    }
+
+    /// The same, with the policy the document's own process reported.
+    ///
+    /// A `<meta name="referrer">` is only visible to the process that parsed
+    /// the document, so the renderer states its document's policy and the
+    /// browser applies it to the subresources it fetches. The broker still
+    /// composes the referrer itself from the document URL and the policy: a
+    /// renderer can choose among the eight policies for its own document, but
+    /// it can never hand over a referrer value, and the policy cannot make it
+    /// send someone else's URL.
+    pub fn fetch_resource_with_policy(
+        &self,
+        req: &ResourceRequest,
+        document_policy: Option<ReferrerPolicy>,
+    ) -> Result<Response, FetchError> {
         let scheme = Url::parse(&req.url)
             .ok()
             .map(|u| u.scheme().to_ascii_lowercase());
@@ -240,7 +257,9 @@ impl<F: Fetcher> FetcherBroker<F> {
             // document's own `Referrer-Policy` decides how much of its URL is
             // sent.
             if let Some(document) = &ctx.url {
-                let policy = ctx.referrer_policy.unwrap_or_default();
+                let policy = document_policy
+                    .or(ctx.referrer_policy)
+                    .unwrap_or_default();
                 if let Some(referrer) = referrer_for_policy(policy, document, &req.url) {
                     request = request.with_referer(referrer);
                 }
@@ -284,5 +303,19 @@ impl<F: Fetcher> FetcherBroker<F> {
 impl<F: Fetcher> Fetcher for FetcherBroker<F> {
     fn fetch(&self, url: &str, policy: RedirectPolicy) -> Result<Response, FetchError> {
         self.fetch_resource(&ResourceRequest::get(url, ResourceKind::Other).with_policy(policy))
+    }
+
+    /// A navigation that named its own policy (`rel="noreferrer"`) still gets
+    /// its identity from the broker: only the policy is the caller's.
+    fn fetch_with_referrer_policy(
+        &self,
+        url: &str,
+        policy: RedirectPolicy,
+        referrer_policy: Option<ReferrerPolicy>,
+    ) -> Result<Response, FetchError> {
+        self.fetch_resource_with_policy(
+            &ResourceRequest::get(url, ResourceKind::Other).with_policy(policy),
+            referrer_policy,
+        )
     }
 }

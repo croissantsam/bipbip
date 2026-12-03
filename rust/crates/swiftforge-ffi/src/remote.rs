@@ -50,7 +50,16 @@ impl RemotePage {
                 kind_of(request.kind),
             )
             .with_credentials(credentials_of(request.credentials));
-            match handler_broker.borrow().fetch_resource(&net_request) {
+            // The document's policy as its renderer reported it (it is the side
+            // that read the `<meta>`); the broker composes the referrer itself.
+            let policy = request
+                .referrer_policy
+                .as_deref()
+                .and_then(swiftforge_net::ReferrerPolicy::parse);
+            match handler_broker
+                .borrow()
+                .fetch_resource_with_policy(&net_request, policy)
+            {
                 Ok(response) => {
                     let resource = response.into_resource();
                     Ok(ResourceReply::new(resource.content_type, resource.body))
@@ -114,11 +123,22 @@ impl RemotePage {
     /// Fetch a document here (cookies, redirects, origin) and hand the bytes to
     /// the renderer.
     pub fn load_url(&mut self, url: &str) -> Result<(), String> {
+        self.load_url_with_referrer_policy(url, None)
+    }
+
+    /// The same, under the referrer policy the navigation named (`no-referrer`
+    /// for `rel="noreferrer"`). The broker still composes every other identity
+    /// header; `None` leaves the document's own policy in charge.
+    pub fn load_url_with_referrer_policy(
+        &mut self,
+        url: &str,
+        referrer_policy: Option<swiftforge_net::ReferrerPolicy>,
+    ) -> Result<(), String> {
         let request = swiftforge_net::ResourceRequest::get(url, ResourceKind::Document);
         let response = self
             .broker
             .borrow()
-            .fetch_resource(&request)
+            .fetch_resource_with_policy(&request, referrer_policy)
             .map_err(|e| format!("{url}: {e}"))?;
         let headers = response.headers.clone();
         let body = response.into_resource().body;
@@ -215,6 +235,15 @@ impl RemotePage {
             Ok(QueryValue::Text(url)) => Some(url),
             _ => None,
         }
+    }
+
+    /// Whether the link the last click followed asked for `rel="noreferrer"`
+    /// in the renderer's document.
+    pub fn link_noreferrer(&mut self) -> bool {
+        matches!(
+            self.ask(QueryKind::TakeLinkNoreferrer),
+            Ok(QueryValue::Bool(true))
+        )
     }
 
     /// Scroll the isolated frame under a viewport point by `dy` CSS pixels.

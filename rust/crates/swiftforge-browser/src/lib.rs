@@ -287,6 +287,11 @@ pub struct ResourceRequest {
     pub kind: ResourceKind,
     pub credentials: Credentials,
     pub referrer: Option<String>,
+    /// The document's `Referrer-Policy`, as its wire token, reported by the
+    /// renderer (which is the only side that reads the document, and so the
+    /// only side that can see a `<meta name="referrer">`). The handler applies
+    /// it; the value it produces stays the broker's business.
+    pub referrer_policy: Option<String>,
 }
 
 /// What the browser answers with. The handler (a broker in the real browser)
@@ -538,6 +543,8 @@ pub struct Session {
     /// The URL the crash page stands in for, so the tab can be reloaded.
     crashed_url: Option<String>,
     committed: Option<String>,
+    /// The committed document's `Referrer-Policy`, as reported by its renderer.
+    referrer_policy: Option<String>,
     /// Answers `RequestResource`. Without one, requests fail and the page
     /// renders without its external resources.
     resource_handler: Option<SharedResourceHandler>,
@@ -579,6 +586,7 @@ impl Session {
             crash_page: false,
             crashed_url: None,
             committed: None,
+            referrer_policy: None,
             resource_handler: None,
             frame_loader: None,
             frame_depth: 0,
@@ -664,6 +672,7 @@ impl Session {
         self.info = None;
         self.damage.clear();
         self.committed = None;
+        self.referrer_policy = None;
         self.state = SessionState::Loading;
         // A frame document belongs to another site: the renderer must not
         // render it, and must report its box for this session to composite.
@@ -734,6 +743,7 @@ impl Session {
         self.info = None;
         self.damage.clear();
         self.committed = None;
+        self.referrer_policy = None;
         self.frames = 0;
         #[cfg(unix)]
         {
@@ -1005,7 +1015,16 @@ impl Session {
                     self.recomposite(true);
                 }
             }
-            Message::DidCommit { url, .. } => self.committed = Some(url),
+            Message::DidCommit {
+                url,
+                referrer_policy,
+                ..
+            } => {
+                self.committed = Some(url);
+                // Every subresource request this document makes is answered
+                // under the policy it committed with.
+                self.referrer_policy = referrer_policy;
+            }
             Message::RequestResource {
                 request_id,
                 url,
@@ -1018,6 +1037,7 @@ impl Session {
                     kind,
                     credentials,
                     referrer,
+                    referrer_policy: self.referrer_policy.clone(),
                 };
                 let answer = match &self.resource_handler {
                     Some(handler) => (handler.borrow_mut())(&request),
@@ -1484,6 +1504,15 @@ impl Session {
         // in the frame's own coordinates and, if it follows a link, the frame
         // navigates — never the tab. There is no answer for the shell because
         // nothing about the top document changed.
+        // The link a click in a frame followed lives in the frame's document,
+        // so its own policy is asked of the frame that answered the click.
+        if matches!(kind, QueryKind::TakeLinkNoreferrer) {
+            if let Some(node) = self.focused_child {
+                if let Some(child) = self.children.get_mut(&node) {
+                    return child.session.query(kind.clone(), timeout);
+                }
+            }
+        }
         if let QueryKind::Click { x, y } = &kind {
             match self.child_at(*x, *y) {
                 Some(node) => {
