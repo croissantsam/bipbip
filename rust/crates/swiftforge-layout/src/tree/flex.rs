@@ -141,16 +141,42 @@ impl<'a> Builder<'a> {
         // Cross-axis size: a row container is as tall as its tallest item, a
         // column container as wide as its widest item. Without this every row
         // flex container had height 0, so its background never painted.
-        let cross_extent: f32 = children
-            .iter()
-            .map(|c| {
-                if column {
-                    c.rect.width + c.margin.horizontal() + c.padding.horizontal() + c.border.horizontal()
-                } else {
-                    c.rect.height + c.margin.vertical() + c.padding.vertical() + c.border.vertical()
+        let cross_of = |c: &LayoutBox| -> f32 {
+            if column {
+                c.rect.width + c.margin.horizontal() + c.padding.horizontal() + c.border.horizontal()
+            } else {
+                c.rect.height + c.margin.vertical() + c.padding.vertical() + c.border.vertical()
+            }
+        };
+        let mut cross_extent: f32 = children.iter().map(cross_of).fold(0.0f32, f32::max);
+        // A wrapping row container is as tall as the lines it makes, not just as
+        // its tallest item — this is the height a table cell (or any box sized
+        // before positioning) sees, and the one its background paints.
+        if !column && flex_wrap && width > 0.0 {
+            let mut heights: Vec<f32> = Vec::new();
+            let mut used = 0.0f32;
+            let mut line_height = 0.0f32;
+            for child in &children {
+                let w = child.rect.width
+                    + child.margin.horizontal()
+                    + child.padding.horizontal()
+                    + child.border.horizontal();
+                let gap_here = if line_height > 0.0 { gap } else { 0.0 };
+                if used + gap_here + w > width && line_height > 0.0 {
+                    heights.push(line_height);
+                    used = 0.0;
+                    line_height = 0.0;
                 }
-            })
-            .fold(0.0f32, f32::max);
+                used += if line_height > 0.0 { gap } else { 0.0 } + w;
+                line_height = line_height.max(cross_of(child));
+            }
+            if line_height > 0.0 {
+                heights.push(line_height);
+            }
+            if heights.len() > 1 {
+                cross_extent = heights.iter().sum::<f32>() + gap * (heights.len() - 1) as f32;
+            }
+        }
         layout.children = children;
         if column {
             layout.rect.height = main_extent;

@@ -354,9 +354,10 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         y_offset += line_height + gap;
         if line_height > max_line_height { max_line_height = line_height; }
     }
-    // update container height for wrapped content
+    // The container grows to hold the lines it made. `y_offset` carries a gap
+    // after the last line too, which the height must not count.
     if lines.len() > 1 {
-        plant.rect.height = y_offset;
+        plant.rect.height = plant.rect.height.max(y_offset - gap);
     }
 }
 
