@@ -211,11 +211,9 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     for i in 0..n {
         let child = &plant.children[i];
         let w = child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal();
-        // Wrap onto a new line when the item would overflow the container.
-        // (Even without `flex-wrap`, this keeps content on-screen instead of
-        // overflowing horizontally; intrinsic containers use f32::MAX width
-        // and therefore never wrap.)
-        // Only wrap when the author asked for it (`flex-wrap: wrap`).
+        // Wrap onto a new line when the item would overflow the container — only
+        // when the author asked for it (`flex-wrap: wrap`). An intrinsic container
+        // has no definite width and therefore never wraps.
         if plant.flex_wrap && !current.is_empty() && current_width + gap + w > container_width {
             lines.push(current);
             current = Vec::new();
@@ -270,7 +268,6 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
 
     // Position each line.
     let mut y_offset = line_offset;
-    let mut max_line_height: f32 = 0.0;
     for line in &lines {
         let line_count = line.len();
         // total main width of this line
@@ -366,6 +363,19 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
                 offset += remaining_free;
                 remaining_free = 0.0;
             }
+            // `align-items: stretch` (the default) fills the line's height: an
+            // item shorter than its line grows to it, so rows of cards and columns
+            // of a toolbar line up. A taller item keeps its own size.
+            if ai == 0 {
+                let filled = (line_height
+                    - child.margin.vertical()
+                    - child.padding.vertical()
+                    - child.border.vertical())
+                    .max(0.0);
+                if filled > child.rect.height {
+                    child.rect.height = filled;
+                }
+            }
             let cross_free = (line_height - (child.rect.height + child.margin.vertical() + child.padding.vertical() + child.border.vertical())).max(0.0);
             let cross_offset = match ai {
                 1 => 0.0,
@@ -389,7 +399,6 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             }
         }
         y_offset += line_height + gap + line_extra_gap;
-        if line_height > max_line_height { max_line_height = line_height; }
     }
     // The container grows to hold the lines it made. `y_offset` carries a gap
     // (and, when lines were spread out, another one) after the last line, which
