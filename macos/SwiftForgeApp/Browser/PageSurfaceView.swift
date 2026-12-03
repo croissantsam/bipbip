@@ -172,7 +172,10 @@ final class PageSurfaceView: NSView {
                                   width: clip.width * sx,
                                   height: clip.height * sy)
                 if run.clipRadius > 0 {
-                    let r = CGFloat(run.clipRadius) * scale
+                    // A corner radius larger than half the box makes the path
+                    // invalid, which would silently drop the clip.
+                    let r = min(CGFloat(run.clipRadius) * scale,
+                                min(rect.width, rect.height) / 2)
                     let path = CGPath(roundedRect: rect, cornerWidth: r,
                                       cornerHeight: r, transform: nil)
                     ctx?.addPath(path)

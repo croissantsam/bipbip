@@ -30,15 +30,49 @@ impl Canvas {
         }
     }
 
-    /// Whether a pixel survives the clip's rounded corners. The bounds already
-    /// keep paint inside the clip rect, so this only has to answer for corners.
-    fn in_clip(&self, x: usize, y: usize) -> bool {
-        match self.clip {
-            Some(c) if c.radius > 0.0 => {
-                inside_rounded(x as f32 + 0.5, y as f32 + 0.5, &c.rect, c.radius)
-            }
-            _ => true,
+    /// How much of a pixel is inside the clip, 0..1. The corner arcs of a rounded
+    /// clip are supersampled 4x4, so the edge is antialiased instead of stepping;
+    /// pixels away from the corners and square clips answer 1 without sampling.
+    fn clip_coverage(&self, x: usize, y: usize) -> f32 {
+        let Some(c) = self.clip else { return 1.0 };
+        let r = c.radius.min(c.rect.width / 2.0).min(c.rect.height / 2.0);
+        if r <= 0.0 {
+            return 1.0;
         }
+        let px = x as f32 + 0.5;
+        let py = y as f32 + 0.5;
+        let in_corner_band = (px < c.rect.x + r || px > c.rect.x + c.rect.width - r)
+            && (py < c.rect.y + r || py > c.rect.y + c.rect.height - r);
+        if !in_corner_band {
+            return 1.0;
+        }
+        let mut hits = 0;
+        for sy in 0..4 {
+            for sx in 0..4 {
+                let qx = x as f32 + (sx as f32 + 0.5) / 4.0;
+                let qy = y as f32 + (sy as f32 + 0.5) / 4.0;
+                if inside_rounded(qx, qy, &c.rect, r) {
+                    hits += 1;
+                }
+            }
+        }
+        hits as f32 / 16.0
+    }
+
+    /// Composite `color` over the pixel at byte index `idx`.
+    fn blend(&mut self, idx: usize, color: Color, a: f32) {
+        let a = a.clamp(0.0, 1.0);
+        if a >= 1.0 {
+            self.pixels[idx] = color.r;
+            self.pixels[idx + 1] = color.g;
+            self.pixels[idx + 2] = color.b;
+            self.pixels[idx + 3] = 255;
+            return;
+        }
+        self.pixels[idx] = (color.r as f32 * a + self.pixels[idx] as f32 * (1.0 - a)) as u8;
+        self.pixels[idx + 1] = (color.g as f32 * a + self.pixels[idx + 1] as f32 * (1.0 - a)) as u8;
+        self.pixels[idx + 2] = (color.b as f32 * a + self.pixels[idx + 2] as f32 * (1.0 - a)) as u8;
+        self.pixels[idx + 3] = 255;
     }
 
     /// The pixel range a rect may paint, inside both the canvas and the clip.
@@ -58,18 +92,15 @@ impl Canvas {
 
     fn fill_rect(&mut self, rect: &Rect, color: Color, alpha: f32) {
         let (x0, y0, x1, y1) = self.bounds(rect);
-        let rounded = matches!(self.clip, Some(c) if c.radius > 0.0);
+        let clipped = matches!(self.clip, Some(c) if c.radius > 0.0);
         for y in y0..y1 {
             for x in x0..x1 {
-                if rounded && !self.in_clip(x, y) {
+                let cov = if clipped { self.clip_coverage(x, y) } else { 1.0 };
+                if cov <= 0.0 {
                     continue;
                 }
                 let idx = (y * self.width + x) * 4;
-                let a = alpha.clamp(0.0, 1.0);
-                self.pixels[idx] = (color.r as f32 * a + self.pixels[idx] as f32 * (1.0 - a)) as u8;
-                self.pixels[idx + 1] = (color.g as f32 * a + self.pixels[idx + 1] as f32 * (1.0 - a)) as u8;
-                self.pixels[idx + 2] = (color.b as f32 * a + self.pixels[idx + 2] as f32 * (1.0 - a)) as u8;
-                self.pixels[idx + 3] = 255;
+                self.blend(idx, color, alpha * cov);
             }
         }
     }
@@ -94,12 +125,12 @@ impl Canvas {
                 let cy = if py < ry + rad { ry + rad } else if py > ry + rh - rad { ry + rh - rad } else { py };
                 let dx = px - cx;
                 let dy = py - cy;
-                if dx * dx + dy * dy <= rad * rad && self.in_clip(x, y) {
-                    let idx = (y * self.width + x) * 4;
-                    self.pixels[idx] = color.r;
-                    self.pixels[idx + 1] = color.g;
-                    self.pixels[idx + 2] = color.b;
-                    self.pixels[idx + 3] = 255;
+                if dx * dx + dy * dy <= rad * rad {
+                    let cov = self.clip_coverage(x, y);
+                    if cov > 0.0 {
+                        let idx = (y * self.width + x) * 4;
+                        self.blend(idx, color, alpha * cov);
+                    }
                 }
             }
         }
@@ -139,14 +170,12 @@ impl Canvas {
                 if !inside_rounded(px, py, rect, rad) || inside_rounded(px, py, &inner, inner_rad) {
                     continue;
                 }
-                if !self.in_clip(x, y) {
+                let cov = self.clip_coverage(x, y);
+                if cov <= 0.0 {
                     continue;
                 }
                 let idx = (y * self.width + x) * 4;
-                self.pixels[idx] = (color.r as f32 * a + self.pixels[idx] as f32 * (1.0 - a)) as u8;
-                self.pixels[idx + 1] = (color.g as f32 * a + self.pixels[idx + 1] as f32 * (1.0 - a)) as u8;
-                self.pixels[idx + 2] = (color.b as f32 * a + self.pixels[idx + 2] as f32 * (1.0 - a)) as u8;
-                self.pixels[idx + 3] = 255;
+                self.blend(idx, color, a * cov);
             }
         }
     }
@@ -194,7 +223,7 @@ impl Canvas {
                 }
                 let u = (x as f32 + half - rect.x) * inv_w;
                 let c = gradient.sample(u, v);
-                let a = (c[3] * a_layer).clamp(0.0, 1.0);
+                let a = (c[3] * a_layer * self.clip_coverage(x, y)).clamp(0.0, 1.0);
                 if a <= 0.001 {
                     x += step;
                     continue;
@@ -204,9 +233,6 @@ impl Canvas {
                 for yy in y..y_end {
                     for xx in x..x_end {
                         if rad > 0.0 && !inside_rounded(xx as f32 + 0.5, yy as f32 + 0.5, rect, rad) {
-                            continue;
-                        }
-                        if !self.in_clip(xx, yy) {
                             continue;
                         }
                         let idx = (yy * self.width + xx) * 4;
@@ -245,7 +271,8 @@ impl Canvas {
         }
         for dy in y0..y1 {
             for dx in x0..x1 {
-                if !self.in_clip(dx, dy) {
+                let cov = self.clip_coverage(dx, dy);
+                if cov <= 0.0 {
                     continue;
                 }
                 let sx = ((dx - dst_x0) * img_width as usize / dst_w.max(1)).min(img_width as usize - 1);
@@ -253,10 +280,16 @@ impl Canvas {
                 let src_idx = (sy * img_width as usize + sx) * 4;
                 if src_idx + 3 >= pixels.len() { continue; }
                 let idx = (dy * self.width + dx) * 4;
-                self.pixels[idx] = pixels[src_idx];
-                self.pixels[idx + 1] = pixels[src_idx + 1];
-                self.pixels[idx + 2] = pixels[src_idx + 2];
-                self.pixels[idx + 3] = pixels[src_idx + 3];
+                let a = (pixels[src_idx + 3] as f32 / 255.0) * cov;
+                self.blend(
+                    idx,
+                    Color {
+                        r: pixels[src_idx],
+                        g: pixels[src_idx + 1],
+                        b: pixels[src_idx + 2],
+                    },
+                    a,
+                );
             }
         }
     }
