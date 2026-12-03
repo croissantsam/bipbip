@@ -83,6 +83,50 @@ fn a_colspan_cell_paints_across_its_columns() {
     );
 }
 
+/// The width, in pixels, of the second run of border-coloured pixels along a
+/// horizontal line: the shared edge between two cells.
+fn shared_line(html: &str) -> usize {
+    let page = page(html);
+    let canvas = page.canvas().expect("canvas");
+    let width = canvas.width as usize;
+    let y = 30; // between the cells' top border and their bottom border
+    let row = &canvas.pixels[y * width * 4..(y + 1) * width * 4];
+    let mut runs = Vec::new();
+    let mut run = 0;
+    for px in row.chunks_exact(4) {
+        if px[0] < 40 && px[1] < 40 && px[2] < 40 {
+            run += 1;
+        } else if run > 0 {
+            runs.push(run);
+            run = 0;
+        }
+    }
+    if run > 0 {
+        runs.push(run);
+    }
+    assert!(
+        runs.len() == 3,
+        "two cell edges and the line between them, got {runs:?}"
+    );
+    runs[1]
+}
+
+#[test]
+fn a_collapsed_border_paints_one_line() {
+    let cells = |table_style: &str| {
+        format!(
+            "<table style='margin: 0; {table_style}'><tr>\
+             <td style='border: 4px solid #000; height: 60px; padding-left: 20px; padding-right: 20px'></td>\
+             <td style='border: 4px solid #000; height: 60px; padding-left: 20px; padding-right: 20px'></td>\
+             </tr></table>"
+        )
+    };
+    let separate = shared_line(&cells(""));
+    let collapsed = shared_line(&cells("border-collapse: collapse"));
+    assert_eq!(separate, 8, "two 4px borders are painted side by side");
+    assert_eq!(collapsed, 4, "one 4px line, painted once");
+}
+
 #[test]
 fn cell_text_is_on_one_line() {
     let page = page(

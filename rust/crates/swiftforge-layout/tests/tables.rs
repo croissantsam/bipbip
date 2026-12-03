@@ -258,6 +258,85 @@ fn a_span_wider_than_the_grid_still_lays_out() {
 }
 
 #[test]
+fn a_padded_cell_stays_inside_its_column() {
+    let root = layout(
+        "<table style='width: 200px'><tr>\
+         <td style='padding: 10px; border: 2px solid #000'>a</td>\
+         <td style='padding: 10px; border: 2px solid #000'>b</td></tr></table>",
+        400.0,
+    );
+    let table = the_table(&root);
+    let cells = cells(table);
+    let outer: f32 = cells
+        .iter()
+        .map(|cell| cell.rect.width + cell.padding.horizontal() + cell.border.horizontal())
+        .sum();
+    assert!(
+        (outer - table.rect.width).abs() < 0.5,
+        "the cells' padding and border fit in the table, they do not add to it: {outer} vs {}",
+        table.rect.width
+    );
+    let first_right = cells[0].rect.x + cells[0].rect.width + cells[0].padding.right + cells[0].border.right;
+    let second_left = cells[1].rect.x - cells[1].padding.left - cells[1].border.left;
+    assert!(
+        (first_right - second_left).abs() < 0.5,
+        "the cells' border boxes are adjacent: {first_right} vs {second_left}"
+    );
+}
+
+#[test]
+fn a_collapsed_border_is_painted_once() {
+    let collapsed = layout(
+        "<table style='border-collapse: collapse'><tr>\
+         <td style='border: 4px solid #000'>a</td>\
+         <td style='border: 4px solid #000'>b</td></tr></table>",
+        400.0,
+    );
+    let shared = cells(the_table(&collapsed));
+    assert!(
+        (shared[0].border.right - 2.0).abs() < 0.01 && (shared[1].border.left - 2.0).abs() < 0.01,
+        "each side of the shared line takes half of it: {} and {}",
+        shared[0].border.right,
+        shared[1].border.left
+    );
+    assert!(
+        (shared[0].border.left - 4.0).abs() < 0.01,
+        "the table's own edge is not halved: {}",
+        shared[0].border.left
+    );
+
+    let separate = layout(
+        "<table><tr><td style='border: 4px solid #000'>a</td>\
+         <td style='border: 4px solid #000'>b</td></tr></table>",
+        400.0,
+    );
+    let apart = cells(the_table(&separate));
+    assert!(
+        (apart[0].border.right - 4.0).abs() < 0.01 && (apart[1].border.left - 4.0).abs() < 0.01,
+        "separate borders are not halved: {} and {}",
+        apart[0].border.right,
+        apart[1].border.left
+    );
+}
+
+#[test]
+fn the_thicker_border_wins_the_shared_line() {
+    let root = layout(
+        "<table style='border-collapse: collapse'><tr>\
+         <td style='border: 6px solid #000'>a</td>\
+         <td style='border: 2px solid #000'>b</td></tr></table>",
+        400.0,
+    );
+    let cells = cells(the_table(&root));
+    assert!(
+        (cells[0].border.right - 3.0).abs() < 0.01 && (cells[1].border.left - 3.0).abs() < 0.01,
+        "both sides of the line take half of the thicker border: {} and {}",
+        cells[0].border.right,
+        cells[1].border.left
+    );
+}
+
+#[test]
 fn a_table_shrinks_to_its_content() {
     let root = layout("<table><tr><td>short</td></tr></table>", 800.0);
     let table = the_table(&root);

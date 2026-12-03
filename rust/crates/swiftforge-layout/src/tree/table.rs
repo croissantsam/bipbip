@@ -17,9 +17,8 @@ struct Placed {
     row: usize,
     colspan: usize,
     rowspan: usize,
-    /// Width of its own padding and border, which its column width includes.
-    edges: f32,
-    /// Preferred and narrowest outer widths (content plus `edges`).
+    /// Preferred and narrowest outer widths (content plus its own padding and
+    /// border).
     wanted: f32,
     narrowest: f32,
 }
@@ -45,7 +44,7 @@ impl<'a> Builder<'a> {
             return table;
         }
 
-        let placed = self.place_cells(&rows, font_size, width);
+        let (placed, owners) = self.place_cells(&rows, font_size, width);
         let columns = placed
             .iter()
             .map(|cell| cell.col + cell.colspan)
@@ -77,13 +76,22 @@ impl<'a> Builder<'a> {
         };
         let widths = fit_columns(&wanted, &narrowest, table_width);
 
-        // Build every cell at the width of the columns it covers.
+        // Build every cell at the width of the columns it covers. `build_box`
+        // takes that as the space available outside the cell's own padding and
+        // border, so its content width already comes out right.
         let mut built: Vec<LayoutBox> = Vec::with_capacity(placed.len());
         for cell in &placed {
             let column: f32 = widths.iter().skip(cell.col).take(cell.colspan).sum();
-            let mut laid = self.build_box(cell.node, column, 0.0, pct_basis);
-            laid.rect.width = column.max(laid.rect.width).max(0.0);
-            built.push(laid);
+            built.push(self.build_box(cell.node, column, 0.0, pct_basis));
+        }
+        // Collapsed borders are shared: each side of a shared line gets half of
+        // the wider of the two borders, so the line is painted once. This has to
+        // happen before row heights, which count the borders.
+        if matches!(
+            style.get("border-collapse"),
+            Some(swiftforge_css::Value::Ident(value)) if value == "collapse"
+        ) {
+            collapse_borders(&placed, &mut built, &owners);
         }
 
         // Row heights: the tallest single-row cell, plus any extra a row-spanning
@@ -177,9 +185,12 @@ impl<'a> Builder<'a> {
                 - laid.border.vertical()
                 - laid.padding.vertical();
             laid.rect.height = inner.max(laid.rect.height);
+            // The content box is what the column leaves once the cell's own
+            // padding and border are taken out.
             let span_width =
                 column_offsets[(cell.col + cell.colspan).min(columns)] - column_offsets[cell.col];
-            laid.rect.width = span_width.max(laid.rect.width);
+            laid.rect.width =
+                (span_width - laid.padding.horizontal() - laid.border.horizontal()).max(0.0);
             row_boxes[cell.row].children.push(laid);
         }
 
@@ -196,13 +207,14 @@ impl<'a> Builder<'a> {
         rows: &[(NodeId, Vec<NodeId>)],
         font_size: f32,
         avail: f32,
-    ) -> Vec<Placed> {
-        let mut placed = Vec::new();
-        let mut taken: Vec<Vec<bool>> = Vec::new();
+    ) -> (Vec<Placed>, Vec<Vec<Option<usize>>>) {
+        let mut placed: Vec<Placed> = Vec::new();
+        // Which placed cell owns each grid slot.
+        let mut owners: Vec<Vec<Option<usize>>> = Vec::new();
         for (row, (_, cells)) in rows.iter().enumerate() {
             let mut col = 0usize;
             for &cell in cells {
-                while is_taken(&taken, row, col) {
+                while is_taken(&owners, row, col) {
                     col += 1;
                 }
                 let attributes = self.doc.node(cell).attributes();
@@ -218,9 +230,10 @@ impl<'a> Builder<'a> {
                         Some(span) => span.clamp(1, left),
                     },
                 };
+                let index = placed.len();
                 for dr in 0..rowspan {
                     for dc in 0..colspan {
-                        mark(&mut taken, row + dr, col + dc);
+                        own(&mut owners, row + dr, col + dc, index);
                     }
                 }
                 let (narrowest, wanted, edges) = self.cell_width(cell, font_size, avail);
@@ -230,14 +243,13 @@ impl<'a> Builder<'a> {
                     row,
                     colspan,
                     rowspan,
-                    edges,
                     wanted: wanted + edges,
                     narrowest: narrowest + edges,
                 });
                 col += colspan;
             }
         }
-        placed
+        (placed, owners)
     }
 
     /// The table's rows in document order, as (row node, its cells). Header and
@@ -349,23 +361,81 @@ fn span_attribute(value: Option<&str>) -> Option<usize> {
     value.and_then(|text| text.trim().parse::<usize>().ok())
 }
 
-fn is_taken(taken: &[Vec<bool>], row: usize, col: usize) -> bool {
-    taken
+fn is_taken(owners: &[Vec<Option<usize>>], row: usize, col: usize) -> bool {
+    owners
         .get(row)
         .and_then(|columns| columns.get(col))
-        .copied()
+        .map(|owner| owner.is_some())
         .unwrap_or(false)
 }
 
-fn mark(taken: &mut Vec<Vec<bool>>, row: usize, col: usize) {
-    if taken.len() <= row {
-        taken.resize(row + 1, Vec::new());
+fn own(owners: &mut Vec<Vec<Option<usize>>>, row: usize, col: usize, index: usize) {
+    if owners.len() <= row {
+        owners.resize(row + 1, Vec::new());
     }
-    let columns = &mut taken[row];
+    let columns = &mut owners[row];
     if columns.len() <= col {
-        columns.resize(col + 1, false);
+        columns.resize(col + 1, None);
     }
-    columns[col] = true;
+    columns[col] = Some(index);
+}
+
+/// Share the border of every edge two cells have in common: each side takes half
+/// of the wider of the two, so the line between them is painted once instead of
+/// twice. Edges on the table's own boundary keep their full width.
+fn collapse_borders(
+    placed: &[Placed],
+    built: &mut [LayoutBox],
+    owners: &[Vec<Option<usize>>],
+) {
+    let borders: Vec<Spacing> = built.iter().map(|laid| laid.border).collect();
+    let owner = |row: usize, col: usize| -> Option<usize> {
+        owners
+            .get(row)
+            .and_then(|columns| columns.get(col))
+            .copied()
+            .flatten()
+    };
+    for (index, cell) in placed.iter().enumerate() {
+        let mut border = borders[index];
+        let mut left: Option<f32> = None;
+        let mut right: Option<f32> = None;
+        for row in cell.row..cell.row + cell.rowspan {
+            if cell.col > 0 {
+                if let Some(other) = owner(row, cell.col - 1) {
+                    left = Some(left.unwrap_or(border.left).max(borders[other].right));
+                }
+            }
+            if let Some(other) = owner(row, cell.col + cell.colspan) {
+                right = Some(right.unwrap_or(border.right).max(borders[other].left));
+            }
+        }
+        let mut top: Option<f32> = None;
+        let mut bottom: Option<f32> = None;
+        for col in cell.col..cell.col + cell.colspan {
+            if cell.row > 0 {
+                if let Some(other) = owner(cell.row - 1, col) {
+                    top = Some(top.unwrap_or(border.top).max(borders[other].bottom));
+                }
+            }
+            if let Some(other) = owner(cell.row + cell.rowspan, col) {
+                bottom = Some(bottom.unwrap_or(border.bottom).max(borders[other].top));
+            }
+        }
+        if let Some(width) = left {
+            border.left = width / 2.0;
+        }
+        if let Some(width) = right {
+            border.right = width / 2.0;
+        }
+        if let Some(width) = top {
+            border.top = width / 2.0;
+        }
+        if let Some(width) = bottom {
+            border.bottom = width / 2.0;
+        }
+        built[index].border = border;
+    }
 }
 
 /// Give a spanning cell the width it wants: any shortfall over the columns it

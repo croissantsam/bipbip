@@ -44,6 +44,13 @@ past the last row, stops at the end of the table). Then:
    spreads the shortfall over its rows), and stretches every cell over its
    span.
 
+**Borders can be collapsed.** With `border-collapse: collapse` on the table, the
+two cells sharing an edge each paint half of the wider of their two borders, so
+the line between them is drawn once instead of twice. The table's own outer edge
+is left alone (a cell's boundary border keeps its full width). Cells are built at
+the width their columns leave, so their own padding and border come out of the
+column instead of pushing them past it.
+
 **Positioning is a second pass.** The builder already knows column widths and
 row heights, so it places rows and cells relative to the table's content origin
 and `position_table` only adds that origin and lays out what each cell holds: a
@@ -62,15 +69,20 @@ are a `BoxKind::TableRow` with no background, border or text.
   span wider than the grid still lays out) and `swiftforge-page/tests/tables.rs`
   (3 — two cell backgrounds paint left of one another in the window's pixels,
   the cells' text shares a baseline with the second to the right of the first,
-  and a `colspan` cell's background covers both columns).
+  and a `colspan` cell's background covers both columns), plus a cell's padding
+  and border fitting inside its column and a collapsed border painting one line
+  rather than two.
 - Because rows are laid out in two dimensions, a table can no longer be
   "accidentally readable" as a list when its layout is wrong: a regression shows
   up in the geometry, and in the pixels.
 
 ## Limits
 
-- **No `border-collapse`.** Every cell paints its own border, so two adjacent
-  bordered cells show a double line and there is no shared grid.
+- **`border-collapse` is a shared-line approximation.** Each side of a shared
+  edge takes half of the wider border, but styles and colours do not compete as
+  the spec says: a cell with no border on a collapsed table has a gap, and the
+  table's own border and the cells' outer borders are not merged, so an outer
+  edge can still show the table's border behind the cells'.
 - **Spans are not width-negotiated like the spec's.** A spanning cell's width is
   the sum of its columns and its height the sum of its rows; it influences them
   through the shared shortfall, not through per-cell redistribution after the
