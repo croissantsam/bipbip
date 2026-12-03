@@ -26,6 +26,7 @@ impl<'a> Builder<'a> {
                     border: Spacing::all(0.0),
                     font_size: 0.0,
                     font: swiftforge_text::FontSpec::default(),
+                    runs: Vec::new(),
                     color: (0, 0, 0),
                     background: None,
                     background_gradients: Vec::new(),
@@ -178,6 +179,7 @@ impl<'a> Builder<'a> {
                 border: Spacing::all(0.0),
                 font_size,
                 font: font.clone(),
+                runs: Vec::new(),
                 color,
                 background: None,
                 background_gradients: Vec::new(),
@@ -248,6 +250,7 @@ impl<'a> Builder<'a> {
             border,
             font_size,
             font: font.clone(),
+            runs: Vec::new(),
             color,
             background,
             background_gradients,
@@ -309,7 +312,14 @@ impl<'a> Builder<'a> {
             // width <= 0 means "intrinsic" (e.g. a flex item): measure without
             // wrapping and shrink to the widest line.
             let measure_w = if width <= 0.0 { f32::MAX } else { width };
-            layout.lines = self.line_break(&text, font_size, measure_w, &font);
+            let runs = [TextRunSpec {
+                start: 0,
+                end: text.len(),
+                font: font.clone(),
+                color,
+                font_size,
+            }];
+            layout.lines = self.line_break(&text, &runs, font_size, measure_w);
             layout.rect.height = self.text_height(&layout.lines, font_size);
             if width <= 0.0 {
                 layout.rect.width = layout.lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
@@ -363,6 +373,15 @@ impl<'a> Builder<'a> {
         // Consecutive inline fragments (text nodes, spans, links) form one text
         // stream so they wrap together instead of each becoming its own line.
         let mut inline_buf = String::new();
+        // Styles of the stretches in `inline_buf`, so a bold span stays bold.
+        let mut inline_runs: Vec<TextRunSpec> = Vec::new();
+        let block_run = TextRunSpec {
+            start: 0,
+            end: 0,
+            font: font.clone(),
+            color,
+            font_size,
+        };
         // Column cursor for grid auto-placement (track widths per child).
         let mut grid_col = 0usize;
         for child in child_ids {
@@ -401,7 +420,8 @@ impl<'a> Builder<'a> {
                     && self.inline_only(child));
             if !inline_foldable {
                 self.flush_inline_text(
-                    &mut layout, &mut inline_buf, font_size, &font, width, color, text_align, &mut cursor_y,
+                    &mut layout, &mut inline_buf, &mut inline_runs, font_size, &font, width, color,
+                    text_align, &mut cursor_y,
                 );
                 let mut child_avail = width;
                 if !grid_sizes.is_empty() {
@@ -427,11 +447,12 @@ impl<'a> Builder<'a> {
                 layout.children.push(child_box);
             } else {
                 // Inline/text child: append to the current text stream.
-                self.collect_inline(child, &mut inline_buf);
+                self.collect_inline(child, &mut inline_buf, &mut inline_runs, &block_run);
             }
         }
         self.flush_inline_text(
-            &mut layout, &mut inline_buf, font_size, &font, width, color, text_align, &mut cursor_y,
+            &mut layout, &mut inline_buf, &mut inline_runs, font_size, &font, width, color,
+                    text_align, &mut cursor_y,
         );
 
         // Generate ::before / ::after content as text children.
@@ -440,7 +461,15 @@ impl<'a> Builder<'a> {
                 let raw = match v { swiftforge_css::Value::Ident(s) => s.clone(), swiftforge_css::Value::Raw(s) => s.clone(), _ => String::new() };
                 let t = raw.trim().trim_matches('"').to_string();
                 if !t.is_empty() && t != "none" {
-                    let lines = self.line_break(&t, font_size, if width <= 0.0 { f32::MAX } else { width }, &font);
+                    let runs = [TextRunSpec {
+                        start: 0,
+                        end: t.len(),
+                        font: font.clone(),
+                        color,
+                        font_size,
+                    }];
+                    let lines =
+                        self.line_break(&t, &runs, font_size, if width <= 0.0 { f32::MAX } else { width });
                     let h = self.text_height(&lines, font_size);
                     let w = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
                     let tb = make_text_box(t, lines, w, h, font_size, color, font.clone());
@@ -522,7 +551,14 @@ impl<'a> Builder<'a> {
             if let Some(t) = ph {
                 if !t.is_empty() {
                     let avail = (layout.rect.width - 12.0).max(10.0);
-                    layout.lines = self.line_break(&t, font_size, avail, &font);
+                    let runs = [TextRunSpec {
+                        start: 0,
+                        end: t.len(),
+                        font: font.clone(),
+                        color: (0x80, 0x80, 0x80),
+                        font_size,
+                    }];
+                    layout.lines = self.line_break(&t, &runs, font_size, avail);
                     layout.text = t;
                     layout.color = (0x80, 0x80, 0x80);
                     let lh = font_size * 1.2;

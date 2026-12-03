@@ -36,9 +36,13 @@ pub struct LayoutBox {
     pub border: Spacing,
     pub font_size: f32,
     /// The face this box's text is set in (family, weight, slope), resolved from
-    /// the cascade and carried to the display list unchanged.
+    /// the cascade and carried to the display list unchanged. Runs that carry
+    /// their own face override it; this is the block's own.
     pub font: swiftforge_text::FontSpec,
     pub color: (u8, u8, u8),
+    /// Styled stretches of `text`, in order, covering it completely. Empty when
+    /// the whole text is drawn in this box's face and colour.
+    pub runs: Vec<TextRunSpec>,
     pub background: Option<(u8, u8, u8, f32)>,
     /// `background-image` gradient layers, topmost first.
     pub background_gradients: Vec<swiftforge_css::Gradient>,
@@ -109,8 +113,35 @@ pub struct LayoutBox {
     pub opacity: f32,
 }
 
+/// One styled stretch of a text box's text: a byte range, and the face and
+/// colour it is drawn with. A paragraph folds its inline children into one
+/// string, so this is what keeps a bold `<span>` bold and a red one red.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextRunSpec {
+    pub start: usize,
+    pub end: usize,
+    pub font: swiftforge_text::FontSpec,
+    pub color: (u8, u8, u8),
+    pub font_size: f32,
+}
+
+/// A stretch of one painted line. Lines are split at run boundaries, so every
+/// piece is drawn in a single face and colour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextPiece {
+    /// Byte range inside the owning box's `text`.
+    pub start: usize,
+    pub end: usize,
+    /// Left edge relative to the line's left edge.
+    pub x: f32,
+    pub width: f32,
+    pub font: swiftforge_text::FontSpec,
+    pub color: (u8, u8, u8),
+    pub font_size: f32,
+}
+
 /// A single line of text within a text box.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LineBox {
     pub y: f32,
     pub width: f32,
@@ -122,6 +153,9 @@ pub struct LineBox {
     /// Ascent of the shaped line, so the baseline sits where the font puts it
     /// rather than at a fixed fraction of the font size.
     pub ascent: f32,
+    /// The line split at run boundaries, in paint order. Empty for a line drawn
+    /// in the box's own face (the single-run case, and generated content).
+    pub pieces: Vec<TextPiece>,
 }
 
 /// Edge spacing (top/right/bottom/left) in pixels.

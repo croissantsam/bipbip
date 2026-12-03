@@ -377,6 +377,7 @@ pub(crate) fn make_text_box(
         border: Spacing::all(0.0),
         font_size,
         font,
+        runs: Vec::new(),
         color,
         background: None,
         background_gradients: Vec::new(),

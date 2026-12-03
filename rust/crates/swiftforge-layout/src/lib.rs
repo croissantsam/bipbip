@@ -10,5 +10,5 @@ mod layout_box;
 mod tree;
 
 pub use geometry::Rect;
-pub use layout_box::{LayoutBox, BoxKind};
+pub use layout_box::{LayoutBox, BoxKind, TextPiece, TextRunSpec};
 pub use tree::layout_document;

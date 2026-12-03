@@ -3,11 +3,16 @@ use super::*;
 impl<'a> Builder<'a> {
     /// Lay out the accumulated inline text as one wrapped text box and advance
     /// the flow cursor past it.
+    ///
+    /// `runs` holds the styled stretches of `buf` (a bold `<span>`, a red link);
+    /// layout keeps them through wrapping, so a line can be painted in more than
+    /// one face. When it is empty the whole text is drawn in the block's own.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn flush_inline_text(
         &self,
         layout: &mut LayoutBox,
         buf: &mut String,
+        runs: &mut Vec<TextRunSpec>,
         font_size: f32,
         font: &swiftforge_text::FontSpec,
         width: f32,
@@ -17,16 +22,31 @@ impl<'a> Builder<'a> {
     ) {
         if buf.trim().is_empty() {
             buf.clear();
+            runs.clear();
             return;
         }
         let text = std::mem::take(buf);
+        let mut styles = std::mem::take(runs);
+        // With no styled stretch, the whole text is one run in the block's face.
+        let fallback = TextRunSpec {
+            start: 0,
+            end: text.len(),
+            font: font.clone(),
+            color,
+            font_size,
+        };
         let measure_w = if width <= 0.0 { f32::MAX } else { width };
-        let lines = self.line_break(&text, font_size, measure_w, font);
+        let lines = if styles.is_empty() {
+            self.line_break(&text, std::slice::from_ref(&fallback), font_size, measure_w)
+        } else {
+            self.line_break(&text, &styles, font_size, measure_w)
+        };
         let h = self.text_height(&lines, font_size);
         let max_w = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
         // Full content width keeps `text-align` centring relative to the box.
         let box_w = if width > 0.0 { width } else { max_w };
         let mut tb = make_text_box(text, lines, box_w, h, font_size, color, font.clone());
+        tb.runs = styles;
         tb.text_align = text_align;
         layout.children.push(tb);
         *cursor_y += h;
@@ -66,7 +86,7 @@ impl<'a> Builder<'a> {
     /// Whether an element is painted at all (display:none, visibility:hidden or
     /// `clip-path: inset(50%)`), so its text must not be folded into a parent.
     pub(crate) fn is_hidden_style(&self, id: NodeId) -> bool {
-        let Some(style) = self.style(id) else { return false };
+        let Some(style) = self.style(id) else { return false; };
         if style.display() == "none" {
             return true;
         }
@@ -76,38 +96,93 @@ impl<'a> Builder<'a> {
         matches!(style.get("clip-path"), Some(swiftforge_css::Value::Raw(s)) | Some(swiftforge_css::Value::Ident(s)) if s.replace(' ', "").contains("inset(50%)"))
     }
 
-    pub(crate) fn collect_inline(&self, id: NodeId, out: &mut String) {
+    /// Append a subtree's text to the stream, recording the face and colour each
+    /// stretch is drawn with. A text node takes the style of the element around
+    /// it, which is how a bold `span` inside a paragraph stays bold.
+    pub(crate) fn collect_inline(
+        &self,
+        id: NodeId,
+        out: &mut String,
+        runs: &mut Vec<TextRunSpec>,
+        inherited: &TextRunSpec,
+    ) {
         match self.doc.node(id).kind() {
-            NodeKind::Text => out.push_str(self.doc.node(id).text().unwrap_or("")),
+            NodeKind::Text => {
+                let text = self.doc.node(id).text().unwrap_or("");
+                let start = out.len();
+                out.push_str(text);
+                let end = out.len();
+                if end > start {
+                    runs.push(TextRunSpec {
+                        start,
+                        end,
+                        font: inherited.font.clone(),
+                        color: inherited.color,
+                        font_size: inherited.font_size,
+                    });
+                }
+            }
             NodeKind::Element => {
-                for &c in self.doc.node(id).children() {
-                    self.collect_inline(c, out);
+                let own = self.inline_spec(id, inherited);
+                for &child in self.doc.node(id).children() {
+                    self.collect_inline(child, out, runs, &own);
                 }
             }
             _ => {}
         }
     }
 
+    /// The style an inline element's text is drawn with: its own computed font,
+    /// colour and size (the cascade has already inherited what it should), or
+    /// the parent's when the element has no style.
+    fn inline_spec(&self, id: NodeId, inherited: &TextRunSpec) -> TextRunSpec {
+        let mut spec = inherited.clone();
+        spec.start = 0;
+        spec.end = 0;
+        if let Some(style) = self.style(id) {
+            spec.font_size = style
+                .get("font-size")
+                .map(|v| v.to_px(inherited.font_size, inherited.font_size))
+                .unwrap_or(inherited.font_size);
+            spec.font = resolve_font(&style);
+            if let Some(rgb) = style.get("color").and_then(|v| v.to_rgb()) {
+                spec.color = rgb;
+            }
+        }
+        spec
+    }
+
+    /// Break `text` into lines at `width`, keeping each stretch's own face.
+    /// `font_size` is the box's own size, which sets the line spacing.
     pub(crate) fn line_break(
         &self,
         text: &str,
+        runs: &[TextRunSpec],
         font_size: f32,
         width: f32,
-        font: &swiftforge_text::FontSpec,
     ) -> Vec<LineBox> {
         if text.is_empty() {
-            return vec![LineBox { y: 0.0, width: 0.0, start: 0, end: 0, ascent: 0.0 }];
+            return vec![LineBox {
+                y: 0.0,
+                width: 0.0,
+                start: 0,
+                end: 0,
+                ascent: 0.0,
+                pieces: Vec::new(),
+            }];
         }
         // Break on whitespace, accumulating the advance of each word (which
-        // carries the space that follows it). Then measure every line once, on
-        // its whole text: that slice is what gets drawn, so its shaped width is
-        // the width that matters — kerning across a line end included.
+        // carries the space that follows it). A word's advance is the sum of its
+        // runs' advances, so a bold word is as wide as it is drawn. Then measure
+        // every line once, on its whole text: that slice is what gets drawn, so
+        // its shaped width is the width that matters — kerning across a line end
+        // included.
         let mut ranges: Vec<(usize, usize)> = Vec::new();
         let mut current: Option<(usize, usize)> = None;
         let mut current_width = 0.0;
         for (word, word_start) in split_keep_space(text) {
             let word_end = word_start + word.len();
-            let shaped = self.shaper.shape(word, font_size, font);
+            let word_width = self.measure_between(text, word_start, word_end, runs);
             match current {
                 None => {
                     // A space never starts a line; it belongs to the break.
@@ -115,10 +190,10 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     current = Some((word_start, word_end));
-                    current_width = shaped.width;
+                    current_width = word_width;
                 }
                 Some((start, _)) => {
-                    if current_width + shaped.width > width {
+                    if current_width + word_width > width {
                         ranges.push((start, word_start));
                         current = None;
                         current_width = 0.0;
@@ -126,10 +201,10 @@ impl<'a> Builder<'a> {
                             continue;
                         }
                         current = Some((word_start, word_end));
-                        current_width = shaped.width;
+                        current_width = word_width;
                     } else {
                         current = Some((start, word_end));
-                        current_width += shaped.width;
+                        current_width += word_width;
                     }
                 }
             }
@@ -141,13 +216,14 @@ impl<'a> Builder<'a> {
         let line_height = font_size * 1.2;
         let mut lines = Vec::with_capacity(ranges.len());
         for (index, (start, end)) in ranges.iter().copied().enumerate() {
-            let shaped = self.shaper.shape(&text[start..end], font_size, font);
+            let (line_width, ascent, pieces) = self.line_pieces(text, start, end, runs);
             lines.push(LineBox {
                 y: index as f32 * line_height,
-                width: shaped.width,
+                width: line_width,
                 start,
                 end,
-                ascent: shaped.ascent,
+                ascent,
+                pieces,
             });
         }
         if lines.is_empty() {
@@ -157,9 +233,103 @@ impl<'a> Builder<'a> {
                 start: 0,
                 end: 0,
                 ascent: 0.0,
+                pieces: Vec::new(),
             });
         }
         lines
+    }
+
+    /// Split a byte range at the run boundaries inside it.
+    fn split_by_runs<'r>(
+        &self,
+        start: usize,
+        end: usize,
+        runs: &'r [TextRunSpec],
+    ) -> Vec<(usize, usize, &'r TextRunSpec)> {
+        let mut out = Vec::new();
+        let mut at = start;
+        while at < end {
+            let spec = match runs.iter().find(|run| run.start <= at && at < run.end) {
+                Some(spec) => spec,
+                // A stretch no run claims (a gap between folded fragments) is
+                // drawn like the text before it.
+                None => runs.last().expect("a text box always has a run to draw with"),
+            };
+            let mut piece_end = spec.end.clamp(at, end);
+            if piece_end == at {
+                piece_end = end;
+            }
+            out.push((at, piece_end, spec));
+            at = piece_end;
+        }
+        out
+    }
+
+    /// The width of `text[start..end]`, honouring the face of every run it spans.
+    fn measure_between(
+        &self,
+        text: &str,
+        start: usize,
+        end: usize,
+        runs: &[TextRunSpec],
+    ) -> f32 {
+        let mut width = 0.0;
+        for (piece_start, piece_end, spec) in self.split_by_runs(start, end, runs) {
+            width += self
+                .shaper
+                .shape(&text[piece_start..piece_end], spec.font_size, &spec.font)
+                .width;
+        }
+        width
+    }
+
+    /// Measure a line and split it into drawable pieces, one per run.
+    fn line_pieces(
+        &self,
+        text: &str,
+        start: usize,
+        end: usize,
+        runs: &[TextRunSpec],
+    ) -> (f32, f32, Vec<TextPiece>) {
+        let parts = self.split_by_runs(start, end, runs);
+        // A line in one run is measured whole: kerning across it stays the
+        // shaper's, exactly as before styled runs existed.
+        if parts.len() == 1 {
+            let (_, _, spec) = parts[0];
+            let shaped = self
+                .shaper
+                .shape(&text[start..end], spec.font_size, &spec.font);
+            let piece = TextPiece {
+                start,
+                end,
+                x: 0.0,
+                width: shaped.width,
+                font: spec.font.clone(),
+                color: spec.color,
+                font_size: spec.font_size,
+            };
+            return (shaped.width, shaped.ascent, vec![piece]);
+        }
+        let mut pieces = Vec::with_capacity(parts.len());
+        let mut x = 0.0;
+        let mut ascent = 0.0f32;
+        for (piece_start, piece_end, spec) in parts {
+            let shaped = self
+                .shaper
+                .shape(&text[piece_start..piece_end], spec.font_size, &spec.font);
+            ascent = ascent.max(shaped.ascent);
+            pieces.push(TextPiece {
+                start: piece_start,
+                end: piece_end,
+                x,
+                width: shaped.width,
+                font: spec.font.clone(),
+                color: spec.color,
+                font_size: spec.font_size,
+            });
+            x += shaped.width;
+        }
+        (x, ascent, pieces)
     }
 
     pub(crate) fn text_height(&self, lines: &[LineBox], font_size: f32) -> f32 {

@@ -43,9 +43,26 @@ is set in, `font-weight: 700` genuinely wraps earlier, and a monospace family
 genuinely changes where the line breaks. That is the observable behaviour the
 tests assert, rather than the font's name.
 
+**Inline content is laid out as styled runs, not as a string.** A paragraph used
+  to fold its `<span>`, `<em>` and `<code>` children into one `String` measured
+  and drawn in the block's face, so a bold span, a red link and a smaller note
+  all came out like the paragraph around them. Layout now records the style of
+  every stretch (`TextRunSpec`: byte range, font, colour, size), breaks words
+  with the width of the runs they span, and splits each wrapped line at run
+  boundaries into `TextPiece`s with their own offset, so the display list emits
+  one `Paint::TextRun` per stretch. A line inside one run is still measured
+  whole — kerning across it stays the shaper's — so an unstyled paragraph lays
+  out exactly as before.
+
 ## Consequences
 
 - Tests: `swiftforge-text/tests/font_parsing.rs` (5, portable),
+  `swiftforge-layout/tests/inline_runs.rs` (3 — the runs cover the text exactly,
+  a line's pieces tile it and their widths add up, one face means one piece) and
+  `swiftforge-page/tests/inline_runs.rs` (5 — a bold span inside a paragraph is
+  painted bold, a coloured one keeps its colour, both survive wrapping without
+  text being lost or duplicated, and a nested span inherits the italic it
+  should),
   `swiftforge-text/tests/font_faces.rs` (6 — each compared against a line built
   from the *PostScript name* the face should have, a different CoreText entry
   point than the shaper's descriptor, so resolving the wrong face would show up),
@@ -64,11 +81,10 @@ tests assert, rather than the font's name.
 
 - **Only the first family is used.** No per-glyph family fallback beyond the
   one CoreText does inside a line, so a later entry in the list never applies.
-- **Font styling is per block, not per inline run.** Consecutive inline content
-  is folded into one text stream measured and drawn with the block's face
-  (`flush_inline_text`), so a bold `<span>` inside a paragraph still draws
-  regular. Colour and `font-size` have the same limitation today; fixing it
-  means laying out styled runs, not strings.
+- Styling is per run, not per character: `text-decoration` stays on the box, and
+  a run cannot be split at a `::first-letter`-style boundary. Narrowing to a
+  character range would need per-range selectors, which the cascade does not
+  have.
 - No `@font-face` or downloadable fonts, no `font-stretch`, no variable-font
   axes, no `font-variant`/`small-caps`.
 - `bolder`/`lighter` are read as 700/300, not relative to the inherited weight.

@@ -208,38 +208,61 @@ fn collect(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FramePai
     if (b.kind == BoxKind::Text || !b.lines.is_empty()) && !b.hidden {
         let line_height = if b.line_height > 0.0 { b.line_height } else { b.font_size * 1.2 };
         for line in &b.lines {
-            // Each line paints only its own slice of the box's text.
-            let text = match b.text.get(line.start..line.end) {
-                Some(t) if !t.trim().is_empty() => t,
-                _ => continue,
-            };
             // The font's own ascent, measured by the shaper; the old fixed
             // 0.8 em put the baseline in the wrong place for most fonts.
             let baseline = b.rect.y
                 + line.y
                 + if line.ascent > 0.0 { line.ascent } else { b.font_size * 0.8 };
-            let x = match b.text_align {
+            let line_x = match b.text_align {
                 1 => b.rect.x + (b.rect.width - line.width).max(0.0) / 2.0,
                 2 => b.rect.x + (b.rect.width - line.width).max(0.0),
                 _ => b.rect.x,
             };
-            list.items.push(DisplayItem {
-                node: b.node.0,
-                paint: Paint::TextRun {
-                    x,
-                    baseline_y: baseline,
-                    font_size: b.font_size,
-                    font: b.font.clone(),
-                    color: b.color,
-                    text: text.to_string(),
-                },
-            });
+            if line.pieces.is_empty() {
+                // One face for the whole line: the box's own (generated content
+                // and any line that was never split into runs).
+                let text = match b.text.get(line.start..line.end) {
+                    Some(t) if !t.trim().is_empty() => t,
+                    _ => continue,
+                };
+                list.items.push(DisplayItem {
+                    node: b.node.0,
+                    paint: Paint::TextRun {
+                        x: line_x,
+                        baseline_y: baseline,
+                        font_size: b.font_size,
+                        font: b.font.clone(),
+                        color: b.color,
+                        text: text.to_string(),
+                    },
+                });
+            } else {
+                // Each stretch in its own face and colour: this is what keeps a
+                // bold span inside a paragraph bold, and a link red.
+                for piece in &line.pieces {
+                    let text = match b.text.get(piece.start..piece.end) {
+                        Some(t) if !t.trim().is_empty() => t,
+                        _ => continue,
+                    };
+                    list.items.push(DisplayItem {
+                        node: b.node.0,
+                        paint: Paint::TextRun {
+                            x: line_x + piece.x,
+                            baseline_y: baseline,
+                            font_size: piece.font_size,
+                            font: piece.font.clone(),
+                            color: piece.color,
+                            text: text.to_string(),
+                        },
+                    });
+                }
+            }
             if b.text_decoration {
                 let uw = line.width.max(b.font_size * 0.5);
                 list.items.push(DisplayItem {
                     node: b.node.0,
                     paint: Paint::FillRect {
-                        rect: Rect { x, y: baseline + 1.0, width: uw, height: 1.0 },
+                        rect: Rect { x: line_x, y: baseline + 1.0, width: uw, height: 1.0 },
                         color: b.color,
                         border_radius: 0.0,
                         opacity: b.opacity,
