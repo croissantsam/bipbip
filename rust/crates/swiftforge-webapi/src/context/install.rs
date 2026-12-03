@@ -10,20 +10,7 @@ impl WebContext {
     /// `fetch()` / import specifiers against the page origin) and populate
     /// `window.location` (href/pathname/search/hash) from it.
     pub fn set_page_url(&self, url: String) {
-        *self.state.page_url.borrow_mut() = url.clone();
-        *self.state.document_origin.borrow_mut() = if url.is_empty() {
-            None
-        } else {
-            Some(swiftforge_origin::Origin::from_page_url(&url))
-        };
-        if let Some(Value::Object(loc)) = self.state.location_obj.borrow().clone() {
-            let mut b = loc.borrow_mut();
-            b.set("href", Value::string(url.clone()));
-            let (path, search, hash) = split_url(&url);
-            b.set("pathname", Value::string(path));
-            b.set("search", Value::string(search));
-            b.set("hash", Value::string(hash));
-        }
+        set_document_url(&self.state, &url);
     }
 
     /// Adopt the document's `Referrer-Policy` for `fetch`. Without one the
@@ -77,6 +64,9 @@ impl WebContext {
             pump_exhausted: std::cell::Cell::new(false),
             child_step_budget: std::cell::Cell::new(2_000_000),
             current_script: std::cell::Cell::new(None),
+            history_len: std::cell::Cell::new(1),
+            history_obj: RefCell::new(None),
+            history_state: RefCell::new(Value::Null),
             window: RefCell::new(None),
         });
         let ctx = WebContext {
@@ -173,13 +163,45 @@ impl WebContext {
         window.as_object().borrow_mut().set("screenX", Value::Number(0.0));
         window.as_object().borrow_mut().set("screenY", Value::Number(0.0));
         // window.history
+        //
+        // `pushState`/`replaceState` are what client-side routers live on: they
+        // move the document's URL — and with it `location` reads and every
+        // relative resolution — without loading a document, and carry an opaque
+        // state. They stay inside the document's origin: a page must not be able
+        // to dress itself up as another site.
         let history = Value::object();
-        history.as_object().borrow_mut().set("pushState", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-        history.as_object().borrow_mut().set("replaceState", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-        history.as_object().borrow_mut().set("back", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-        history.as_object().borrow_mut().set("forward", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-        history.as_object().borrow_mut().set("go", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-        history.as_object().borrow_mut().set("length", Value::Number(1.0));
+        let state = self.state.clone();
+        let target = history.clone();
+        history.as_object().borrow_mut().set(
+            "pushState",
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+                push_state(&state, &target, &args, false)
+            })))),
+        );
+        let state = self.state.clone();
+        let target = history.clone();
+        history.as_object().borrow_mut().set(
+            "replaceState",
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+                push_state(&state, &target, &args, true)
+            })))),
+        );
+        // `back`/`forward`/`go` walk session history, which the embedder owns:
+        // they stay inert here rather than pretending to move.
+        for method in ["back", "forward", "go"] {
+            history.as_object().borrow_mut().set(
+                method,
+                Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                    Ok(Value::Undefined)
+                })))),
+            );
+        }
+        history
+            .as_object()
+            .borrow_mut()
+            .set("length", Value::Number(1.0));
+        history.as_object().borrow_mut().set("state", Value::Null);
+        *self.state.history_obj.borrow_mut() = Some(history.clone());
         window.as_object().borrow_mut().set("history", history);
         // window.addEventListener
         let state = self.state.clone();
@@ -1194,4 +1216,42 @@ fn preflight_refusal(
         )),
         None => Some("no Access-Control-Allow-Methods".to_string()),
     }
+}
+
+/// `history.pushState(state, title, url)` / `replaceState`: move the document
+/// URL without a load, remember the state object, and keep `history` honest.
+///
+/// Same-origin only: the new URL must resolve to the document's own origin, and
+/// `replaceState` rewrites the current entry instead of adding one.
+fn push_state(
+    state: &Rc<WebState>,
+    history: &Value,
+    args: &[Value],
+    replace: bool,
+) -> Result<Value, swiftforge_js::Error> {
+    let current = state.page_url.borrow().clone();
+    let candidate = args.get(2).map(|value| value.to_string()).unwrap_or_default();
+    if !candidate.is_empty() && candidate != "undefined" && candidate != "null" && !current.is_empty()
+    {
+        let resolved = resolve_against(&current, &candidate);
+        let same_origin = (resolved.starts_with("http://") || resolved.starts_with("https://"))
+            && swiftforge_origin::Origin::from_page_url(&resolved)
+                == swiftforge_origin::Origin::from_page_url(&current);
+        if !same_origin {
+            return Err(swiftforge_js::Error::new(format!(
+                "SecurityError: history cannot move to another origin ({resolved})"
+            )));
+        }
+        set_document_url(state, &resolved);
+    }
+    *state.history_state.borrow_mut() = args.first().cloned().unwrap_or(Value::Undefined);
+    if !replace {
+        state.history_len.set(state.history_len.get() + 1);
+    }
+    if let Value::Object(entry) = history {
+        let mut entry = entry.borrow_mut();
+        entry.set("length", Value::Number(state.history_len.get() as f64));
+        entry.set("state", state.history_state.borrow().clone());
+    }
+    Ok(Value::Undefined)
 }

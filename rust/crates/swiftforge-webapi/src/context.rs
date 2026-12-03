@@ -213,8 +213,38 @@ pub struct WebState {
     pub child_step_budget: std::cell::Cell<u64>,
     /// Currently executing classic `<script>` element (`document.currentScript`).
     pub current_script: std::cell::Cell<Option<NodeId>>,
+    /// Entries in the document's session history (`history.length`).
+    pub history_len: std::cell::Cell<u32>,
+    /// The `window.history` object, kept so `pushState`/`replaceState` can keep
+    /// its `length` and `state` properties true.
+    pub history_obj: RefCell<Option<Value>>,
+    /// The opaque state object the page stored with its last history entry.
+    pub history_state: RefCell<Value>,
     /// Main window value.
     pub window: RefCell<Option<Value>>,
+}
+
+/// Record the document's URL: the origin it belongs to, and the `location`
+/// fields built from it.
+///
+/// `history.pushState`/`replaceState` move the document URL without loading a
+/// document, so they go through this too — that is what keeps a client-side
+/// router's relative links, `fetch` and `location` reads consistent.
+pub(crate) fn set_document_url(state: &WebState, url: &str) {
+    *state.page_url.borrow_mut() = url.to_string();
+    *state.document_origin.borrow_mut() = if url.is_empty() {
+        None
+    } else {
+        Some(swiftforge_origin::Origin::from_page_url(url))
+    };
+    if let Some(Value::Object(loc)) = state.location_obj.borrow().clone() {
+        let mut b = loc.borrow_mut();
+        b.set("href", Value::string(url.to_string()));
+        let (path, search, hash) = split_url(url);
+        b.set("pathname", Value::string(path));
+        b.set("search", Value::string(search));
+        b.set("hash", Value::string(hash));
+    }
 }
 
 /// A nested document frame (iframe).
