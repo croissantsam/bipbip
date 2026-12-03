@@ -60,6 +60,28 @@ pub enum Paint {
     },
 }
 
+/// A paint clip: a rect, optionally rounded (a `border-radius` on the box that
+/// declared `overflow: hidden`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clip {
+    pub rect: Rect,
+    /// Corner radius in px; 0 = square corners.
+    pub radius: f32,
+}
+
+impl Clip {
+    /// The same clip moved vertically.
+    fn shifted(self, dy: f32) -> Clip {
+        Clip {
+            rect: Rect {
+                y: self.rect.y + dy,
+                ..self.rect
+            },
+            ..self
+        }
+    }
+}
+
 /// A display item: a node id (for hit testing / debugging) plus a paint op.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisplayItem {
@@ -67,7 +89,7 @@ pub struct DisplayItem {
     pub paint: Paint,
     /// The area this op is clipped to (`overflow: hidden` on an ancestor, or on
     /// this box for its own content); `None` = unclipped.
-    pub clip: Option<Rect>,
+    pub clip: Option<Clip>,
 }
 
 /// A `position: sticky` box in the list: the items it painted, and what makes it
@@ -126,6 +148,9 @@ impl DisplayList {
         self.scroll -= dy;
         for it in &mut self.items {
             shift_y(&mut it.paint, dy);
+            if let Some(clip) = it.clip {
+                it.clip = Some(clip.shifted(dy));
+            }
         }
         let scroll = self.scroll;
         let DisplayList { items, stickies, .. } = self;
@@ -138,6 +163,9 @@ impl DisplayList {
             }
             for item in &mut items[sticky.start..sticky.end] {
                 shift_y(&mut item.paint, delta);
+                if let Some(clip) = item.clip {
+                    item.clip = Some(clip.shifted(delta));
+                }
             }
         }
     }
@@ -224,7 +252,7 @@ fn collect(
     deferred: &mut Vec<DeferredSticky>,
     inside_sticky: bool,
     container_bottom: f32,
-    clip: Option<Rect>,
+    clip: Option<Clip>,
 ) {
     let sticky = !inside_sticky
         && b.position == 4
@@ -236,7 +264,7 @@ fn collect(
     // own background and border are outside that clip, as in CSS: overflow clips
     // the content, not the box.
     let child_clip = if b.overflow == 1 && !b.hidden {
-        Some(clipped(clip, to_rect(b.padding_rect())))
+        Some(clipped(clip, to_rect(b.padding_rect()), b.border_radius))
     } else {
         clip
     };
@@ -273,15 +301,16 @@ fn to_rect(r: swiftforge_layout::Rect) -> Rect {
     }
 }
 
-/// Intersect a clip with another rect; an absent clip leaves the rect alone.
-fn clipped(clip: Option<Rect>, inner: Rect) -> Rect {
-    match clip {
+/// Intersect a clip with another rect; an absent clip leaves the rect alone. The
+/// innermost rounded corner wins, so a rounded box inside a square one stays round.
+fn clipped(clip: Option<Clip>, inner: Rect, radius: f32) -> Clip {
+    let rect = match clip {
         None => inner,
         Some(c) => {
-            let x0 = c.x.max(inner.x);
-            let y0 = c.y.max(inner.y);
-            let x1 = (c.x + c.width).min(inner.x + inner.width);
-            let y1 = (c.y + c.height).min(inner.y + inner.height);
+            let x0 = c.rect.x.max(inner.x);
+            let y0 = c.rect.y.max(inner.y);
+            let x1 = (c.rect.x + c.rect.width).min(inner.x + inner.width);
+            let y1 = (c.rect.y + c.rect.height).min(inner.y + inner.height);
             Rect {
                 x: x0,
                 y: y0,
@@ -289,6 +318,11 @@ fn clipped(clip: Option<Rect>, inner: Rect) -> Rect {
                 height: (y1 - y0).max(0.0),
             }
         }
+    };
+    let inherited = clip.map(|c| c.radius).unwrap_or(0.0);
+    Clip {
+        rect,
+        radius: if radius > 0.0 { radius } else { inherited },
     }
 }
 
@@ -298,7 +332,7 @@ fn emit_self(
     b: &LayoutBox,
     list: &mut DisplayList,
     frames: &HashMap<u32, FramePaint>,
-    clip: Option<Rect>,
+    clip: Option<Clip>,
 ) {
     // Background first (if any).
     if let Some((r, g, bl, alpha)) = b.background.filter(|_| !b.hidden) {

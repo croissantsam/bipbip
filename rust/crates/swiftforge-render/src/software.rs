@@ -1,6 +1,6 @@
 //! A software rasterizer producing an RGBA8 buffer.
 
-use swiftforge_display::{DisplayList, Paint, Rect};
+use swiftforge_display::{Clip, DisplayList, Paint, Rect};
 
 /// An 8-bit-per-channel RGB color.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -17,7 +17,7 @@ pub struct Canvas {
     pub pixels: Vec<u8>,
     /// The area paint is confined to while this op is drawn (`overflow: hidden`);
     /// `None` = the whole canvas.
-    pub clip: Option<Rect>,
+    pub clip: Option<Clip>,
 }
 
 impl Canvas {
@@ -30,6 +30,17 @@ impl Canvas {
         }
     }
 
+    /// Whether a pixel survives the clip's rounded corners. The bounds already
+    /// keep paint inside the clip rect, so this only has to answer for corners.
+    fn in_clip(&self, x: usize, y: usize) -> bool {
+        match self.clip {
+            Some(c) if c.radius > 0.0 => {
+                inside_rounded(x as f32 + 0.5, y as f32 + 0.5, &c.rect, c.radius)
+            }
+            _ => true,
+        }
+    }
+
     /// The pixel range a rect may paint, inside both the canvas and the clip.
     fn bounds(&self, rect: &Rect) -> (usize, usize, usize, usize) {
         let mut x0 = rect.x.max(0.0) as usize;
@@ -37,18 +48,22 @@ impl Canvas {
         let mut x1 = ((rect.x + rect.width).max(0.0) as usize).min(self.width);
         let mut y1 = ((rect.y + rect.height).max(0.0) as usize).min(self.height);
         if let Some(c) = self.clip {
-            x0 = x0.max(c.x.max(0.0) as usize);
-            y0 = y0.max(c.y.max(0.0) as usize);
-            x1 = x1.min(((c.x + c.width).max(0.0) as usize).min(self.width));
-            y1 = y1.min(((c.y + c.height).max(0.0) as usize).min(self.height));
+            x0 = x0.max(c.rect.x.max(0.0) as usize);
+            y0 = y0.max(c.rect.y.max(0.0) as usize);
+            x1 = x1.min(((c.rect.x + c.rect.width).max(0.0) as usize).min(self.width));
+            y1 = y1.min(((c.rect.y + c.rect.height).max(0.0) as usize).min(self.height));
         }
         (x0, y0, x1, y1)
     }
 
     fn fill_rect(&mut self, rect: &Rect, color: Color, alpha: f32) {
         let (x0, y0, x1, y1) = self.bounds(rect);
+        let rounded = matches!(self.clip, Some(c) if c.radius > 0.0);
         for y in y0..y1 {
             for x in x0..x1 {
+                if rounded && !self.in_clip(x, y) {
+                    continue;
+                }
                 let idx = (y * self.width + x) * 4;
                 let a = alpha.clamp(0.0, 1.0);
                 self.pixels[idx] = (color.r as f32 * a + self.pixels[idx] as f32 * (1.0 - a)) as u8;
@@ -79,7 +94,7 @@ impl Canvas {
                 let cy = if py < ry + rad { ry + rad } else if py > ry + rh - rad { ry + rh - rad } else { py };
                 let dx = px - cx;
                 let dy = py - cy;
-                if dx * dx + dy * dy <= rad * rad {
+                if dx * dx + dy * dy <= rad * rad && self.in_clip(x, y) {
                     let idx = (y * self.width + x) * 4;
                     self.pixels[idx] = color.r;
                     self.pixels[idx + 1] = color.g;
@@ -122,6 +137,9 @@ impl Canvas {
                 let px = x as f32 + 0.5;
                 let py = y as f32 + 0.5;
                 if !inside_rounded(px, py, rect, rad) || inside_rounded(px, py, &inner, inner_rad) {
+                    continue;
+                }
+                if !self.in_clip(x, y) {
                     continue;
                 }
                 let idx = (y * self.width + x) * 4;
@@ -188,6 +206,9 @@ impl Canvas {
                         if rad > 0.0 && !inside_rounded(xx as f32 + 0.5, yy as f32 + 0.5, rect, rad) {
                             continue;
                         }
+                        if !self.in_clip(xx, yy) {
+                            continue;
+                        }
                         let idx = (yy * self.width + xx) * 4;
                         let blend = |src: f32, dst: u8| -> u8 {
                             (src * a + dst as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8
@@ -214,16 +235,19 @@ impl Canvas {
         let mut x1 = (dst_x0 + dst_w).min(self.width);
         let mut y1 = (dst_y0 + dst_h).min(self.height);
         if let Some(c) = self.clip {
-            x0 = x0.max(c.x.max(0.0) as usize);
-            y0 = y0.max(c.y.max(0.0) as usize);
-            x1 = x1.min(((c.x + c.width).max(0.0) as usize).min(self.width));
-            y1 = y1.min(((c.y + c.height).max(0.0) as usize).min(self.height));
+            x0 = x0.max(c.rect.x.max(0.0) as usize);
+            y0 = y0.max(c.rect.y.max(0.0) as usize);
+            x1 = x1.min(((c.rect.x + c.rect.width).max(0.0) as usize).min(self.width));
+            y1 = y1.min(((c.rect.y + c.rect.height).max(0.0) as usize).min(self.height));
         }
         if x0 >= x1 || y0 >= y1 {
             return;
         }
         for dy in y0..y1 {
             for dx in x0..x1 {
+                if !self.in_clip(dx, dy) {
+                    continue;
+                }
                 let sx = ((dx - dst_x0) * img_width as usize / dst_w.max(1)).min(img_width as usize - 1);
                 let sy = ((dy - dst_y0) * img_height as usize / dst_h.max(1)).min(img_height as usize - 1);
                 let src_idx = (sy * img_width as usize + sx) * 4;
@@ -314,9 +338,9 @@ pub struct TextRun {
     pub font: swiftforge_text::FontSpec,
     pub color: (u8, u8, u8),
     pub text: String,
-    /// The area the run must stay inside (`overflow: hidden` on an ancestor);
-    /// the host clips CoreText to it.
-    pub clip: Option<Rect>,
+    /// The area the run must stay inside (`overflow: hidden` on an ancestor); the
+    /// host clips CoreText to it, corners included.
+    pub clip: Option<Clip>,
 }
 
 /// Collect text runs from a display list, in paint order.

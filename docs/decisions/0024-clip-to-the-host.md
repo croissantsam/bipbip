@@ -45,7 +45,7 @@ axis pointing up, so the engine's top-left rect is flipped into it:
   screenshot of a clipped page in the app was taken.
 - Only text is clipped in the shell. Backgrounds, borders, gradients and images come
   from the software canvas (`render_without_text`), which already honours the clip.
-- A **rounded** clip is still square: neither side applies `border-radius` to the
-  clip.
+- ~~A rounded clip is still square~~ — fixed by decision 0025, which adds the radius
+  to the run's clip (a fifth JSON number) and clips CoreText with a rounded path.
 - Selection and hit testing keep using the unclipped rects: a run scrolled out of a
   hidden box can still be selected there.

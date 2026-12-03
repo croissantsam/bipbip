@@ -48,8 +48,8 @@ and it, so no partial drawing code has to know about clipping.
   content. `overflow: auto` and `overflow: scroll` are not recognized either, so they
   paint as `visible`.
 - **`overflow-x`/`overflow-y` are not parsed**; clipping is always both axes.
-- **The rounded clip is not applied:** a `border-radius` box still clips to its
-  square padding box, so a rounded avatar crops square.
+- ~~The rounded clip is not applied~~ — fixed by decision 0025: the clip carries the
+  box's `border-radius`.
 - **The CoreText path in the shell does not clip:** `collect_text_runs` projects the
   text runs without their clip (the software canvas, which does clip, is what the
   pixel tests measure). Text inside a hidden box is therefore cropped only through

@@ -26,6 +26,8 @@ struct TextRun {
     /// The engine-space area the run must stay inside (`overflow: hidden`),
     /// top-left origin; nil = unclipped.
     let clip: CGRect?
+    /// Corner radius of the clip in engine px (0 = square).
+    let clipRadius: Float
 }
 
 final class PageSurfaceView: NSView {
@@ -165,10 +167,19 @@ final class PageSurfaceView: NSView {
             // `overflow: hidden` clips the engine's text too. The context's y axis
             // runs upwards here, so the engine's top-left rect is flipped.
             if let clip = run.clip {
-                ctx?.clip(to: CGRect(x: clip.minX * sx,
-                                     y: bounds.height - clip.maxY * sy,
-                                     width: clip.width * sx,
-                                     height: clip.height * sy))
+                let rect = CGRect(x: clip.minX * sx,
+                                  y: bounds.height - clip.maxY * sy,
+                                  width: clip.width * sx,
+                                  height: clip.height * sy)
+                if run.clipRadius > 0 {
+                    let r = CGFloat(run.clipRadius) * scale
+                    let path = CGPath(roundedRect: rect, cornerWidth: r,
+                                      cornerHeight: r, transform: nil)
+                    ctx?.addPath(path)
+                    ctx?.clip()
+                } else {
+                    ctx?.clip(to: rect)
+                }
             }
             ctx?.textMatrix = .identity
             ctx?.translateBy(x: x, y: bounds.height - baseline)
@@ -187,6 +198,7 @@ final class PageSurfaceView: NSView {
                   let y = (d["y"] as? NSNumber)?.floatValue,
                   let size = (d["size"] as? NSNumber)?.floatValue,
                   let text = d["text"] as? String else { return nil }
+            let clipValues = d["clip"] as? [NSNumber]
             return TextRun(x: x, y: y, size: size,
                            family: d["family"] as? String ?? "",
                            weight: UInt16(clamping: (d["weight"] as? NSNumber)?.intValue ?? 400),
@@ -195,12 +207,15 @@ final class PageSurfaceView: NSView {
                            g: UInt8((d["g"] as? NSNumber)?.intValue ?? 0),
                            b: UInt8((d["b"] as? NSNumber)?.intValue ?? 0),
                            text: text,
-                           clip: (d["clip"] as? [NSNumber]).flatMap { c in
-                               c.count == 4
+                           clip: clipValues.flatMap { c in
+                               c.count >= 4
                                    ? CGRect(x: CGFloat(c[0].floatValue), y: CGFloat(c[1].floatValue),
                                             width: CGFloat(c[2].floatValue), height: CGFloat(c[3].floatValue))
                                    : nil
-                           })
+                           },
+                           clipRadius: clipValues.flatMap { c in
+                               c.count >= 5 ? c[4].floatValue : 0
+                           } ?? 0)
         }
     }
 }

@@ -26,8 +26,8 @@ fn a_run_inside_a_hidden_box_carries_its_clip() {
     assert!(!runs.is_empty(), "the text is emitted as runs");
     for run in runs {
         let clip = run.clip.expect("every run of the clipped box is clipped");
-        assert_eq!(clip.width, 80.0, "clipped to the box's width");
-        assert_eq!(clip.height, 20.0, "and its height");
+        assert_eq!(clip.rect.width, 80.0, "clipped to the box's width");
+        assert_eq!(clip.rect.height, 20.0, "and its height");
     }
 }
 
@@ -65,12 +65,12 @@ fn a_clip_rect_is_the_padding_box_in_page_coordinates() {
     );
     let run = page.text_runs().first().expect("a run");
     let clip = run.clip.expect("clipped");
-    assert_eq!(clip.width, 120.0, "content plus padding");
-    assert_eq!(clip.height, 60.0);
+    assert_eq!(clip.rect.width, 120.0, "content plus padding");
+    assert_eq!(clip.rect.height, 60.0);
     assert!(
-        run.x >= clip.x && run.x <= clip.x + clip.width,
+        run.x >= clip.rect.x && run.x <= clip.rect.x + clip.rect.width,
         "the run starts inside its clip: {} vs {}",
         run.x,
-        clip.x
+        clip.rect.x
     );
 }

@@ -32,7 +32,7 @@ fn parent_of<'a>(b: &'a LayoutBox, node: u32) -> Option<&'a LayoutBox> {
 }
 
 /// The clip of the fill painted for `node`.
-fn clip_of(list: &swiftforge_display::DisplayList, node: u32) -> Option<swiftforge_display::Rect> {
+fn clip_of(list: &swiftforge_display::DisplayList, node: u32) -> Option<swiftforge_display::Clip> {
     for item in &list.items {
         if item.node == node && matches!(item.paint, Paint::FillRect { .. }) {
             return item.clip;
@@ -51,10 +51,11 @@ fn a_child_of_a_hidden_box_is_clipped_to_its_padding_box() {
     let outer = parent_of(&root, inner.node.0).expect("the container");
     let clip = clip_of(&list, inner.node.0).expect("the child is clipped");
     let pb = outer.padding_rect();
-    assert_eq!(clip.x, pb.x);
-    assert_eq!(clip.y, pb.y);
-    assert_eq!(clip.width, 100.0, "clipped to the box's width");
-    assert_eq!(clip.height, 50.0, "and its height");
+    assert_eq!(clip.rect.x, pb.x);
+    assert_eq!(clip.rect.y, pb.y);
+    assert_eq!(clip.rect.width, 100.0, "clipped to the box's width");
+    assert_eq!(clip.rect.height, 50.0, "and its height");
+    assert_eq!(clip.radius, 0.0, "square corners by default");
 }
 
 #[test]
@@ -91,8 +92,8 @@ fn nested_clips_intersect() {
     let deep = find(&root, "deep").expect("the deepest block");
     let clip = clip_of(&list, deep.node.0).expect("clipped");
     // The outer 100x50 box wins over the inner 300x300 one.
-    assert_eq!(clip.width, 100.0);
-    assert_eq!(clip.height, 50.0);
+    assert_eq!(clip.rect.width, 100.0);
+    assert_eq!(clip.rect.height, 50.0);
 }
 
 #[test]
@@ -106,9 +107,83 @@ fn text_inside_a_hidden_box_carries_the_same_clip() {
         if let Paint::TextRun { .. } = item.paint {
             seen += 1;
             let clip = item.clip.expect("the text run is clipped");
-            assert_eq!(clip.width, 80.0, "clipped to the box's width");
-            assert_eq!(clip.height, 20.0);
+            assert_eq!(clip.rect.width, 80.0, "clipped to the box's width");
+            assert_eq!(clip.rect.height, 20.0);
         }
     }
     assert!(seen > 0, "a text run was emitted");
+}
+
+#[test]
+fn a_rounded_box_clips_its_content_to_the_same_radius() {
+    let (_, plain) = self::list(
+        "<div style='overflow: hidden; border-radius: 12px; width: 100px; height: 50px; \
+         background: #00ff00'></div>",
+    );
+    let clipped_own: Vec<_> = plain.items.iter().filter(|item| item.clip.is_some()).collect();
+    assert!(clipped_own.is_empty(), "a box is not clipped by its own overflow");
+
+    let (_root, list) = self::list(
+        "<div style='overflow: hidden; border-radius: 12px; width: 100px; height: 50px'>\
+         <div style='width: 300px; height: 300px; background: #00ff00'></div></div>",
+    );
+    let clip = list
+        .items
+        .iter()
+        .find_map(|item| item.clip)
+        .expect("the child is clipped");
+    assert_eq!(clip.radius, 12.0, "the box's border-radius is the clip's");
+    assert_eq!(clip.rect.width, 100.0);
+}
+
+#[test]
+fn a_rounded_clip_inside_a_square_one_keeps_its_corners() {
+    let (_root, list) = list(
+        "<div style='overflow: hidden; width: 100px; height: 50px'>\
+         <div style='overflow: hidden; border-radius: 8px; width: 40px; height: 40px'>\
+         <div style='width: 200px; height: 200px; background: #0000ff'></div></div></div>",
+    );
+    let clip = list
+        .items
+        .iter()
+        .find_map(|item| item.clip)
+        .filter(|clip| clip.rect.width == 40.0)
+        .expect("the inner clip");
+    assert_eq!(clip.radius, 8.0, "the innermost radius survives the intersection");
+}
+
+#[test]
+fn scrolling_moves_the_clip_with_the_paint() {
+    let (root, mut list) = list(
+        "<div style='overflow: hidden; width: 100px; height: 50px'>\
+         <div style='width: 200px; height: 200px; background: #ff0000'>big</div></div>",
+    );
+    let inner = find(&root, "big").expect("the inner block");
+    let before = clip_of(&list, inner.node.0).expect("clipped");
+    let paint_before = list
+        .items
+        .iter()
+        .find(|item| item.node == inner.node.0)
+        .and_then(|item| match item.paint {
+            Paint::FillRect { rect, .. } => Some(rect.y),
+            _ => None,
+        })
+        .expect("the fill");
+    list.translate_y(-100.0);
+    let after = clip_of(&list, inner.node.0).expect("still clipped");
+    let paint_after = list
+        .items
+        .iter()
+        .find(|item| item.node == inner.node.0)
+        .and_then(|item| match item.paint {
+            Paint::FillRect { rect, .. } => Some(rect.y),
+            _ => None,
+        })
+        .expect("the fill");
+    assert_eq!(paint_after, paint_before - 100.0, "the paint moved up");
+    assert_eq!(
+        after.rect.y,
+        before.rect.y - 100.0,
+        "and the clip moved with it"
+    );
 }

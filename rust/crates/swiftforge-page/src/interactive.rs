@@ -1589,7 +1589,10 @@ impl InteractivePage {
         for (i, r) in self.text_runs.iter().enumerate() {
             if i > 0 { out.push(','); }
             let clip = match r.clip {
-                Some(c) => format!("[{},{},{},{}]", c.x, c.y, c.width, c.height),
+                Some(c) => format!(
+                    "[{},{},{},{},{}]",
+                    c.rect.x, c.rect.y, c.rect.width, c.rect.height, c.radius
+                ),
                 None => "null".to_string(),
             };
             out.push_str(&format!(
