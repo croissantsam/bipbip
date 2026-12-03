@@ -129,17 +129,28 @@ pub fn parse_value(input: &str) -> Option<Value> {
     if let Some(v) = parse_var(s) {
         return Some(v);
     }
+    // A multi-token value can end in a unit — `padding: 0 20px` — so a failed
+    // unit parse falls through to the keyword/raw fallback below instead of
+    // dropping the whole declaration.
     if let Some(rest) = strip_unit(s, "px") {
-        return rest.parse().ok().map(|n| Value::Length(n, LengthUnit::Px));
+        if let Ok(n) = rest.parse() {
+            return Some(Value::Length(n, LengthUnit::Px));
+        }
     }
     if let Some(rest) = strip_unit(s, "rem") {
-        return rest.parse().ok().map(|n| Value::Length(n, LengthUnit::Rem));
+        if let Ok(n) = rest.parse() {
+            return Some(Value::Length(n, LengthUnit::Rem));
+        }
     }
     if let Some(rest) = strip_unit(s, "em") {
-        return rest.parse().ok().map(|n| Value::Length(n, LengthUnit::Em));
+        if let Ok(n) = rest.parse() {
+            return Some(Value::Length(n, LengthUnit::Em));
+        }
     }
     if let Some(rest) = strip_unit(s, "%") {
-        return rest.parse().ok().map(|n| Value::Length(n, LengthUnit::Percent));
+        if let Ok(n) = rest.parse() {
+            return Some(Value::Length(n, LengthUnit::Percent));
+        }
     }
     if let Ok(n) = s.parse::<f32>() {
         return Some(Value::Number(n));

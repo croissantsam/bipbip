@@ -116,8 +116,8 @@ fn a_collapsed_border_paints_one_line() {
     let cells = |table_style: &str| {
         format!(
             "<table style='margin: 0; {table_style}'><tr>\
-             <td style='border: 4px solid #000; height: 60px; padding-left: 20px; padding-right: 20px'></td>\
-             <td style='border: 4px solid #000; height: 60px; padding-left: 20px; padding-right: 20px'></td>\
+             <td style='border: 4px solid #000; height: 60px; padding: 0 20px'></td>\
+             <td style='border: 4px solid #000; height: 60px; padding: 0 20px'></td>\
              </tr></table>"
         )
     };

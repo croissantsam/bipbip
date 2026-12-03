@@ -404,8 +404,43 @@ fn apply_declaration(
         "initial" | "unset" | "revert" | "revert-layer" => {
             style.set(name, Value::Ident("unset".to_string()));
         }
-        _ => style.set(name, value),
+        _ => {
+            // `padding`/`margin` shorthands set four sides; expanding them here,
+            // as the declaration is applied, keeps source order right: a later
+            // longhand still overrides the side it names.
+            if matches!(name, "padding" | "margin") {
+                expand_box_shorthand(style, name, &value);
+            }
+            style.set(name, value);
+        }
     }
+}
+
+/// `padding: 10px 20px` (or three, or four values) sets all four longhands,
+/// following the CSS side order: top, right, bottom, left.
+fn expand_box_shorthand(style: &mut ComputedStyle, name: &str, value: &Value) {
+    let text = value_to_css(value);
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    if tokens.len() < 2 || tokens.len() > 4 {
+        return;
+    }
+    let mut sides = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        match crate::value::parse_value(token) {
+            Some(v) => sides.push(v),
+            None => return,
+        }
+    }
+    let (top, right, bottom, left) = match sides.as_slice() {
+        [a, b] => (a.clone(), b.clone(), a.clone(), b.clone()),
+        [a, b, c] => (a.clone(), b.clone(), c.clone(), b.clone()),
+        [a, b, c, d] => (a.clone(), b.clone(), c.clone(), d.clone()),
+        _ => return,
+    };
+    style.set(&format!("{name}-top"), top);
+    style.set(&format!("{name}-right"), right);
+    style.set(&format!("{name}-bottom"), bottom);
+    style.set(&format!("{name}-left"), left);
 }
 
 fn apply_tag_defaults(doc: &Document, id: NodeId, style: &mut ComputedStyle) {
