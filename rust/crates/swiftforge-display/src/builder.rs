@@ -67,10 +67,31 @@ pub struct DisplayItem {
     pub paint: Paint,
 }
 
+/// A `position: sticky` box in the list: the items it painted, and what makes it
+/// stick.
+#[derive(Debug, Clone)]
+struct StickyRange {
+    start: usize,
+    end: usize,
+    /// Where the box sits in the document, before any scroll.
+    natural_top: f32,
+    height: f32,
+    /// Its `top` inset: how far below the viewport's top it sticks.
+    offset: f32,
+    /// The furthest it can be pushed before its containing block pulls it away.
+    limit: f32,
+    /// The push currently applied, so a scroll only moves it by the change.
+    shift: f32,
+}
+
 /// An ordered display list.
 #[derive(Debug, Clone, Default)]
 pub struct DisplayList {
     pub items: Vec<DisplayItem>,
+    /// Sticky boxes, whose items follow the scroll instead of moving with it.
+    stickies: Vec<StickyRange>,
+    /// The scroll offset the list has been translated for (0 = document top).
+    scroll: f32,
 }
 
 /// The rendered pixels of a nested document (`<iframe>`), painted into the
@@ -84,15 +105,36 @@ pub struct FramePaint {
 }
 
 impl DisplayList {
+    /// A list made item by item, with no sticky boxes: for embedders and tests
+    /// that build a list by hand.
+    pub fn from_items(items: Vec<DisplayItem>) -> DisplayList {
+        DisplayList {
+            items,
+            ..DisplayList::default()
+        }
+    }
+
     /// Shift every paint op vertically by `dy` (used to apply a scroll offset).
+    ///
+    /// A sticky box is placed by the scroll offset rather than shifted by it: its
+    /// items are pushed just far enough to keep it in view (never past its
+    /// containing block), so only the change in that push is applied here.
     pub fn translate_y(&mut self, dy: f32) {
+        self.scroll -= dy;
         for it in &mut self.items {
-            match &mut it.paint {
-                Paint::FillRect { rect, .. } => rect.y += dy,
-                Paint::BorderRect { rect, .. } => rect.y += dy,
-                Paint::Image { rect, .. } => rect.y += dy,
-                Paint::Gradient { rect, .. } => rect.y += dy,
-                Paint::TextRun { baseline_y, .. } => *baseline_y += dy,
+            shift_y(&mut it.paint, dy);
+        }
+        let scroll = self.scroll;
+        let DisplayList { items, stickies, .. } = self;
+        for sticky in stickies.iter_mut() {
+            let shift = (scroll + sticky.offset - sticky.natural_top).clamp(0.0, sticky.limit);
+            let delta = shift - sticky.shift;
+            sticky.shift = shift;
+            if delta == 0.0 {
+                continue;
+            }
+            for item in &mut items[sticky.start..sticky.end] {
+                shift_y(&mut item.paint, delta);
             }
         }
     }
@@ -123,16 +165,95 @@ pub fn build_display_list(root: &LayoutBox) -> DisplayList {
     build_display_list_with(root, &HashMap::new())
 }
 
+/// Move a paint op vertically.
+fn shift_y(paint: &mut Paint, dy: f32) {
+    match paint {
+        Paint::FillRect { rect, .. }
+        | Paint::BorderRect { rect, .. }
+        | Paint::Image { rect, .. }
+        | Paint::Gradient { rect, .. } => rect.y += dy,
+        Paint::TextRun { baseline_y, .. } => *baseline_y += dy,
+    }
+}
+
 /// Walk `root` and emit paint commands, drawing each `<iframe>`'s rendered
 /// document where the frame sits in the tree (not appended at the end, which
 /// would put frames above absolutely positioned content that follows them).
 pub fn build_display_list_with(root: &LayoutBox, frames: &HashMap<u32, FramePaint>) -> DisplayList {
     let mut list = DisplayList::default();
-    collect(root, &mut list, frames);
+    let mut deferred: Vec<DeferredSticky> = Vec::new();
+    collect(root, &mut list, frames, &mut deferred, false, f32::INFINITY);
+    // A sticky box is positioned, so it paints above the content around it: its
+    // paint ops go on top, after everything that is merely in flow. (This is what
+    // lets a sticky header sit over the content that scrolls beneath it.)
+    for group in deferred {
+        let start = list.items.len();
+        list.items.extend(group.items);
+        list.stickies.push(StickyRange {
+            start,
+            end: list.items.len(),
+            natural_top: group.natural_top,
+            height: group.height,
+            offset: group.offset,
+            limit: group.limit,
+            shift: 0.0,
+        });
+    }
     list
 }
 
-fn collect(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FramePaint>) {
+/// A sticky box whose paint ops wait until the rest of the page is emitted.
+struct DeferredSticky {
+    items: Vec<DisplayItem>,
+    natural_top: f32,
+    height: f32,
+    offset: f32,
+    limit: f32,
+}
+
+/// `container_bottom` is the bottom of the box around `b`, which is what a sticky
+/// `b` is held inside of; `inside_sticky` stops a sticky box nested in another
+/// from being registered twice.
+fn collect(
+    b: &LayoutBox,
+    list: &mut DisplayList,
+    frames: &HashMap<u32, FramePaint>,
+    deferred: &mut Vec<DeferredSticky>,
+    inside_sticky: bool,
+    container_bottom: f32,
+) {
+    let sticky = !inside_sticky
+        && b.position == 4
+        && !b.off_top.is_nan()
+        && b.rect.height > 0.0
+        && !b.hidden;
+    let content_bottom = b.rect.y + b.rect.height;
+    if sticky {
+        let mut own = DisplayList::default();
+        emit_self(b, &mut own, frames);
+        for child in &b.children {
+            collect(child, &mut own, frames, deferred, true, content_bottom);
+        }
+        deferred.push(DeferredSticky {
+            items: own.items,
+            natural_top: b.rect.y,
+            height: b.rect.height,
+            offset: b.off_top,
+            // It can follow the scroll until its bottom reaches its containing
+            // block's bottom, then it goes with the rest of the content.
+            limit: (container_bottom - b.rect.height - b.rect.y).max(0.0),
+        });
+        return;
+    }
+    emit_self(b, list, frames);
+    for child in &b.children {
+        collect(child, list, frames, deferred, false, content_bottom);
+    }
+}
+
+/// The paint ops of `b` itself: background, gradients, border, text, a frame's
+/// pixels. Children are the caller's business.
+fn emit_self(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FramePaint>) {
     // Background first (if any).
     if let Some((r, g, bl, alpha)) = b.background.filter(|_| !b.hidden) {
         let bg = (r, g, bl);
@@ -301,8 +422,4 @@ fn collect(b: &LayoutBox, list: &mut DisplayList, frames: &HashMap<u32, FramePai
         }
     }
 
-    // Children.
-    for child in &b.children {
-        collect(child, list, frames);
-    }
 }

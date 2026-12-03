@@ -105,8 +105,11 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         child.rect.y += child.ty;
         child.rect.width *= child.sx;
         child.rect.height *= child.sy;
-        // relative offset
-        if child.position == 1 || child.position == 4 {
+        // A relative offset moves the box from where it was laid out. A sticky
+        // box is *painted* away from that spot as the page scrolls (the display
+        // list does that), so in layout it stays exactly where the flow put it and
+        // the rest of the flow is not disturbed.
+        if child.position == 1 {
             if !child.off_top.is_nan() { child.rect.y += child.off_top; }
             if !child.off_left.is_nan() { child.rect.x += child.off_left; }
         }

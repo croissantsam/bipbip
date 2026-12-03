@@ -14,8 +14,7 @@ fn empty_list_renders_white() {
 #[test]
 fn fill_rect_paints_pixels() {
     use swiftforge_display::{DisplayItem, Paint, Rect};
-    let list = swiftforge_display::DisplayList {
-        items: vec![DisplayItem {
+    let list = swiftforge_display::DisplayList::from_items(vec![DisplayItem {
             node: 0,
             paint: Paint::FillRect {
                 rect: Rect {
@@ -28,8 +27,7 @@ fn fill_rect_paints_pixels() {
                 border_radius: 0.0,
                 opacity: 1.0,
             },
-        }],
-    };
+        }]);
     let canvas = render(&list, 10, 10);
     // Pixel at (3,3) should be the fill color.
     let idx = (3 * 10 + 3) * 4;
@@ -41,8 +39,7 @@ fn fill_rect_paints_pixels() {
 #[test]
 fn text_run_marks_pixels() {
     use swiftforge_display::{DisplayItem, Paint};
-    let list = swiftforge_display::DisplayList {
-        items: vec![DisplayItem {
+    let list = swiftforge_display::DisplayList::from_items(vec![DisplayItem {
             node: 1,
             paint: Paint::TextRun {
                 x: 1.0,
@@ -52,8 +49,7 @@ fn text_run_marks_pixels() {
                 color: (0, 0, 0),
                 text: "AB".to_string(),
             },
-        }],
-    };
+        }]);
     let canvas = render(&list, 40, 20);
     let non_white = canvas.pixels.chunks(4).filter(|p| p[0] != 255).count();
     assert!(non_white > 0, "expected text pixels");
@@ -77,8 +73,7 @@ fn image_paint_renders() {
     use swiftforge_display::{DisplayItem, Paint, Rect};
     let mut pixels = vec![0u8; 4];
     pixels[0] = 200; pixels[1] = 10; pixels[2] = 10; pixels[3] = 255;
-    let list = swiftforge_display::DisplayList {
-        items: vec![DisplayItem {
+    let list = swiftforge_display::DisplayList::from_items(vec![DisplayItem {
             node: 0,
             paint: Paint::Image {
                 rect: Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 },
@@ -86,8 +81,7 @@ fn image_paint_renders() {
                 img_width: 1,
                 img_height: 1,
             },
-        }],
-    };
+        }]);
     let canvas = swiftforge_render::render(&list, 1, 1);
     assert_eq!(&canvas.pixels[0..4], &[200, 10, 10, 255]);
 }
@@ -95,8 +89,7 @@ fn image_paint_renders() {
 #[test]
 fn border_rect_paints_a_ring() {
     use swiftforge_display::{DisplayItem, Paint, Rect};
-    let list = swiftforge_display::DisplayList {
-        items: vec![DisplayItem {
+    let list = swiftforge_display::DisplayList::from_items(vec![DisplayItem {
             node: 0,
             paint: Paint::BorderRect {
                 rect: Rect { x: 2.0, y: 2.0, width: 6.0, height: 6.0 },
@@ -108,8 +101,7 @@ fn border_rect_paints_a_ring() {
                 left: 2.0,
                 opacity: 1.0,
             },
-        }],
-    };
+        }]);
     let canvas = render(&list, 10, 10);
     let px = |x: usize, y: usize| {
         let i = (y * 10 + x) * 4;

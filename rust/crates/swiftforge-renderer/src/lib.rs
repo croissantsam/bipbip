@@ -1455,7 +1455,7 @@ mod damage_tests {
     }
 
     fn list(items: Vec<DisplayItem>) -> DisplayList {
-        DisplayList { items }
+        DisplayList::from_items(items)
     }
 
     #[test]
