@@ -229,10 +229,11 @@ fn rounded_outline_dashes_run_along_the_corner_arcs() {
         "while the square ring's pattern is already in its gap"
     );
     assert_eq!(rounded.at(47, 10), WHITE, "30px of path ends the dash");
-    // The same on the way up the left side, where the last dash starts at 77.12.
-    assert_eq!(rounded.at(10, 45), (255, 0, 0), "the left side's last dash");
+    // The left side's own first dash starts at its top corner's middle and so runs
+    // 29px of path by y = 45, where a square ring has already used up its 30.
+    assert_eq!(rounded.at(10, 45), (255, 0, 0), "the left side's first dash");
     assert_eq!(square.at(10, 45), WHITE, "which a square ring does not reach");
-    assert_eq!(rounded.at(10, 70), WHITE, "and the gap before it is still a gap");
+    assert_eq!(rounded.at(10, 70), WHITE, "and the gap after it is still a gap");
     assert_eq!(rounded.at(25, 35), WHITE, "the box's inside stays empty");
 }
 

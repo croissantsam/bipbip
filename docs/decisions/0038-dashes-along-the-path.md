@@ -24,6 +24,13 @@ half of each corner arc that ends it, because the nearest-edge rule splits a cor
   that opens the side) to the path point nearest the pixel. A pixel inside a corner square is placed
   by its angle from the corner's centre, `r·(α − π/4)`; a pixel on a straight stretch by `πr/4 + (x
   or y from the arc's end)`;
+- one frame serves all four sides: `u` = the side's distance from its **low-coordinate corner**
+  (`x` for the top and bottom, `y` for the left and right — the measure the pattern already used),
+  `v` = the distance into the band, `span` = the side's length. The share opens at `u < r` and closes
+  at `u > span − r`, and each arm is the same two lines of trigonometry. Sides are traversed from
+  their low-coordinate corner, which for two of them is the counter-clockwise end of a clockwise
+  ring; a fitted pattern is palindromic (equal dashes at both ends, equal gaps between), so the
+  direction only decides which side of a dash's end point a boundary pixel falls on;
 - phase 0 is that corner middle, so **a dash starts at the corner and runs around it**, and the dash
   count and gap share the longer path length, exactly as before they shared the side's length.
 
@@ -44,8 +51,16 @@ from the outer boundary; `draw_border` passes the radius it already clamps for t
 - The outline of 0035–0037 (`100 × 100` box, `border-radius: 20px`, `outline: 10px dashed`): the ring
   owns `107.12px` per side and fits two `30px` dashes with gaps of `47.12`. A dash paints the corner
   arc at `(22, 22)`, comes round it and ends at `x = 46.44` on the top edge — `6.4px` past the `30px`
-  a square ring measures — so `(45, 10)` is painted against a square ring's white, `(47, 10)` is
-  white, and the left side's last dash starts at `77.12` of path (`(10, 45)` painted).
+  a square ring measures — so `(45, 10)` is painted against a square ring's white and `(47, 10)` is
+  white. The left side's first dash runs `29.06px` of path by `y = 45`, so `(10, 45)` is painted
+  where the square ring's phase is already in its gap, and `(10, 70)` is a gap on both.
+- **A square ring answers exactly as before.** At `r = 0` the corner terms vanish and `u` is the
+  old axis measure, so the mask is pixel for pixel the pre-0038 one — pinned by
+  `a_square_ring_keeps_the_phase_it_had_across_the_axis`, which compares every pixel of three rings
+  (with three width sets, dashes and dots) against a copy of the axis model. The first version
+  traversed every side clockwise from its own start corner; that mirrored the bottom's and the
+  left's phase, and the test caught the one-pixel difference it makes at the ends of a dash
+  (`(39.5, 40.5)` of a `100 × 70` dotted ring), which is why the frame is anchored where it is.
 - Tests: `swiftforge-render/tests/border_stroke.rs` (`a_rounded_ring_measures_its_dashes_along_the_arc`:
   the corner pixel painted on the arc and not at radius 0, the arc's own end at `17.6px`, the shifted
   start and end of the next dash on the straight edge, and four points of the first dash painting

@@ -184,6 +184,91 @@ fn a_side_without_a_width_never_owns_a_pixel() {
     assert!(!border_stroke_on(&rect, widths(0.0), 0.0, 1, 1.5, 1.5));
 }
 
+/// The mask a square ring had before the pattern was measured along the path: a
+/// length from the rect's corner — in x for the top and bottom, in y for the left
+/// and right — with the same fitted dashes.
+fn axis_phase(
+    rect: &Rect,
+    widths: (f32, f32, f32, f32),
+    style: u8,
+    px: f32,
+    py: f32,
+) -> bool {
+    let w = [widths.0, widths.1, widths.2, widths.3];
+    let mut best: Option<(f32, usize)> = None;
+    for (distance, side) in [
+        (py - rect.y, 0usize),
+        (rect.y + rect.height - py, 2),
+        (px - rect.x, 3),
+        (rect.x + rect.width - px, 1),
+    ] {
+        if w[side] <= 0.0 {
+            continue;
+        }
+        if best.map_or(true, |chosen| distance < chosen.0) {
+            best = Some((distance, side));
+        }
+    }
+    let Some((_, side)) = best else { return false };
+    let width = w[side];
+    let length = if side == 0 || side == 2 {
+        rect.width
+    } else {
+        rect.height
+    };
+    let along = if side == 0 || side == 2 {
+        px - rect.x
+    } else {
+        py - rect.y
+    };
+    if length <= 0.0 || along < 0.0 || along >= length {
+        return false;
+    }
+    let dash = if style == 2 { width } else { width * 3.0 };
+    let count = ((length + dash) / (dash * 2.0)).floor().max(1.0);
+    let (dash, gap) = if count > 1.0 {
+        (dash, (length - count * dash) / (count - 1.0))
+    } else {
+        (length, 0.0)
+    };
+    along.rem_euclid(dash + gap) < dash
+}
+
+#[test]
+fn a_square_ring_keeps_the_phase_it_had_across_the_axis() {
+    // A ring measures its pattern along the path now, and the bottom and left
+    // sides start at the corner on their far end — so their phase is mirrored.
+    // A fitted pattern is palindromic (equal dashes at both ends, equal gaps
+    // between), so the mirrored mask is the same pixel for pixel: every pixel of
+    // several rings at radius 0 must answer exactly as the axis model did.
+    for (w, h) in [(100.0f32, 70.0f32), (120.0, 120.0), (43.0, 111.0)] {
+        let rect = Rect {
+            x: 7.0,
+            y: 3.0,
+            width: w,
+            height: h,
+        };
+        for widths in [
+            (10.0, 10.0, 10.0, 10.0),
+            (10.0, 4.0, 7.0, 2.0),
+            (5.0, 0.0, 10.0, 3.0),
+        ] {
+            for style in [1u8, 2] {
+                for y in 0..h as usize {
+                    for x in 0..w as usize {
+                        let (px, py) = (rect.x + x as f32 + 0.5, rect.y + y as f32 + 0.5);
+                        assert_eq!(
+                            border_stroke_on(&rect, widths, 0.0, style, px, py),
+                            axis_phase(&rect, widths, style, px, py),
+                            "({px}, {py}) of {w}x{h}, widths {widths:?}, style {style}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_rounded_ring_measures_its_dashes_along_the_arc() {
     // A 120x120 ring with 30px corners and a 5px dashed border. Each side owns
