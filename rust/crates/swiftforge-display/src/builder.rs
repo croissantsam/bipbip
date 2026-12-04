@@ -500,8 +500,8 @@ fn emit_self(
     // Outline: a ring *outside* the border box, so it is drawn above the border
     // and outside the box's own `overflow` clip — but inside the clip of an
     // ancestor, which is what `clip` already is here. It is the border ring of a
-    // rect inflated by `outline-offset + width`, square-cornered: no
-    // `border-radius`, and no part of layout.
+    // rect inflated by `outline-offset + width`, rounded like the box's border,
+    // and no part of layout.
     if !b.hidden && b.outline_width > 0.0 {
         if let Some((r, g, bl, alpha)) = b.outline_color {
             let br = b.border_rect();
@@ -517,6 +517,16 @@ fn emit_self(
             // ring never paints as a mirrored band.
             let grow_x = d.max(-br.width / 2.0);
             let grow_y = d.max(-br.height / 2.0);
+            // The ring follows the box's rounded corners: its outer radius is the
+            // box's radius grown by the same `offset + width` its rect grows by, so
+            // the band's inner edge keeps the border box's radius and the ring stays
+            // concentric with the border. A square box stays square — a positive
+            // offset must not round a radius-0 box, whatever it does to its edges.
+            let ring_radius = if b.border_radius > 0.0 {
+                (b.border_radius + b.outline_offset + w).max(0.0)
+            } else {
+                0.0
+            };
             list.items.push(DisplayItem {
                 node: b.node.0,
                 clip,
@@ -528,7 +538,7 @@ fn emit_self(
                         height: br.height + grow_y * 2.0,
                     },
                     colors: [(r, g, bl, alpha); 4],
-                    border_radius: 0.0,
+                    border_radius: ring_radius,
                     top: w,
                     right: w,
                     bottom: w,

@@ -54,9 +54,8 @@ is `None`, `outline_width` 0), so the display list gains no op at all.
   bands read at chosen coordinates; `overflow: hidden` cuts the 300×300 child at the box
   while the ring stays whole; the sibling starts at `y = 70` and paints over the ring's
   bottom band).
-- `border-radius` is ignored: the ring is square-cornered. A browser rounds the outline with
-  the box's radius only in its newer behaviour anyway, and CSS 2.1 says the outline is a
-  rectangle.
+- `border-radius` did not round the ring at first (it was square-cornered); 0037 makes the
+  outline follow the box's curve.
 - `outline` on a table row is cleared with the rest of the synthetic row box, like its
   border.
 

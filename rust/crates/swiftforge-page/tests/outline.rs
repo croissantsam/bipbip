@@ -37,6 +37,31 @@ impl Paint {
             .filter(|px| (px[0], px[1], px[2]) == color)
             .count()
     }
+
+    /// Red coverage per pixel: red painted over white lowers `g` by exactly the
+    /// coverage, so an antialiased arc reads as a fraction.
+    fn coverage(&self, x: usize, y: usize) -> f32 {
+        let (r, g, _) = self.at(x, y);
+        if r == 255 {
+            (255 - g) as f32 / 255.0
+        } else {
+            0.0
+        }
+    }
+
+    /// Total red coverage: the ring's painted area, arcs included.
+    fn mass(&self) -> f32 {
+        self.pixels
+            .chunks_exact(4)
+            .map(|px| {
+                if px[0] == 255 {
+                    (255 - px[1]) as f32 / 255.0
+                } else {
+                    0.0
+                }
+            })
+            .sum()
+    }
 }
 
 const GREEN: (u8, u8, u8) = (0, 255, 0);
@@ -134,6 +159,76 @@ fn a_negative_outline_offset_paints_inside_the_box() {
          outline: 4px solid #00ff00; outline-offset: -200px'></div>",
     );
     assert_eq!(paint.count(GREEN), 0, "a collapsed ring paints nothing");
+}
+
+#[test]
+fn a_rounded_outline_follows_the_border_radius() {
+    // A 100x100 box with a 20px radius and a 10px outline: the ring is the 10px
+    // band of a 120x120 rect at (10, 10) whose radius grows to 30 (20 + the 10 it
+    // is laid outwards), so both of its edges are arcs instead of square corners:
+    // (120² - (4-π)30²) - (100² - (4-π)20²) ≈ 3971 pixels.
+    let paint = Paint::of(
+        "<div style='width: 100px; height: 100px; margin: 20px; \
+         outline: 10px solid #ff0000; border-radius: 20px'></div>",
+    );
+    let corners = |r: f32| (4.0 - std::f32::consts::PI) * r * r;
+    let expected = (120.0f32 * 120.0 - corners(30.0)) - (100.0 * 100.0 - corners(20.0));
+    let mass = paint.mass();
+    assert!(
+        (mass - expected).abs() < expected * 0.02,
+        "the ring's area, both arcs antialiased: {mass} vs {expected}"
+    );
+    // The straight stretches are the band itself, crisp and opaque.
+    assert_eq!(paint.at(10, 60), (255, 0, 0), "the left band, mid-height");
+    assert_eq!(paint.at(60, 10), (255, 0, 0), "the top band, mid-width");
+    assert_eq!(paint.at(60, 125), (255, 0, 0), "the bottom band");
+    assert_eq!(paint.at(20, 60), WHITE, "the box's inside is untouched");
+    // And the corners are cut, where a square ring would paint.
+    assert!(
+        paint.coverage(10, 10) < 0.05,
+        "the corner is cropped, not squared: {}",
+        paint.coverage(10, 10)
+    );
+    assert!(
+        paint.coverage(12, 12) < 0.5,
+        "and the diagonal just inside it is still outside the arc: {}",
+        paint.coverage(12, 12)
+    );
+}
+
+#[test]
+fn rounded_outline_dashes_are_cut_by_the_corner_arcs() {
+    // The same 10px outline on the same 120x120 ring, now dashed: a dash is three
+    // widths long (30px) and the pattern starts at the rect's corner, so the first
+    // dash of the left side covers y 10..40 — straight through the 30px corner
+    // arc. With a 20px radius the pixel at (10, 15) therefore loses its dash,
+    // where the square ring paints it, while the rest of that dash at (13, 35)
+    // and the top one at (35, 13) stay painted.
+    let dashed = |radius: &str| {
+        Paint::of(&format!(
+            "<div style='width: 100px; height: 100px; margin: 20px; \
+             outline: 10px dashed #ff0000; {radius}'></div>"
+        ))
+    };
+    let square = dashed("");
+    let rounded = dashed("border-radius: 20px");
+
+    assert_eq!(square.at(10, 15), (255, 0, 0), "a square ring paints that dash");
+    assert_eq!(
+        rounded.at(10, 15),
+        WHITE,
+        "the arc cuts it away: the dash follows the rounded corner"
+    );
+    assert_eq!(rounded.at(13, 35), (255, 0, 0), "the same dash, clear of the arc");
+    assert_eq!(rounded.at(35, 13), (255, 0, 0), "and the top side's first dash");
+    assert_eq!(rounded.at(10, 60), WHITE, "the gap between the dashes is still a gap");
+    assert_eq!(rounded.at(25, 35), WHITE, "and the box's inside stays empty");
+    assert!(
+        rounded.mass() < square.mass(),
+        "the rounded ring loses its corners: {} vs {}",
+        rounded.mass(),
+        square.mass()
+    );
 }
 
 #[test]

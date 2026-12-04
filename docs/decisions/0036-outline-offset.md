@@ -57,4 +57,5 @@ a negative length.
   paints. A browser would keep drawing a band at the edge of what is left of the box.
 - An offset does not change `DisplayList::content_bottom`: the op's rect already includes it, as in
   0035.
-- `outline-offset` does not apply to `border-radius`: the ring stays square-cornered (0035).
+- `outline-offset` grows the ring's `border-radius` with its rect (0037), so the gap stays
+  uniform along a curved edge.

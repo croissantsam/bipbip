@@ -55,7 +55,39 @@ fn the_outline_is_a_ring_outside_the_border_box() {
     assert_eq!(width, 4.0, "a 4px band on every side");
     assert_eq!(colors, [(0, 255, 0, 1.0); 4], "the outline's color");
     assert_eq!(styles, [0; 4], "solid");
-    assert_eq!(radius, 0.0, "square corners, whatever border-radius says");
+    assert_eq!(radius, 0.0, "square corners: the box has no border-radius");
+}
+
+#[test]
+fn the_ring_follows_the_box_border_radius() {
+    // A 20px radius on the box puts 20px on the ring's inner edge and 30px on its
+    // outer one — the same `offset + width` its rect is laid outwards — so the op
+    // carries `border-radius + outline-offset + outline-width`.
+    let (root, list) = list(
+        "<div style='width: 100px; height: 100px; margin: 10px; border-radius: 20px; \
+         outline: 4px solid #00ff00; outline-offset: 6px'>x</div>",
+    );
+    let div = find(&root, "x").expect("the block");
+    let found = rings(&list, div.node.0);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].4, 30.0, "20 + 6 + 4, the ring's outer radius");
+
+    // A negative offset pulls the radius back with the ring: at `offset: -4px` the
+    // ring sits on the border box itself and takes the box's own radius.
+    let (root, shifted) = self::list(
+        "<div style='width: 100px; height: 100px; margin: 10px; border-radius: 20px; \
+         outline: 4px solid #00ff00; outline-offset: -4px'>x</div>",
+    );
+    let div = find(&root, "x").expect("the block");
+    assert_eq!(rings(&shifted, div.node.0)[0].4, 20.0, "the border box's radius");
+
+    // A square box stays square: the offset must not invent a radius.
+    let (root, square) = self::list(
+        "<div style='width: 100px; height: 100px; margin: 10px; \
+         outline: 4px solid #00ff00; outline-offset: 6px'>x</div>",
+    );
+    let div = find(&root, "x").expect("the block");
+    assert_eq!(rings(&square, div.node.0)[0].4, 0.0, "square corners stay square");
 }
 
 #[test]
