@@ -63,6 +63,9 @@ pub(crate) fn resolve_border(
     let mut style_code: Option<u8> = None;
 
     for (idx, side) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
+        // `border-left: 2px dashed #f00` is a shorthand of its own, ahead of the
+        // box-wide `border` one and behind the side's longhands.
+        let side_shorthand = style.get(&format!("border-{side}")).and_then(css_text);
         let side_style = style
             .get(&format!("border-{side}-style"))
             .and_then(css_text)
@@ -72,6 +75,7 @@ pub(crate) fn resolve_border(
                     None => String::new(),
                 })
             })
+            .or_else(|| side_shorthand.as_deref().and_then(shorthand_style))
             .or_else(|| shorthand.as_deref().and_then(shorthand_style))
             .unwrap_or_default();
         let side_style = side_style.trim().to_ascii_lowercase();
@@ -98,6 +102,11 @@ pub(crate) fn resolve_border(
                     None => v.to_px(font_size, container),
                 })
             })
+            .or_else(|| {
+                side_shorthand
+                    .as_deref()
+                    .and_then(|s| shorthand_width(s, font_size, container))
+            })
             .or_else(|| shorthand.as_deref().and_then(|s| shorthand_width(s, font_size, container)))
             .unwrap_or(0.0);
         if side_width <= 0.0 {
@@ -118,6 +127,12 @@ pub(crate) fn resolve_border(
                     Some(s) => swiftforge_css::Value::Raw(pick_shorthand(&s, idx)).to_rgba(),
                     None => v.to_rgba(),
                 })
+            })
+            .or_else(|| {
+                side_shorthand
+                    .as_deref()
+                    .and_then(shorthand_color)
+                    .map(|c| (c.0, c.1, c.2, 1.0))
             })
             .or_else(|| shorthand.as_deref().and_then(shorthand_color).map(|c| (c.0, c.1, c.2, 1.0)))
             .unwrap_or((current_color.0, current_color.1, current_color.2, 1.0));

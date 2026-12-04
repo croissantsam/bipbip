@@ -113,3 +113,29 @@ fn a_one_pixel_dotted_border_still_alternates() {
     assert_eq!(paint.at(102, 100), 1.0, "an on pixel of the top edge");
     assert_eq!(paint.at(103, 100), 0.0, "and the off pixel next to it");
 }
+
+#[test]
+fn a_single_sided_dashed_border_paints_its_whole_strip() {
+    // `border-left: 10px dashed` only: the border box is 110x100 at (100, 100),
+    // and the ring is just the left strip, 10 columns of 100 rows. A 100px side
+    // fits two 30px dashes with a 40px gap, so each column keeps 60 of its rows:
+    // 10 x 60 = 600. Before zero-width sides were ignored, the top-left triangle
+    // of the strip (45 pixels) was attributed to the unpainted top side.
+    let paint = Paint::of(
+        "<div style='width: 100px; height: 100px; margin: 100px; \
+         border-left: 10px dashed #ff0000'></div>",
+    );
+    assert_eq!(paint.mass(), 600.0, "the whole strip, cut into dashes");
+    assert_eq!(
+        paint.at(100, 100),
+        1.0,
+        "the top of the strip is painted, not left to the zero-width top side"
+    );
+    assert_eq!(paint.at(109, 100), 1.0, "and so is its top-right corner");
+    // The first dash runs y 100..129, the gap 130..169, the second dash 170..199.
+    assert_eq!(paint.at(105, 129), 1.0, "the dash ends at 30");
+    assert_eq!(paint.at(105, 130), 0.0, "the gap starts");
+    assert_eq!(paint.at(105, 169), 0.0, "the gap ends");
+    assert_eq!(paint.at(105, 170), 1.0, "the second dash");
+    assert_eq!(paint.at(105, 199), 1.0, "which reaches the bottom corner");
+}

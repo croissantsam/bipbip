@@ -578,20 +578,28 @@ pub fn border_stroke_on(
         return true;
     }
     let (top, right, bottom, left) = widths;
-    // The side whose outer edge this pixel is nearest to, with its length: the
-    // vertical sides are measured in y and run the box's height.
-    let mut best = (py - rect.y, px - rect.x, top, rect.width);
+    // The side whose outer edge this pixel is nearest to, among the sides that
+    // actually paint: a zero-width side is not part of the ring, and letting it
+    // win the nearest-edge test would leave the rows it happens to be closest to
+    // unpainted — `border-left: 2px dashed` lost the top of its strip that way.
+    let mut best: Option<(f32, f32, f32, f32)> = None;
     for (distance, along, width, length) in [
+        (py - rect.y, px - rect.x, top, rect.width),
         (rect.y + rect.height - py, px - rect.x, bottom, rect.width),
         (px - rect.x, py - rect.y, left, rect.height),
         (rect.x + rect.width - px, py - rect.y, right, rect.height),
     ] {
-        if distance < best.0 {
-            best = (distance, along, width, length);
+        if width <= 0.0 {
+            continue;
+        }
+        if best.map_or(true, |chosen| distance < chosen.0) {
+            best = Some((distance, along, width, length));
         }
     }
-    let (_, along, width, length) = best;
-    if width <= 0.0 || length <= 0.0 || along < 0.0 || along >= length {
+    let Some((_, along, width, length)) = best else {
+        return false;
+    };
+    if length <= 0.0 || along < 0.0 || along >= length {
         return false;
     }
     let dash = if style == 2 { width } else { width * 3.0 };

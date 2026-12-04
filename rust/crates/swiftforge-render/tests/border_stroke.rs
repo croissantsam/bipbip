@@ -114,7 +114,54 @@ fn the_nearest_side_owns_a_corner_pixel() {
     assert!(border_stroke_on(&rect, w, 1, 1.5, 9.5));
     // (9.5, 1.5) is the mirror image and is painted by the top side.
     assert!(border_stroke_on(&rect, w, 1, 9.5, 1.5));
-    // A zero-width side never paints, whatever the pattern says.
+    // A side with no width is not part of the ring: the pixel it would have owned
+    // now belongs to the nearest side that does paint, here the top one.
     let w = (10.0, 10.0, 10.0, 0.0);
-    assert!(!border_stroke_on(&rect, w, 1, 0.5, 9.5));
+    assert!(
+        border_stroke_on(&rect, w, 1, 0.5, 9.5),
+        "the top side owns it now, and its dash starts at the corner"
+    );
+    // …and it follows the top side's pattern, which is measured in x: at y 30 the
+    // left side's own pattern would be in its gap, but the top one still paints.
+    assert!(border_stroke_on(&rect, w, 1, 0.5, 30.5), "the top side's x pattern");
+    assert!(
+        !border_stroke_on(&rect, widths(10.0), 1, 0.5, 30.5),
+        "while with a left border the same pixel is in the left's gap"
+    );
+}
+
+#[test]
+fn a_side_without_a_width_never_owns_a_pixel() {
+    // `border-left: 2px dashed` only: the strip is 2px wide, and the rows nearest
+    // the (zero-width) top edge used to be attributed to it and dropped, so the
+    // paint started a few rows down. Every row of the strip belongs to the left.
+    let rect = box_120();
+    let w = (0.0, 0.0, 0.0, 2.0);
+    assert!(
+        border_stroke_on(&rect, w, 1, 1.5, 0.5),
+        "the very first row of the strip is painted"
+    );
+    assert!(border_stroke_on(&rect, w, 1, 1.5, 2.5));
+    assert!(border_stroke_on(&rect, w, 1, 1.5, 5.5), "the 6px dash ends at 6");
+    assert!(
+        !border_stroke_on(&rect, w, 1, 1.5, 6.5),
+        "and the gap follows"
+    );
+
+    // The same for a bottom-only border, measured along the bottom side's x.
+    let w = (0.0, 0.0, 10.0, 0.0);
+    assert!(
+        border_stroke_on(&rect, w, 1, 0.5, 119.5),
+        "the bottom strip's first column"
+    );
+    assert!(border_stroke_on(&rect, w, 1, 29.5, 119.5), "its 30px dash");
+    assert!(!border_stroke_on(&rect, w, 1, 30.5, 119.5), "then the gap");
+
+    // A right-only border keeps its pattern too, from its own corner.
+    let w = (0.0, 4.0, 0.0, 0.0);
+    assert!(border_stroke_on(&rect, w, 1, 119.5, 0.5), "2 x 4px dash");
+    assert!(!border_stroke_on(&rect, w, 1, 119.5, 12.5));
+
+    // No side paints, so nothing is painted.
+    assert!(!border_stroke_on(&rect, widths(0.0), 1, 1.5, 1.5));
 }
