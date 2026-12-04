@@ -62,6 +62,19 @@ pub fn translucent(rect: Rect, radius: f32, color: (u8, u8, u8), opacity: f32) -
 
 /// A border ring of one `width` and one color on all four sides, drawn solid.
 pub fn ring(rect: Rect, radius: f32, width: f32, color: (u8, u8, u8)) -> Paint {
+    translucent_ring(rect, radius, width, color, 1.0)
+}
+
+/// The same ring at `opacity`: the engine blends `opacity × the side's own alpha ×
+/// the ring's coverage` once, the reference composites the even-odd path at
+/// `alpha × opacity`.
+pub fn translucent_ring(
+    rect: Rect,
+    radius: f32,
+    width: f32,
+    color: (u8, u8, u8),
+    opacity: f32,
+) -> Paint {
     Paint::BorderRect {
         rect,
         colors: [(color.0, color.1, color.2, 1.0); 4],
@@ -70,7 +83,7 @@ pub fn ring(rect: Rect, radius: f32, width: f32, color: (u8, u8, u8)) -> Paint {
         right: width,
         bottom: width,
         left: width,
-        opacity: 1.0,
+        opacity,
         styles: [0; 4],
     }
 }
@@ -85,6 +98,20 @@ pub fn shadow(
     spread: f32,
     color: (u8, u8, u8),
 ) -> Paint {
+    translucent_shadow(rect, radius, dx, dy, spread, color, 1.0)
+}
+
+/// The same hard shadow at `opacity`: the silhouette is painted once, at the same
+/// coverage, whatever the alpha.
+pub fn translucent_shadow(
+    rect: Rect,
+    radius: f32,
+    dx: f32,
+    dy: f32,
+    spread: f32,
+    color: (u8, u8, u8),
+    opacity: f32,
+) -> Paint {
     Paint::BoxShadow {
         rect,
         border_radius: radius,
@@ -93,7 +120,7 @@ pub fn shadow(
         blur: 0.0,
         spread,
         color,
-        opacity: 1.0,
+        opacity,
         inset: false,
     }
 }

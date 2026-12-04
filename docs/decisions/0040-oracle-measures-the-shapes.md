@@ -67,7 +67,9 @@ The instrument is five steps, each with a geometry test and a pixel test:
   larger than the shape changes nothing, a hard shadow is the silhouette grown by its spread, a
   square box's shadow stays square, and an inset shadow is refused.
 - `tests/opacity_and_overlap.rs` — the blends: a fill at half opacity inks half its area (and a
-  rounded one at 0.35), two overlapping fills paint `2800 px²` — the union, never the sum — and the
+  rounded one at 0.35), a ring and a hard shadow at half opacity ink half their ring and their
+  silhouette — so the border path and the shadow path are exercised with an alpha below one, not
+  only the fill — two overlapping fills paint `2800 px²` (the union, never the sum), and the
   overlap holds half of the second ink over the first, so swapping the two ops moves it by tens of
   levels and the corpus can see the order.
 
@@ -88,6 +90,8 @@ Measured, at tolerance 16 and a 0.5 % budget:
 | 40×40 fill at opacity 0.5 | 1600 | 0 | 0.00 | 0 |
 | 60×60 fill, r20, at opacity 0.35 | 3308 | 2 | 1.00 | 0 |
 | two 40×40 fills, CLAY at 0.5 overlapping INK | 2800 | 0 | 0.00 | 0 |
+| ring 100×60, r16, w8, at 0.5 | 2212 | 7 | 0.02 | 0 |
+| hard shadow 52×52, r14, at 0.5 | 2568 | 7 | 0.01 | 0 |
 
 Both painters also hold the analytic area of every shape to `2 px²`: the engine reads high by at
 most `1.3 px²` (0.02 % of a 6000 px² shape) and the reference within `0.5 px²`. A radius or an
@@ -109,7 +113,9 @@ was already there for SVG), and nothing in the library the shell links.
 - **A partial opacity is a level off by construction.** The engine blends with the `f32` opacity,
   the reference with the 8-bit alpha it rounds it to: a translucent shape therefore sits a level
   from the reference everywhere, not only on its edge (mean `1.00`, max `2` on the 0.35 fill), and
-  the budget absorbs it. An opacity applied twice, or dropped, is not a level of difference but
+  up to `7` where an antialiased edge meets it, because there a 4×4 supersample and a `2/255` alpha
+  difference both land on a half-covered pixel (the ring and the shadow at 0.5). The budget absorbs
+  it. An opacity applied twice, or dropped, is not a level of difference but
   half an area, and the geometry test reads that.
 - **One 1/16 coverage step is invisible to it.** A corner may be `14` levels from the analytic
   circle and the budget absorbs it; an error smaller than a quarter-pixel's coverage cannot be
