@@ -64,16 +64,11 @@ fn half_clipped_shadow() -> DisplayList {
     )
 }
 
-/// What a rounded clip of `radius` takes out of a square corner: the corner square
-/// minus the quarter disc inside it, `r² − πr²/4`.
-fn rounded_corner_loss(radius: f32) -> f32 {
-    radius * radius - PI * radius * radius / 4.0
-}
-
 /// A square 100x60 ring at half opacity under a rounded clip on the ring's own box:
-/// the clip's corner discs turn on the ring's four outer corners exactly, so each
-/// loses `8² − π8²/4` of ink and the rest is the ring. A clip treated as square — the
-/// shape is wholly inside its box — would ink the ring whole, `55 px²` more.
+/// the clip's corner discs are centred on the ring's inner corners, so each outer
+/// corner keeps exactly the quarter disc inside it, and the ring under the clip is
+/// the clip's rounded rect minus its hollow. A clip treated as square — the shape is
+/// wholly inside its box — would ink the ring whole, `55 px²` more.
 fn rounded_clipped_ring() -> DisplayList {
     one(
         ring_with_alpha(rect(10.0, 10.0, 100.0, 60.0), 0.0, 8.0, INK, 1.0, 0.5),
@@ -104,16 +99,17 @@ fn rounded_clipped_shadow() -> DisplayList {
 /// between the two clips half. A painter that handed one clip to both ops would land
 /// on `0.75 · inner`, `1800 px²` short.
 fn double_clipped_fills() -> DisplayList {
+    let paint = translucent(rect(10.0, 10.0, 100.0, 100.0), 0.0, INK, 0.5);
     layers(vec![
         (
-            translucent(rect(10.0, 10.0, 100.0, 100.0), 0.0, INK, 0.5),
+            paint.clone(),
             Some(Clip {
                 rect: rect(20.0, 20.0, 80.0, 80.0),
                 radius: 20.0,
             }),
         ),
         (
-            translucent(rect(10.0, 10.0, 100.0, 100.0), 0.0, INK, 0.5),
+            paint,
             Some(Clip {
                 rect: rect(10.0, 10.0, 100.0, 100.0),
                 radius: 20.0,
@@ -339,7 +335,10 @@ fn a_translucent_ring_and_shadow_under_a_clip_ink_their_share() {
 /// the engine folds the clip's coverage in per pixel; neither may lose a factor.
 #[test]
 fn a_translucent_ring_and_shadow_under_a_rounded_clip_ink_the_rounded_share() {
-    let ring = ring_area(100.0, 60.0, 0.0, 8.0) - 4.0 * rounded_corner_loss(8.0);
+    // The clip's radius is the border width, so its corner discs sit on the ring's
+    // inner corners: what it keeps is its own rounded rect minus the hollow.
+    let border = 8.0;
+    let ring = rounded_area(100.0, 60.0, border) - (100.0 - 2.0 * border) * (60.0 - 2.0 * border);
     let shadow = rounded_area(52.0, 52.0, 14.0);
     for (shape, list, area) in [
         (

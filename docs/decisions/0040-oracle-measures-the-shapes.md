@@ -75,8 +75,9 @@ The instrument is five steps, each with a geometry test and a pixel test:
   their area — half by the clip, half by the alpha — where the reference stops filling the canvas
   and composites a layer through a mask, and the covered mask is exactly half of the unclipped one
   (`1106` of `2212`, `1284` of `2568`), a **rounded** clip puts that mask's corner bands in play — a
-  square ring under a clip of its own box at radius 8 loses `4 × (8² − π8²/4)` of ink and a square
-  shadow under a 14px clip inks the clip's rounded area, both halved by the opacity — two fills at
+  square ring under a clip of its own box at radius 8 keeps the clip's rounded rect minus its hollow
+  (`2249` of `2304 px²`) and a square shadow under a 14px clip inks the clip's rounded area, both
+  halved by the opacity — two fills at
   `0.5`, each under its own rounded clip, stack to `0.5 · outer + 0.25 · inner` (one ink, so the two
   blends compose linearly and the area stays exact; a clip shared by both ops would be `1800 px²`
   short), two overlapping fills paint `2800 px²` (the union, never the sum), and the
