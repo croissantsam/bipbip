@@ -57,6 +57,6 @@ pub use diff::{Budget, Diff, Worst};
 pub use path::{chords_per_quarter, clamp_radius};
 pub use picture::{coverage_sum, ours, reference, Picture};
 pub use scene::{
-    fill, one, rect, ring, shadow, stack, translucent, translucent_ring, translucent_shadow, CLAY,
-    INK,
+    fill, one, rect, ring, ring_with_alpha, shadow, stack, translucent, translucent_ring,
+    translucent_shadow, CLAY, INK,
 };

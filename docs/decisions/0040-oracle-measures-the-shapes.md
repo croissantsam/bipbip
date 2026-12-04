@@ -69,7 +69,9 @@ The instrument is five steps, each with a geometry test and a pixel test:
 - `tests/opacity_and_overlap.rs` — the blends: a fill at half opacity inks half its area (and a
   rounded one at 0.35), a ring and a hard shadow at half opacity ink half their ring and their
   silhouette — so the border path and the shadow path are exercised with an alpha below one, not
-  only the fill — two overlapping fills paint `2800 px²` (the union, never the sum), and the
+  only the fill — a ring whose sides carry `0.5` **and** whose box opacity is `0.5` inks a quarter,
+  the same picture as a single `0.25` to the pixel (the one op the display list gives two alphas),
+  two overlapping fills paint `2800 px²` (the union, never the sum), and the
   overlap holds half of the second ink over the first, so swapping the two ops moves it by tens of
   levels and the corpus can see the order.
 
@@ -92,6 +94,8 @@ Measured, at tolerance 16 and a 0.5 % budget:
 | two 40×40 fills, CLAY at 0.5 overlapping INK | 2800 | 0 | 0.00 | 0 |
 | ring 100×60, r16, w8, at 0.5 | 2212 | 7 | 0.02 | 0 |
 | hard shadow 52×52, r14, at 0.5 | 2568 | 7 | 0.01 | 0 |
+| ring 100×60, r16, w8, colour alpha 0.5 × opacity 0.5 | 2212 | 4 | 0.04 | 0 |
+| hard shadow 52×52, r14, at 0.25 | 2568 | 4 | 0.02 | 0 |
 
 Both painters also hold the analytic area of every shape to `2 px²`: the engine reads high by at
 most `1.3 px²` (0.02 % of a 6000 px² shape) and the reference within `0.5 px²`. A radius or an
@@ -103,6 +107,12 @@ was already there for SVG), and nothing in the library the shell links.
 
 ## Limits
 
+- **A shadow has one alpha, not two.** The `BoxShadow` op has no colour alpha: the builder folds
+  `shadow.color.3` into the opacity (`opacity: box_opacity * shadow.color.3`), so `rgba(…, 0.5)` on
+  an `opacity: 0.5` box reaches both painters as `0.25` and the corpus can compare that quarter —
+  not the multiplication. The multiplication is pinned where it happens, by
+  `swiftforge-display/tests/shadow_opacity.rs`, which reads the op the builder emits for four
+  combinations of the two factors.
 - **What it cannot compare keeps its own tests.** Dashes and dots (`border_stroke.rs`,
   `dashed_border.rs`), rings whose sides differ (`border_stroke.rs`), blurred and inset shadows
   (`box_shadow` tests), text, gradients and images: the reference refuses them, so they are still

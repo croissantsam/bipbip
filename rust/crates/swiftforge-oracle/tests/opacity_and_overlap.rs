@@ -8,8 +8,8 @@
 use std::f32::consts::PI;
 
 use swiftforge_oracle::{
-    coverage_sum, fill, one, ours, rect, reference, stack, translucent, translucent_ring,
-    translucent_shadow, Budget, Diff, CLAY, INK,
+    coverage_sum, fill, one, ours, rect, reference, ring_with_alpha, stack, translucent,
+    translucent_ring, translucent_shadow, Budget, Diff, CLAY, INK,
 };
 
 fn rounded_area(width: f32, height: f32, radius: f32) -> f32 {
@@ -140,6 +140,42 @@ fn a_partial_opacity_ring_paints_its_share_of_the_ring() {
     }
 }
 
+/// The ring is the one op the display list gives two alphas: the colour's own, per
+/// side, and the box's. The painter multiplies them, so `0.5` and `0.5` ink a
+/// quarter — the same picture as a single `0.25` opacity, to the pixel, and twice
+/// as far from either factor alone.
+#[test]
+fn a_ring_with_a_half_alpha_colour_and_half_opacity_inks_a_quarter() {
+    let box_rect = rect(10.0, 10.0, 100.0, 60.0);
+    let (radius, width) = (16.0, 8.0);
+    let area = rounded_area(100.0, 60.0, radius) - rounded_area(84.0, 44.0, radius - width);
+    let expected = area * 0.25;
+    let both = one(ring_with_alpha(box_rect, radius, width, INK, 0.5, 0.5), None);
+    for (name, picture) in [
+        ("engine", ours(&both, 120, 120)),
+        ("reference", reference(&both, 120, 120)),
+    ] {
+        let measured = coverage_sum(&picture, INK);
+        assert!(
+            (measured - expected).abs() < level(area),
+            "{name} inks {measured} px², a quarter of {area} is {expected}"
+        );
+    }
+
+    // The product, not one of its factors: 0.5 x 0.5 must be 0.25 exactly, and must
+    // not pass for either 0.5 (one factor dropped) or 0.5 x 1.0.
+    let quarter = one(ring_with_alpha(box_rect, radius, width, INK, 1.0, 0.25), None);
+    Diff::between(&ours(&both, 120, 120), &ours(&quarter, 120, 120), Budget::EXACT)
+        .assert_within("0.5 x 0.5 against a 0.25 opacity");
+    let half = one(ring_with_alpha(box_rect, radius, width, INK, 0.5, 1.0), None);
+    let diff = Diff::between(&ours(&both, 120, 120), &ours(&half, 120, 120), Budget::EXACT);
+    assert!(
+        !diff.passes(),
+        "a ring at 0.5 must not pass for a quarter: {}",
+        diff.describe()
+    );
+}
+
 /// A hard shadow at partial opacity is the same silhouette, inked less: the spread
 /// grows the area the same way, and a square box still has square corners.
 #[test]
@@ -169,6 +205,32 @@ fn a_partial_opacity_shadow_paints_its_share_of_the_silhouette() {
     }
 }
 
+/// The shadow op carries one alpha, not two: the builder folds the colour's own
+/// into the opacity (`opacity: box_opacity * shadow.color.3`), so `rgba(…, 0.5)` on
+/// an `opacity: 0.5` box reaches the painter as `0.25`. That quarter is what the
+/// corpus compares here; the multiplication itself is pinned where it happens, in
+/// `swiftforge-display/tests/shadow_opacity.rs`.
+#[test]
+fn a_shadow_at_a_quarter_paints_a_quarter_of_its_silhouette() {
+    let spread = 6.0;
+    let area = rounded_area(40.0 + spread * 2.0, 40.0 + spread * 2.0, 8.0 + spread);
+    let expected = area * 0.25;
+    let list = one(
+        translucent_shadow(rect(30.0, 30.0, 40.0, 40.0), 8.0, 4.0, 4.0, spread, INK, 0.25),
+        None,
+    );
+    for (name, picture) in [
+        ("engine", ours(&list, 100, 100)),
+        ("reference", reference(&list, 100, 100)),
+    ] {
+        let measured = coverage_sum(&picture, INK);
+        assert!(
+            (measured - expected).abs() < level(area),
+            "{name} inks {measured} px², a quarter of {area} is {expected}"
+        );
+    }
+}
+
 /// The pixel test: the blended shapes of this step, measured against the reference
 /// at the corpus budget.
 #[test]
@@ -187,11 +249,18 @@ fn the_blended_shapes_match_the_reference_within_budget() {
         translucent_shadow(rect(30.0, 30.0, 40.0, 40.0), 8.0, 4.0, 4.0, 6.0, INK, 0.5),
         None,
     );
+    let quarter_ring = one(ring_with_alpha(rect(10.0, 10.0, 100.0, 60.0), 16.0, 8.0, INK, 0.5, 0.5), None);
+    let quarter_shadow = one(
+        translucent_shadow(rect(30.0, 30.0, 40.0, 40.0), 8.0, 4.0, 4.0, 6.0, INK, 0.25),
+        None,
+    );
     for (shape, list) in [
         ("a square at half opacity", &half),
         ("a rounded fill at 0.35", &soft_corner),
         ("a 8px ring with 16px corners at half opacity", &ring),
         ("a hard shadow at half opacity", &shadow),
+        ("a ring at 0.5 colour alpha and 0.5 opacity", &quarter_ring),
+        ("a shadow at a quarter", &quarter_shadow),
         ("two overlapping fills", &overlapped),
     ] {
         let diff = Diff::between(

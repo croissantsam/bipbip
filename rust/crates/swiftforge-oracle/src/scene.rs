@@ -62,7 +62,7 @@ pub fn translucent(rect: Rect, radius: f32, color: (u8, u8, u8), opacity: f32) -
 
 /// A border ring of one `width` and one color on all four sides, drawn solid.
 pub fn ring(rect: Rect, radius: f32, width: f32, color: (u8, u8, u8)) -> Paint {
-    translucent_ring(rect, radius, width, color, 1.0)
+    ring_with_alpha(rect, radius, width, color, 1.0, 1.0)
 }
 
 /// The same ring at `opacity`: the engine blends `opacity × the side's own alpha ×
@@ -75,9 +75,24 @@ pub fn translucent_ring(
     color: (u8, u8, u8),
     opacity: f32,
 ) -> Paint {
+    ring_with_alpha(rect, radius, width, color, 1.0, opacity)
+}
+
+/// A ring whose four sides carry their own source alpha **and** the box its
+/// opacity: two independent numbers the painter multiplies, so `0.5` and `0.5` ink
+/// a quarter of the ring, not half. A shadow has no such pair — its colour alpha is
+/// folded into the opacity before it reaches the display list.
+pub fn ring_with_alpha(
+    rect: Rect,
+    radius: f32,
+    width: f32,
+    color: (u8, u8, u8),
+    color_alpha: f32,
+    opacity: f32,
+) -> Paint {
     Paint::BorderRect {
         rect,
-        colors: [(color.0, color.1, color.2, 1.0); 4],
+        colors: [(color.0, color.1, color.2, color_alpha); 4],
         border_radius: radius,
         top: width,
         right: width,
