@@ -5,13 +5,14 @@
 //! `f32` opacity is what both painters actually use; two fills that overlap are
 //! composed twice, in order, which no single-shape test can see; and a translucent
 //! op under a clip is where the reference stops filling the canvas and composites a
-//! layer through a mask.
+//! layer through a mask. A rounded clip puts that mask's corner bands in play, and
+//! two clipped ops stacked is where one op's mask must not reach the other's layer.
 
 use std::f32::consts::PI;
 
 use swiftforge_display::{Clip, DisplayList};
 use swiftforge_oracle::{
-    coverage_sum, fill, one, ours, rect, reference, ring_with_alpha, stack, translucent,
+    coverage_sum, fill, layers, one, ours, rect, reference, ring_with_alpha, stack, translucent,
     translucent_shadow, Budget, Diff, CLAY, INK,
 };
 
@@ -61,6 +62,64 @@ fn half_clipped_shadow() -> DisplayList {
             radius: 0.0,
         }),
     )
+}
+
+/// What a rounded clip of `radius` takes out of a square corner: the corner square
+/// minus the quarter disc inside it, `r² − πr²/4`.
+fn rounded_corner_loss(radius: f32) -> f32 {
+    radius * radius - PI * radius * radius / 4.0
+}
+
+/// A square 100x60 ring at half opacity under a rounded clip on the ring's own box:
+/// the clip's corner discs turn on the ring's four outer corners exactly, so each
+/// loses `8² − π8²/4` of ink and the rest is the ring. A clip treated as square — the
+/// shape is wholly inside its box — would ink the ring whole, `55 px²` more.
+fn rounded_clipped_ring() -> DisplayList {
+    one(
+        ring_with_alpha(rect(10.0, 10.0, 100.0, 60.0), 0.0, 8.0, INK, 1.0, 0.5),
+        Some(Clip {
+            rect: rect(10.0, 10.0, 100.0, 60.0),
+            radius: 8.0,
+        }),
+    )
+}
+
+/// A square 40x40 box's hard shadow grown by 6, at half opacity, under a rounded clip
+/// on the silhouette's own box: the clip is strictly inside the silhouette, so the
+/// shadow inks the clip's rounded area — corner bands included, which no square clip
+/// ever touches.
+fn rounded_clipped_shadow() -> DisplayList {
+    one(
+        translucent_shadow(rect(30.0, 30.0, 40.0, 40.0), 0.0, 4.0, 4.0, 6.0, INK, 0.5),
+        Some(Clip {
+            rect: rect(28.0, 28.0, 52.0, 52.0),
+            radius: 14.0,
+        }),
+    )
+}
+
+/// Two half-opacity fills of one ink, each under its own rounded clip, the inner clip
+/// strictly inside the outer. One ink keeps the stack exact: two blends of 0.5 compose
+/// to `1 − 0.5² = 0.75`, so the inner region is inked three quarters and the ring
+/// between the two clips half. A painter that handed one clip to both ops would land
+/// on `0.75 · inner`, `1800 px²` short.
+fn double_clipped_fills() -> DisplayList {
+    layers(vec![
+        (
+            translucent(rect(10.0, 10.0, 100.0, 100.0), 0.0, INK, 0.5),
+            Some(Clip {
+                rect: rect(20.0, 20.0, 80.0, 80.0),
+                radius: 20.0,
+            }),
+        ),
+        (
+            translucent(rect(10.0, 10.0, 100.0, 100.0), 0.0, INK, 0.5),
+            Some(Clip {
+                rect: rect(10.0, 10.0, 100.0, 100.0),
+                radius: 20.0,
+            }),
+        ),
+    ])
 }
 
 /// A fill at half opacity inks half the pixels it would ink whole, and both
@@ -274,6 +333,62 @@ fn a_translucent_ring_and_shadow_under_a_clip_ink_their_share() {
     }
 }
 
+/// A rounded clip keeps its corner bands under an alpha: the ring loses the four
+/// `r² − πr²/4` bites the clip takes and the shadow inks exactly the clip's rounded
+/// area, each halved by the opacity. The reference composites these through a mask and
+/// the engine folds the clip's coverage in per pixel; neither may lose a factor.
+#[test]
+fn a_translucent_ring_and_shadow_under_a_rounded_clip_ink_the_rounded_share() {
+    let ring = ring_area(100.0, 60.0, 0.0, 8.0) - 4.0 * rounded_corner_loss(8.0);
+    let shadow = rounded_area(52.0, 52.0, 14.0);
+    for (shape, list, area) in [
+        (
+            "a square ring at half opacity under an 8px rounded clip",
+            rounded_clipped_ring(),
+            ring,
+        ),
+        (
+            "a square shadow at half opacity under a 14px rounded clip",
+            rounded_clipped_shadow(),
+            shadow,
+        ),
+    ] {
+        let expected = area * 0.5;
+        for (name, picture) in [
+            ("engine", ours(&list, 140, 140)),
+            ("reference", reference(&list, 140, 140)),
+        ] {
+            let measured = coverage_sum(&picture, INK);
+            assert!(
+                (measured - expected).abs() < level(area),
+                "{shape}: {name} inks {measured} px², half of {area} is {expected}"
+            );
+        }
+    }
+}
+
+/// Two ops stacked, one clip each: the inner region is inked twice, the ring between
+/// the two clips once, and the whole area is exact because the ink is the same on both
+/// sides. A clip reused for both ops moves the area by `1800 px²`, far outside a
+/// one-level tolerance.
+#[test]
+fn two_clipped_fills_stack_one_layer_each() {
+    let list = double_clipped_fills();
+    let outer = rounded_area(100.0, 100.0, 20.0);
+    let inner = rounded_area(80.0, 80.0, 20.0);
+    let expected = 0.5 * outer + 0.25 * inner;
+    for (name, picture) in [
+        ("engine", ours(&list, 140, 140)),
+        ("reference", reference(&list, 140, 140)),
+    ] {
+        let measured = coverage_sum(&picture, INK);
+        assert!(
+            (measured - expected).abs() < level(outer),
+            "{name} inks {measured} px², half of {outer} plus a quarter of {inner} is {expected}"
+        );
+    }
+}
+
 /// The pixel test: the blended shapes of this step, measured against the reference
 /// at the corpus budget.
 #[test]
@@ -302,6 +417,9 @@ fn the_blended_shapes_match_the_reference_within_budget() {
     ]);
     let clipped_ring = half_clipped_ring();
     let clipped_shadow = half_clipped_shadow();
+    let rounded_clip_ring = rounded_clipped_ring();
+    let rounded_clip_shadow = rounded_clipped_shadow();
+    let double_clipped = double_clipped_fills();
     for (shape, list) in [
         ("a square at half opacity", &half),
         ("a rounded fill at 0.35", &soft_corner),
@@ -311,6 +429,15 @@ fn the_blended_shapes_match_the_reference_within_budget() {
         ("a shadow at a quarter", &quarter_shadow),
         ("a ring at half opacity under a half clip", &clipped_ring),
         ("a shadow at half opacity under a half clip", &clipped_shadow),
+        (
+            "a square ring at half opacity under an 8px rounded clip",
+            &rounded_clip_ring,
+        ),
+        (
+            "a square shadow at half opacity under a 14px rounded clip",
+            &rounded_clip_shadow,
+        ),
+        ("two clipped fills stacked", &double_clipped),
         ("two overlapping fills", &overlapped),
     ] {
         let diff = Diff::between(

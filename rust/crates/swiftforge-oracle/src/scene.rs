@@ -22,23 +22,25 @@ pub fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
 
 /// A list of one op, optionally clipped.
 pub fn one(paint: Paint, clip: Option<Clip>) -> DisplayList {
-    DisplayList::from_items(vec![DisplayItem {
-        node: 0,
-        paint,
-        clip,
-    }])
+    layers(vec![(paint, clip)])
 }
 
 /// Several ops on one canvas, blended in the order given: what the engine does,
 /// one paint at a time.
 pub fn stack(paints: Vec<Paint>) -> DisplayList {
+    layers(paints.into_iter().map(|paint| (paint, None)).collect())
+}
+
+/// Several ops on one canvas, each with its own clip. A clip belongs to the op
+/// that declared it — the painter builds one layer per op — so one op's mask must
+/// never reach another's, however the two overlap.
+pub fn layers(ops: Vec<(Paint, Option<Clip>)>) -> DisplayList {
     DisplayList::from_items(
-        paints
-            .into_iter()
-            .map(|paint| DisplayItem {
+        ops.into_iter()
+            .map(|(paint, clip)| DisplayItem {
                 node: 0,
                 paint,
-                clip: None,
+                clip,
             })
             .collect(),
     )

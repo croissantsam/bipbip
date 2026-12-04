@@ -15,7 +15,10 @@
 //! Shapes `tiny-skia` can express exactly as the engine draws them: a square or
 //! rounded fill, at full or partial opacity, an even-odd ring of one width and one
 //! color, a hard `box-shadow`, a rounded clip, and several fills blended in order
-//! where they overlap. A fill, a ring and a shadow can each be painted at a partial
+//! where they overlap. Several ops can be stacked, each under its own clip: the
+//! reference builds one layer per op and composites each through its own mask.
+//!
+//! A fill, a ring and a shadow can each be painted at a partial
 //! opacity, clipped or not, and the ring can carry a source alpha on top of the box
 //! opacity. Each is built from the engine's own [`swiftforge_display`]
 //! types, so the oracle mirrors an input, never a parallel description of one.
@@ -58,6 +61,6 @@ pub use diff::{Budget, Diff, Worst};
 pub use path::{chords_per_quarter, clamp_radius};
 pub use picture::{coverage_sum, ours, reference, Picture};
 pub use scene::{
-    fill, one, rect, ring, ring_with_alpha, shadow, stack, translucent, translucent_shadow, CLAY,
-    INK,
+    fill, layers, one, rect, ring, ring_with_alpha, shadow, stack, translucent,
+    translucent_shadow, CLAY, INK,
 };

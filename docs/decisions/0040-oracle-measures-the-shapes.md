@@ -74,7 +74,12 @@ The instrument is five steps, each with a geometry test and a pixel test:
   a ring and a shadow at half opacity under a clip cut at their symmetry axis ink a quarter of
   their area — half by the clip, half by the alpha — where the reference stops filling the canvas
   and composites a layer through a mask, and the covered mask is exactly half of the unclipped one
-  (`1106` of `2212`, `1284` of `2568`), two overlapping fills paint `2800 px²` (the union, never the sum), and the
+  (`1106` of `2212`, `1284` of `2568`), a **rounded** clip puts that mask's corner bands in play — a
+  square ring under a clip of its own box at radius 8 loses `4 × (8² − π8²/4)` of ink and a square
+  shadow under a 14px clip inks the clip's rounded area, both halved by the opacity — two fills at
+  `0.5`, each under its own rounded clip, stack to `0.5 · outer + 0.25 · inner` (one ink, so the two
+  blends compose linearly and the area stays exact; a clip shared by both ops would be `1800 px²`
+  short), two overlapping fills paint `2800 px²` (the union, never the sum), and the
   overlap holds half of the second ink over the first, so swapping the two ops moves it by tens of
   levels and the corpus can see the order.
 
@@ -101,6 +106,9 @@ Measured, at tolerance 16 and a 0.5 % budget:
 | hard shadow 52×52, r14, at 0.25 | 2568 | 4 | 0.02 | 0 |
 | ring 100×60, r16, w8, half clip, at 0.5 | 1106 | 7 | 0.01 | 0 |
 | hard shadow 52×52, r14, half clip, at 0.5 | 1284 | 7 | 0.01 | 0 |
+| square ring 100×60, w8, 8px rounded clip, at 0.5 | 2272 | 7 | 0.02 | 0 |
+| square shadow 52×52, 14px rounded clip, at 0.5 | 2568 | 7 | 0.01 | 0 |
+| two fills at 0.5, one rounded clip each | 9708 | 0 | 0.00 | 0 |
 
 Both painters also hold the analytic area of every shape to `2 px²`: the engine reads high by at
 most `1.3 px²` (0.02 % of a 6000 px² shape) and the reference within `0.5 px²`. A radius or an
@@ -136,5 +144,5 @@ was already there for SVG), and nothing in the library the shell links.
   circle and the budget absorbs it; an error smaller than a quarter-pixel's coverage cannot be
   told from quantization. Making the engine's coverage exact is a separate decision (0027/0028),
   and the fractional-edge test says when that day has come.
-- **The corpus is ten shapes on whole pixels**, not a page. It measures the painter, not the
+- **The corpus is a dozen shapes on whole pixels**, not a page. It measures the painter, not the
   layout that feeds it.
