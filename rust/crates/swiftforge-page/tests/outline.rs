@@ -197,13 +197,11 @@ fn a_rounded_outline_follows_the_border_radius() {
 }
 
 #[test]
-fn rounded_outline_dashes_are_cut_by_the_corner_arcs() {
-    // The same 10px outline on the same 120x120 ring, now dashed: a dash is three
-    // widths long (30px) and the pattern starts at the rect's corner, so the first
-    // dash of the left side covers y 10..40 — straight through the 30px corner
-    // arc. With a 20px radius the pixel at (10, 15) therefore loses its dash,
-    // where the square ring paints it, while the rest of that dash at (13, 35)
-    // and the top one at (35, 13) stay painted.
+fn rounded_outline_dashes_run_along_the_corner_arcs() {
+    // The same 10px outline on the same 120x120 ring, now dashed. The pattern is
+    // measured along the ring's path: each side owns 120 - 60 + π·30/2 = 107.12px
+    // of it, which fits two 30px dashes with gaps of 47.12 — so a dash runs on
+    // around each corner and its phase carries onto the straight edge.
     let dashed = |radius: &str| {
         Paint::of(&format!(
             "<div style='width: 100px; height: 100px; margin: 20px; \
@@ -213,22 +211,29 @@ fn rounded_outline_dashes_are_cut_by_the_corner_arcs() {
     let square = dashed("");
     let rounded = dashed("border-radius: 20px");
 
-    assert_eq!(square.at(10, 15), (255, 0, 0), "a square ring paints that dash");
     assert_eq!(
-        rounded.at(10, 15),
+        rounded.at(22, 22),
+        (255, 0, 0),
+        "the dash paints the corner arc itself"
+    );
+    // That dash starts at the corner's middle and ends 30px of path later, which
+    // is 6.4px into the top edge — past the 30px a square ring measures in x.
+    assert_eq!(
+        rounded.at(45, 10),
+        (255, 0, 0),
+        "the dash has come round the corner"
+    );
+    assert_eq!(
+        square.at(45, 10),
         WHITE,
-        "the arc cuts it away: the dash follows the rounded corner"
+        "while the square ring's pattern is already in its gap"
     );
-    assert_eq!(rounded.at(13, 35), (255, 0, 0), "the same dash, clear of the arc");
-    assert_eq!(rounded.at(35, 13), (255, 0, 0), "and the top side's first dash");
-    assert_eq!(rounded.at(10, 60), WHITE, "the gap between the dashes is still a gap");
-    assert_eq!(rounded.at(25, 35), WHITE, "and the box's inside stays empty");
-    assert!(
-        rounded.mass() < square.mass(),
-        "the rounded ring loses its corners: {} vs {}",
-        rounded.mass(),
-        square.mass()
-    );
+    assert_eq!(rounded.at(47, 10), WHITE, "30px of path ends the dash");
+    // The same on the way up the left side, where the last dash starts at 77.12.
+    assert_eq!(rounded.at(10, 45), (255, 0, 0), "the left side's last dash");
+    assert_eq!(square.at(10, 45), WHITE, "which a square ring does not reach");
+    assert_eq!(rounded.at(10, 70), WHITE, "and the gap before it is still a gap");
+    assert_eq!(rounded.at(25, 35), WHITE, "the box's inside stays empty");
 }
 
 #[test]

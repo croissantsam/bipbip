@@ -57,10 +57,9 @@ clips it, so a dash that reaches into a corner is bent by the arc and loses the 
 - **One radius for both arcs.** The renderer insets the radius by the widest band width, so the
   ring's corners are circular and concentric, as the border's are (0028) — not the ellipse a
   per-corner `border-radius` with two lengths would give, which is already refused for borders.
-- **Dashes still run along the sides' axes**, phase measured from the rect's corner, so a dash near
-  a large radius is a straight band cut by the arc rather than a stroke following the arc. At a
-  radius of half the box the dash pattern can fall almost entirely outside the arc, and the ring
-  nearly disappears; browsers distribute dashes along the actual path instead.
+- **Dashes ran along the sides' axes** at first, phase measured from the rect's corner, so a dash
+  near a large radius was a straight band cut by the arc. 0038 measures them along the ring's path
+  instead.
 - The offset's radius growth applies to the ring's rect only: `border-radius` itself is still not
   interpreted per corner, and percentages are resolved against the containing block's width as
   everywhere else.

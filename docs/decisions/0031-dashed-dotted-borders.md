@@ -18,10 +18,11 @@ mixed ring is drawn whole rather than with one side out of phase; `double`, `gro
 `LayoutBox.border_style`, travels in `Paint::BorderRect.style`, and `paint_shift` compares
 it so the incremental renderer treats a restyled border as new paint.
 
-**The mask.** `border_stroke_on(rect, widths, style, px, py)` answers whether a pixel of
-the ring paints. A pixel belongs to the side whose outer edge it is nearest (which also
+**The mask.** `border_stroke_on(rect, widths, radius, style, px, py)` answers whether a pixel
+of the ring paints. A pixel belongs to the side whose outer edge it is nearest (which also
 decides the corners), and the pattern is a length **along that side** — in x for the top
-and bottom, in y for the left and right — measured from its first corner.
+and bottom, in y for the left and right — measured from its first corner. (On a rounded ring
+the length is arc length along the ring's path, corners included: see 0038.)
 
 - **dashed**: a dash is `3 × border-width` long.
 - **dotted**: a dot is `1 × border-width` long — so a 1px dotted border is the alternating

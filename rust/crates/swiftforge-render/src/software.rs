@@ -277,6 +277,7 @@ impl Canvas {
                 if !side_stroke_on(
                     rect,
                     widths,
+                    rad,
                     side,
                     styles[side],
                     x as f32 + 0.5,
@@ -617,15 +618,19 @@ pub fn border_side_at(
 
 /// Whether a `dashed`/`dotted` border paints at `(px, py)`.
 ///
-/// The pattern is a length along the side a pixel belongs to, measured from the
-/// outer corner: in x for the top and bottom sides, in y for the left and right
-/// ones. A dash is three border widths long and a dot one width, and the gaps are
-/// stretched so that a whole number of dashes fits the side — the first and the
-/// last end at its corners, as a browser distributes them, instead of the corner
-/// being left in a gap. `style` 0 paints the whole ring.
+/// The pattern is a length along the ring's path, measured for the side a pixel
+/// belongs to from the start of its share of that path (the middle of the corner
+/// arc that opens it): arc length around the rounded corners, not x or y across
+/// them, so a dash wraps around a corner instead of being cut by it. A dash is
+/// three border widths long and a dot one width, and the gaps are stretched so
+/// that a whole number of dashes fits the side — the first and the last end at
+/// its corners, as a browser distributes them, instead of the corner being left
+/// in a gap. `radius` is the ring's outer radius (0 for a square ring). `style` 0
+/// paints the whole ring.
 pub fn border_stroke_on(
     rect: &Rect,
     widths: (f32, f32, f32, f32),
+    radius: f32,
     style: u8,
     px: f32,
     py: f32,
@@ -633,7 +638,7 @@ pub fn border_stroke_on(
     if style != 1 && style != 2 {
         return true;
     }
-    border_side_stroke_on(rect, widths, &[style; 4], px, py)
+    border_side_stroke_on(rect, widths, radius, &[style; 4], px, py)
 }
 
 /// Whether a border ring whose sides each carry their own style paints at
@@ -642,6 +647,7 @@ pub fn border_stroke_on(
 pub fn border_side_stroke_on(
     rect: &Rect,
     widths: (f32, f32, f32, f32),
+    radius: f32,
     styles: &[u8; 4],
     px: f32,
     py: f32,
@@ -649,7 +655,7 @@ pub fn border_side_stroke_on(
     let Some(side) = border_side_at(rect, widths, px, py) else {
         return false;
     };
-    side_stroke_on(rect, widths, side, styles[side], px, py)
+    side_stroke_on(rect, widths, radius, side, styles[side], px, py)
 }
 
 /// Whether side `side`, drawn with `style`, paints at `(px, py)`. The caller
@@ -658,6 +664,7 @@ pub fn border_side_stroke_on(
 fn side_stroke_on(
     rect: &Rect,
     widths: (f32, f32, f32, f32),
+    radius: f32,
     side: usize,
     style: u8,
     px: f32,
@@ -667,16 +674,12 @@ fn side_stroke_on(
         return true;
     }
     let width = side_width(widths, side);
-    let length = if side == 0 || side == 2 {
-        rect.width
-    } else {
-        rect.height
-    };
-    let along = if side == 0 || side == 2 {
-        px - rect.x
-    } else {
-        py - rect.y
-    };
+    let r = radius
+        .max(0.0)
+        .min(rect.width / 2.0)
+        .min(rect.height / 2.0);
+    let length = side_path_length(rect, r, side);
+    let along = side_path_offset(rect, r, side, px, py);
     if length <= 0.0 || along < 0.0 || along >= length {
         return false;
     }
@@ -690,6 +693,95 @@ fn side_stroke_on(
         (length, 0.0)
     };
     along.rem_euclid(dash + gap) < dash
+}
+
+/// The length of `side`'s share of the ring's path: its straight stretch plus
+/// half of each corner arc that ends it. A pixel's side is decided by the nearest
+/// edge, which splits every corner arc at its middle, so the two halves meet
+/// exactly where the sides swap and the lengths add up to the whole perimeter.
+fn side_path_length(rect: &Rect, r: f32, side: usize) -> f32 {
+    let straight = if side == 0 || side == 2 {
+        rect.width
+    } else {
+        rect.height
+    };
+    (straight - 2.0 * r).max(0.0) + std::f32::consts::PI * r / 2.0
+}
+
+/// Arc length along `side`'s share of the ring's path, from where that share
+/// starts to the path point nearest the pixel's direction.
+///
+/// The corner terms are what make a dash bend: a pixel inside a corner square is
+/// placed by its angle from the corner's centre, so the pattern keeps running
+/// around the arc at the same rate as along the straight edges. With `r` 0 the
+/// path is the rectangle and every side starts at its corner, which is the square
+/// case the earlier tests pin.
+fn side_path_offset(rect: &Rect, r: f32, side: usize, px: f32, py: f32) -> f32 {
+    let (x0, y0) = (rect.x, rect.y);
+    let (x1, y1) = (rect.x + rect.width, rect.y + rect.height);
+    let straight = if side == 0 || side == 2 {
+        rect.width
+    } else {
+        rect.height
+    };
+    if r <= 0.0 {
+        return if side == 0 || side == 2 {
+            px - x0
+        } else {
+            py - y0
+        };
+    }
+    // Half a corner arc, in px: the part one side owns on either end.
+    let eighth = std::f32::consts::FRAC_PI_4 * r;
+    let mid = (straight - 2.0 * r).max(0.0);
+    match side {
+        // Top: from the top-left corner's middle, rightwards.
+        0 => {
+            if px < x0 + r && py < y0 + r {
+                r * (angle(x0 + r - px, y0 + r - py) - std::f32::consts::FRAC_PI_4)
+            } else if px > x1 - r && py < y0 + r {
+                eighth + mid + r * angle(px - (x1 - r), y0 + r - py)
+            } else {
+                eighth + (px - x0 - r)
+            }
+        }
+        // Right: from the top-right corner's middle, downwards.
+        1 => {
+            if px > x1 - r && py < y0 + r {
+                r * (angle(px - (x1 - r), y0 + r - py) - std::f32::consts::FRAC_PI_4)
+            } else if px > x1 - r && py > y1 - r {
+                eighth + mid + r * angle(py - (y1 - r), px - (x1 - r))
+            } else {
+                eighth + (py - y0 - r)
+            }
+        }
+        // Bottom: from the bottom-right corner's middle, leftwards.
+        2 => {
+            if px > x1 - r && py > y1 - r {
+                r * (angle(py - (y1 - r), px - (x1 - r)) - std::f32::consts::FRAC_PI_4)
+            } else if px < x0 + r && py > y1 - r {
+                eighth + mid + r * angle(x0 + r - px, py - (y1 - r))
+            } else {
+                eighth + (x1 - r - px)
+            }
+        }
+        // Left: from the bottom-left corner's middle, upwards.
+        _ => {
+            if px < x0 + r && py > y1 - r {
+                r * (angle(x0 + r - px, py - (y1 - r)) - std::f32::consts::FRAC_PI_4)
+            } else if px < x0 + r && py < y0 + r {
+                eighth + mid + r * angle(x0 + r - px, y0 + r - py)
+            } else {
+                eighth + (y1 - r - py)
+            }
+        }
+    }
+}
+
+/// The angle of the direction `(dx, dy)` from a corner's centre, in radians: the
+/// quarter-turn from one edge to the other is 0 to π/2.
+fn angle(dx: f32, dy: f32) -> f32 {
+    dy.atan2(dx).clamp(0.0, std::f32::consts::FRAC_PI_2)
 }
 
 /// The signed distance from a pixel centre to a rounded rect's edge, negative
