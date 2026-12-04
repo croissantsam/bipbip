@@ -29,11 +29,39 @@ pixel; when no side has a width the mask returns false. Everything else about th
 is unchanged: each side keeps its own dash length, its own axis (x for the top and bottom,
 y for the left and right) and its own start corner.
 
-**The per-side shorthand is read**, between the side's longhands and the box-wide
-`border`: `border-{side}` supplies the style, the width and the color of that side, and a
-side that names no style still does not paint. So `border-left: 2px dashed #f00`,
+**The per-side shorthand is read**, and it outranks the box-wide longhands:
+`border-{side}` supplies the style, the width and the color of that side, and a side that
+names no style still does not paint. So `border-left: 2px dashed #f00`,
 `border-left: 2px dashed` (color from `currentColor`) and a mix of a `border` shorthand
 with one side's shorthand all resolve.
+
+**Only a side that paints decides the ring's line style.** The style code is accumulated
+after the `width > 0` check, so the widthless sides a box-wide `border-style` also styles
+cannot drag a single painted side back to `solid`.
+
+## Precedence
+
+The cascade here keeps *one computed value per property name*, so the source order between
+a side's shorthand and the box-wide longhands is gone — and CSS resolves that order by
+source position, which this engine has already discarded by the time borders are read. A
+fixed rule replaces it: **the narrower form wins.**
+
+```
+border-left-style  >  border-left  >  border-style  >  border
+border-left-width  >  border-left  >  border-width  >  border
+border-left-color  >  border-left  >  border-color  >  border
+                                       … >  currentColor
+```
+
+So `border-left: solid` beats a box-wide `border-style: dashed`, exactly as
+`border-left-style: solid` does — and the side's longhand still beats the side's shorthand,
+because `border-left-width: 2px; border-left: 20px dashed` is a width override, not an
+override of the side.
+
+The first version of this decision put the side shorthand *after* the box-wide longhands,
+so `border-style: dashed; border-left: solid` painted a dashed ring: the side's own form was
+read only when nothing box-wide named a style, which is backwards from what the form means.
+The tests below pin the corrected order, one assertion per rung.
 
 ## Consequences
 
@@ -50,6 +78,13 @@ with one side's shorthand all resolve.
   minus the rect inset by the per-side widths, so a single-sided border paints a strip.
 - Nothing changes for a box whose sides all have a width, which is what the existing dashed
   and dotted pixel tests pin down.
+- `swiftforge-layout/tests/border_precedence.rs` pins the order itself (4 — with only the
+  left side painting, `border-style: dashed` plus `border-left: dotted` is a dotted ring and
+  `border-left: solid` a solid one, while `border: 10px dashed` plus `border-style: dotted`
+  is dotted with the shorthand's width; the side's longhands beat its shorthand for width,
+  style and color; the side shorthand's `20px` and `#0000ff` beat `border-width: 2px` and
+  `border-color: #00ff00` on that side while the other sides keep the box-wide values; and a
+  widthless dashed side does not force a single painted side back to solid).
 
 ## Limits
 
@@ -59,3 +94,12 @@ with one side's shorthand all resolve.
   (0031's limit).
 - `border-radius` with a single-sided border still uses the ring's outer radius, so the
   strip's ends are square and not rounded into the corner.
+- **The side shorthand overrides only the components it names.** A browser resets the rest
+  to their initial values, so `border-left: solid` alone is a 3px border there; here it
+  names no width, so with no `border-width` or `border` shorthand in play that side has
+  width 0 and paints nothing. `border-left: dashed` under a `border: 10px solid` keeps the
+  10px, where a browser would fall back to `medium`.
+- **A shorthand with no style and no color is not read as text.** `border: 10px` reaches the
+  cascade as a single `Length` value, not a raw string, so it supplies no width; in CSS it
+  would also paint nothing (`border-style` would be `none`), and `border: 10px solid` — which
+  is the form anyone writes — is a raw string and resolves normally.

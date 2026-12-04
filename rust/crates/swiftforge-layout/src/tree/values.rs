@@ -63,25 +63,54 @@ pub(crate) fn resolve_border(
     let mut style_code: Option<u8> = None;
 
     for (idx, side) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
-        // `border-left: 2px dashed #f00` is a shorthand of its own, ahead of the
-        // box-wide `border` one and behind the side's longhands.
+        // `border-left: 2px dashed #f00` is a shorthand of its own. The cascade
+        // keeps one computed value per property name, so the source order between
+        // a side's shorthand and the box-wide longhands is gone; it is replaced by
+        // form, narrowest first:
+        //   border-left-style > border-left > border-style > border
+        //   border-left-width > border-left > border-width > border
+        //   border-left-color > border-left > border-color > border
+        // (`border-left: solid` therefore beats a box-wide `border-style: dashed`,
+        // exactly like `border-left-style: solid` does.)
         let side_shorthand = style.get(&format!("border-{side}")).and_then(css_text);
         let side_style = style
             .get(&format!("border-{side}-style"))
             .and_then(css_text)
+            .or_else(|| side_shorthand.as_deref().and_then(shorthand_style))
             .or_else(|| {
                 style.get("border-style").map(|v| match css_text(v) {
                     Some(s) => pick_shorthand(&s, idx),
                     None => String::new(),
                 })
             })
-            .or_else(|| side_shorthand.as_deref().and_then(shorthand_style))
             .or_else(|| shorthand.as_deref().and_then(shorthand_style))
             .unwrap_or_default();
         let side_style = side_style.trim().to_ascii_lowercase();
         if !is_border_style(&side_style) || side_style == "none" || side_style == "hidden" {
             continue;
         }
+        let side_width = style
+            .get(&format!("border-{side}-width"))
+            .map(|v| v.to_px(font_size, container))
+            .or_else(|| {
+                side_shorthand
+                    .as_deref()
+                    .and_then(|s| shorthand_width(s, font_size, container))
+            })
+            .or_else(|| {
+                style.get("border-width").map(|v| match css_text(v) {
+                    Some(s) => length_token_px(&pick_shorthand(&s, idx), font_size, container)
+                        .unwrap_or(0.0),
+                    None => v.to_px(font_size, container),
+                })
+            })
+            .or_else(|| shorthand.as_deref().and_then(|s| shorthand_width(s, font_size, container)))
+            .unwrap_or(0.0);
+        if side_width <= 0.0 {
+            continue;
+        }
+        // Only a side that paints decides the ring's line style: a widthless side
+        // is not part of the ring, so it cannot force the whole box back to solid.
         let code = match side_style.as_str() {
             "dashed" => 1,
             "dotted" => 2,
@@ -91,27 +120,6 @@ pub(crate) fn resolve_border(
             Some(previous) if previous != code => 0,
             _ => code,
         });
-
-        let side_width = style
-            .get(&format!("border-{side}-width"))
-            .map(|v| v.to_px(font_size, container))
-            .or_else(|| {
-                style.get("border-width").map(|v| match css_text(v) {
-                    Some(s) => length_token_px(&pick_shorthand(&s, idx), font_size, container)
-                        .unwrap_or(0.0),
-                    None => v.to_px(font_size, container),
-                })
-            })
-            .or_else(|| {
-                side_shorthand
-                    .as_deref()
-                    .and_then(|s| shorthand_width(s, font_size, container))
-            })
-            .or_else(|| shorthand.as_deref().and_then(|s| shorthand_width(s, font_size, container)))
-            .unwrap_or(0.0);
-        if side_width <= 0.0 {
-            continue;
-        }
         match side {
             "top" => widths.top = side_width,
             "right" => widths.right = side_width,
@@ -123,16 +131,16 @@ pub(crate) fn resolve_border(
             .get(&format!("border-{side}-color"))
             .and_then(|v| v.to_rgba())
             .or_else(|| {
-                style.get("border-color").and_then(|v| match css_text(v) {
-                    Some(s) => swiftforge_css::Value::Raw(pick_shorthand(&s, idx)).to_rgba(),
-                    None => v.to_rgba(),
-                })
-            })
-            .or_else(|| {
                 side_shorthand
                     .as_deref()
                     .and_then(shorthand_color)
                     .map(|c| (c.0, c.1, c.2, 1.0))
+            })
+            .or_else(|| {
+                style.get("border-color").and_then(|v| match css_text(v) {
+                    Some(s) => swiftforge_css::Value::Raw(pick_shorthand(&s, idx)).to_rgba(),
+                    None => v.to_rgba(),
+                })
             })
             .or_else(|| shorthand.as_deref().and_then(shorthand_color).map(|c| (c.0, c.1, c.2, 1.0)))
             .unwrap_or((current_color.0, current_color.1, current_color.2, 1.0));
