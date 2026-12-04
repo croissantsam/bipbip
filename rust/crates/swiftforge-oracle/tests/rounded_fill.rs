@@ -57,8 +57,8 @@ fn the_radius_is_clamped_to_half_the_shorter_side() {
         (measured - expected).abs() < 2.0,
         "a claimed 50px radius covers {measured} px², the 30px formula says {expected}"
     );
-    let diff = Diff::between(&ours(&claimed, 80, 80), &ours(&clamped, 80, 80), 0);
-    diff.assert_within("a clamped radius", Budget::EXACT);
+    let diff = Diff::between(&ours(&claimed, 80, 80), &ours(&clamped, 80, 80), Budget::EXACT);
+    diff.assert_within("a clamped radius");
 }
 
 /// A radius at the clamp is a disc: the straights vanish and the box is `πr²`.
@@ -84,8 +84,8 @@ fn a_zero_radius_covers_the_box_whole() {
 }
 
 /// The reference's arcs are chords, and the count is chosen so a chord misses the
-/// circle by at most 0.005 px — a hundredth of the engine's coverage step — while a
-/// bigger corner never gets a coarser arc.
+/// circle by at most 0.005 px — well under the engine's 1/16 px coverage step —
+/// while a bigger corner never gets a coarser arc.
 #[test]
 fn the_chord_count_keeps_the_arc_within_five_thousandths_of_a_pixel() {
     assert_eq!(chords_per_quarter(0.0), 0, "no radius, no arc");
@@ -104,11 +104,6 @@ fn the_chord_count_keeps_the_arc_within_five_thousandths_of_a_pixel() {
     assert_eq!(chords_per_quarter(20.0), 36, "35.1 chords, rounded up");
 }
 
-/// One 1/16 step of the ink's 223 levels is 13.9: a tolerance of 16 is that step
-/// and its rounding, and the measured worst pixel of any shape here is 15.
-const TOLERANCE: u8 = 16;
-const BUDGET: Budget = Budget::new(TOLERANCE, 0.005);
-
 /// The pixel test: whole-pixel geometry, so the straights agree exactly and only
 /// the arcs carry the engine's 1/16 supersample against the reference's exact
 /// coverage.
@@ -121,8 +116,12 @@ fn a_rounded_fill_matches_the_reference_within_budget() {
         ("a 30px corner on a 100px box", rect(10.0, 10.0, 100.0, 100.0), 30.0),
     ] {
         let list = one(fill(box_rect, radius, INK), None);
-        let diff = Diff::between(&ours(&list, 140, 140), &reference(&list, 140, 140), TOLERANCE);
+        let diff = Diff::between(
+            &ours(&list, 140, 140),
+            &reference(&list, 140, 140),
+            Budget::CORPUS,
+        );
         println!("{shape}: {}", diff.describe());
-        diff.assert_within(shape, BUDGET);
+        diff.assert_within(shape);
     }
 }

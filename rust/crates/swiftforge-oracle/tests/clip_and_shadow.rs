@@ -86,10 +86,17 @@ fn a_square_box_shadow_stays_square() {
     assert!((measured - 2704.0).abs() < 0.01, "{measured} px², expected 52²");
 }
 
-/// One 1/16 step of the ink's 223 levels is 13.9: a tolerance of 16 is that step
-/// and its rounding, and the measured worst pixel of either shape here is 14.
-const TOLERANCE: u8 = 16;
-const BUDGET: Budget = Budget::new(TOLERANCE, 0.005);
+/// The reference refuses what it cannot reproduce, and says so — an inset shadow
+/// is the same silhouette read from the inside, cast from a shrunk box.
+#[test]
+#[should_panic(expected = "inset shadow")]
+fn the_reference_refuses_an_inset_shadow() {
+    let mut paint = shadow(rect(10.0, 10.0, 40.0, 40.0), 8.0, 2.0, 2.0, 0.0, INK);
+    if let swiftforge_display::Paint::BoxShadow { inset, .. } = &mut paint {
+        *inset = true;
+    }
+    reference(&one(paint, None), 80, 80);
+}
 
 /// The pixel tests of the two compositions.
 #[test]
@@ -109,8 +116,12 @@ fn a_clip_and_a_hard_shadow_match_the_reference_within_budget() {
         ("a rounded clip over a square fill", &clipped),
         ("a hard shadow", &shadowed),
     ] {
-        let diff = Diff::between(&ours(list, 160, 160), &reference(list, 160, 160), TOLERANCE);
+        let diff = Diff::between(
+            &ours(list, 160, 160),
+            &reference(list, 160, 160),
+            Budget::CORPUS,
+        );
         println!("{shape}: {}", diff.describe());
-        diff.assert_within(shape, BUDGET);
+        diff.assert_within(shape);
     }
 }

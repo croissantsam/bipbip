@@ -30,6 +30,14 @@ impl Budget {
         over_fraction: 0.0,
     };
 
+    /// What the corpus spends: 16 levels — one 1/16 step of the ink's 223 levels
+    /// (`13.9`) plus its rounding — and 0.5 % of the painted pixels. Measured on
+    /// the ten shapes of 0040, not guessed.
+    pub const CORPUS: Budget = Budget {
+        tolerance: 16,
+        over_fraction: 0.005,
+    };
+
     /// The budget a shape may spend, in pixels.
     pub fn allowance(&self, covered: usize) -> f64 {
         self.over_fraction * covered as f64
@@ -47,7 +55,7 @@ pub struct Worst {
     pub error: u8,
 }
 
-/// The distance between two pictures.
+/// The distance between two pictures, counted against one [`Budget`].
 ///
 /// Every figure is measured over the *painted* pixels only — those either painter
 /// left off the white paper. Counting untouched paper would let a 20×20 shape on a
@@ -55,7 +63,9 @@ pub struct Worst {
 /// anything.
 #[derive(Debug, Clone)]
 pub struct Diff {
-    pub tolerance: u8,
+    /// The budget `over` was counted against, and the one `passes` reads: a diff
+    /// cannot be judged by a tolerance it was not measured at.
+    pub budget: Budget,
     /// Pixels either painter touched.
     pub covered: usize,
     /// Pixels in the canvas, painted or not.
@@ -64,15 +74,15 @@ pub struct Diff {
     pub mean: f32,
     /// The largest channel error anywhere.
     pub max: u8,
-    /// Painted pixels whose error is above `tolerance`.
+    /// Painted pixels whose error is above `budget.tolerance`.
     pub over: usize,
     pub worst: Option<Worst>,
 }
 
 impl Diff {
-    /// Measure `ours` against `reference`. `tolerance` only decides what `over`
+    /// Measure `ours` against `reference`. The budget only decides what `over`
     /// counts; `mean` and `max` are unconditional.
-    pub fn between(ours: &Picture, reference: &Picture, tolerance: u8) -> Diff {
+    pub fn between(ours: &Picture, reference: &Picture, budget: Budget) -> Diff {
         assert_eq!(
             (ours.width(), ours.height()),
             (reference.width(), reference.height()),
@@ -107,13 +117,13 @@ impl Diff {
                         error,
                     });
                 }
-                if error > tolerance {
+                if error > budget.tolerance {
                     over += 1;
                 }
             }
         }
         Diff {
-            tolerance,
+            budget,
             covered,
             total: width * height,
             mean: sum as f32 / covered.max(1) as f32,
@@ -123,45 +133,37 @@ impl Diff {
         }
     }
 
-    pub fn passes(&self, budget: Budget) -> bool {
-        self.over as f64 <= budget.allowance(self.covered)
+    pub fn passes(&self) -> bool {
+        self.over as f64 <= self.budget.allowance(self.covered)
     }
 
-    /// One line an ADR can quote.
+    /// The figures, worst pixel named: one line an ADR can quote, and the one way
+    /// a failure is worded.
     pub fn describe(&self) -> String {
         let worst = match self.worst {
             Some(worst) => format!(
                 "worst {} at ({}, {}): ours {:?}, reference {:?}",
                 worst.error, worst.x, worst.y, worst.ours, worst.reference
             ),
-            None => "nothing painted".to_string(),
+            None if self.covered == 0 => "nothing painted".to_string(),
+            None => "every painted pixel identical".to_string(),
         };
         format!(
             "{} of {} painted pixels over {} levels, mean {:.2}, max {}; {worst}",
-            self.over, self.covered, self.tolerance, self.mean, self.max
+            self.over, self.covered, self.budget.tolerance, self.mean, self.max
         )
     }
 
-    /// Panic unless the diff fits the budget, naming the shape, the figures and
-    /// the worst pixel: a failure has to be actionable without a debugger.
-    pub fn assert_within(&self, shape: &str, budget: Budget) {
+    /// Panic unless the diff fits the budget it was measured at: a failure has to
+    /// be actionable without a debugger, so it carries the figures and the pixel.
+    pub fn assert_within(&self, shape: &str) {
         assert!(
-            self.passes(budget),
-            "{shape}: over budget — {} of {} painted pixels exceed {} levels, \
-             budget {:.1} pixels; mean {:.2}, max {}. Worst pixel: {}. Canvas {} px.",
-            self.over,
+            self.passes(),
+            "{shape}: {} (budget: {:.1} of {} painted pixels at {} levels, canvas {} px)",
+            self.describe(),
+            self.budget.allowance(self.covered),
             self.covered,
-            budget.tolerance,
-            budget.allowance(self.covered),
-            self.mean,
-            self.max,
-            match self.worst {
-                Some(worst) => format!(
-                    "({}, {}) ours {:?} vs reference {:?}, off by {}",
-                    worst.x, worst.y, worst.ours, worst.reference, worst.error
-                ),
-                None => "none".to_string(),
-            },
+            self.budget.tolerance,
             self.total,
         );
     }

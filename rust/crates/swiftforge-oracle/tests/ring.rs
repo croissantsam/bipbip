@@ -61,11 +61,6 @@ fn a_ring_that_swallows_its_box_is_the_box() {
     );
 }
 
-/// One 1/16 step of the ink's 223 levels is 13.9: a tolerance of 16 is that step
-/// and its rounding, and the measured worst pixel of any ring here is 15.
-const TOLERANCE: u8 = 16;
-const BUDGET: Budget = Budget::new(TOLERANCE, 0.005);
-
 /// The pixel test: one width, one color, solid — the ring the reference can
 /// reproduce exactly.
 #[test]
@@ -77,9 +72,13 @@ fn a_ring_matches_the_reference_within_budget() {
         ("a ring that swallows its box", rect(10.0, 10.0, 60.0, 60.0), 8.0, 30.0),
     ] {
         let list = one(ring(box_rect, radius, width, INK), None);
-        let diff = Diff::between(&ours(&list, 120, 120), &reference(&list, 120, 120), TOLERANCE);
+        let diff = Diff::between(
+            &ours(&list, 120, 120),
+            &reference(&list, 120, 120),
+            Budget::CORPUS,
+        );
         println!("{shape}: {}", diff.describe());
-        diff.assert_within(shape, BUDGET);
+        diff.assert_within(shape);
     }
 }
 

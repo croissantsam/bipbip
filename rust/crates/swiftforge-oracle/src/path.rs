@@ -14,9 +14,10 @@ use std::f32::consts::PI;
 use swiftforge_display::Rect;
 use tiny_skia::{Path, PathBuilder};
 
-/// How far a chord may sit inside the circle: 0.005 px, a hundredth of the
-/// engine's 1/16 coverage step. It fixes the segment count, so a bigger corner gets
-/// proportionally more chords rather than a coarser one.
+/// How far a chord may sit inside the circle: 0.005 px, which leaves a quarter arc
+/// under a square pixel short — inside the reference's own antialiasing noise, and
+/// far below the engine's 1/16 px coverage step. It fixes the segment count, so a
+/// bigger corner gets proportionally more chords rather than a coarser one.
 const SAGITTA: f32 = 0.005;
 
 /// The radius the engine actually draws with: at most half a side, which is also
@@ -29,7 +30,7 @@ pub fn clamp_radius(rect: &Rect, radius: f32) -> f32 {
 ///
 /// A chord subtending `θ` misses the circle by `r·(1 − cos(θ/2))`, so
 /// `θ ≤ 2·√(2·SAGITTA / r)` and a quarter arc needs `(π/4)·√(r / (2·SAGITTA))`
-/// chords: 35 at r=20, 79 at r=100.
+/// chords: 35.1 at r=20 and 78.5 at r=100, rounded up to 36 and 79.
 pub fn chords_per_quarter(r: f32) -> usize {
     if r <= 0.0 {
         return 0;
@@ -39,7 +40,7 @@ pub fn chords_per_quarter(r: f32) -> usize {
 }
 
 /// A rect with radius-`radius` corners.
-pub fn rounded_rect(rect: &Rect, radius: f32) -> Path {
+pub(crate) fn rounded_rect(rect: &Rect, radius: f32) -> Path {
     let mut builder = PathBuilder::new();
     add_rounded_rect(&mut builder, rect, radius);
     builder
@@ -51,7 +52,7 @@ pub fn rounded_rect(rect: &Rect, radius: f32) -> Path {
 /// and the rect inset by the width. Filled even-odd, that is exactly the area the
 /// engine's `draw_border` keeps — outer coverage minus inner coverage — with the
 /// inner radius it derives, `radius - width`.
-pub fn rounded_ring(rect: &Rect, radius: f32, width: f32) -> Path {
+pub(crate) fn rounded_ring(rect: &Rect, radius: f32, width: f32) -> Path {
     let r = clamp_radius(rect, radius);
     let inner = Rect {
         x: rect.x + width,

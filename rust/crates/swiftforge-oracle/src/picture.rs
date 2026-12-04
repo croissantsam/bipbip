@@ -9,7 +9,7 @@ use tiny_skia::{
 use crate::path::{rounded_rect, rounded_ring};
 
 /// The canvas both painters start from: opaque white paper.
-pub const BACKGROUND: [u8; 3] = [255, 255, 255];
+const BACKGROUND: [u8; 3] = [255, 255, 255];
 
 /// An opaque RGBA8 image, row-major.
 #[derive(Debug, Clone)]
@@ -38,11 +38,6 @@ impl Picture {
     /// Whether the pixel is still the untouched paper.
     pub fn is_background(&self, x: usize, y: usize) -> bool {
         self.rgb(x, y) == BACKGROUND
-    }
-
-    /// The number of pixels either painter could have touched.
-    pub fn area(&self) -> usize {
-        self.width * self.height
     }
 }
 

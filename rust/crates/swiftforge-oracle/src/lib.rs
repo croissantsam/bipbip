@@ -47,6 +47,6 @@ mod picture;
 mod scene;
 
 pub use diff::{Budget, Diff, Worst};
-pub use path::{chords_per_quarter, clamp_radius, rounded_rect, rounded_ring};
-pub use picture::{coverage_sum, ours, reference, Picture, BACKGROUND};
+pub use path::{chords_per_quarter, clamp_radius};
+pub use picture::{coverage_sum, ours, reference, Picture};
 pub use scene::{fill, one, rect, ring, shadow, INK};

@@ -30,8 +30,10 @@ diffs the two pictures.**
   and `worst` name the worst pixel and where it is.
 - **A budget is a tolerance plus a share.** `Budget::new(tolerance, over_fraction)`: a painted
   pixel is *over* when its error is above `tolerance`, and the diff passes when
-  `over ≤ over_fraction · covered`. The corpus uses `16` levels and `0.5 %`. Sixteen is one step
-  of the engine's 1/16 supersample over the ink's 223 levels (`13.9`) plus its rounding.
+  `over ≤ over_fraction · covered`. The corpus uses `16` levels and `0.5 %`, declared once as
+  `Budget::CORPUS` and handed to the diff, so a diff is only ever judged at the tolerance it was
+  counted at. Sixteen is one step of the engine's 1/16 supersample over the ink's 223 levels
+  (`13.9`) plus its rounding.
 - **The reference refuses what it cannot reproduce**, with a message saying why: a ring whose
   sides differ in width (the engine joins corners by nearest edge), in color, or in style (a dash
   is a length along the path, not a stroke), a blurred shadow (a linear stand-in for a gaussian),
@@ -63,7 +65,7 @@ The instrument is four steps, each with a geometry test and a pixel test:
   refusals above.
 - `tests/clip_and_shadow.rs` — the compositions: a clipped fill covers the clip's area once, a clip
   larger than the shape changes nothing, a hard shadow is the silhouette grown by its spread, a
-  square box's shadow stays square.
+  square box's shadow stays square, and an inset shadow is refused.
 
 Measured, at tolerance 16 and a 0.5 % budget:
 

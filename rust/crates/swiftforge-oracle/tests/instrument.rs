@@ -13,10 +13,10 @@ use swiftforge_oracle::{coverage_sum, fill, one, ours, rect, reference, Budget, 
 #[test]
 fn a_square_agrees_with_the_reference_exactly() {
     let list = one(fill(rect(10.0, 10.0, 20.0, 20.0), 0.0, INK), None);
-    let diff = Diff::between(&ours(&list, 40, 40), &reference(&list, 40, 40), 0);
+    let diff = Diff::between(&ours(&list, 40, 40), &reference(&list, 40, 40), Budget::EXACT);
     assert_eq!(diff.covered, 400, "a 20x20 square paints 400 pixels");
     assert_eq!(diff.total, 1600, "on a 40x40 canvas");
-    diff.assert_within("a square", Budget::EXACT);
+    diff.assert_within("a square");
 }
 
 /// The mask: 900 pixels of paper are not 900 samples of agreement. A shape covers
@@ -24,7 +24,7 @@ fn a_square_agrees_with_the_reference_exactly() {
 #[test]
 fn the_diff_counts_only_the_pixels_either_painter_touched() {
     let list = one(fill(rect(10.0, 10.0, 10.0, 10.0), 0.0, INK), None);
-    let diff = Diff::between(&ours(&list, 30, 30), &reference(&list, 30, 30), 0);
+    let diff = Diff::between(&ours(&list, 30, 30), &reference(&list, 30, 30), Budget::EXACT);
     assert_eq!(
         (diff.covered, diff.total),
         (100, 900),
@@ -39,9 +39,9 @@ fn the_diff_counts_only_the_pixels_either_painter_touched() {
 fn a_one_pixel_shift_is_rejected_and_named() {
     let mine = one(fill(rect(10.0, 10.0, 20.0, 20.0), 0.0, INK), None);
     let shifted = one(fill(rect(11.0, 10.0, 20.0, 20.0), 0.0, INK), None);
-    let diff = Diff::between(&ours(&mine, 40, 40), &reference(&shifted, 40, 40), 0);
+    let diff = Diff::between(&ours(&mine, 40, 40), &reference(&shifted, 40, 40), Budget::EXACT);
     assert!(
-        !diff.passes(Budget::EXACT),
+        !diff.passes(),
         "a shifted square must not pass: {}",
         diff.describe()
     );
@@ -68,7 +68,7 @@ fn a_one_pixel_shift_is_rejected_and_named() {
 fn the_mean_is_measured_over_the_painted_pixels_only() {
     let mine = one(fill(rect(10.0, 10.0, 20.0, 20.0), 0.0, INK), None);
     let shifted = one(fill(rect(11.0, 10.0, 20.0, 20.0), 0.0, INK), None);
-    let diff = Diff::between(&ours(&mine, 40, 40), &reference(&shifted, 40, 40), 0);
+    let diff = Diff::between(&ours(&mine, 40, 40), &reference(&shifted, 40, 40), Budget::EXACT);
     let expected = 223.0 * 40.0 / 420.0;
     assert!(
         (diff.mean - expected).abs() < 0.01,
@@ -82,14 +82,14 @@ fn the_mean_is_measured_over_the_painted_pixels_only() {
 #[test]
 fn a_budget_is_a_share_of_what_was_painted() {
     let list = one(fill(rect(10.0, 10.0, 20.0, 20.0), 0.0, INK), None);
-    let diff = Diff::between(&ours(&list, 40, 40), &reference(&list, 40, 40), 0);
+    let diff = Diff::between(&ours(&list, 40, 40), &reference(&list, 40, 40), Budget::EXACT);
     assert!((Budget::new(12, 0.02).allowance(400) - 8.0).abs() < 1e-9);
-    assert!(diff.passes(Budget::new(0, 0.0)));
+    assert!(diff.passes());
     let empty = one(fill(rect(-50.0, -50.0, 10.0, 10.0), 0.0, INK), None);
-    let diff = Diff::between(&ours(&empty, 40, 40), &reference(&empty, 40, 40), 0);
+    let diff = Diff::between(&ours(&empty, 40, 40), &reference(&empty, 40, 40), Budget::EXACT);
     assert_eq!(diff.covered, 0, "off-canvas paints nothing");
     assert_eq!(diff.mean, 0.0);
-    assert!(diff.passes(Budget::EXACT));
+    assert!(diff.passes());
 }
 
 /// The limit the corpus respects, measured rather than assumed.
@@ -104,7 +104,7 @@ fn a_budget_is_a_share_of_what_was_painted() {
 #[test]
 fn a_straight_edge_is_binary_so_fractional_rects_are_out_of_reach() {
     let list = one(fill(rect(10.3, 10.0, 20.0, 20.0), 0.0, INK), None);
-    let diff = Diff::between(&ours(&list, 40, 40), &reference(&list, 40, 40), 16);
+    let diff = Diff::between(&ours(&list, 40, 40), &reference(&list, 40, 40), Budget::CORPUS);
     assert_eq!(diff.over, 40, "two columns of twenty pixels");
     assert_eq!(diff.max, 56, "three tenths of the ink, on the column it lands in");
     assert!(
