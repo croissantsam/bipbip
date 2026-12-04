@@ -42,8 +42,8 @@ The dash length is unchanged (`3 · width`, or one width for a dot), the mask is
 with the ring's rounded coverage, and `r = 0` reduces every branch to the old "distance from the
 corner across the axis": the square-ring behaviour, and the tests that pin it, do not move.
 
-`border_stroke_on`/`border_side_stroke_on` take the ring's outer radius, so the phase is projected
-from the outer boundary; `draw_border` passes the radius it already clamps for the coverage.
+`border_stroke_on` takes the ring's outer radius, so the phase is projected from the outer
+boundary; `draw_border` passes the radius it already clamps for the coverage.
 
 ## Consequences
 

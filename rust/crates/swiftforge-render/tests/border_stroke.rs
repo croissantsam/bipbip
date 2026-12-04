@@ -1,7 +1,8 @@
 //! The dash/dot pattern of a `dashed`/`dotted` border: a length along the ring's
-//! path — arc length around a rounded corner, x or y along a straight edge —
-//! measured for each side from the start of its share of that path, so every
-//! corner starts a dash.
+//! path — arc length around a rounded corner, x or y along a straight edge — so a
+//! dash wraps a corner instead of being cut by it. A ring whose four sides agree
+//! runs one motif round the whole perimeter; a ring whose sides disagree measures
+//! each side on its own, from the middle of the corner its share opens at.
 
 use swiftforge_display::Rect;
 use swiftforge_render::border_stroke_on;
@@ -328,6 +329,32 @@ fn a_ring_whose_sides_disagree_keeps_a_pattern_per_side() {
     let along = |px: f32, py: f32| border_stroke_on(&rect, w, r, 1, px, py);
     assert!(along(20.5, 26.5), "the left side, a little along its arc");
     assert!(!along(20.5, 40.5), "then its gap, on its straight edge");
+}
+
+#[test]
+fn a_side_keeps_its_phase_whatever_its_neighbours_do() {
+    // A ring whose sides disagree measures each side on its own, so the top's
+    // pattern cannot move when only the right and the bottom change: these two
+    // rings differ in exactly those widths, and every pixel of the top band's
+    // straight stretch must answer the same in both.
+    let rect = box_120();
+    let r = 30.0;
+    let a = (10.0, 10.0, 10.0, 2.0);
+    let b = (10.0, 4.0, 7.0, 2.0);
+    let mut painted = 0;
+    for y in 0..10 {
+        for x in 30..90 {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let on = border_stroke_on(&rect, a, r, 1, px, py);
+            assert_eq!(
+                on,
+                border_stroke_on(&rect, b, r, 1, px, py),
+                "({px}, {py}) of the top, unchanged by the other sides' widths"
+            );
+            painted += on as usize;
+        }
+    }
+    assert!(painted > 0, "and the band is not simply empty: {painted}");
 }
 
 #[test]

@@ -63,10 +63,23 @@ still painted solid, and `r = 0` still reduces every branch to plain axis arithm
 - Uniform dashes and dots on a `120 × 120` rendered ring (`swiftforge-page/tests/dashed_border.rs`):
   eight dashes paint `2299` pixels, with the first at `x 100..129`, the gap `130..163` and the
   second dash `164..193`, the top ending in a gap; twenty-four dots paint `2222`.
+- **The two paths differ in one thing: the length and the offset they are fitted over.**
+  `ring_stroke_on` guards the style once, tests whether the four widths and the four styles
+  agree, and hands the answer to `perimeter_stroke_on` (the path position and the perimeter)
+  or to `side_stroke_on` (the side's offset and its share). Both fit with `dash_covers` and
+  both size the dash with `dash_length`, so there is one copy of each rule; the unused
+  `border_side_stroke_on` wrapper went with them.
+- **A ring whose sides disagree is pixel for pixel the 0038 mask.** Every pixel of seven such
+  rings — three sizes, three width sets, radius 0 and rounded, dashes and dots — hashed
+  identically before and after this change, and `a_side_keeps_its_phase_whatever_its_neighbours_do`
+  keeps the reason: a side's phase comes from its own width and its own share, so a neighbour's
+  width cannot move it.
 - Tests: `swiftforge-render/tests/border_stroke.rs` (`a_uniform_ring_runs_one_motif_around_the_perimeter`:
   the perimeter fit, the corner in a gap, the phase carried onto the right side, one dash straddling
   the bottom-right corner, and the top's far end white where the per-side model painted it;
-  `a_ring_whose_sides_disagree_keeps_a_pattern_per_side`; `a_ring_too_short_for_two_dashes_is_solid`)
+  `a_ring_whose_sides_disagree_keeps_a_pattern_per_side` and
+  `a_side_keeps_its_phase_whatever_its_neighbours_do` for what a disagreeing ring keeps;
+  `a_ring_too_short_for_two_dashes_is_solid`)
   and `swiftforge-page/tests/outline.rs`
   (`a_uniform_dashed_outline_runs_one_motif_around_the_ring`: `(85, 10)` red and `(80, 10)` white on
   the top, `(117, 117)` red on the bottom-right arc, `(50, 125)` red on the bottom, the first corner

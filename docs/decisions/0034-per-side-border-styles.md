@@ -30,13 +30,14 @@ them, so the degradation is gone. Sides are read through the unchanged precedenc
 (`border-{side}-style > border-{side} > border-style > border`), which means a 4-value
 `border-style: solid dashed dotted solid` maps top, right, bottom, left.
 
-**A pixel is masked with its owner's style and its owner's width.** `border_side_stroke_on`
-takes the four styles, picks the side, and hands `(side, style)` to `side_stroke_on`, which
+**A pixel is masked with its owner's style and its owner's width.** `border_stroke_on` takes
+the four styles, picks the side, and hands it with `styles[side]` to `side_stroke_on`, which
 does the dash fitting with `side_width(widths, side)` — the dash of a 20px side is twice as
 long as the dash of a 10px one, and the top and bottom cut along x while the left and right
-cut along y. `border_stroke_on(rect, widths, style, px, py)` stays as the uniform-ring entry
-point (a ring whose four sides share one style); it early-outs for solid styles exactly as
-before, so every 0031 assertion is untouched.
+cut along y. A solid style paints whole, so every 0031 assertion holds. That entry point has
+since grown into three: 0038 measures the phase along the path, 0039 joins the four sides
+into one motif when they agree, and the style guard now sits once for both (`ring_stroke_on`).
+The per-side fit described here is what a ring whose sides disagree keeps.
 
 `draw_border` resolves the side **once** per pixel and uses the answer for both the color
 and the dash phase, which is also what the 0033 review flagged: the color pick and the mask
