@@ -1273,6 +1273,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftforge-oracle"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-display",
+ "swiftforge-render",
+ "tiny-skia",
+]
+
+[[package]]
 name = "swiftforge-origin"
 version = "0.1.0"
 dependencies = [
