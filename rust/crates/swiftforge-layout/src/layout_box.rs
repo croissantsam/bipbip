@@ -27,6 +27,24 @@ pub enum BoxKind {
     Frame,
 }
 
+/// One `box-shadow` layer, in the box's own coordinate space.
+///
+/// Only outer shadows are modelled: an `inset` layer is dropped when parsing
+/// (see decision 0029), so everything here paints behind the box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    /// How far the shadow's silhouette is moved, in px.
+    pub dx: f32,
+    pub dy: f32,
+    /// Width of the soft edge, in px; 0 = a hard silhouette.
+    pub blur: f32,
+    /// How much the silhouette grows before it is offset (negative shrinks it).
+    pub spread: f32,
+    /// Paint color, with its source alpha (`currentColor` when the layer names
+    /// no color).
+    pub color: (u8, u8, u8, f32),
+}
+
 /// A layout box. Distinct from the DOM node; references it by id.
 #[derive(Debug, Clone)]
 pub struct LayoutBox {
@@ -54,6 +72,8 @@ pub struct LayoutBox {
     pub border_radius: f32,
     /// Resolved border color (RGB plus source alpha); `None` when no side paints.
     pub border_color: Option<(u8, u8, u8, f32)>,
+    /// `box-shadow` layers, first listed (painted on top) first.
+    pub shadows: Vec<Shadow>,
     /// For flex containers: true = column direction.
     pub flex_column: bool,
     /// For flex containers: wrap onto multiple lines.

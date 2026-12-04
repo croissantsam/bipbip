@@ -30,6 +30,18 @@ pub enum Paint {
         border_radius: f32,
         opacity: f32,
     },
+    /// Paint one `box-shadow` layer: the box's silhouette, grown by `spread`,
+    /// moved by `(dx, dy)` and softened over `blur` pixels.
+    BoxShadow {
+        rect: Rect,
+        border_radius: f32,
+        dx: f32,
+        dy: f32,
+        blur: f32,
+        spread: f32,
+        color: (u8, u8, u8),
+        opacity: f32,
+    },
     /// Draw a border ring around the box's border rect.
     BorderRect {
         rect: Rect,
@@ -182,6 +194,10 @@ impl DisplayList {
                 | Paint::Image { rect, .. } => {
                     m = m.max(rect.y + rect.height)
                 }
+                // A shadow reaches past the box by its offset, spread and blur.
+                Paint::BoxShadow { rect, dy, blur, spread, .. } => {
+                    m = m.max(rect.y + rect.height + dy + spread + blur / 2.0)
+                }
                 Paint::TextRun { baseline_y, font_size, .. } => {
                     m = m.max(baseline_y + font_size)
                 }
@@ -202,6 +218,7 @@ fn shift_y(paint: &mut Paint, dy: f32) {
         Paint::FillRect { rect, .. }
         | Paint::BorderRect { rect, .. }
         | Paint::Image { rect, .. }
+        | Paint::BoxShadow { rect, .. }
         | Paint::Gradient { rect, .. } => rect.y += dy,
         Paint::TextRun { baseline_y, .. } => *baseline_y += dy,
     }
@@ -334,6 +351,33 @@ fn emit_self(
     frames: &HashMap<u32, FramePaint>,
     clip: Option<Clip>,
 ) {
+    // `box-shadow` paints beneath the box, before its background. The first
+    // layer listed is on top, so paint them back to front.
+    if !b.hidden {
+        for shadow in b.shadows.iter().rev() {
+            let br = b.border_rect();
+            list.items.push(DisplayItem {
+                node: b.node.0,
+                clip,
+                paint: Paint::BoxShadow {
+                    rect: Rect {
+                        x: br.x,
+                        y: br.y,
+                        width: br.width,
+                        height: br.height,
+                    },
+                    border_radius: b.border_radius,
+                    dx: shadow.dx,
+                    dy: shadow.dy,
+                    blur: shadow.blur,
+                    spread: shadow.spread,
+                    color: (shadow.color.0, shadow.color.1, shadow.color.2),
+                    opacity: b.opacity * shadow.color.3,
+                },
+            });
+        }
+    }
+
     // Background first (if any).
     if let Some((r, g, bl, alpha)) = b.background.filter(|_| !b.hidden) {
         let bg = (r, g, bl);

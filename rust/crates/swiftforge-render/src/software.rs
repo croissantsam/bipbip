@@ -103,6 +103,65 @@ impl Canvas {
         }
     }
 
+    /// Paint one `box-shadow` layer: the box's silhouette grown by `spread`,
+    /// moved by `offset` and softened over `blur` px.
+    ///
+    /// A blurred layer is a signed distance from the silhouette: coverage is 1
+    /// half a blur inside its edge, 0.5 on it and 0 half a blur outside, which is
+    /// the linear stand-in for a gaussian of sigma `blur / 2`. A hard layer falls
+    /// back on `rounded_coverage`, like the background it sits behind.
+    fn fill_shadow(
+        &mut self,
+        rect: &Rect,
+        radius: f32,
+        offset: (f32, f32),
+        blur: f32,
+        spread: f32,
+        color: Color,
+        alpha: f32,
+    ) {
+        let a = alpha.clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return;
+        }
+        let silhouette = Rect {
+            x: rect.x + offset.0 - spread,
+            y: rect.y + offset.1 - spread,
+            width: rect.width + spread * 2.0,
+            height: rect.height + spread * 2.0,
+        };
+        if silhouette.width <= 0.0 || silhouette.height <= 0.0 {
+            return;
+        }
+        // A rounded box's shadow is the same shape, one spread bigger; a square
+        // box's shadow stays square (`border-radius: 0` never becomes a radius).
+        let rad = if radius > 0.0 { (radius + spread).max(0.0) } else { 0.0 };
+        let blur = blur.max(0.0);
+        let reach = blur / 2.0;
+        let area = Rect {
+            x: silhouette.x - reach,
+            y: silhouette.y - reach,
+            width: silhouette.width + reach * 2.0,
+            height: silhouette.height + reach * 2.0,
+        };
+        let (x0, y0, x1, y1) = self.bounds(&area);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let cov = if blur <= 0.0 {
+                    rounded_coverage(&silhouette, rad, x, y)
+                } else {
+                    let d = rounded_distance(&silhouette, rad, x, y);
+                    (0.5 - d / blur).clamp(0.0, 1.0)
+                } * self.clip_coverage(x, y);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let idx = (y * self.width + x) * 4;
+                self.blend(idx, color, a * cov);
+            }
+        }
+    }
+
     /// Paint a border ring: inside the (rounded) border rect but outside the
     /// rect inset by the per-side border widths.
     fn draw_border(
@@ -290,6 +349,17 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
                     *opacity,
                 );
             }
+            Paint::BoxShadow { rect, border_radius, dx, dy, blur, spread, color, opacity } => {
+                canvas.fill_shadow(
+                    rect,
+                    *border_radius,
+                    (*dx, *dy),
+                    *blur,
+                    *spread,
+                    Color { r: color.0, g: color.1, b: color.2 },
+                    *opacity,
+                );
+            }
             Paint::Image { rect, pixels, img_width, img_height } => {
                 canvas.draw_image(rect, pixels, *img_width, *img_height);
             }
@@ -332,6 +402,17 @@ pub fn render_without_text(list: &DisplayList, width: usize, height: usize) -> C
                     Color { r: color.0, g: color.1, b: color.2 },
                     *border_radius,
                     (*top, *right, *bottom, *left),
+                    *opacity,
+                );
+            }
+            Paint::BoxShadow { rect, border_radius, dx, dy, blur, spread, color, opacity } => {
+                canvas.fill_shadow(
+                    rect,
+                    *border_radius,
+                    (*dx, *dy),
+                    *blur,
+                    *spread,
+                    Color { r: color.0, g: color.1, b: color.2 },
                     *opacity,
                 );
             }
@@ -379,6 +460,20 @@ pub fn collect_text_runs(list: &DisplayList) -> Vec<TextRun> {
 /// How much of pixel `(x, y)` is inside `rect` with radius-`radius` corners, 0..1.
 /// Pixels away from the corners are wholly in or out; corner pixels are supersampled
 /// 4x4 so the arc is antialiased instead of stepped.
+/// The signed distance from a pixel centre to a rounded rect's edge, negative
+/// inside it. Chosen over a coverage so a shadow's edge can fall off smoothly.
+fn rounded_distance(rect: &Rect, radius: f32, x: usize, y: usize) -> f32 {
+    let r = radius.max(0.0).min(rect.width / 2.0).min(rect.height / 2.0);
+    let px = x as f32 + 0.5;
+    let py = y as f32 + 0.5;
+    let hx = rect.width / 2.0 - r;
+    let hy = rect.height / 2.0 - r;
+    let qx = (px - (rect.x + rect.width / 2.0)).abs() - hx;
+    let qy = (py - (rect.y + rect.height / 2.0)).abs() - hy;
+    let outside = (qx.max(0.0) * qx.max(0.0) + qy.max(0.0) * qy.max(0.0)).sqrt();
+    outside + qx.max(qy).min(0.0) - r
+}
+
 fn rounded_coverage(rect: &Rect, radius: f32, x: usize, y: usize) -> f32 {
     let r = radius.max(0.0).min(rect.width / 2.0).min(rect.height / 2.0);
     let px = x as f32 + 0.5;

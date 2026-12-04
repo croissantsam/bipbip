@@ -987,6 +987,40 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
             Some(b.y - a.y)
         }
         (
+            Paint::BoxShadow {
+                rect: a,
+                border_radius: r1,
+                dx: dx1,
+                dy: dy1,
+                blur: bl1,
+                spread: sp1,
+                color: c1,
+                opacity: o1,
+            },
+            Paint::BoxShadow {
+                rect: b,
+                border_radius: r2,
+                dx: dx2,
+                dy: dy2,
+                blur: bl2,
+                spread: sp2,
+                color: c2,
+                opacity: o2,
+            },
+        ) if c1 == c2
+            && r1 == r2
+            && dx1 == dx2
+            && dy1 == dy2
+            && bl1 == bl2
+            && sp1 == sp2
+            && o1 == o2
+            && a.x == b.x
+            && a.width == b.width
+            && a.height == b.height =>
+        {
+            Some(b.y - a.y)
+        }
+        (
             Paint::Image {
                 rect: a,
                 pixels: p1,
@@ -1039,6 +1073,17 @@ fn paint_bounds(paint: &Paint, width: u32, height: u32) -> Option<Rect> {
         | Paint::Gradient { rect, .. }
         | Paint::BorderRect { rect, .. }
         | Paint::Image { rect, .. } => (rect.x, rect.y, rect.width, rect.height),
+        // A shadow reaches past the box by its offset, spread and blur.
+        Paint::BoxShadow { rect, dx, dy, blur, spread, .. } => {
+            let reach = blur.max(0.0) / 2.0 + 1.0;
+            let grow = spread + reach;
+            (
+                rect.x + dx - grow,
+                rect.y + dy - grow,
+                rect.width + grow * 2.0,
+                rect.height + grow * 2.0,
+            )
+        }
         Paint::TextRun { .. } => return None,
     };
     let (max_w, max_h) = (width as f32, height as f32);

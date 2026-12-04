@@ -138,6 +138,123 @@ pub(crate) fn length_token_px(token: &str, font_size: f32, container: f32) -> Op
     })
 }
 
+/// Split a value on the commas that are not inside parentheses.
+fn split_top_level(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut cur = String::new();
+    for ch in s.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth -= 1;
+                cur.push(ch);
+            }
+            ',' if depth == 0 => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(ch),
+        }
+    }
+    out.push(cur);
+    out.into_iter()
+        .map(|part| part.trim().to_string())
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+/// Split on whitespace, keeping a functional value (`rgba(0, 0, 0, .2)`) whole.
+fn split_tokens(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut cur = String::new();
+    for ch in s.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth -= 1;
+                cur.push(ch);
+            }
+            c if c.is_whitespace() && depth == 0 => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// A color token as straight (rgb, alpha).
+///
+/// `Value::ColorA` carries its RGB composited over white, which is what an opaque
+/// consumer wants; a shadow is blended with the alpha, so the white is taken back
+/// out here — otherwise `rgba(0, 0, 0, 0.2)` would paint as 20% of `#ccc`.
+fn straight_rgba(v: &swiftforge_css::Value) -> Option<(u8, u8, u8, f32)> {
+    let (r, g, b, a) = v.to_rgba()?;
+    if a >= 0.999 {
+        return Some((r, g, b, a));
+    }
+    let straight = |c: u8| ((c as f32 - 255.0 * (1.0 - a)) / a).clamp(0.0, 255.0) as u8;
+    Some((straight(r), straight(g), straight(b), a))
+}
+
+/// Parse `box-shadow` into its layers: `[inset] dx dy [blur] [spread] [color]`,
+/// one layer per top-level comma. `inset` layers are dropped (decision 0029) and
+/// a layer without the two offsets is invalid, as CSS says.
+pub(crate) fn resolve_shadows(
+    style: &ComputedStyle,
+    font_size: f32,
+    container: f32,
+    current_color: (u8, u8, u8),
+) -> Vec<crate::layout_box::Shadow> {
+    let Some(text) = style.get("box-shadow").and_then(css_text) else {
+        return Vec::new();
+    };
+    let text = text.trim();
+    if text.is_empty() || text.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    let mut shadows = Vec::new();
+    for layer in split_top_level(text) {
+        let lowered = layer.to_ascii_lowercase();
+        if split_tokens(&lowered).iter().any(|t| t == "inset") {
+            continue;
+        }
+        let mut lengths: Vec<f32> = Vec::new();
+        let mut color: Option<(u8, u8, u8, f32)> = None;
+        for token in split_tokens(&layer) {
+            if let Some(c) = swiftforge_css::parse_value(&token).and_then(|v| straight_rgba(&v)) {
+                color = Some(c);
+                continue;
+            }
+            if let Some(px) = length_token_px(&token, font_size, container) {
+                lengths.push(px);
+            }
+        }
+        if lengths.len() < 2 {
+            continue;
+        }
+        let (r, g, b) = current_color;
+        shadows.push(crate::layout_box::Shadow {
+            dx: lengths[0],
+            dy: lengths[1],
+            blur: lengths.get(2).copied().unwrap_or(0.0).max(0.0),
+            spread: lengths.get(3).copied().unwrap_or(0.0),
+            color: color.unwrap_or((r, g, b, 1.0)),
+        });
+    }
+    shadows
+}
+
 pub(crate) fn css_text(v: &swiftforge_css::Value) -> Option<String> {
     match v {
         swiftforge_css::Value::Ident(s) | swiftforge_css::Value::Raw(s) => Some(s.trim().to_string()),
@@ -418,6 +535,7 @@ pub(crate) fn make_text_box(
         background_gradients: Vec::new(),
         border_radius: 0.0,
         border_color: None,
+        shadows: Vec::new(),
         flex_column: false,
         flex_wrap: false,
         justify_content: 0,
