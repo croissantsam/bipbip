@@ -30,33 +30,12 @@ impl Canvas {
         }
     }
 
-    /// How much of a pixel is inside the clip, 0..1. The corner arcs of a rounded
-    /// clip are supersampled 4x4, so the edge is antialiased instead of stepping;
-    /// pixels away from the corners and square clips answer 1 without sampling.
+    /// How much of a pixel is inside the clip, 0..1.
     fn clip_coverage(&self, x: usize, y: usize) -> f32 {
-        let Some(c) = self.clip else { return 1.0 };
-        let r = c.radius.min(c.rect.width / 2.0).min(c.rect.height / 2.0);
-        if r <= 0.0 {
-            return 1.0;
+        match self.clip {
+            Some(c) if c.radius > 0.0 => rounded_coverage(&c.rect, c.radius, x, y),
+            _ => 1.0,
         }
-        let px = x as f32 + 0.5;
-        let py = y as f32 + 0.5;
-        let in_corner_band = (px < c.rect.x + r || px > c.rect.x + c.rect.width - r)
-            && (py < c.rect.y + r || py > c.rect.y + c.rect.height - r);
-        if !in_corner_band {
-            return 1.0;
-        }
-        let mut hits = 0;
-        for sy in 0..4 {
-            for sx in 0..4 {
-                let qx = x as f32 + (sx as f32 + 0.5) / 4.0;
-                let qy = y as f32 + (sy as f32 + 0.5) / 4.0;
-                if inside_rounded(qx, qy, &c.rect, r) {
-                    hits += 1;
-                }
-            }
-        }
-        hits as f32 / 16.0
     }
 
     /// Composite `color` over the pixel at byte index `idx`.
@@ -112,26 +91,14 @@ impl Canvas {
         }
         let r = radius.max(0.0);
         let (x0, y0, x1, y1) = self.bounds(rect);
-        let rx = rect.x;
-        let ry = rect.y;
-        let rw = rect.width;
-        let rh = rect.height;
-        let rad = r.min(rw / 2.0).min(rh / 2.0);
         for y in y0..y1 {
             for x in x0..x1 {
-                let px = x as f32 + 0.5;
-                let py = y as f32 + 0.5;
-                let cx = if px < rx + rad { rx + rad } else if px > rx + rw - rad { rx + rw - rad } else { px };
-                let cy = if py < ry + rad { ry + rad } else if py > ry + rh - rad { ry + rh - rad } else { py };
-                let dx = px - cx;
-                let dy = py - cy;
-                if dx * dx + dy * dy <= rad * rad {
-                    let cov = self.clip_coverage(x, y);
-                    if cov > 0.0 {
-                        let idx = (y * self.width + x) * 4;
-                        self.blend(idx, color, alpha * cov);
-                    }
+                let cov = rounded_coverage(rect, r, x, y) * self.clip_coverage(x, y);
+                if cov <= 0.0 {
+                    continue;
                 }
+                let idx = (y * self.width + x) * 4;
+                self.blend(idx, color, alpha * cov);
             }
         }
     }
@@ -223,7 +190,7 @@ impl Canvas {
                 }
                 let u = (x as f32 + half - rect.x) * inv_w;
                 let c = gradient.sample(u, v);
-                let a = (c[3] * a_layer * self.clip_coverage(x, y)).clamp(0.0, 1.0);
+                let a = (c[3] * a_layer).clamp(0.0, 1.0);
                 if a <= 0.001 {
                     x += step;
                     continue;
@@ -233,6 +200,13 @@ impl Canvas {
                 for yy in y..y_end {
                     for xx in x..x_end {
                         if rad > 0.0 && !inside_rounded(xx as f32 + 0.5, yy as f32 + 0.5, rect, rad) {
+                            continue;
+                        }
+                        let a = match self.clip {
+                            Some(c) if c.radius > 0.0 => a * rounded_coverage(&c.rect, c.radius, xx, yy),
+                            _ => a,
+                        };
+                        if a <= 0.001 {
                             continue;
                         }
                         let idx = (yy * self.width + xx) * 4;
@@ -341,7 +315,14 @@ pub fn render_without_text(list: &DisplayList, width: usize, height: usize) -> C
     for item in &list.items {
         canvas.clip = item.clip;
         match &item.paint {
-            Paint::FillRect { rect, color, opacity, .. } => canvas.fill_rect(rect, Color { r: color.0, g: color.1, b: color.2 }, *opacity),
+            // The rounded form, not the square one: `border-radius` backgrounds are
+            // what the shell's page image is made of.
+            Paint::FillRect { rect, color, border_radius, opacity } => canvas.fill_rect_rounded(
+                rect,
+                Color { r: color.0, g: color.1, b: color.2 },
+                *border_radius,
+                *opacity,
+            ),
             Paint::Gradient { rect, gradient, border_radius, opacity } => {
                 canvas.fill_gradient(rect, gradient, *border_radius, *opacity);
             }
@@ -393,6 +374,33 @@ pub fn collect_text_runs(list: &DisplayList) -> Vec<TextRun> {
         }
     }
     out
+}
+
+/// How much of pixel `(x, y)` is inside `rect` with radius-`radius` corners, 0..1.
+/// Pixels away from the corners are wholly in or out; corner pixels are supersampled
+/// 4x4 so the arc is antialiased instead of stepped.
+fn rounded_coverage(rect: &Rect, radius: f32, x: usize, y: usize) -> f32 {
+    let r = radius.max(0.0).min(rect.width / 2.0).min(rect.height / 2.0);
+    let px = x as f32 + 0.5;
+    let py = y as f32 + 0.5;
+    let inside = px >= rect.x && px <= rect.x + rect.width
+        && py >= rect.y && py <= rect.y + rect.height;
+    let in_x_band = px < rect.x + r || px > rect.x + rect.width - r;
+    let in_y_band = py < rect.y + r || py > rect.y + rect.height - r;
+    if r <= 0.0 || !(in_x_band && in_y_band) {
+        return if inside { 1.0 } else { 0.0 };
+    }
+    let mut hits = 0;
+    for sy in 0..4 {
+        for sx in 0..4 {
+            let qx = x as f32 + (sx as f32 + 0.5) / 4.0;
+            let qy = y as f32 + (sy as f32 + 0.5) / 4.0;
+            if inside_rounded(qx, qy, rect, r) {
+                hits += 1;
+            }
+        }
+    }
+    hits as f32 / 16.0
 }
 
 /// Is a point inside an axis-aligned rect with rounded corners?
