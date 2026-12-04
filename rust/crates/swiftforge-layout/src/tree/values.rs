@@ -54,10 +54,13 @@ pub(crate) fn resolve_border(
     font_size: f32,
     container: f32,
     current_color: (u8, u8, u8),
-) -> (Spacing, Option<(u8, u8, u8, f32)>) {
+) -> (Spacing, Option<(u8, u8, u8, f32)>, u8) {
     let shorthand = style.get("border").and_then(css_text);
     let mut widths = Spacing::default();
     let mut color: Option<(u8, u8, u8, f32)> = None;
+    // The line style code (0 solid, 1 dashed, 2 dotted). Sides that disagree fall
+    // back to a solid ring: a per-side dash phase is not modelled.
+    let mut style_code: Option<u8> = None;
 
     for (idx, side) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
         let side_style = style
@@ -75,6 +78,15 @@ pub(crate) fn resolve_border(
         if !is_border_style(&side_style) || side_style == "none" || side_style == "hidden" {
             continue;
         }
+        let code = match side_style.as_str() {
+            "dashed" => 1,
+            "dotted" => 2,
+            _ => 0,
+        };
+        style_code = Some(match style_code {
+            Some(previous) if previous != code => 0,
+            _ => code,
+        });
 
         let side_width = style
             .get(&format!("border-{side}-width"))
@@ -111,7 +123,7 @@ pub(crate) fn resolve_border(
             .unwrap_or((current_color.0, current_color.1, current_color.2, 1.0));
         color = Some(side_color);
     }
-    (widths, color)
+    (widths, color, style_code.unwrap_or(0))
 }
 
 /// Parse a bare length token (`2px`, `0.125rem`, `50%`) to pixels.
@@ -538,6 +550,7 @@ pub(crate) fn make_text_box(
         background_gradients: Vec::new(),
         border_radius: 0.0,
         border_color: None,
+        border_style: 0,
         shadows: Vec::new(),
         flex_column: false,
         flex_wrap: false,

@@ -72,6 +72,9 @@ pub struct LayoutBox {
     pub border_radius: f32,
     /// Resolved border color (RGB plus source alpha); `None` when no side paints.
     pub border_color: Option<(u8, u8, u8, f32)>,
+    /// Border line style: 0 = solid (and every style we paint as a line),
+    /// 1 = dashed, 2 = dotted.
+    pub border_style: u8,
     /// `box-shadow` layers, first listed (painted on top) first.
     pub shadows: Vec<Shadow>,
     /// For flex containers: true = column direction.

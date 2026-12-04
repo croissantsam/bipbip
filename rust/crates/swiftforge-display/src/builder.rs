@@ -47,6 +47,9 @@ pub enum Paint {
         inset: bool,
     },
     /// Draw a border ring around the box's border rect.
+    ///
+    /// `style`: 0 = solid, 1 = dashed, 2 = dotted — the ring is masked into
+    /// dashes or dots of a length derived from the border width.
     BorderRect {
         rect: Rect,
         color: (u8, u8, u8),
@@ -56,6 +59,7 @@ pub enum Paint {
         bottom: f32,
         left: f32,
         opacity: f32,
+        style: u8,
     },
     /// Draw an RGBA image scaled into rect.
     Image {
@@ -484,6 +488,7 @@ fn emit_self(
                         bottom: bw.bottom,
                         left: bw.left,
                         opacity: b.opacity * alpha,
+                        style: b.border_style,
                     },
                 });
             }

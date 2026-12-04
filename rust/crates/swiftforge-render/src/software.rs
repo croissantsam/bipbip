@@ -236,6 +236,7 @@ impl Canvas {
         radius: f32,
         widths: (f32, f32, f32, f32),
         alpha: f32,
+        style: u8,
     ) {
         let (top, right, bottom, left) = widths;
         if top <= 0.0 && right <= 0.0 && bottom <= 0.0 && left <= 0.0 {
@@ -261,6 +262,13 @@ impl Canvas {
                 let ring = (rounded_coverage(rect, rad, x, y)
                     - rounded_coverage(&inner, inner_rad, x, y))
                 .clamp(0.0, 1.0);
+                if ring <= 0.0 {
+                    continue;
+                }
+                // A dashed or dotted border is the same ring, cut into lengths.
+                if !border_stroke_on(rect, widths, style, x as f32 + 0.5, y as f32 + 0.5) {
+                    continue;
+                }
                 let cov = ring * self.clip_coverage(x, y);
                 if cov <= 0.0 {
                     continue;
@@ -405,13 +413,14 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
             Paint::Gradient { rect, gradient, border_radius, opacity } => {
                 canvas.fill_gradient(rect, gradient, *border_radius, *opacity);
             }
-            Paint::BorderRect { rect, color, border_radius, top, right, bottom, left, opacity } => {
+            Paint::BorderRect { rect, color, border_radius, top, right, bottom, left, opacity, style } => {
                 canvas.draw_border(
                     rect,
                     Color { r: color.0, g: color.1, b: color.2 },
                     *border_radius,
                     (*top, *right, *bottom, *left),
                     *opacity,
+                    *style,
                 );
             }
             Paint::BoxShadow { rect, border_radius, dx, dy, blur, spread, color, opacity, inset } => {
@@ -473,13 +482,14 @@ pub fn render_without_text(list: &DisplayList, width: usize, height: usize) -> C
             Paint::Gradient { rect, gradient, border_radius, opacity } => {
                 canvas.fill_gradient(rect, gradient, *border_radius, *opacity);
             }
-            Paint::BorderRect { rect, color, border_radius, top, right, bottom, left, opacity } => {
+            Paint::BorderRect { rect, color, border_radius, top, right, bottom, left, opacity, style } => {
                 canvas.draw_border(
                     rect,
                     Color { r: color.0, g: color.1, b: color.2 },
                     *border_radius,
                     (*top, *right, *bottom, *left),
                     *opacity,
+                    *style,
                 );
             }
             Paint::BoxShadow { rect, border_radius, dx, dy, blur, spread, color, opacity, inset } => {
@@ -549,6 +559,53 @@ pub fn collect_text_runs(list: &DisplayList) -> Vec<TextRun> {
 /// How much of pixel `(x, y)` is inside `rect` with radius-`radius` corners, 0..1.
 /// Pixels away from the corners are wholly in or out; corner pixels are supersampled
 /// 4x4 so the arc is antialiased instead of stepped.
+/// Whether a `dashed`/`dotted` border paints at `(px, py)`.
+///
+/// The pattern is a length along the side a pixel belongs to, measured from the
+/// outer corner: in x for the top and bottom sides, in y for the left and right
+/// ones. A dash is three border widths long and a dot one width, and the gaps are
+/// stretched so that a whole number of dashes fits the side — the first and the
+/// last end at its corners, as a browser distributes them, instead of the corner
+/// being left in a gap. `style` 0 paints the whole ring.
+pub fn border_stroke_on(
+    rect: &Rect,
+    widths: (f32, f32, f32, f32),
+    style: u8,
+    px: f32,
+    py: f32,
+) -> bool {
+    if style != 1 && style != 2 {
+        return true;
+    }
+    let (top, right, bottom, left) = widths;
+    // The side whose outer edge this pixel is nearest to, with its length: the
+    // vertical sides are measured in y and run the box's height.
+    let mut best = (py - rect.y, px - rect.x, top, rect.width);
+    for (distance, along, width, length) in [
+        (rect.y + rect.height - py, px - rect.x, bottom, rect.width),
+        (px - rect.x, py - rect.y, left, rect.height),
+        (rect.x + rect.width - px, py - rect.y, right, rect.height),
+    ] {
+        if distance < best.0 {
+            best = (distance, along, width, length);
+        }
+    }
+    let (_, along, width, length) = best;
+    if width <= 0.0 || length <= 0.0 || along < 0.0 || along >= length {
+        return false;
+    }
+    let dash = if style == 2 { width } else { width * 3.0 };
+    // How many whole dashes fit, one gap short of the side, then the gaps share
+    // whatever the dashes leave.
+    let count = ((length + dash) / (dash * 2.0)).floor().max(1.0);
+    let (dash, gap) = if count > 1.0 {
+        (dash, (length - count * dash) / (count - 1.0))
+    } else {
+        (length, 0.0)
+    };
+    along.rem_euclid(dash + gap) < dash
+}
+
 /// The signed distance from a pixel centre to a rounded rect's edge, negative
 /// inside it. Chosen over a coverage so a shadow's edge can fall off smoothly.
 fn rounded_distance(rect: &Rect, radius: f32, x: usize, y: usize) -> f32 {
