@@ -65,23 +65,12 @@ pub fn ring(rect: Rect, radius: f32, width: f32, color: (u8, u8, u8)) -> Paint {
     ring_with_alpha(rect, radius, width, color, 1.0, 1.0)
 }
 
-/// The same ring at `opacity`: the engine blends `opacity × the side's own alpha ×
-/// the ring's coverage` once, the reference composites the even-odd path at
-/// `alpha × opacity`.
-pub fn translucent_ring(
-    rect: Rect,
-    radius: f32,
-    width: f32,
-    color: (u8, u8, u8),
-    opacity: f32,
-) -> Paint {
-    ring_with_alpha(rect, radius, width, color, 1.0, opacity)
-}
-
 /// A ring whose four sides carry their own source alpha **and** the box its
 /// opacity: two independent numbers the painter multiplies, so `0.5` and `0.5` ink
-/// a quarter of the ring, not half. A shadow has no such pair — its colour alpha is
-/// folded into the opacity before it reaches the display list.
+/// a quarter of the ring, not half. The engine blends `opacity × the side's own
+/// alpha × the ring's coverage` once, the reference composites the even-odd path at
+/// `alpha × opacity`. A shadow has no such pair — its colour alpha is folded into
+/// the opacity before it reaches the display list.
 pub fn ring_with_alpha(
     rect: Rect,
     radius: f32,

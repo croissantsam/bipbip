@@ -1,19 +1,33 @@
-//! Step 5 — opacity and overlap: the two ways a painter is asked to *blend* rather
-//! than to replace.
+//! Step 5 — opacity, overlap and the clip under them: the ways a painter is asked to
+//! *blend* rather than to replace.
 //!
-//! A partial opacity never reaches the reference's path with an alpha of one, so
-//! the `f32` opacity is what both painters actually use; and two fills that overlap
-//! are composed twice, in order, which no single-shape test can see.
+//! A partial opacity never reaches the reference's path with an alpha of one, so the
+//! `f32` opacity is what both painters actually use; two fills that overlap are
+//! composed twice, in order, which no single-shape test can see; and a translucent
+//! op under a clip is where the reference stops filling the canvas and composites a
+//! layer through a mask.
 
 use std::f32::consts::PI;
 
+use swiftforge_display::{Clip, DisplayList};
 use swiftforge_oracle::{
     coverage_sum, fill, one, ours, rect, reference, ring_with_alpha, stack, translucent,
-    translucent_ring, translucent_shadow, Budget, Diff, CLAY, INK,
+    translucent_shadow, Budget, Diff, CLAY, INK,
 };
 
 fn rounded_area(width: f32, height: f32, radius: f32) -> f32 {
     width * height - (4.0 - PI) * radius * radius
+}
+
+/// A ring's area: the outer rounded rect minus the rect inset by the border width,
+/// whose radius the engine derives as `radius - width`.
+fn ring_area(width: f32, height: f32, radius: f32, border: f32) -> f32 {
+    rounded_area(width, height, radius)
+        - rounded_area(
+            width - 2.0 * border,
+            height - 2.0 * border,
+            (radius - border).max(0.0),
+        )
 }
 
 /// One level of the ink moves `(255 − pixel) / 223` of coverage, so a shape of `n`
@@ -23,6 +37,30 @@ fn rounded_area(width: f32, height: f32, radius: f32) -> f32 {
 /// rounds it to — and stays far below the error of an opacity applied twice.
 fn level(area: f32) -> f32 {
     2.0 * area / 223.0
+}
+
+/// A 100x60 ring with 16px corners at half opacity, clipped to its left half: the
+/// clip edge at `x = 60` is the ring's symmetry axis.
+fn half_clipped_ring() -> DisplayList {
+    one(
+        ring_with_alpha(rect(10.0, 10.0, 100.0, 60.0), 16.0, 8.0, INK, 1.0, 0.5),
+        Some(Clip {
+            rect: rect(10.0, 10.0, 50.0, 60.0),
+            radius: 0.0,
+        }),
+    )
+}
+
+/// A hard shadow at half opacity, clipped to its left half: the silhouette is 52x52
+/// at (28, 28), so `x = 54` is its symmetry axis.
+fn half_clipped_shadow() -> DisplayList {
+    one(
+        translucent_shadow(rect(30.0, 30.0, 40.0, 40.0), 8.0, 4.0, 4.0, 6.0, INK, 0.5),
+        Some(Clip {
+            rect: rect(0.0, 0.0, 54.0, 100.0),
+            radius: 0.0,
+        }),
+    )
 }
 
 /// A fill at half opacity inks half the pixels it would ink whole, and both
@@ -98,9 +136,8 @@ fn two_fills_that_overlap_compose_in_order() {
     );
 }
 
-/// A ring at half opacity inks half of its ring — the outer rounded rect minus the
-/// inner one — where an opacity the engine forgets to pass through the border path
-/// reads the whole ring.
+/// A ring at half opacity inks half of its ring, where an opacity the engine
+/// forgets to pass through the border path reads the whole ring.
 #[test]
 fn a_partial_opacity_ring_paints_its_share_of_the_ring() {
     for (shape, box_rect, radius, width, opacity) in [
@@ -119,14 +156,9 @@ fn a_partial_opacity_ring_paints_its_share_of_the_ring() {
             0.4,
         ),
     ] {
-        let area = rounded_area(box_rect.width, box_rect.height, radius)
-            - rounded_area(
-                box_rect.width - 2.0 * width,
-                box_rect.height - 2.0 * width,
-                (radius - width).max(0.0),
-            );
+        let area = ring_area(box_rect.width, box_rect.height, radius, width);
         let expected = area * opacity;
-        let list = one(translucent_ring(box_rect, radius, width, INK, opacity), None);
+        let list = one(ring_with_alpha(box_rect, radius, width, INK, 1.0, opacity), None);
         for (name, picture) in [
             ("engine", ours(&list, 120, 120)),
             ("reference", reference(&list, 120, 120)),
@@ -147,10 +179,9 @@ fn a_partial_opacity_ring_paints_its_share_of_the_ring() {
 #[test]
 fn a_ring_with_a_half_alpha_colour_and_half_opacity_inks_a_quarter() {
     let box_rect = rect(10.0, 10.0, 100.0, 60.0);
-    let (radius, width) = (16.0, 8.0);
-    let area = rounded_area(100.0, 60.0, radius) - rounded_area(84.0, 44.0, radius - width);
+    let area = ring_area(100.0, 60.0, 16.0, 8.0);
     let expected = area * 0.25;
-    let both = one(ring_with_alpha(box_rect, radius, width, INK, 0.5, 0.5), None);
+    let both = one(ring_with_alpha(box_rect, 16.0, 8.0, INK, 0.5, 0.5), None);
     for (name, picture) in [
         ("engine", ours(&both, 120, 120)),
         ("reference", reference(&both, 120, 120)),
@@ -164,10 +195,10 @@ fn a_ring_with_a_half_alpha_colour_and_half_opacity_inks_a_quarter() {
 
     // The product, not one of its factors: 0.5 x 0.5 must be 0.25 exactly, and must
     // not pass for either 0.5 (one factor dropped) or 0.5 x 1.0.
-    let quarter = one(ring_with_alpha(box_rect, radius, width, INK, 1.0, 0.25), None);
+    let quarter = one(ring_with_alpha(box_rect, 16.0, 8.0, INK, 1.0, 0.25), None);
     Diff::between(&ours(&both, 120, 120), &ours(&quarter, 120, 120), Budget::EXACT)
         .assert_within("0.5 x 0.5 against a 0.25 opacity");
-    let half = one(ring_with_alpha(box_rect, radius, width, INK, 0.5, 1.0), None);
+    let half = one(ring_with_alpha(box_rect, 16.0, 8.0, INK, 0.5, 1.0), None);
     let diff = Diff::between(&ours(&both, 120, 120), &ours(&half, 120, 120), Budget::EXACT);
     assert!(
         !diff.passes(),
@@ -178,12 +209,18 @@ fn a_ring_with_a_half_alpha_colour_and_half_opacity_inks_a_quarter() {
 
 /// A hard shadow at partial opacity is the same silhouette, inked less: the spread
 /// grows the area the same way, and a square box still has square corners.
+///
+/// The op carries one alpha, not two — the builder folds the colour's own into the
+/// opacity (`opacity: box_opacity * shadow.color.3`), so `rgba(…, 0.5)` on an
+/// `opacity: 0.5` box reaches the painter as `0.25`. That multiplication is pinned
+/// in `swiftforge-display/tests/shadow_opacity.rs`; the corpus compares its result.
 #[test]
 fn a_partial_opacity_shadow_paints_its_share_of_the_silhouette() {
     let spread = 6.0;
     for (shape, radius, opacity) in [
         ("a 52px shadow with 14px corners at half opacity", 8.0, 0.5),
         ("a square 52px shadow at 0.35", 0.0, 0.35),
+        ("a 52px shadow with 14px corners at a quarter", 8.0, 0.25),
     ] {
         let silhouette_radius = if radius > 0.0 { radius + spread } else { 0.0 };
         let area = rounded_area(40.0 + spread * 2.0, 40.0 + spread * 2.0, silhouette_radius);
@@ -205,29 +242,35 @@ fn a_partial_opacity_shadow_paints_its_share_of_the_silhouette() {
     }
 }
 
-/// The shadow op carries one alpha, not two: the builder folds the colour's own
-/// into the opacity (`opacity: box_opacity * shadow.color.3`), so `rgba(…, 0.5)` on
-/// an `opacity: 0.5` box reaches the painter as `0.25`. That quarter is what the
-/// corpus compares here; the multiplication itself is pinned where it happens, in
-/// `swiftforge-display/tests/shadow_opacity.rs`.
+/// A clip and an opacity compose: the reference builds a layer, paints it at half
+/// alpha and composites it through the clip's mask, where the engine multiplies the
+/// clip coverage into the shape's. Both must land on a quarter of the shape — half
+/// by the clip, half by the opacity — and neither painter may lose either factor.
 #[test]
-fn a_shadow_at_a_quarter_paints_a_quarter_of_its_silhouette() {
-    let spread = 6.0;
-    let area = rounded_area(40.0 + spread * 2.0, 40.0 + spread * 2.0, 8.0 + spread);
-    let expected = area * 0.25;
-    let list = one(
-        translucent_shadow(rect(30.0, 30.0, 40.0, 40.0), 8.0, 4.0, 4.0, spread, INK, 0.25),
-        None,
-    );
-    for (name, picture) in [
-        ("engine", ours(&list, 100, 100)),
-        ("reference", reference(&list, 100, 100)),
+fn a_translucent_ring_and_shadow_under_a_clip_ink_their_share() {
+    for (shape, list, area) in [
+        (
+            "a ring at half opacity under a half clip",
+            half_clipped_ring(),
+            ring_area(100.0, 60.0, 16.0, 8.0),
+        ),
+        (
+            "a shadow at half opacity under a half clip",
+            half_clipped_shadow(),
+            rounded_area(52.0, 52.0, 14.0),
+        ),
     ] {
-        let measured = coverage_sum(&picture, INK);
-        assert!(
-            (measured - expected).abs() < level(area),
-            "{name} inks {measured} px², a quarter of {area} is {expected}"
-        );
+        let expected = area * 0.25;
+        for (name, picture) in [
+            ("engine", ours(&list, 140, 140)),
+            ("reference", reference(&list, 140, 140)),
+        ] {
+            let measured = coverage_sum(&picture, INK);
+            assert!(
+                (measured - expected).abs() < level(area),
+                "{shape}: {name} inks {measured} px², a quarter of {area} is {expected}"
+            );
+        }
     }
 }
 
@@ -240,20 +283,25 @@ fn the_blended_shapes_match_the_reference_within_budget() {
         translucent(rect(10.0, 10.0, 60.0, 60.0), 20.0, INK, 0.35),
         None,
     );
-    let overlapped = stack(vec![
-        fill(rect(20.0, 20.0, 40.0, 40.0), 0.0, INK),
-        translucent(rect(40.0, 40.0, 40.0, 40.0), 0.0, CLAY, 0.5),
-    ]);
-    let ring = one(translucent_ring(rect(10.0, 10.0, 100.0, 60.0), 16.0, 8.0, INK, 0.5), None);
+    let ring = one(ring_with_alpha(rect(10.0, 10.0, 100.0, 60.0), 16.0, 8.0, INK, 1.0, 0.5), None);
     let shadow = one(
         translucent_shadow(rect(30.0, 30.0, 40.0, 40.0), 8.0, 4.0, 4.0, 6.0, INK, 0.5),
         None,
     );
-    let quarter_ring = one(ring_with_alpha(rect(10.0, 10.0, 100.0, 60.0), 16.0, 8.0, INK, 0.5, 0.5), None);
+    let quarter_ring = one(
+        ring_with_alpha(rect(10.0, 10.0, 100.0, 60.0), 16.0, 8.0, INK, 0.5, 0.5),
+        None,
+    );
     let quarter_shadow = one(
         translucent_shadow(rect(30.0, 30.0, 40.0, 40.0), 8.0, 4.0, 4.0, 6.0, INK, 0.25),
         None,
     );
+    let overlapped = stack(vec![
+        fill(rect(20.0, 20.0, 40.0, 40.0), 0.0, INK),
+        translucent(rect(40.0, 40.0, 40.0, 40.0), 0.0, CLAY, 0.5),
+    ]);
+    let clipped_ring = half_clipped_ring();
+    let clipped_shadow = half_clipped_shadow();
     for (shape, list) in [
         ("a square at half opacity", &half),
         ("a rounded fill at 0.35", &soft_corner),
@@ -261,6 +309,8 @@ fn the_blended_shapes_match_the_reference_within_budget() {
         ("a hard shadow at half opacity", &shadow),
         ("a ring at 0.5 colour alpha and 0.5 opacity", &quarter_ring),
         ("a shadow at a quarter", &quarter_shadow),
+        ("a ring at half opacity under a half clip", &clipped_ring),
+        ("a shadow at half opacity under a half clip", &clipped_shadow),
         ("two overlapping fills", &overlapped),
     ] {
         let diff = Diff::between(
