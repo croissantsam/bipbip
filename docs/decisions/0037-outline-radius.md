@@ -31,8 +31,9 @@ A **square box stays square**: with `border_radius: 0` the radius stays 0 whatev
 an offset never rounds a rectangular outline. The value is clamped at 0 for offsets more negative
 than the radius, and the renderer still clamps it to half the rect's width and height.
 
-Dashes need no new code: a dash is still cut along its side's axis, and the ring's rounded coverage
-clips it, so a dash that reaches into a corner is bent by the arc and loses the part outside it.
+Dashes need no new code here: the ring's rounded coverage clips them, 0038 measures them along the
+path (corners included) and 0039 runs one motif round the whole ring, since an outline's four sides
+always agree.
 
 ## Consequences
 
@@ -40,17 +41,20 @@ clips it, so a dash that reaches into a corner is bent by the arc and loses the 
   `10px` band of a `120 × 120` rect at `(10, 10)` with `30px` corners:
   `(120² − (4−π)·30²) − (100² − (4−π)·20²) ≈ 3971` pixels, its corner at `(10, 10)` empty where a
   square ring would paint, and both arcs antialiased.
-- Dashed, the first dash of the left side covers `y 10..40` — across the 30px corner arc — so
-  `(10, 15)` paints on the square ring and stays white on the rounded one, while the rest of that
-  dash at `(13, 35)` and the top side's first dash at `(35, 13)` paint, and the gap at `(10, 60)`
-  remains a gap.
+- Dashed (0038–0039): the motif opens on the top-left corner's arc, so `(22, 22)` paints, and its
+  first dash comes round the arc and ends at `x = 47` — `6.4px` past the `30px` a square ring
+  measures in x — so `(45, 10)` paints here and is white on the square ring. The ring's last dash is
+  the top of the left side, `(10, 45)`, where the square ring is already in a gap, and `(10, 70)`
+  is a gap on both.
 - Tests: `swiftforge-display/tests/outline.rs` (`the_ring_follows_the_box_border_radius`: the op
   carries `20 + 6 + 4 = 30` with a `6px` offset, `20` at `offset: -4px`, and `0` for a box with no
   radius) and `swiftforge-page/tests/outline.rs` (`a_rounded_outline_follows_the_border_radius`: the
   ring's mass within 2% of the analytic rounded annulus, both straight bands solid, the box's inside
-  empty and the corner cropped; `rounded_outline_dashes_are_cut_by_the_corner_arcs`: the corner
-  pixel a square ring paints is white, two dashes near the arcs still paint, a gap stays a gap, and
-  the rounded ring is smaller than the square one).
+  empty and the corner cropped; `rounded_outline_dashes_run_along_the_corner_arcs`: the corner arc
+  painted, `(45, 10)` painted against a square ring's white, `(47, 10)` ending the dash, `(10, 45)`
+  the ring's last dash, `(10, 70)` a gap, the box's inside empty;
+  `a_uniform_dashed_outline_runs_one_motif_around_the_ring`: the motif carried onto the top edge and
+  onto the bottom-right arc).
 
 ## Limits
 
@@ -59,7 +63,7 @@ clips it, so a dash that reaches into a corner is bent by the arc and loses the 
   per-corner `border-radius` with two lengths would give, which is already refused for borders.
 - **Dashes ran along the sides' axes** at first, phase measured from the rect's corner, so a dash
   near a large radius was a straight band cut by the arc. 0038 measures them along the ring's path
-  instead.
+  instead, and 0039 joins the four sides into one motif round the ring.
 - The offset's radius growth applies to the ring's rect only: `border-radius` itself is still not
   interpreted per corner, and percentages are resolved against the containing block's width as
   everywhere else.

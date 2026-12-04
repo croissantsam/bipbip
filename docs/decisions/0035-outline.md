@@ -76,10 +76,9 @@ is `None`, `outline_width` 0), so the display list gains no op at all.
 - `content_bottom` (the scrollable height) counts the outline rect, because the op is a
   `BorderRect`; a browser's outlines do not extend the scrollable area. The difference is at
   most the outline width at the very bottom of the document.
-- A side shorter than two dashes is painted solid (and since 0038 the lengths are the side's
-  share of the ring's path, corners included): `side_stroke_on` fits
-  `floor((length + dash) / (2 · dash))` dashes and falls back to one dash covering the whole
-  side when that count is 1 (pinned by
-  `swiftforge-render/tests/border_stroke.rs::a_side_too_short_for_two_dashes_is_solid`). A
-  10px dotted side `20px` long is therefore a solid line, where a browser would show a
-  single dot.
+- A ring shorter than two dashes is painted solid: the fit is
+  `floor((perimeter + dash) / (2 · dash))`, over the ring's whole path because an outline's sides
+  always agree (0038, 0039), and a count of 1 falls back to one dash covering all of it (pinned by
+  `swiftforge-render/tests/border_stroke.rs::a_ring_too_short_for_two_dashes_is_solid`, a
+  `10 × 10` box with a `10px` dashed border). A `10px` dotted ring of `40px` is therefore a solid
+  line, where a browser would show a single dot.

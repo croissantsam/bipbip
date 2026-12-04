@@ -199,9 +199,9 @@ fn a_rounded_outline_follows_the_border_radius() {
 #[test]
 fn rounded_outline_dashes_run_along_the_corner_arcs() {
     // The same 10px outline on the same 120x120 ring, now dashed. The pattern is
-    // measured along the ring's path: each side owns 120 - 60 + π·30/2 = 107.12px
-    // of it, which fits two 30px dashes with gaps of 47.12 — so a dash runs on
-    // around each corner and its phase carries onto the straight edge.
+    // measured along the ring's path, which is 4 · (120 - 60 + π·30/2) = 428.5px
+    // and fits seven 30px dashes with gaps of 36.42 — so a dash runs on around
+    // each corner and its phase carries onto the straight edge.
     let dashed = |radius: &str| {
         Paint::of(&format!(
             "<div style='width: 100px; height: 100px; margin: 20px; \
@@ -229,12 +229,36 @@ fn rounded_outline_dashes_run_along_the_corner_arcs() {
         "while the square ring's pattern is already in its gap"
     );
     assert_eq!(rounded.at(47, 10), WHITE, "30px of path ends the dash");
-    // The left side's own first dash starts at its top corner's middle and so runs
-    // 29px of path by y = 45, where a square ring has already used up its 30.
-    assert_eq!(rounded.at(10, 45), (255, 0, 0), "the left side's first dash");
+    // The ring's last dash (398.5..428.5 of path) is the top of the left side,
+    // where the motif began: by y = 45 it has run 29px and is still on, a square
+    // ring having closed its own motif long before.
+    assert_eq!(rounded.at(10, 45), (255, 0, 0), "the ring's last dash");
     assert_eq!(square.at(10, 45), WHITE, "which a square ring does not reach");
-    assert_eq!(rounded.at(10, 70), WHITE, "and the gap after it is still a gap");
+    assert_eq!(rounded.at(10, 70), WHITE, "and the gap before it is still a gap");
     assert_eq!(rounded.at(25, 35), WHITE, "the box's inside stays empty");
+}
+
+#[test]
+fn a_uniform_dashed_outline_runs_one_motif_around_the_ring() {
+    // The outline's four sides always agree, so the ring is one closed path: the
+    // 120x120 ring with 30px corners is 4 · (120 − 60 + π·30/2) = 428.5px long, and
+    // seven 30px dashes fit with gaps of (428.5 − 210)/6 = 36.42 instead of the two
+    // dashes a side used to get on its own.
+    let paint = Paint::of(
+        "<div style='width: 100px; height: 100px; margin: 20px; \
+         outline: 10px dashed #ff0000; border-radius: 20px'></div>",
+    );
+    // The second dash starts 66.42px of path in, which is 42.86px along the top
+    // edge from the corner arc — x = 82.86, where a per-side pattern was in a gap.
+    assert_eq!(paint.at(85, 10), (255, 0, 0), "the motif's second dash");
+    assert_eq!(paint.at(80, 10), WHITE, "and the gap that runs up to it");
+    // The dash that starts at 199.25 of path straddles the bottom-right corner at
+    // 214.25: its middle is on the corner arc.
+    assert_eq!(paint.at(117, 117), (255, 0, 0), "a dash sits on the corner arc");
+    // 20px of the same dash are on the bottom edge, where each side having its own
+    // pattern left the bottom in a gap.
+    assert_eq!(paint.at(50, 125), (255, 0, 0), "the dash continues along the bottom");
+    assert_eq!(paint.at(22, 22), (255, 0, 0), "and the motif still opens on the first corner");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 #![cfg(target_os = "macos")]
-//! A `dashed`/`dotted` border paints half of its ring, in dashes or dots that
-//! start at every corner.
+//! A `dashed`/`dotted` border paints its ring with one motif: the dashes are laid
+//! along the whole perimeter and run through the corners.
 
 use swiftforge_page::{InteractivePage, Viewport};
 
@@ -46,10 +46,9 @@ impl Paint {
 }
 
 /// A 100x100 box whose 10px border of `style` makes a 120x120 border box at
-/// (100, 100): its ring is 120² −
-/// 100² = 4400 pixels. The pattern is fitted to each 120px side, so the top and
-/// bottom rows keep the 2 x 30px dashes (60 of 120) and the vertical sides keep
-/// 2 x 30 of their 100px run: 2 x 10 x 60 + 2 x 10 x 40 = 2000.
+/// (100, 100): its ring is 120² − 100² = 4400 pixels, 480px of perimeter. Every
+/// side agrees, so the pattern is one motif fitted to those 480px and the dashes
+/// carry on across the corners.
 fn bordered(style: &str) -> Paint {
     Paint::of(&format!(
         "<div style='width: 100px; height: 100px; margin: 100px; \
@@ -63,37 +62,50 @@ fn a_solid_border_fills_its_ring() {
 }
 
 #[test]
-fn a_dashed_border_paints_30_on_30_off() {
+fn a_dashed_border_paints_one_motif_round_the_ring() {
     let paint = bordered("dashed");
-    assert_eq!(paint.mass(), 2000.0, "2 x 30px dashes on every side");
-    // The margin puts the border box at (100, 100), 120px square. Along the top
-    // edge (y in 100..110): the first dash runs x 100..129, the stretched gap
-    // 130..189, the second dash 190..219.
+    // Eight 30px dashes of 10px width over the 480px ring: 2299 pixels, the 2400
+    // a dash per straight stretch would give less the top-left corner square that
+    // the perimeter puts on both of its sides.
+    assert_eq!(paint.mass(), 2299.0, "a dash every 64.29px of the ring");
+    // The margin puts the border box at (100, 100), 120px square. Eight 30px
+    // dashes fit the 480px perimeter with gaps of 34.29, so along the top edge
+    // (y in 100..110) the first dash runs x 100..129, the gap 130..163, the
+    // second dash 164..193, and the top's far end is in the gap that wraps the
+    // top-right corner.
     assert_eq!(paint.at(105, 105), 1.0, "inside the first dash");
     assert_eq!(paint.at(129, 105), 1.0, "its last pixel");
     assert_eq!(paint.at(130, 105), 0.0, "the gap starts");
-    assert_eq!(paint.at(189, 105), 0.0, "and ends");
-    assert_eq!(paint.at(190, 105), 1.0, "the second dash");
-    assert_eq!(paint.at(219, 105), 1.0, "which ends on the corner");
-    // Every corner is painted: the pattern is fitted to each side.
+    assert_eq!(paint.at(163, 105), 0.0, "and runs 34.29px");
+    assert_eq!(paint.at(164, 105), 1.0, "the second dash");
+    assert_eq!(paint.at(193, 105), 1.0, "its last pixel");
+    assert_eq!(paint.at(194, 105), 0.0, "then the second gap");
+    assert_eq!(paint.at(219, 105), 0.0, "which the top corner ends in");
+    // The motif opens on the top-left corner, where the ring begins.
     assert_eq!(paint.at(100, 100), 1.0, "the top-left corner");
-    assert_eq!(paint.at(219, 219), 1.0, "the bottom-right corner");
-    // The left edge starts its own dash at its own corner.
-    assert_eq!(paint.at(105, 105), 1.0, "left edge, first dash");
-    assert_eq!(paint.at(105, 130), 0.0, "left edge, gap");
+    // …and its last dash (450..480 of path) is the top of the left side, which the
+    // ring walks upwards.
+    assert_eq!(paint.at(105, 109), 1.0, "the left side's first rows");
+    assert_eq!(paint.at(105, 129), 1.0, "the ring's last dash");
+    assert_eq!(paint.at(105, 130), 0.0, "then the motif's first gap");
 }
 
 #[test]
 fn a_dotted_border_paints_10_on_10_off() {
     let paint = bordered("dotted");
-    assert_eq!(paint.mass(), 2000.0, "6 x 10px dots over 120, 4 over 100");
-    // Six dots fit a 120px side, so the gaps stretch to 12px: dots at x 100..109,
-    // 122..131, 144..153, 166..175, 188..197, 210..219.
+    // 24 dots of 10px at 10px wide over the 480px ring: 2222 pixels.
+    assert_eq!(paint.mass(), 2222.0, "a dot every 20.43px of the ring");
+    // 24 dots of 10px fit the 480px perimeter, so the gaps stretch to 10.43: on
+    // the top edge the dots are at x 100..109, 120..129, 141..150, 161..170,
+    // 182..191, 202..211, and the corner's far end is in a gap.
     assert_eq!(paint.at(105, 105), 1.0, "the first dot");
     assert_eq!(paint.at(115, 105), 0.0, "the gap between dots");
     assert_eq!(paint.at(125, 105), 1.0, "the second dot");
-    assert_eq!(paint.at(147, 105), 1.0, "the third");
-    assert_eq!(paint.at(215, 105), 1.0, "the last, on the corner");
+    assert_eq!(paint.at(147, 105), 1.0, "the fourth");
+    assert_eq!(paint.at(205, 105), 1.0, "the sixth");
+    // The corner pixel belongs to the right side, which walks the ring downwards:
+    // there the motif's seventh dot (122.6..132.6 of path) covers it.
+    assert_eq!(paint.at(215, 105), 1.0, "and the corner pixel, now on the right side");
     assert_eq!(paint.at(100, 100), 1.0, "the corner dot");
 }
 

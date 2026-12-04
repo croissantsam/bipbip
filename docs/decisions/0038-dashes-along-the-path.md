@@ -34,6 +34,10 @@ half of each corner arc that ends it, because the nearest-edge rule splits a cor
 - phase 0 is that corner middle, so **a dash starts at the corner and runs around it**, and the dash
   count and gap share the longer path length, exactly as before they shared the side's length.
 
+0039 joins the four shares into one motif when the four sides have the same width and style, which
+is the common case and always the outline's; this per-side frame is what a ring whose sides
+disagree keeps.
+
 The dash length is unchanged (`3 · width`, or one width for a dot), the mask is still intersected
 with the ring's rounded coverage, and `r = 0` reduces every branch to the old "distance from the
 corner across the axis": the square-ring behaviour, and the tests that pin it, do not move.
@@ -43,29 +47,33 @@ from the outer boundary; `draw_border` passes the radius it already clamps for t
 
 ## Consequences
 
-- A `120 × 120` ring with `30px` corners and a `5px` dashed border: each side owns `107.12px`, which
-  fits four `15px` dashes with gaps of `15.71`. The pixel at `(20.5, 2.5)` — `20.5px` across `x`, but
-  only `13.6px` along the arc — is inside the first dash, where a square ring (which measures `x`)
-  is already in its gap. On the straight edge the second dash begins `7.1px` past the arc's end
-  (`x = 37.5`), and runs to `x = 52.15`.
+- A `120 × 120` ring with `30px` corners and a `5px` dashed border: each side owns `107.12px` of
+  the `428.5px` ring. The pixel at `(20.5, 2.5)` — `20.5px` across `x`, but only `13.6px` along the
+  arc — is inside the first dash, where a square ring (which measures `x`) is already in its gap,
+  and further round the arc `(24.5, 2.5)` is past it at `17.6px`. Fitted over the whole ring (0039)
+  the fourteen `15px` dashes leave gaps of `16.81`, so on the straight edge the second dash begins
+  `8.25px` past the arc's end and runs from `x = 38.25` to `x = 53.25`: `(37.5, 2.5)` is still its
+  gap and `(53.5, 2.5)` is past its end.
 - The outline of 0035–0037 (`100 × 100` box, `border-radius: 20px`, `outline: 10px dashed`): the ring
-  owns `107.12px` per side and fits two `30px` dashes with gaps of `47.12`. A dash paints the corner
-  arc at `(22, 22)`, comes round it and ends at `x = 46.44` on the top edge — `6.4px` past the `30px`
-  a square ring measures — so `(45, 10)` is painted against a square ring's white and `(47, 10)` is
-  white. The left side's first dash runs `29.06px` of path by `y = 45`, so `(10, 45)` is painted
-  where the square ring's phase is already in its gap, and `(10, 70)` is a gap on both.
-- **A square ring answers exactly as before.** At `r = 0` the corner terms vanish and `u` is the
-  old axis measure, so the mask is pixel for pixel the pre-0038 one — pinned by
-  `a_square_ring_keeps_the_phase_it_had_across_the_axis`, which compares every pixel of three rings
-  (with three width sets, dashes and dots) against a copy of the axis model. The first version
+  is `428.5px` and 0039 fits seven `30px` dashes round it with gaps of `36.42`. A dash paints the
+  corner arc at `(22, 22)`, comes round it and ends at `x = 46.44` on the top edge — `6.4px` past the
+  `30px` a square ring measures — so `(45, 10)` is painted against a square ring's white and
+  `(47, 10)` is white. The ring's last dash (`398.5..428.5` of path) is the top of the left side, so
+  `(10, 45)` is painted where the square ring's phase is already in its gap, and `(10, 70)` is in
+  the gap that precedes it.
+- **A square ring whose sides disagree answers exactly as before.** At `r = 0` the corner terms
+  vanish and `u` is the old axis measure, so the mask is pixel for pixel the pre-0038 one for a ring
+  with four different widths — pinned by `a_square_ring_keeps_the_phase_it_had_across_the_axis`,
+  which compares every pixel of several rings (dashes and dots, uniform widths excluded since 0039
+  gives those one motif) against a copy of the axis model. The first version
   traversed every side clockwise from its own start corner; that mirrored the bottom's and the
   left's phase, and the test caught the one-pixel difference it makes at the ends of a dash
   (`(39.5, 40.5)` of a `100 × 70` dotted ring), which is why the frame is anchored where it is.
 - Tests: `swiftforge-render/tests/border_stroke.rs` (`a_rounded_ring_measures_its_dashes_along_the_arc`:
   the corner pixel painted on the arc and not at radius 0, the arc's own end at `17.6px`, the shifted
   start and end of the next dash on the straight edge, and four points of the first dash painting
-  along the arc; `a_rounded_ring_hands_over_to_the_next_side_at_the_corner_middle`: the pixels either
-  side of the 45° diagonal both start at 0 of their own path) and
+  along the arc; `a_ring_whose_sides_disagree_keeps_a_pattern_per_side`: the pixels either side of
+  the 45° diagonal both start at 0 of their own path) and
   `swiftforge-page/tests/outline.rs` (`rounded_outline_dashes_run_along_the_corner_arcs`: the corner
   arc painted, `(45, 10)` painted on the rounded ring and white on the square one, `(47, 10)` ending
   the dash, `(10, 45)` the left side's last dash against the square ring's white, `(10, 70)` still a
@@ -73,11 +81,12 @@ from the outer boundary; `draw_border` passes the radius it already clamps for t
 
 ## Limits
 
-- **The phase restarts at each side's corner middle.** Sides can carry different styles and widths
-  (`border-top: dashed`, `border-left: dotted`, 0034), so one continuous run around the whole ring
-  would have to reconcile four patterns. Each side instead starts with a dash at the middle of the
-  corner it shares with its neighbour, which is why the two halves of a corner meet without a gap;
-  two sides with different styles need not line up across that point.
+- **A ring whose sides disagree restarts the phase at each corner middle.** Sides can carry
+  different styles and widths (`border-top: dashed`, `border-left: dotted`, 0034), so one continuous
+  run around the whole ring would have to reconcile four patterns. Each side instead starts with a
+  dash at the middle of the corner it shares with its neighbour, which is why the two halves of a
+  corner meet without a gap; two sides with different styles need not line up across that point.
+  When all four agree, 0039 runs one motif round the whole ring instead.
 - **The path is the outer boundary.** A pixel deep in a thick band is placed by its angle from the
   outer arc, so a very thick dashed ring's inner pixels are slightly ahead or behind the phase a
   browser (which dashes the mid-band path) would give them. The difference is a fraction of a dash

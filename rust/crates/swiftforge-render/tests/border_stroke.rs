@@ -32,42 +32,46 @@ fn a_solid_border_paints_its_whole_ring() {
 }
 
 #[test]
-fn a_dash_is_three_widths_long_and_the_gaps_take_up_the_slack() {
+fn a_dash_is_three_widths_long_and_the_ring_fits_whole_dashes() {
     let rect = box_120();
     let w = widths(10.0);
-    // A 120px side fits two 30px dashes, so the gaps stretch to 60 and the last
-    // dash ends on the corner: 0..30 on, 30..90 off, 90..120 on.
-    let top = |px: f32| border_stroke_on(&rect, w, 0.0, 1, px, 5.0);
+    // A uniform ring is one path of 2·(120 + 120) = 480px: seven 30px dashes fit
+    // with only six gaps, so the gaps stretch to (480 − 210)/6 = 34.29 and the
+    // motif starts at the top-left corner and comes back round to it.
+    let top = |px: f32| border_stroke_on(&rect, w, 0.0, 1, px, 0.5);
     assert!(top(0.5), "the corner starts a dash");
-    assert!(top(29.5), "the dash runs to 30");
+    assert!(top(29.5), "30px long");
     assert!(!top(30.5), "then the gap");
-    assert!(!top(89.5), "which runs to 90");
-    assert!(top(90.5), "and the last dash starts");
-    assert!(top(119.5), "ending exactly on the far corner");
-
-    // The left edge measures its own length from its own corner, in y.
-    let left = |py: f32| border_stroke_on(&rect, w, 0.0, 1, 5.0, py);
-    assert!(left(0.5));
-    assert!(!left(30.5));
-    assert!(left(90.5));
-    assert!(left(119.5));
+    assert!(!top(64.0), "which runs 34.29px");
+    assert!(top(64.5), "and the second dash starts");
+    assert!(top(94.0), "30px later");
+    assert!(!top(94.5), "then the third gap");
+    // 480 is not a multiple of the 64.29 period, so the motif does not end where
+    // it began: the top's far end is inside the gap that wraps the corner.
+    assert!(!top(119.5), "the top ends in a gap");
+    // The left side is walked from its bottom corner, so the ring's last dash
+    // (450..480) is the one that reaches the top-left corner it began at.
+    let left = |py: f32| border_stroke_on(&rect, w, 0.0, 1, 1.5, py);
+    assert!(left(29.5), "the last dash of the ring, at the top of the left side");
+    assert!(!left(30.5), "then the motif's first gap");
+    assert!(!left(110.5), "which the ring's end wraps onto");
 }
 
 #[test]
-fn a_dot_is_one_width_with_a_gap_of_one() {
+fn a_dot_is_one_width_and_the_dots_share_the_ring() {
     let rect = box_120();
     let w = widths(10.0);
-    // Six 10px dots fit a 120px side, so the gaps stretch to 12: a dot every
-    // 22px, the last ending on the corner.
-    let top = |px: f32| border_stroke_on(&rect, w, 0.0, 2, px, 5.0);
+    // 24 dots of 10px fit the 480px ring, so the gaps are (480 − 240)/23 = 10.43.
+    let top = |px: f32| border_stroke_on(&rect, w, 0.0, 2, px, 0.5);
     assert!(top(0.5), "the corner dot");
     assert!(top(9.5), "10 wide");
     assert!(!top(10.5), "then the stretched gap");
-    assert!(!top(21.5));
-    assert!(top(22.5), "and the next dot");
-    assert!(top(31.5));
-    assert!(top(110.5), "the last dot");
-    assert!(top(119.5), "ends on the corner");
+    assert!(!top(20.0), "10.43 long");
+    assert!(top(21.5), "and the next dot");
+    assert!(top(30.0), "10 wide");
+    assert!(!top(31.5), "then the gap");
+    assert!(top(110.5), "the eleventh dot");
+    assert!(!top(119.5), "and the motif ends the top corner in a gap");
 }
 
 #[test]
@@ -132,20 +136,19 @@ fn the_nearest_side_owns_a_corner_pixel() {
 }
 
 #[test]
-fn a_side_too_short_for_two_dashes_is_solid() {
-    // The fit allows one dash per side, so the dash takes the whole side and the
-    // gap is 0: a 10px dotted side 20px long is a solid line, not a lone dot with
-    // a gap of its own.
-    let rect = Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 };
-    for step in 0..20 {
+fn a_ring_too_short_for_two_dashes_is_solid() {
+    // Only one dash fits, so it takes the whole perimeter and the gap is 0: a 10px
+    // dashed border on a 10x10 box is a 40px ring with a 30px dash in it.
+    let rect = Rect { x: 0.0, y: 0.0, width: 10.0, height: 10.0 };
+    for step in 0..10 {
         let x = step as f32 + 0.5;
-        assert!(border_stroke_on(&rect, widths(10.0), 0.0, 2, x, 0.5), "x={x}");
+        assert!(border_stroke_on(&rect, widths(10.0), 0.0, 1, x, 0.5), "x={x}");
     }
-    // Twice as long, two dots fit: 10 on, the gaps sharing 20, 10 on.
+    // Twice as long, eight dots fit the 160px ring: 10 on, gaps of (160 − 80)/7.
     let rect = Rect { x: 0.0, y: 0.0, width: 40.0, height: 40.0 };
     assert!(border_stroke_on(&rect, widths(10.0), 0.0, 2, 5.5, 0.5), "the first dot");
     assert!(!border_stroke_on(&rect, widths(10.0), 0.0, 2, 15.5, 0.5), "the gap");
-    assert!(border_stroke_on(&rect, widths(10.0), 0.0, 2, 35.5, 0.5), "the second dot");
+    assert!(border_stroke_on(&rect, widths(10.0), 0.0, 2, 25.5, 0.5), "the second dot");
 }
 
 #[test]
@@ -248,11 +251,10 @@ fn a_square_ring_keeps_the_phase_it_had_across_the_axis() {
             width: w,
             height: h,
         };
-        for widths in [
-            (10.0, 10.0, 10.0, 10.0),
-            (10.0, 4.0, 7.0, 2.0),
-            (5.0, 0.0, 10.0, 3.0),
-        ] {
+        // A uniform ring is one continuous motif now (see
+        // `a_uniform_ring_runs_one_motif_around_the_perimeter`), so the per-side phase
+        // is the one to pin here: the sides have to disagree to have one each.
+        for widths in [(10.0, 4.0, 7.0, 2.0), (5.0, 0.0, 10.0, 3.0), (2.0, 2.0, 2.0, 3.0)] {
             for style in [1u8, 2] {
                 for y in 0..h as usize {
                     for x in 0..w as usize {
@@ -272,8 +274,8 @@ fn a_square_ring_keeps_the_phase_it_had_across_the_axis() {
 #[test]
 fn a_rounded_ring_measures_its_dashes_along_the_arc() {
     // A 120x120 ring with 30px corners and a 5px dashed border. Each side owns
-    // 120 - 60 + (π·30/2) = 107.12px of path, which fits four 15px dashes with
-    // gaps of 15.71: 0..15 on, 15..30.71 off, then on again.
+    // 120 - 60 + (π·30/2) = 107.12px of path, so the ring is 428.5px: fourteen
+    // 15px dashes fit with gaps of 16.81, one motif round the ring.
     let rect = box_120();
     let w = widths(5.0);
     let r = 30.0;
@@ -292,10 +294,10 @@ fn a_rounded_ring_measures_its_dashes_along_the_arc() {
     assert!(!top(24.5, 2.5), "at 17.6px of arc the dash is over");
     // And on the straight edge the next dash starts 7.1px past the arc's end —
     // 37.1px across x — because the phase came round the corner with it.
-    assert!(!top(36.5, 2.5), "along 30.06: still the gap");
-    assert!(top(37.5, 2.5), "along 31.06: the second dash");
-    assert!(top(51.5, 2.5), "which runs to 45.7 of path, x 52.15");
-    assert!(!top(52.5, 2.5), "and stops there");
+    assert!(!top(37.5, 2.5), "along 31.06: still the gap");
+    assert!(top(38.5, 2.5), "along 32.06: the second dash");
+    assert!(top(51.5, 2.5), "which runs to 46.81 of path, x 53.25");
+    assert!(!top(53.5, 2.5), "and stops there");
 
     // The pattern is continuous across the arc: every point of the first dash
     // paints, from the corner's middle round to the top edge.
@@ -308,11 +310,12 @@ fn a_rounded_ring_measures_its_dashes_along_the_arc() {
 }
 
 #[test]
-fn a_rounded_ring_hands_over_to_the_next_side_at_the_corner_middle() {
-    // Both sides start their pattern at the middle of the corner arc they share,
-    // so the two halves of one dash meet there instead of overlapping in phase.
+fn a_ring_whose_sides_disagree_keeps_a_pattern_per_side() {
+    // One side at 2px means four different widths, so the ring cannot be one
+    // motif: each side starts its own pattern at the middle of the corner arc it
+    // shares, and the two halves meet there instead of overlapping in phase.
     let rect = box_120();
-    let w = widths(10.0);
+    let w = (10.0, 10.0, 10.0, 2.0);
     let r = 30.0;
     // The top-left corner's middle is 45° from its centre, at (30, 30).
     let on_arc = |px: f32, py: f32| border_stroke_on(&rect, w, r, 1, px, py);
@@ -325,4 +328,39 @@ fn a_rounded_ring_hands_over_to_the_next_side_at_the_corner_middle() {
     let along = |px: f32, py: f32| border_stroke_on(&rect, w, r, 1, px, py);
     assert!(along(20.5, 26.5), "the left side, a little along its arc");
     assert!(!along(20.5, 40.5), "then its gap, on its straight edge");
+}
+
+#[test]
+fn a_uniform_ring_runs_one_motif_around_the_perimeter() {
+    // A 100x100 ring of 10px dashes, every side alike: the perimeter is 400px, so
+    // seven 30px dashes fit with gaps of (400 − 210)/6 = 31.67, and the pattern
+    // runs straight through the corners.
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+    };
+    let w = widths(10.0);
+    let on = |px: f32, py: f32| border_stroke_on(&rect, w, 0.0, 1, px, py);
+
+    // The first dash is the old one: it starts at the top-left corner.
+    assert!(on(0.5, 0.5), "the corner dash");
+    assert!(on(29.5, 0.5), "30px long");
+    assert!(!on(30.5, 0.5), "then the gap");
+    // The top's far end falls inside the gap that wraps the top-right corner: a
+    // per-side pattern would have started a dash at 70 of the side and painted it.
+    assert!(!on(95.5, 0.5), "the top ends in the gap of the shared motif");
+
+    // The third dash opens 23.33px down the right side of the ring — it starts at
+    // 123.33 of path — the phase having carried across the top-right corner.
+    assert!(!on(95.0, 0.5), "the corner itself is in the gap");
+    assert!(on(95.0, 35.5), "the dash that the top's gap became (g = 135.5)");
+    assert!(on(95.0, 90.5), "and the next one, g = 190.5");
+
+    // That dash straddles the bottom-right corner: the same 30px runs 15px up the
+    // right side and 15px along the bottom, either side of it, where a per-side
+    // pattern would have handed over to a fresh dash.
+    assert!(on(90.5, 95.0), "the same dash, on the bottom");
+    assert!(!on(80.5, 95.0), "and it ends 20px later, still on the bottom");
 }

@@ -274,12 +274,12 @@ impl Canvas {
                 };
                 // A dashed or dotted border is the same ring, cut into lengths — with
                 // the side's own style and its own dash length.
-                if !side_stroke_on(
+                if !ring_stroke_on(
                     rect,
                     widths,
                     rad,
                     side,
-                    styles[side],
+                    styles,
                     x as f32 + 0.5,
                     y as f32 + 0.5,
                 ) {
@@ -618,15 +618,14 @@ pub fn border_side_at(
 
 /// Whether a `dashed`/`dotted` border paints at `(px, py)`.
 ///
-/// The pattern is a length along the ring's path, measured for the side a pixel
-/// belongs to from the start of its share of that path (the middle of the corner
-/// arc that opens it): arc length around the rounded corners, not x or y across
-/// them, so a dash wraps around a corner instead of being cut by it. A dash is
-/// three border widths long and a dot one width, and the gaps are stretched so
-/// that a whole number of dashes fits the side — the first and the last end at
-/// its corners, as a browser distributes them, instead of the corner being left
-/// in a gap. `radius` is the ring's outer radius (0 for a square ring). `style` 0
-/// paints the whole ring.
+/// The pattern is a length along the ring's path, measured from the point where
+/// it opens: arc length around the rounded corners, not x or y across them, so a
+/// dash wraps around a corner instead of being cut by it. A dash is three border
+/// widths long and a dot one width, and the gaps are stretched so that a whole
+/// number of dashes fits the path. When the four sides agree on width and style
+/// that path is the whole perimeter, so one motif runs round the ring; otherwise
+/// each side keeps its own share of it, cut from its own corner. `radius` is the
+/// ring's outer radius (0 for a square ring). `style` 0 paints the whole ring.
 pub fn border_stroke_on(
     rect: &Rect,
     widths: (f32, f32, f32, f32),
@@ -642,8 +641,9 @@ pub fn border_stroke_on(
 }
 
 /// Whether a border ring whose sides each carry their own style paints at
-/// `(px, py)`. Each side is cut along its own axis with dashes sized from its own
-/// width, so a dashed top and a dotted left coexist on one ring.
+/// `(px, py)`. A ring whose sides disagree is cut per side, with dashes sized from
+/// the side's own width, so a dashed top and a dotted left coexist on one ring; a
+/// ring whose four sides agree runs one motif round its perimeter.
 pub fn border_side_stroke_on(
     rect: &Rect,
     widths: (f32, f32, f32, f32),
@@ -655,7 +655,92 @@ pub fn border_side_stroke_on(
     let Some(side) = border_side_at(rect, widths, px, py) else {
         return false;
     };
+    ring_stroke_on(rect, widths, radius, side, styles, px, py)
+}
+
+/// Whether the ring paints at `(px, py)`, which belongs to `side`.
+///
+/// A ring whose four sides agree on width and style is one closed path, so its
+/// pattern runs round the whole perimeter (see [`perimeter_stroke_on`]). A ring
+/// whose sides disagree keeps a pattern per side, each cut from its own corner:
+/// four patterns cannot be one motif.
+fn ring_stroke_on(
+    rect: &Rect,
+    widths: (f32, f32, f32, f32),
+    radius: f32,
+    side: usize,
+    styles: &[u8; 4],
+    px: f32,
+    py: f32,
+) -> bool {
+    let uniform = widths.0 == widths.1 && widths.0 == widths.2 && widths.0 == widths.3;
+    if uniform && styles.iter().all(|style| *style == styles[0]) {
+        return perimeter_stroke_on(rect, radius, side, styles[0], widths.0, px, py);
+    }
     side_stroke_on(rect, widths, radius, side, styles[side], px, py)
+}
+
+/// Whether a uniform ring of `width`, drawn with `style`, paints at `(px, py)`.
+///
+/// The four sides are shares of one closed path, taken in path order: the top,
+/// then the right downwards, then the bottom leftwards, then the left upwards.
+/// The dash count and the gaps are fitted to the whole perimeter instead of to
+/// each side, so the motif runs through the corners: a dash straddles a corner
+/// instead of meeting a fresh pattern at it.
+fn perimeter_stroke_on(
+    rect: &Rect,
+    radius: f32,
+    side: usize,
+    style: u8,
+    width: f32,
+    px: f32,
+    py: f32,
+) -> bool {
+    if style != 1 && style != 2 {
+        return true;
+    }
+    if width <= 0.0 {
+        return false;
+    }
+    let r = radius
+        .max(0.0)
+        .min(rect.width / 2.0)
+        .min(rect.height / 2.0);
+    let quarter_arc = std::f32::consts::FRAC_PI_2 * r;
+    // The share of each side: its straight stretch plus half of each corner arc.
+    let horizontal = (rect.width - 2.0 * r) + quarter_arc;
+    let vertical = (rect.height - 2.0 * r) + quarter_arc;
+    let perimeter = 2.0 * (horizontal + vertical);
+    let share = if side == 0 || side == 2 {
+        horizontal
+    } else {
+        vertical
+    };
+    let start = match side {
+        0 => 0.0,
+        1 => horizontal,
+        2 => horizontal + vertical,
+        _ => 2.0 * horizontal + vertical,
+    };
+    // The top and the right are walked the way their own offset runs; the bottom
+    // and the left are their share read backwards.
+    let along = side_path_offset(rect, r, side, px, py);
+    let walked = if side == 2 || side == 3 {
+        share - along
+    } else {
+        along
+    };
+    let path = (start + walked).rem_euclid(perimeter);
+    let dash = if style == 2 { width } else { width * 3.0 };
+    // One motif round the whole ring: the count fits the perimeter, the gaps share
+    // the rest, and the last dash ends where the first begins.
+    let count = ((perimeter + dash) / (dash * 2.0)).floor().max(1.0);
+    let (dash, gap) = if count > 1.0 {
+        (dash, (perimeter - count * dash) / (count - 1.0))
+    } else {
+        (perimeter, 0.0)
+    };
+    path.rem_euclid(dash + gap) < dash
 }
 
 /// Whether side `side`, drawn with `style`, paints at `(px, py)`. The caller
