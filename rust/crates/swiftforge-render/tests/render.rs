@@ -104,7 +104,7 @@ fn border_rect_paints_a_ring() {
                 bottom: 2.0,
                 left: 2.0,
                 opacity: 1.0,
-                style: 0,
+                styles: [0; 4],
             },
         }]);
     let canvas = render(&list, 10, 10);

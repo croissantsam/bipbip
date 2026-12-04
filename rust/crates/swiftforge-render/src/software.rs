@@ -236,7 +236,7 @@ impl Canvas {
         radius: f32,
         widths: (f32, f32, f32, f32),
         alpha: f32,
-        style: u8,
+        styles: &[u8; 4],
     ) {
         let (top, right, bottom, left) = widths;
         if top <= 0.0 && right <= 0.0 && bottom <= 0.0 && left <= 0.0 {
@@ -265,16 +265,25 @@ impl Canvas {
                 if ring <= 0.0 {
                     continue;
                 }
-                // A dashed or dotted border is the same ring, cut into lengths.
-                if !border_stroke_on(rect, widths, style, x as f32 + 0.5, y as f32 + 0.5) {
-                    continue;
-                }
-                // Each side paints its own color: the pixel is colored by the side
-                // that owns it, the same side that owns its dash phase.
+                // The side owns both this pixel's color and its dash phase, so it is
+                // resolved once: a color can never land on a dash that side would not
+                // have painted.
                 let Some(side) = border_side_at(rect, widths, x as f32 + 0.5, y as f32 + 0.5)
                 else {
                     continue;
                 };
+                // A dashed or dotted border is the same ring, cut into lengths — with
+                // the side's own style and its own dash length.
+                if !side_stroke_on(
+                    rect,
+                    widths,
+                    side,
+                    styles[side],
+                    x as f32 + 0.5,
+                    y as f32 + 0.5,
+                ) {
+                    continue;
+                }
                 let (r, g, b, side_alpha) = colors[side];
                 if side_alpha <= 0.0 {
                     continue;
@@ -423,14 +432,14 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
             Paint::Gradient { rect, gradient, border_radius, opacity } => {
                 canvas.fill_gradient(rect, gradient, *border_radius, *opacity);
             }
-            Paint::BorderRect { rect, colors, border_radius, top, right, bottom, left, opacity, style } => {
+            Paint::BorderRect { rect, colors, border_radius, top, right, bottom, left, opacity, styles } => {
                 canvas.draw_border(
                     rect,
                     colors,
                     *border_radius,
                     (*top, *right, *bottom, *left),
                     *opacity,
-                    *style,
+                    styles,
                 );
             }
             Paint::BoxShadow { rect, border_radius, dx, dy, blur, spread, color, opacity, inset } => {
@@ -492,14 +501,14 @@ pub fn render_without_text(list: &DisplayList, width: usize, height: usize) -> C
             Paint::Gradient { rect, gradient, border_radius, opacity } => {
                 canvas.fill_gradient(rect, gradient, *border_radius, *opacity);
             }
-            Paint::BorderRect { rect, colors, border_radius, top, right, bottom, left, opacity, style } => {
+            Paint::BorderRect { rect, colors, border_radius, top, right, bottom, left, opacity, styles } => {
                 canvas.draw_border(
                     rect,
                     colors,
                     *border_radius,
                     (*top, *right, *bottom, *left),
                     *opacity,
-                    *style,
+                    styles,
                 );
             }
             Paint::BoxShadow { rect, border_radius, dx, dy, blur, spread, color, opacity, inset } => {
@@ -624,9 +633,39 @@ pub fn border_stroke_on(
     if style != 1 && style != 2 {
         return true;
     }
+    border_side_stroke_on(rect, widths, &[style; 4], px, py)
+}
+
+/// Whether a border ring whose sides each carry their own style paints at
+/// `(px, py)`. Each side is cut along its own axis with dashes sized from its own
+/// width, so a dashed top and a dotted left coexist on one ring.
+pub fn border_side_stroke_on(
+    rect: &Rect,
+    widths: (f32, f32, f32, f32),
+    styles: &[u8; 4],
+    px: f32,
+    py: f32,
+) -> bool {
     let Some(side) = border_side_at(rect, widths, px, py) else {
         return false;
     };
+    side_stroke_on(rect, widths, side, styles[side], px, py)
+}
+
+/// Whether side `side`, drawn with `style`, paints at `(px, py)`. The caller
+/// already knows the side, so a pixel's color and its dash phase cost one
+/// lookup between them.
+fn side_stroke_on(
+    rect: &Rect,
+    widths: (f32, f32, f32, f32),
+    side: usize,
+    style: u8,
+    px: f32,
+    py: f32,
+) -> bool {
+    if style != 1 && style != 2 {
+        return true;
+    }
     let width = side_width(widths, side);
     let length = if side == 0 || side == 2 {
         rect.width

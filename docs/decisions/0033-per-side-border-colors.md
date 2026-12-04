@@ -85,5 +85,8 @@ so nothing that used to be dropped is now interpreted.
   is what the layout test `translucent_border_keeps_alpha` pins.
 - `border-color` with more than four tokens resolves the first four; `pick_shorthand`
   ignores the rest, where a browser would drop the declaration as invalid.
+- The `transparent` keyword is handled per side, but a fully transparent hex
+  (`#00000000`, `#ff0000000`) is not: `parse_hex` reports no color for it, so a multi-value
+  `border-color: red #00000000` is dropped whole and every side falls back. Use the keyword.
 - Border styles are still one style per ring (0031): four different side styles fall back
   to a solid ring, so per-side colors are the only per-side paint attribute for now.

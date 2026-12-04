@@ -34,16 +34,16 @@ fn the_side_shorthand_beats_the_box_wide_style() {
     // dotted from `border-left`, not dashed from the box-wide `border-style`.
     let b = resolved("border-width: 0 0 0 10px; border-style: dashed; border-left: dotted");
     assert_eq!(b.border.left, 10.0, "the left side paints");
-    assert_eq!(b.border_style, 2, "…dotted, from the side shorthand");
+    assert_eq!(b.border_styles[3], 2, "…dotted, from the side shorthand");
 
-    // `solid` on the side is a solid ring, even under `border-style: dashed`.
+    // `solid` on the side is a solid left edge, even under `border-style: dashed`.
     let b = resolved("border-width: 0 0 0 10px; border-style: dashed; border-left: solid");
-    assert_eq!(b.border_style, 0, "solid, from the side shorthand");
+    assert_eq!(b.border_styles[3], 0, "solid, from the side shorthand");
 
     // And the box-wide longhand beats the box-wide shorthand where no side names
-    // a style.
+    // a style: every side that paints is dotted.
     let b = resolved("border: 10px dashed #ff0000; border-style: dotted");
-    assert_eq!(b.border_style, 2, "dotted, from border-style");
+    assert_eq!(b.border_styles, [2; 4], "dotted, from border-style");
     assert_eq!(b.border.top, 10.0, "with the shorthand's width");
 }
 
@@ -54,7 +54,7 @@ fn the_side_longhand_beats_the_side_shorthand() {
          border-left-width: 2px; border-left-style: solid; border-left-color: #ff0000",
     );
     assert_eq!(b.border.left, 2.0, "the longhand width wins");
-    assert_eq!(b.border_style, 0, "the longhand style wins");
+    assert_eq!(b.border_styles[3], 0, "the longhand style wins");
     assert_eq!(
         b.border_colors[3],
         Some((255, 0, 0, 1.0)),
@@ -95,7 +95,7 @@ fn a_side_that_does_not_paint_does_not_decide_the_line_style() {
     let b = resolved(
         "border-style: dashed; border-width: 0 0 0 10px; border-left-color: #ff0000",
     );
-    assert_eq!(b.border_style, 1, "the painting side is dashed");
+    assert_eq!(b.border_styles[3], 1, "the painting side is dashed");
     assert_eq!(b.border.left, 10.0);
     assert_eq!(b.border.top, 0.0);
 }

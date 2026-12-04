@@ -48,10 +48,10 @@ pub enum Paint {
     },
     /// Draw a border ring around the box's border rect.
     ///
-    /// `colors` is one color per side — top, right, bottom, left — with its source
-    /// alpha; `opacity` is the box's own. `style`: 0 = solid, 1 = dashed,
-    /// 2 = dotted — the ring is masked into dashes or dots of a length derived from
-    /// the border width.
+    /// `colors` and `styles` are one entry per side — top, right, bottom, left —
+    /// with the color's source alpha; `opacity` is the box's own. A style is
+    /// 0 = solid, 1 = dashed, 2 = dotted: each side is masked into dashes or dots
+    /// of a length derived from its own width.
     BorderRect {
         rect: Rect,
         colors: [(u8, u8, u8, f32); 4],
@@ -61,7 +61,7 @@ pub enum Paint {
         bottom: f32,
         left: f32,
         opacity: f32,
-        style: u8,
+        styles: [u8; 4],
     },
     /// Draw an RGBA image scaled into rect.
     Image {
@@ -472,35 +472,28 @@ fn emit_self(
         if bw.top > 0.0 || bw.right > 0.0 || bw.bottom > 0.0 || bw.left > 0.0 {
             // A side that does not paint carries no color; a transparent one is
             // the harmless stand-in for it.
-            let colors = [
-                b.border_colors[0].unwrap_or((0, 0, 0, 0.0)),
-                b.border_colors[1].unwrap_or((0, 0, 0, 0.0)),
-                b.border_colors[2].unwrap_or((0, 0, 0, 0.0)),
-                b.border_colors[3].unwrap_or((0, 0, 0, 0.0)),
-            ];
-            {
-                let br = b.border_rect();
-                list.items.push(DisplayItem {
-                    node: b.node.0,
-                    clip,
-                    paint: Paint::BorderRect {
-                        rect: Rect {
-                            x: br.x,
-                            y: br.y,
-                            width: br.width,
-                            height: br.height,
-                        },
-                        colors,
-                        border_radius: b.border_radius,
-                        top: bw.top,
-                        right: bw.right,
-                        bottom: bw.bottom,
-                        left: bw.left,
-                        opacity: b.opacity,
-                        style: b.border_style,
+            let colors = b.border_colors.map(|color| color.unwrap_or((0, 0, 0, 0.0)));
+            let br = b.border_rect();
+            list.items.push(DisplayItem {
+                node: b.node.0,
+                clip,
+                paint: Paint::BorderRect {
+                    rect: Rect {
+                        x: br.x,
+                        y: br.y,
+                        width: br.width,
+                        height: br.height,
                     },
-                });
-            }
+                    colors,
+                    border_radius: b.border_radius,
+                    top: bw.top,
+                    right: bw.right,
+                    bottom: bw.bottom,
+                    left: bw.left,
+                    opacity: b.opacity,
+                    styles: b.border_styles,
+                },
+            });
         }
     }
 

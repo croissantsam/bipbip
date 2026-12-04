@@ -75,7 +75,9 @@ pub struct LayoutBox {
     pub border_colors: [Option<(u8, u8, u8, f32)>; 4],
     /// Border line style: 0 = solid (and every style we paint as a line),
     /// 1 = dashed, 2 = dotted.
-    pub border_style: u8,
+    /// Line style per side — top, right, bottom, left: 0 solid, 1 dashed,
+    /// 2 dotted. Each side cuts its own dashes, so a box can mix them.
+    pub border_styles: [u8; 4],
     /// `box-shadow` layers, first listed (painted on top) first.
     pub shadows: Vec<Shadow>,
     /// For flex containers: true = column direction.

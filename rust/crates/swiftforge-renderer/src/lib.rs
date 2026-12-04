@@ -962,7 +962,7 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
                 bottom: b1,
                 left: le1,
                 opacity: o1,
-                style: s1,
+                styles: s1,
             },
             Paint::BorderRect {
                 rect: b,
@@ -973,7 +973,7 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
                 bottom: b2,
                 left: le2,
                 opacity: o2,
-                style: s2,
+                styles: s2,
             },
         ) if c1 == c2
             && r1 == r2

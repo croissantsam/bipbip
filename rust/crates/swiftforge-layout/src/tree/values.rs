@@ -54,15 +54,15 @@ pub(crate) fn resolve_border(
     font_size: f32,
     container: f32,
     current_color: (u8, u8, u8),
-) -> (Spacing, [Option<(u8, u8, u8, f32)>; 4], u8) {
+) -> (Spacing, [Option<(u8, u8, u8, f32)>; 4], [u8; 4]) {
     let shorthand = style.get("border").and_then(css_text);
     let mut widths = Spacing::default();
     // One color per side, in the order top, right, bottom, left: a box can paint
     // a different color on each edge, and a side that does not paint has none.
     let mut colors: [Option<(u8, u8, u8, f32)>; 4] = [None; 4];
-    // The line style code (0 solid, 1 dashed, 2 dotted). Sides that disagree fall
-    // back to a solid ring: a per-side dash phase is not modelled.
-    let mut style_code: Option<u8> = None;
+    // The line style code per side (0 solid, 1 dashed, 2 dotted), in the same
+    // order: each side cuts its own dashes, so the sides need not agree.
+    let mut styles: [u8; 4] = [0; 4];
 
     for (idx, side) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
         // `border-left: 2px dashed #f00` is a shorthand of its own. The cascade
@@ -111,17 +111,14 @@ pub(crate) fn resolve_border(
         if side_width <= 0.0 {
             continue;
         }
-        // Only a side that paints decides the ring's line style: a widthless side
-        // is not part of the ring, so it cannot force the whole box back to solid.
-        let code = match side_style.as_str() {
+        // The style belongs to the side, like the color: `border-style: dashed`
+        // with a solid left side is a dashed ring with a solid left edge, and a
+        // widthless side simply has no style of its own to contribute.
+        styles[idx] = match side_style.as_str() {
             "dashed" => 1,
             "dotted" => 2,
             _ => 0,
         };
-        style_code = Some(match style_code {
-            Some(previous) if previous != code => 0,
-            _ => code,
-        });
         match side {
             "top" => widths.top = side_width,
             "right" => widths.right = side_width,
@@ -156,7 +153,7 @@ pub(crate) fn resolve_border(
             .unwrap_or((current_color.0, current_color.1, current_color.2, 1.0));
         colors[idx] = Some(side_color);
     }
-    (widths, colors, style_code.unwrap_or(0))
+    (widths, colors, styles)
 }
 
 /// Parse a bare length token (`2px`, `0.125rem`, `50%`) to pixels.
@@ -583,7 +580,7 @@ pub(crate) fn make_text_box(
         background_gradients: Vec::new(),
         border_radius: 0.0,
         border_colors: [None; 4],
-        border_style: 0,
+        border_styles: [0; 4],
         shadows: Vec::new(),
         flex_column: false,
         flex_wrap: false,
