@@ -497,6 +497,38 @@ fn emit_self(
         }
     }
 
+    // Outline: a ring just *outside* the border box, so it is drawn above the
+    // border and outside the box's own `overflow` clip — but inside the clip of an
+    // ancestor, which is what `clip` already is here. It is the border ring of a
+    // rect inflated by its width, square-cornered: no `border-radius`, and no part
+    // of layout.
+    if !b.hidden && b.outline_width > 0.0 {
+        if let Some((r, g, bl, alpha)) = b.outline_color {
+            let br = b.border_rect();
+            let w = b.outline_width;
+            list.items.push(DisplayItem {
+                node: b.node.0,
+                clip,
+                paint: Paint::BorderRect {
+                    rect: Rect {
+                        x: br.x - w,
+                        y: br.y - w,
+                        width: br.width + w * 2.0,
+                        height: br.height + w * 2.0,
+                    },
+                    colors: [(r, g, bl, alpha); 4],
+                    border_radius: 0.0,
+                    top: w,
+                    right: w,
+                    bottom: w,
+                    left: w,
+                    opacity: b.opacity,
+                    styles: [b.outline_style; 4],
+                },
+            });
+        }
+    }
+
     // Text lines.
     if (b.kind == BoxKind::Text || !b.lines.is_empty()) && !b.hidden {
         for line in &b.lines {

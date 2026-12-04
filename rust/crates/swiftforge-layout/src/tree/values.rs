@@ -156,6 +156,53 @@ pub(crate) fn resolve_border(
     (widths, colors, styles)
 }
 
+/// Resolve `outline`: one ring outside the border box, with a width, a color and
+/// a line style. `outline-style` is `none` by default, so `outline-width` alone
+/// paints nothing — and, as for a border side, a shorthand that names no width
+/// gives width 0 (a browser would fall back to `medium`).
+pub(crate) fn resolve_outline(
+    style: &ComputedStyle,
+    font_size: f32,
+    container: f32,
+    current_color: (u8, u8, u8),
+) -> (f32, Option<(u8, u8, u8, f32)>, u8) {
+    let shorthand = style.get("outline").and_then(css_text);
+    let outline_style = style
+        .get("outline-style")
+        .and_then(css_text)
+        .or_else(|| shorthand.as_deref().and_then(shorthand_style))
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if !is_border_style(&outline_style) || outline_style == "none" || outline_style == "hidden" {
+        return (0.0, None, 0);
+    }
+    let width = style
+        .get("outline-width")
+        .map(|v| v.to_px(font_size, container))
+        .or_else(|| shorthand.as_deref().and_then(|s| shorthand_width(s, font_size, container)))
+        .unwrap_or(0.0);
+    if width <= 0.0 {
+        return (0.0, None, 0);
+    }
+    let color = style
+        .get("outline-color")
+        .and_then(|v| v.to_rgba())
+        .or_else(|| {
+            shorthand
+                .as_deref()
+                .and_then(shorthand_color)
+                .map(|c| (c.0, c.1, c.2, 1.0))
+        })
+        .unwrap_or((current_color.0, current_color.1, current_color.2, 1.0));
+    let code = match outline_style.as_str() {
+        "dashed" => 1,
+        "dotted" => 2,
+        _ => 0,
+    };
+    (width, Some(color), code)
+}
+
 /// Parse a bare length token (`2px`, `0.125rem`, `50%`) to pixels.
 pub(crate) fn length_token_px(token: &str, font_size: f32, container: f32) -> Option<f32> {
     let t = token.trim();
@@ -581,6 +628,9 @@ pub(crate) fn make_text_box(
         border_radius: 0.0,
         border_colors: [None; 4],
         border_styles: [0; 4],
+        outline_width: 0.0,
+        outline_color: None,
+        outline_style: 0,
         shadows: Vec::new(),
         flex_column: false,
         flex_wrap: false,

@@ -73,11 +73,17 @@ pub struct LayoutBox {
     /// Resolved border color per side — top, right, bottom, left — as RGB plus
     /// source alpha; `None` for a side that does not paint.
     pub border_colors: [Option<(u8, u8, u8, f32)>; 4],
-    /// Border line style: 0 = solid (and every style we paint as a line),
-    /// 1 = dashed, 2 = dotted.
-    /// Line style per side — top, right, bottom, left: 0 solid, 1 dashed,
-    /// 2 dotted. Each side cuts its own dashes, so a box can mix them.
+    /// Line style per side — top, right, bottom, left: 0 solid (and every style
+    /// we paint as a line), 1 dashed, 2 dotted. Each side cuts its own dashes, so
+    /// a box can mix them.
     pub border_styles: [u8; 4],
+    /// `outline` width (px), painted just outside the border box. An outline
+    /// takes no space: it never changes this box's size or its siblings' place.
+    pub outline_width: f32,
+    /// `outline` color (RGB plus source alpha); `None` when no outline paints.
+    pub outline_color: Option<(u8, u8, u8, f32)>,
+    /// `outline` line style, as in `border_styles`.
+    pub outline_style: u8,
     /// `box-shadow` layers, first listed (painted on top) first.
     pub shadows: Vec<Shadow>,
     /// For flex containers: true = column direction.

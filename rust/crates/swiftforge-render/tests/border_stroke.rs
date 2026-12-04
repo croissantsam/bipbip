@@ -131,6 +131,23 @@ fn the_nearest_side_owns_a_corner_pixel() {
 }
 
 #[test]
+fn a_side_too_short_for_two_dashes_is_solid() {
+    // The fit allows one dash per side, so the dash takes the whole side and the
+    // gap is 0: a 10px dotted side 20px long is a solid line, not a lone dot with
+    // a gap of its own.
+    let rect = Rect { x: 0.0, y: 0.0, width: 20.0, height: 20.0 };
+    for step in 0..20 {
+        let x = step as f32 + 0.5;
+        assert!(border_stroke_on(&rect, widths(10.0), 2, x, 0.5), "x={x}");
+    }
+    // Twice as long, two dots fit: 10 on, the gaps sharing 20, 10 on.
+    let rect = Rect { x: 0.0, y: 0.0, width: 40.0, height: 40.0 };
+    assert!(border_stroke_on(&rect, widths(10.0), 2, 5.5, 0.5), "the first dot");
+    assert!(!border_stroke_on(&rect, widths(10.0), 2, 15.5, 0.5), "the gap");
+    assert!(border_stroke_on(&rect, widths(10.0), 2, 35.5, 0.5), "the second dot");
+}
+
+#[test]
 fn a_side_without_a_width_never_owns_a_pixel() {
     // `border-left: 2px dashed` only: the strip is 2px wide, and the rows nearest
     // the (zero-width) top edge used to be attributed to it and dropped, so the

@@ -160,6 +160,9 @@ impl<'a> Builder<'a> {
             row.background = None;
             row.background_gradients.clear();
             row.border_colors = [None; 4];
+            row.border_styles = [0; 4];
+            row.outline_width = 0.0;
+            row.outline_color = None;
             row.border_radius = 0.0;
             row.text.clear();
             row.lines.clear();
