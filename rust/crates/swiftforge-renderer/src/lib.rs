@@ -955,7 +955,7 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
         (
             Paint::BorderRect {
                 rect: a,
-                color: c1,
+                colors: c1,
                 border_radius: r1,
                 top: t1,
                 right: ri1,
@@ -966,7 +966,7 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
             },
             Paint::BorderRect {
                 rect: b,
-                color: c2,
+                colors: c2,
                 border_radius: r2,
                 top: t2,
                 right: ri2,

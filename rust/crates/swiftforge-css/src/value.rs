@@ -106,7 +106,18 @@ pub fn parse_value(input: &str) -> Option<Value> {
         return None;
     }
     if let Some(hex) = s.strip_prefix('#') {
-        return parse_hex(hex);
+        if let Some(v) = parse_hex(hex) {
+            return Some(v);
+        }
+        // A value that starts with a hex color can still be a multi-color
+        // shorthand — `border-color: #ff0000 #00ff00 #0000ff` — whose parts are
+        // each a color. Keep the whole value as text so the per-side picker can
+        // split it; a value with a broken hex stays unparseable, as before.
+        let tokens: Vec<&str> = s.split_whitespace().collect();
+        if tokens.len() > 1 && tokens.iter().all(|token| is_color_token(token)) {
+            return Some(Value::Ident(s.to_string()));
+        }
+        return None;
     }
     if let Some(rest) = s.strip_prefix("color-mix(").and_then(|x| x.strip_suffix(')')) {
         if let Some(v) = parse_color_mix(rest) {
@@ -159,6 +170,18 @@ pub fn parse_value(input: &str) -> Option<Value> {
         return Some(Value::NamedColor(c));
     }
     Some(Value::Ident(s.to_string()))
+}
+
+/// Whether a single token names a color: `#abc`, `rgb(…)`, `red`, `transparent`.
+fn is_color_token(token: &str) -> bool {
+    let lowered = token.trim().to_ascii_lowercase();
+    if lowered == "transparent" || lowered == "currentcolor" {
+        return true;
+    }
+    match parse_value(token) {
+        Some(Value::NamedColor(_)) | Some(Value::Color(..)) | Some(Value::ColorA(..)) => true,
+        _ => parse_color(token).is_some(),
+    }
 }
 
 /// Parse `var(--name)` or `var(--name, fallback)`.

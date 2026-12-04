@@ -159,7 +159,7 @@ impl<'a> Builder<'a> {
             row.border = Spacing::all(0.0);
             row.background = None;
             row.background_gradients.clear();
-            row.border_color = None;
+            row.border_colors = [None; 4];
             row.border_radius = 0.0;
             row.text.clear();
             row.lines.clear();

@@ -236,7 +236,11 @@ fn border_shorthand_resolves_width_and_color() {
     assert_eq!(c.border.right, 2.0);
     assert_eq!(c.border.bottom, 2.0);
     assert_eq!(c.border.left, 2.0);
-    assert_eq!(c.border_color, Some((255, 0, 0, 1.0)));
+    assert_eq!(
+        c.border_colors,
+        [Some((255, 0, 0, 1.0)); 4],
+        "one color per side, all four the same here"
+    );
     // The border is part of the box's outer size.
     assert!((c.border_rect().width - 104.0).abs() < 0.5, "w={}", c.border_rect().width);
 }
@@ -247,7 +251,10 @@ fn border_side_without_style_is_not_drawn() {
     let (doc, root) = layout("<div class='c'>x</div>", ".c{border-bottom-width:3px}", 400.0);
     let c = find(&root, "div", &doc).unwrap();
     assert_eq!(c.border.bottom, 0.0);
-    assert_eq!(c.border_color, None);
+    assert!(
+        c.border_colors.iter().all(|color| color.is_none()),
+        "no side paints, so no side has a color"
+    );
 }
 
 #[test]
@@ -260,7 +267,11 @@ fn border_side_utility_and_color() {
     let c = find(&root, "div", &doc).unwrap();
     assert_eq!(c.border.bottom, 1.0);
     assert_eq!(c.border.top, 0.0);
-    assert_eq!(c.border_color, Some((0, 255, 0, 1.0)));
+    assert_eq!(
+        c.border_colors[2],
+        Some((0, 255, 0, 1.0)),
+        "the bottom side is index 2"
+    );
 }
 
 #[test]
@@ -272,7 +283,7 @@ fn translucent_border_keeps_alpha() {
     );
     let c = find(&root, "div", &doc).unwrap();
     assert_eq!(c.border.top, 1.0);
-    let (r, g, b, a) = c.border_color.unwrap();
+    let (r, g, b, a) = c.border_colors[0].unwrap();
     assert_eq!((r, g, b), (255, 255, 255));
     assert!((a - 0.12).abs() < 0.01, "alpha={a}");
 }

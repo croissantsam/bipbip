@@ -54,10 +54,12 @@ pub(crate) fn resolve_border(
     font_size: f32,
     container: f32,
     current_color: (u8, u8, u8),
-) -> (Spacing, Option<(u8, u8, u8, f32)>, u8) {
+) -> (Spacing, [Option<(u8, u8, u8, f32)>; 4], u8) {
     let shorthand = style.get("border").and_then(css_text);
     let mut widths = Spacing::default();
-    let mut color: Option<(u8, u8, u8, f32)> = None;
+    // One color per side, in the order top, right, bottom, left: a box can paint
+    // a different color on each edge, and a side that does not paint has none.
+    let mut colors: [Option<(u8, u8, u8, f32)>; 4] = [None; 4];
     // The line style code (0 solid, 1 dashed, 2 dotted). Sides that disagree fall
     // back to a solid ring: a per-side dash phase is not modelled.
     let mut style_code: Option<u8> = None;
@@ -138,15 +140,23 @@ pub(crate) fn resolve_border(
             })
             .or_else(|| {
                 style.get("border-color").and_then(|v| match css_text(v) {
-                    Some(s) => swiftforge_css::Value::Raw(pick_shorthand(&s, idx)).to_rgba(),
+                    Some(s) => {
+                        let picked = pick_shorthand(&s, idx);
+                        // `border-color: red transparent`: the side paints nothing,
+                        // so it gets a transparent color rather than the box's.
+                        if picked.trim().eq_ignore_ascii_case("transparent") {
+                            return Some((0, 0, 0, 0.0));
+                        }
+                        swiftforge_css::Value::Raw(picked).to_rgba()
+                    }
                     None => v.to_rgba(),
                 })
             })
             .or_else(|| shorthand.as_deref().and_then(shorthand_color).map(|c| (c.0, c.1, c.2, 1.0)))
             .unwrap_or((current_color.0, current_color.1, current_color.2, 1.0));
-        color = Some(side_color);
+        colors[idx] = Some(side_color);
     }
-    (widths, color, style_code.unwrap_or(0))
+    (widths, colors, style_code.unwrap_or(0))
 }
 
 /// Parse a bare length token (`2px`, `0.125rem`, `50%`) to pixels.
@@ -572,7 +582,7 @@ pub(crate) fn make_text_box(
         background: None,
         background_gradients: Vec::new(),
         border_radius: 0.0,
-        border_color: None,
+        border_colors: [None; 4],
         border_style: 0,
         shadows: Vec::new(),
         flex_column: false,

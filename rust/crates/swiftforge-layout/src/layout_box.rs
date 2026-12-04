@@ -70,8 +70,9 @@ pub struct LayoutBox {
     pub background_gradients: Vec<swiftforge_css::Gradient>,
     /// Border radius (px) for rounded corners.
     pub border_radius: f32,
-    /// Resolved border color (RGB plus source alpha); `None` when no side paints.
-    pub border_color: Option<(u8, u8, u8, f32)>,
+    /// Resolved border color per side — top, right, bottom, left — as RGB plus
+    /// source alpha; `None` for a side that does not paint.
+    pub border_colors: [Option<(u8, u8, u8, f32)>; 4],
     /// Border line style: 0 = solid (and every style we paint as a line),
     /// 1 = dashed, 2 = dotted.
     pub border_style: u8,

@@ -56,9 +56,9 @@ fn the_side_longhand_beats_the_side_shorthand() {
     assert_eq!(b.border.left, 2.0, "the longhand width wins");
     assert_eq!(b.border_style, 0, "the longhand style wins");
     assert_eq!(
-        b.border_color,
+        b.border_colors[3],
         Some((255, 0, 0, 1.0)),
-        "and so does the longhand color"
+        "and so does the longhand color (the left side is index 3)"
     );
 }
 
@@ -71,16 +71,20 @@ fn the_side_shorthand_beats_the_box_wide_width_and_color() {
     assert_eq!(b.border.right, 2.0);
     assert_eq!(b.border.bottom, 2.0);
 
-    // …and its color beats `border-color`. The left side is resolved last, so its
-    // color is the one the ring carries.
+    // …and its color beats `border-color`, on that side only.
     let b = resolved(
         "border-style: solid; border-width: 2px; border-color: #00ff00; \
          border-left: 5px solid #0000ff",
     );
     assert_eq!(
-        b.border_color,
+        b.border_colors[3],
         Some((0, 0, 255, 1.0)),
         "the side shorthand's color, not the box-wide one"
+    );
+    assert_eq!(
+        b.border_colors[0],
+        Some((0, 255, 0, 1.0)),
+        "while the other sides keep the box-wide color"
     );
 }
 

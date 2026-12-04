@@ -97,7 +97,7 @@ fn border_rect_paints_a_ring() {
             clip: None,
             paint: Paint::BorderRect {
                 rect: Rect { x: 2.0, y: 2.0, width: 6.0, height: 6.0 },
-                color: (255, 0, 0),
+                colors: [(255, 0, 0, 1.0); 4],
                 border_radius: 0.0,
                 top: 2.0,
                 right: 2.0,

@@ -232,7 +232,7 @@ impl Canvas {
     fn draw_border(
         &mut self,
         rect: &Rect,
-        color: Color,
+        colors: &[(u8, u8, u8, f32); 4],
         radius: f32,
         widths: (f32, f32, f32, f32),
         alpha: f32,
@@ -269,12 +269,22 @@ impl Canvas {
                 if !border_stroke_on(rect, widths, style, x as f32 + 0.5, y as f32 + 0.5) {
                     continue;
                 }
+                // Each side paints its own color: the pixel is colored by the side
+                // that owns it, the same side that owns its dash phase.
+                let Some(side) = border_side_at(rect, widths, x as f32 + 0.5, y as f32 + 0.5)
+                else {
+                    continue;
+                };
+                let (r, g, b, side_alpha) = colors[side];
+                if side_alpha <= 0.0 {
+                    continue;
+                }
                 let cov = ring * self.clip_coverage(x, y);
                 if cov <= 0.0 {
                     continue;
                 }
                 let idx = (y * self.width + x) * 4;
-                self.blend(idx, color, a * cov);
+                self.blend(idx, Color { r, g, b }, a * side_alpha * cov);
             }
         }
     }
@@ -413,10 +423,10 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
             Paint::Gradient { rect, gradient, border_radius, opacity } => {
                 canvas.fill_gradient(rect, gradient, *border_radius, *opacity);
             }
-            Paint::BorderRect { rect, color, border_radius, top, right, bottom, left, opacity, style } => {
+            Paint::BorderRect { rect, colors, border_radius, top, right, bottom, left, opacity, style } => {
                 canvas.draw_border(
                     rect,
-                    Color { r: color.0, g: color.1, b: color.2 },
+                    colors,
                     *border_radius,
                     (*top, *right, *bottom, *left),
                     *opacity,
@@ -482,10 +492,10 @@ pub fn render_without_text(list: &DisplayList, width: usize, height: usize) -> C
             Paint::Gradient { rect, gradient, border_radius, opacity } => {
                 canvas.fill_gradient(rect, gradient, *border_radius, *opacity);
             }
-            Paint::BorderRect { rect, color, border_radius, top, right, bottom, left, opacity, style } => {
+            Paint::BorderRect { rect, colors, border_radius, top, right, bottom, left, opacity, style } => {
                 canvas.draw_border(
                     rect,
-                    Color { r: color.0, g: color.1, b: color.2 },
+                    colors,
                     *border_radius,
                     (*top, *right, *bottom, *left),
                     *opacity,
@@ -559,6 +569,43 @@ pub fn collect_text_runs(list: &DisplayList) -> Vec<TextRun> {
 /// How much of pixel `(x, y)` is inside `rect` with radius-`radius` corners, 0..1.
 /// Pixels away from the corners are wholly in or out; corner pixels are supersampled
 /// 4x4 so the arc is antialiased instead of stepped.
+/// The width of side `side` (0 = top, 1 = right, 2 = bottom, 3 = left).
+fn side_width(widths: (f32, f32, f32, f32), side: usize) -> f32 {
+    let (top, right, bottom, left) = widths;
+    [top, right, bottom, left][side]
+}
+
+/// Which side of a border ring a point belongs to: the one whose outer edge it is
+/// nearest, among the sides that actually paint. A zero-width side is not part of
+/// the ring, and letting it win the nearest-edge test would leave the rows it
+/// happens to be closest to unpainted — `border-left: 2px dashed` lost the top of
+/// its strip that way. `None` when no side has a width.
+///
+/// The same answer picks a pixel's color and its dash phase, so the two can never
+/// disagree: 0 = top, 1 = right, 2 = bottom, 3 = left.
+pub fn border_side_at(
+    rect: &Rect,
+    widths: (f32, f32, f32, f32),
+    px: f32,
+    py: f32,
+) -> Option<usize> {
+    let mut best: Option<(f32, usize)> = None;
+    for (distance, side) in [
+        (py - rect.y, 0usize),
+        (rect.y + rect.height - py, 2),
+        (px - rect.x, 3),
+        (rect.x + rect.width - px, 1),
+    ] {
+        if side_width(widths, side) <= 0.0 {
+            continue;
+        }
+        if best.map_or(true, |chosen| distance < chosen.0) {
+            best = Some((distance, side));
+        }
+    }
+    best.map(|(_, side)| side)
+}
+
 /// Whether a `dashed`/`dotted` border paints at `(px, py)`.
 ///
 /// The pattern is a length along the side a pixel belongs to, measured from the
@@ -577,27 +624,19 @@ pub fn border_stroke_on(
     if style != 1 && style != 2 {
         return true;
     }
-    let (top, right, bottom, left) = widths;
-    // The side whose outer edge this pixel is nearest to, among the sides that
-    // actually paint: a zero-width side is not part of the ring, and letting it
-    // win the nearest-edge test would leave the rows it happens to be closest to
-    // unpainted — `border-left: 2px dashed` lost the top of its strip that way.
-    let mut best: Option<(f32, f32, f32, f32)> = None;
-    for (distance, along, width, length) in [
-        (py - rect.y, px - rect.x, top, rect.width),
-        (rect.y + rect.height - py, px - rect.x, bottom, rect.width),
-        (px - rect.x, py - rect.y, left, rect.height),
-        (rect.x + rect.width - px, py - rect.y, right, rect.height),
-    ] {
-        if width <= 0.0 {
-            continue;
-        }
-        if best.map_or(true, |chosen| distance < chosen.0) {
-            best = Some((distance, along, width, length));
-        }
-    }
-    let Some((_, along, width, length)) = best else {
+    let Some(side) = border_side_at(rect, widths, px, py) else {
         return false;
+    };
+    let width = side_width(widths, side);
+    let length = if side == 0 || side == 2 {
+        rect.width
+    } else {
+        rect.height
+    };
+    let along = if side == 0 || side == 2 {
+        px - rect.x
+    } else {
+        py - rect.y
     };
     if length <= 0.0 || along < 0.0 || along >= length {
         return false;

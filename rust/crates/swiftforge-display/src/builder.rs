@@ -48,11 +48,13 @@ pub enum Paint {
     },
     /// Draw a border ring around the box's border rect.
     ///
-    /// `style`: 0 = solid, 1 = dashed, 2 = dotted — the ring is masked into
-    /// dashes or dots of a length derived from the border width.
+    /// `colors` is one color per side — top, right, bottom, left — with its source
+    /// alpha; `opacity` is the box's own. `style`: 0 = solid, 1 = dashed,
+    /// 2 = dotted — the ring is masked into dashes or dots of a length derived from
+    /// the border width.
     BorderRect {
         rect: Rect,
-        color: (u8, u8, u8),
+        colors: [(u8, u8, u8, f32); 4],
         border_radius: f32,
         top: f32,
         right: f32,
@@ -466,10 +468,17 @@ fn emit_self(
 
     // Border ring, above the background and below the content.
     if !b.hidden {
-        if let Some((r, g, bl, alpha)) = b.border_color {
-            let color = (r, g, bl);
-            let bw = b.border;
-            if bw.top > 0.0 || bw.right > 0.0 || bw.bottom > 0.0 || bw.left > 0.0 {
+        let bw = b.border;
+        if bw.top > 0.0 || bw.right > 0.0 || bw.bottom > 0.0 || bw.left > 0.0 {
+            // A side that does not paint carries no color; a transparent one is
+            // the harmless stand-in for it.
+            let colors = [
+                b.border_colors[0].unwrap_or((0, 0, 0, 0.0)),
+                b.border_colors[1].unwrap_or((0, 0, 0, 0.0)),
+                b.border_colors[2].unwrap_or((0, 0, 0, 0.0)),
+                b.border_colors[3].unwrap_or((0, 0, 0, 0.0)),
+            ];
+            {
                 let br = b.border_rect();
                 list.items.push(DisplayItem {
                     node: b.node.0,
@@ -481,13 +490,13 @@ fn emit_self(
                             width: br.width,
                             height: br.height,
                         },
-                        color,
+                        colors,
                         border_radius: b.border_radius,
                         top: bw.top,
                         right: bw.right,
                         bottom: bw.bottom,
                         left: bw.left,
-                        opacity: b.opacity * alpha,
+                        opacity: b.opacity,
                         style: b.border_style,
                     },
                 });
