@@ -77,7 +77,11 @@ The instrument is five steps, each with a geometry test and a pixel test:
   (`1106` of `2212`, `1284` of `2568`), a **rounded** clip puts that mask's corner bands in play — a
   square ring under a clip of its own box at radius 8 keeps the clip's rounded rect minus its hollow
   (`2249` of `2304 px²`) and a square shadow under a 14px clip inks the clip's rounded area, both
-  halved by the opacity — two fills at
+  halved by the opacity, a **rounded fill under a rounded clip that cuts its corner** inks the
+  clip's rounded rect once — a wider radius on the same box sits strictly inside the fill — while
+  `32` painted pixels carry the fill's arc and the clip's arc at once, the one place the engine's
+  product of two 4×4 coverages meets the reference's layer painted at one coverage and masked by
+  the other, two fills at
   `0.5`, each under its own rounded clip, stack to `0.5 · outer + 0.25 · inner` (one ink, so the two
   blends compose linearly and the area stays exact; a clip shared by both ops would be `1800 px²`
   short), two overlapping fills paint `2800 px²` (the union, never the sum), and the
@@ -110,6 +114,7 @@ Measured, at tolerance 16 and a 0.5 % budget:
 | square ring 100×60, w8, 8px rounded clip, at 0.5 | 2272 | 7 | 0.02 | 0 |
 | square shadow 52×52, 14px rounded clip, at 0.5 | 2568 | 7 | 0.01 | 0 |
 | two fills at 0.5, one rounded clip each | 9708 | 0 | 0.00 | 0 |
+| 100×100 fill, r20, under a 22px clip on its own box, at 0.5 | 9640 | 7 | 0.00 | 0 |
 
 Both painters also hold the analytic area of every shape to `2 px²`: the engine reads high by at
 most `1.3 px²` (0.02 % of a 6000 px² shape) and the reference within `0.5 px²`. A radius or an
@@ -145,5 +150,5 @@ was already there for SVG), and nothing in the library the shell links.
   circle and the budget absorbs it; an error smaller than a quarter-pixel's coverage cannot be
   told from quantization. Making the engine's coverage exact is a separate decision (0027/0028),
   and the fractional-edge test says when that day has come.
-- **The corpus is a dozen shapes on whole pixels**, not a page. It measures the painter, not the
+- **The corpus is thirteen shapes on whole pixels**, not a page. It measures the painter, not the
   layout that feeds it.

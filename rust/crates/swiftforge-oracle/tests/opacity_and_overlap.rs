@@ -93,6 +93,22 @@ fn rounded_clipped_shadow() -> DisplayList {
     )
 }
 
+/// A 100x100 fill with 20px corners at half opacity, under a rounded clip on the same
+/// box at radius 22: a wider radius cuts more, so the clip sits strictly inside the
+/// fill and what is inked is the clip's rounded rect, halved. At 45 degrees the two
+/// corner arcs run `0.82 px` apart — under a pixel — so the corner pixels are partly
+/// inside the fill and partly inside the clip at once: the one scene where both
+/// painters multiply two antialiased coverages instead of one.
+fn corner_cut_rounded_fill() -> DisplayList {
+    one(
+        translucent(rect(10.0, 10.0, 100.0, 100.0), 20.0, INK, 0.5),
+        Some(Clip {
+            rect: rect(10.0, 10.0, 100.0, 100.0),
+            radius: 22.0,
+        }),
+    )
+}
+
 /// Two half-opacity fills of one ink, each under its own rounded clip, the inner clip
 /// strictly inside the outer. One ink keeps the stack exact: two blends of 0.5 compose
 /// to `1 − 0.5² = 0.75`, so the inner region is inked three quarters and the ring
@@ -388,6 +404,43 @@ fn two_clipped_fills_stack_one_layer_each() {
     }
 }
 
+/// The geometry: the clip's rounded rect, inked once at half opacity. A clip dropped
+/// would read the whole fill (`5000 px²` against `4792`), and the fill's corner arc is
+/// genuinely under the clip's edge — painting the clip region with a square fill comes
+/// out lighter here only because the fill's edge coverage multiplies the clip's on the
+/// same pixels. Identical pictures would mean the two arcs never met.
+#[test]
+fn a_translucent_rounded_fill_under_a_clip_that_cuts_its_corner_inks_the_clip_once() {
+    let list = corner_cut_rounded_fill();
+    let area = rounded_area(100.0, 100.0, 22.0);
+    let expected = area * 0.5;
+    for (name, picture) in [
+        ("engine", ours(&list, 140, 140)),
+        ("reference", reference(&list, 140, 140)),
+    ] {
+        let measured = coverage_sum(&picture, INK);
+        assert!(
+            (measured - expected).abs() < level(area),
+            "{name} inks {measured} px², half of {area} is {expected}"
+        );
+    }
+
+    let square = one(
+        translucent(rect(10.0, 10.0, 100.0, 100.0), 0.0, INK, 0.5),
+        Some(Clip {
+            rect: rect(10.0, 10.0, 100.0, 100.0),
+            radius: 22.0,
+        }),
+    );
+    let shared = Diff::between(&ours(&list, 140, 140), &ours(&square, 140, 140), Budget::EXACT);
+    assert!(
+        !shared.passes(),
+        "the fill's corner arc must reach under the clip's edge: {}",
+        shared.describe()
+    );
+    println!("both arcs on one pixel: {}", shared.describe());
+}
+
 /// The pixel test: the blended shapes of this step, measured against the reference
 /// at the corpus budget.
 #[test]
@@ -418,6 +471,7 @@ fn the_blended_shapes_match_the_reference_within_budget() {
     let clipped_shadow = half_clipped_shadow();
     let rounded_clip_ring = rounded_clipped_ring();
     let rounded_clip_shadow = rounded_clipped_shadow();
+    let corner_cut = corner_cut_rounded_fill();
     let double_clipped = double_clipped_fills();
     for (shape, list) in [
         ("a square at half opacity", &half),
@@ -435,6 +489,10 @@ fn the_blended_shapes_match_the_reference_within_budget() {
         (
             "a square shadow at half opacity under a 14px rounded clip",
             &rounded_clip_shadow,
+        ),
+        (
+            "a rounded fill at half opacity under a corner cutting clip",
+            &corner_cut,
         ),
         ("two clipped fills stacked", &double_clipped),
         ("two overlapping fills", &overlapped),
