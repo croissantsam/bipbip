@@ -132,12 +132,12 @@ impl Canvas {
         let (x0, y0, x1, y1) = self.bounds(rect);
         for y in y0..y1 {
             for x in x0..x1 {
-                let px = x as f32 + 0.5;
-                let py = y as f32 + 0.5;
-                if !inside_rounded(px, py, rect, rad) || inside_rounded(px, py, &inner, inner_rad) {
-                    continue;
-                }
-                let cov = self.clip_coverage(x, y);
+                // The ring is what the outer rounded rect covers and the inner one
+                // does not, so both arcs are antialiased by the same measure.
+                let ring = (rounded_coverage(rect, rad, x, y)
+                    - rounded_coverage(&inner, inner_rad, x, y))
+                .clamp(0.0, 1.0);
+                let cov = ring * self.clip_coverage(x, y);
                 if cov <= 0.0 {
                     continue;
                 }

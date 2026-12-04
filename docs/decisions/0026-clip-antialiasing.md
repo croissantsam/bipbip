@@ -43,8 +43,8 @@ showing through instead of being replaced by raw source bytes.
 
 ## Limits
 
-- **The box's own rounded background is still hard-edged**: `fill_rect_rounded` tests
-  its own radius per pixel centre. Only the clip's edge is antialiased here.
+- ~~The box's own rounded background is still hard-edged~~ — fixed by decision 0027,
+  which shares `rounded_coverage` with the clip.
 - **4x4 supersampling** gives 17 coverage levels; a very large radius is smooth at
   screen scale but not gradient-free under magnification.
 - **No gamma-correct blending**: coverage is composited in sRGB space, so the edge is

@@ -45,8 +45,8 @@ the clip is rounded).
 
 ## Limits
 
-- **The border ring is still hard-edged**: `draw_border` tests its own radius per pixel
-  centre, so a thick rounded border keeps a stepped inner and outer edge.
+- ~~The border ring is still hard-edged~~ — fixed by decision 0028: the ring is the
+  difference of the outer and inner coverages.
 - **No gamma-correct blending**, as in 0026: coverage is composited in sRGB space.
 - **4x4 supersampling** gives 17 coverage levels; a radius above ~100px at 1x is smooth
   but not gradient-free under magnification.
