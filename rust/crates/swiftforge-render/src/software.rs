@@ -162,6 +162,71 @@ impl Canvas {
         }
     }
 
+    /// Paint one `inset` `box-shadow` layer: the shadow of the box's own inner
+    /// edge, cast into `rect` (the padding box).
+    ///
+    /// The shape that casts it is `rect` shrunk by `spread` — a positive spread
+    /// reaches further in — and moved by `offset`, and what paints is everything
+    /// inside `rect` that the shape does not cover. With a blur the same signed
+    /// distance is used, mirrored: coverage is 1 far from the shape, 0.5 on its
+    /// edge and 0 half a blur inside it, so the shadow fades out towards the
+    /// middle of the box. `rect`'s own coverage bounds it, which is what makes the
+    /// shadow stop at the rounded inner corners.
+    fn fill_inset_shadow(
+        &mut self,
+        rect: &Rect,
+        radius: f32,
+        offset: (f32, f32),
+        blur: f32,
+        spread: f32,
+        color: Color,
+        alpha: f32,
+    ) {
+        let a = alpha.clamp(0.0, 1.0);
+        if a <= 0.0 || rect.width <= 0.0 || rect.height <= 0.0 {
+            return;
+        }
+        let shrunk = Rect {
+            x: rect.x + spread,
+            y: rect.y + spread,
+            width: rect.width - spread * 2.0,
+            height: rect.height - spread * 2.0,
+        };
+        // A spread wide enough to swallow the box leaves nothing unshadowed.
+        let swallowed = shrunk.width <= 0.0 || shrunk.height <= 0.0;
+        let silhouette = Rect {
+            x: shrunk.x + offset.0,
+            y: shrunk.y + offset.1,
+            width: shrunk.width.max(0.0),
+            height: shrunk.height.max(0.0),
+        };
+        let rad = if radius > 0.0 { (radius - spread).max(0.0) } else { 0.0 };
+        let blur = blur.max(0.0);
+        let (x0, y0, x1, y1) = self.bounds(rect);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let inside = rounded_coverage(rect, radius, x, y);
+                if inside <= 0.0 {
+                    continue;
+                }
+                let cast = if swallowed {
+                    1.0
+                } else if blur <= 0.0 {
+                    1.0 - rounded_coverage(&silhouette, rad, x, y)
+                } else {
+                    let d = rounded_distance(&silhouette, rad, x, y);
+                    (0.5 + d / blur).clamp(0.0, 1.0)
+                };
+                let cov = cast * inside * self.clip_coverage(x, y);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let idx = (y * self.width + x) * 4;
+                self.blend(idx, color, a * cov);
+            }
+        }
+    }
+
     /// Paint a border ring: inside the (rounded) border rect but outside the
     /// rect inset by the per-side border widths.
     fn draw_border(
@@ -349,16 +414,28 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
                     *opacity,
                 );
             }
-            Paint::BoxShadow { rect, border_radius, dx, dy, blur, spread, color, opacity } => {
-                canvas.fill_shadow(
-                    rect,
-                    *border_radius,
-                    (*dx, *dy),
-                    *blur,
-                    *spread,
-                    Color { r: color.0, g: color.1, b: color.2 },
-                    *opacity,
-                );
+            Paint::BoxShadow { rect, border_radius, dx, dy, blur, spread, color, opacity, inset } => {
+                if *inset {
+                    canvas.fill_inset_shadow(
+                        rect,
+                        *border_radius,
+                        (*dx, *dy),
+                        *blur,
+                        *spread,
+                        Color { r: color.0, g: color.1, b: color.2 },
+                        *opacity,
+                    );
+                } else {
+                    canvas.fill_shadow(
+                        rect,
+                        *border_radius,
+                        (*dx, *dy),
+                        *blur,
+                        *spread,
+                        Color { r: color.0, g: color.1, b: color.2 },
+                        *opacity,
+                    );
+                }
             }
             Paint::Image { rect, pixels, img_width, img_height } => {
                 canvas.draw_image(rect, pixels, *img_width, *img_height);
@@ -405,16 +482,28 @@ pub fn render_without_text(list: &DisplayList, width: usize, height: usize) -> C
                     *opacity,
                 );
             }
-            Paint::BoxShadow { rect, border_radius, dx, dy, blur, spread, color, opacity } => {
-                canvas.fill_shadow(
-                    rect,
-                    *border_radius,
-                    (*dx, *dy),
-                    *blur,
-                    *spread,
-                    Color { r: color.0, g: color.1, b: color.2 },
-                    *opacity,
-                );
+            Paint::BoxShadow { rect, border_radius, dx, dy, blur, spread, color, opacity, inset } => {
+                if *inset {
+                    canvas.fill_inset_shadow(
+                        rect,
+                        *border_radius,
+                        (*dx, *dy),
+                        *blur,
+                        *spread,
+                        Color { r: color.0, g: color.1, b: color.2 },
+                        *opacity,
+                    );
+                } else {
+                    canvas.fill_shadow(
+                        rect,
+                        *border_radius,
+                        (*dx, *dy),
+                        *blur,
+                        *spread,
+                        Color { r: color.0, g: color.1, b: color.2 },
+                        *opacity,
+                    );
+                }
             }
             Paint::Image { rect, pixels, img_width, img_height } => canvas.draw_image(rect, pixels, *img_width, *img_height),
             _ => {}

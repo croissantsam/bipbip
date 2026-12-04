@@ -61,13 +61,29 @@ fn no_color_means_current_color() {
 }
 
 #[test]
-fn none_inset_and_invalid_layers_are_dropped() {
+fn none_and_invalid_layers_are_dropped() {
     assert!(shadows("box-shadow: none").is_empty());
     assert!(shadows("box-shadow: 4px").is_empty(), "one offset is invalid");
-    // `inset` is not modelled yet, so an inset layer paints nothing.
-    assert!(shadows("box-shadow: inset 0 0 4px #000").is_empty());
-    // …and drops out of a list without disturbing the outer layers.
-    let list = shadows("box-shadow: inset 0 0 4px #000, 0 2px 0 #f00");
+}
+
+#[test]
+fn inset_layers_are_flagged_not_dropped() {
+    let list = shadows("box-shadow: inset 0 2px 4px #000");
     assert_eq!(list.len(), 1);
-    assert_eq!((list[0].dx, list[0].dy, list[0].blur), (0.0, 2.0, 0.0));
+    assert!(list[0].inset, "the layer is cast inwards");
+    assert_eq!(
+        (list[0].dx, list[0].dy, list[0].blur, list[0].spread),
+        (0.0, 2.0, 4.0, 0.0)
+    );
+
+    // `inset` is not positional: it may follow the color.
+    let list = shadows("box-shadow: 0 2px 4px #000 inset");
+    assert!(list[0].inset, "detected after the color");
+    assert_eq!((list[0].dx, list[0].dy), (0.0, 2.0), "and is not a length");
+
+    // An outer layer stays outer, and the source order is kept.
+    let list = shadows("box-shadow: 0 2px 0 #f00, inset 0 0 4px #000");
+    assert_eq!(list.len(), 2);
+    assert!(!list[0].inset, "the first layer is the outer one");
+    assert!(list[1].inset, "the second is inset");
 }

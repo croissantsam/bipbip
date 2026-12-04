@@ -32,6 +32,9 @@ pub enum Paint {
     },
     /// Paint one `box-shadow` layer: the box's silhouette, grown by `spread`,
     /// moved by `(dx, dy)` and softened over `blur` pixels.
+    ///
+    /// `inset` casts it inwards from `rect` (the padding box) instead of outwards
+    /// from the border box.
     BoxShadow {
         rect: Rect,
         border_radius: f32,
@@ -41,6 +44,7 @@ pub enum Paint {
         spread: f32,
         color: (u8, u8, u8),
         opacity: f32,
+        inset: bool,
     },
     /// Draw a border ring around the box's border rect.
     BorderRect {
@@ -194,10 +198,12 @@ impl DisplayList {
                 | Paint::Image { rect, .. } => {
                     m = m.max(rect.y + rect.height)
                 }
-                // A shadow reaches past the box by its offset, spread and blur.
-                Paint::BoxShadow { rect, dy, blur, spread, .. } => {
+                // An outer shadow reaches past the box by its offset, spread and
+                // blur; an inset one stays inside it.
+                Paint::BoxShadow { rect, dy, blur, spread, inset: false, .. } => {
                     m = m.max(rect.y + rect.height + dy + spread + blur / 2.0)
                 }
+                Paint::BoxShadow { rect, inset: true, .. } => m = m.max(rect.y + rect.height),
                 Paint::TextRun { baseline_y, font_size, .. } => {
                     m = m.max(baseline_y + font_size)
                 }
@@ -351,10 +357,10 @@ fn emit_self(
     frames: &HashMap<u32, FramePaint>,
     clip: Option<Clip>,
 ) {
-    // `box-shadow` paints beneath the box, before its background. The first
-    // layer listed is on top, so paint them back to front.
+    // Outer `box-shadow` layers paint beneath the box, before its background.
+    // The first layer listed is on top, so paint them back to front.
     if !b.hidden {
-        for shadow in b.shadows.iter().rev() {
+        for shadow in b.shadows.iter().rev().filter(|s| !s.inset) {
             let br = b.border_rect();
             list.items.push(DisplayItem {
                 node: b.node.0,
@@ -373,6 +379,7 @@ fn emit_self(
                     spread: shadow.spread,
                     color: (shadow.color.0, shadow.color.1, shadow.color.2),
                     opacity: b.opacity * shadow.color.3,
+                    inset: false,
                 },
             });
         }
@@ -417,6 +424,37 @@ fn emit_self(
                     gradient: gradient.clone(),
                     border_radius: b.border_radius,
                     opacity: b.opacity,
+                },
+            });
+        }
+    }
+
+    // Inset `box-shadow` layers paint over the background and under the border,
+    // inside the padding box — the same box `overflow: hidden` clips to.
+    if !b.hidden {
+        let bw = b.border;
+        let inner_radius =
+            (b.border_radius - bw.top.max(bw.right).max(bw.bottom).max(bw.left)).max(0.0);
+        for shadow in b.shadows.iter().rev().filter(|s| s.inset) {
+            let pb = b.padding_rect();
+            list.items.push(DisplayItem {
+                node: b.node.0,
+                clip,
+                paint: Paint::BoxShadow {
+                    rect: Rect {
+                        x: pb.x,
+                        y: pb.y,
+                        width: pb.width,
+                        height: pb.height,
+                    },
+                    border_radius: inner_radius,
+                    dx: shadow.dx,
+                    dy: shadow.dy,
+                    blur: shadow.blur,
+                    spread: shadow.spread,
+                    color: (shadow.color.0, shadow.color.1, shadow.color.2),
+                    opacity: b.opacity * shadow.color.3,
+                    inset: true,
                 },
             });
         }

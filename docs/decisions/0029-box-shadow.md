@@ -69,7 +69,8 @@ an ancestor) through the existing per-op `Clip`, and it is *not* clipped by the 
 
 ## Limits
 
-- **`inset` shadows are not modelled**: the layer is parsed past, so it paints nothing.
+- ~~`inset` shadows are not modelled~~ — implemented by decision 0030, which reuses the
+  padding box and the same signed distance mirrored.
 - **Multiple layers are not merged**: each is a separate pass over its own band; a page
   with many blurred cards pays for each blur independently.
 - **The blur is a linear ramp, not a gaussian**: no sigma, no spread of the ramp for very

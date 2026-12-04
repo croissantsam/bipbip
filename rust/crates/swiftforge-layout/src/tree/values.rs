@@ -200,7 +200,10 @@ fn split_tokens(s: &str) -> Vec<String> {
 /// out here — otherwise `rgba(0, 0, 0, 0.2)` would paint as 20% of `#ccc`.
 fn straight_rgba(v: &swiftforge_css::Value) -> Option<(u8, u8, u8, f32)> {
     let (r, g, b, a) = v.to_rgba()?;
-    if a >= 0.999 {
+    // Undoing the over-white composite divides by the alpha, so it is only exact
+    // for a color that was composited with enough alpha to survive 8 bits: below
+    // 1/255 the source color is unrecoverable (and invisible anyway).
+    if a >= 0.999 || a < 1.0 / 255.0 {
         return Some((r, g, b, a));
     }
     let straight = |c: u8| ((c as f32 - 255.0 * (1.0 - a)) / a).clamp(0.0, 255.0) as u8;
@@ -208,8 +211,8 @@ fn straight_rgba(v: &swiftforge_css::Value) -> Option<(u8, u8, u8, f32)> {
 }
 
 /// Parse `box-shadow` into its layers: `[inset] dx dy [blur] [spread] [color]`,
-/// one layer per top-level comma. `inset` layers are dropped (decision 0029) and
-/// a layer without the two offsets is invalid, as CSS says.
+/// one layer per top-level comma. A layer without the two offsets is invalid, as
+/// CSS says.
 pub(crate) fn resolve_shadows(
     style: &ComputedStyle,
     font_size: f32,
@@ -225,13 +228,12 @@ pub(crate) fn resolve_shadows(
     }
     let mut shadows = Vec::new();
     for layer in split_top_level(text) {
-        let lowered = layer.to_ascii_lowercase();
-        if split_tokens(&lowered).iter().any(|t| t == "inset") {
-            continue;
-        }
+        let tokens = split_tokens(&layer);
+        // `inset` may come before or after the color, so it is not positional.
+        let inset = tokens.iter().any(|t| t.eq_ignore_ascii_case("inset"));
         let mut lengths: Vec<f32> = Vec::new();
         let mut color: Option<(u8, u8, u8, f32)> = None;
-        for token in split_tokens(&layer) {
+        for token in tokens.iter().filter(|t| !t.eq_ignore_ascii_case("inset")) {
             if let Some(c) = swiftforge_css::parse_value(&token).and_then(|v| straight_rgba(&v)) {
                 color = Some(c);
                 continue;
@@ -250,6 +252,7 @@ pub(crate) fn resolve_shadows(
             blur: lengths.get(2).copied().unwrap_or(0.0).max(0.0),
             spread: lengths.get(3).copied().unwrap_or(0.0),
             color: color.unwrap_or((r, g, b, 1.0)),
+            inset,
         });
     }
     shadows

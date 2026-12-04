@@ -28,9 +28,6 @@ pub enum BoxKind {
 }
 
 /// One `box-shadow` layer, in the box's own coordinate space.
-///
-/// Only outer shadows are modelled: an `inset` layer is dropped when parsing
-/// (see decision 0029), so everything here paints behind the box.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shadow {
     /// How far the shadow's silhouette is moved, in px.
@@ -43,6 +40,9 @@ pub struct Shadow {
     /// Paint color, with its source alpha (`currentColor` when the layer names
     /// no color).
     pub color: (u8, u8, u8, f32),
+    /// `inset`: the shadow is cast inwards from the padding box instead of
+    /// outwards from the border box.
+    pub inset: bool,
 }
 
 /// A layout box. Distinct from the DOM node; references it by id.

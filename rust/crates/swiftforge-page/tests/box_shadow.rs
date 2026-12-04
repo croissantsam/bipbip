@@ -185,3 +185,78 @@ fn an_ancestors_overflow_clip_holds_the_shadow_back() {
     assert_eq!(paint.at(50, 150), 0.0, "nothing outside the parent");
     assert_eq!(paint.at(150, 150), 1.0, "the clip is filled");
 }
+
+#[test]
+fn an_inset_spread_paints_a_ring_inside_the_box() {
+    // spread 10 inside a 100x100 padding box leaves an 80x80 clear middle:
+    // 100² − 80² = 3600 painted pixels, all of them inside the box.
+    let paint = box_with("box-shadow: inset 0 0 0 10px #ff0000");
+    assert_eq!(paint.mass(), 100.0 * 100.0 - 80.0 * 80.0);
+    assert_eq!(paint.blended(), 0, "no blur, so no soft edge");
+    assert_eq!(paint.bbox(), (100, 100, 199, 199), "it stays inside the box");
+    assert_eq!(paint.at(105, 150), 1.0, "the inner edge of the ring");
+    assert_eq!(paint.at(110, 150), 0.0, "the ring ends after 10px");
+    assert_eq!(paint.at(150, 150), 0.0, "the middle stays clear");
+}
+
+#[test]
+fn an_inset_offset_moves_the_clear_area() {
+    // The casting shape moves 10px right, so only a 10px strip on the left is
+    // left uncovered: 10 x 100 = 1000 pixels.
+    let paint = box_with("box-shadow: inset 10px 0 0 0 #ff0000");
+    assert_eq!(paint.mass(), 10.0 * 100.0);
+    assert_eq!(paint.bbox(), (100, 100, 109, 199), "the left strip only");
+}
+
+#[test]
+fn an_inset_blur_fades_inwards_from_the_edge() {
+    // The casting shape is the padding box itself, so the ramp is 0.5 on the edge
+    // and reaches 0 half a blur in: 0.475 at the edge pixel, 0.225 at 5px in.
+    let paint = box_with("box-shadow: inset 0 0 20px #ff0000");
+    for (x, inside_px) in [(100usize, 0.5f32), (105, 5.5), (110, 10.5)] {
+        let expected = (0.5 - inside_px / 20.0).clamp(0.0, 1.0);
+        let got = paint.at(x, 150);
+        assert!(
+            (got - expected).abs() < 0.02,
+            "at x={x} ({inside_px}px inside the edge): {got} vs {expected}"
+        );
+    }
+    let right = paint.at(199, 150);
+    assert!(
+        (right - 0.475).abs() < 0.02,
+        "the opposite edge is the same: {right}"
+    );
+    assert_eq!(paint.at(150, 150), 0.0, "nothing in the middle");
+    assert!(paint.blended() > 2000, "a wide soft edge: {}", paint.blended());
+}
+
+#[test]
+fn the_padding_box_is_where_an_inset_shadow_lives() {
+    // A 10px border, then a 10px inset ring: the ring is inside the padding box,
+    // and the border paints above it.
+    let html = "<div style='width: 100px; height: 100px; margin: 100px; \
+                border: 10px solid #0000ff; box-shadow: inset 0 0 0 10px #ff0000'></div>";
+    let paint = Paint::of(html);
+    assert_eq!(
+        paint.mass(),
+        100.0 * 100.0 - 80.0 * 80.0,
+        "the ring fills the padding box's edges, not the border"
+    );
+    assert_eq!(paint.at(105, 150), 0.0, "the border itself is not shadowed");
+
+    let mut page = InteractivePage::new(
+        html,
+        Viewport {
+            width: 400.0,
+            height: 400.0,
+        },
+    );
+    page.render();
+    let canvas = page.canvas().expect("canvas");
+    let at = |x: usize, y: usize| -> [u8; 3] {
+        let idx = (y * canvas.width as usize + x) * 4;
+        [canvas.pixels[idx], canvas.pixels[idx + 1], canvas.pixels[idx + 2]]
+    };
+    assert_eq!(at(105, 150), [0, 0, 255], "the blue border");
+    assert_eq!(at(115, 150), [255, 0, 0], "the inset ring starts inside it");
+}
