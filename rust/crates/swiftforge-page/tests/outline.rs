@@ -86,6 +86,57 @@ fn an_outline_is_not_clipped_by_its_own_overflow() {
 }
 
 #[test]
+fn an_outline_offset_leaves_a_gap_around_the_box() {
+    // 100x50 at (20, 20) with a 4px outline and a 6px offset: the ring is the 4px
+    // band of a 120x70 rect at (10, 10), so 120*70 - 112*62 = 1456 pixels, and the
+    // 6px between the box and the ring stay white.
+    let paint = Paint::of(
+        "<div style='width: 100px; height: 50px; margin: 20px; \
+         outline: 4px solid #00ff00; outline-offset: 6px'></div>",
+    );
+    assert_eq!(paint.count(GREEN), 1456, "the whole ring, moved out");
+    assert_eq!(paint.at(10, 40), GREEN, "the ring's left band starts 6px out");
+    assert_eq!(paint.at(13, 40), GREEN, "and is 4px wide");
+    assert_eq!(paint.at(14, 40), WHITE, "the gap is unpainted");
+    assert_eq!(paint.at(19, 40), WHITE, "right up to the box's edge");
+    assert_eq!(paint.at(20, 40), WHITE, "the box itself is untouched");
+    assert_eq!(paint.at(129, 40), GREEN, "the right band's last column");
+    assert_eq!(paint.at(130, 40), WHITE, "one pixel past it");
+    assert_eq!(paint.at(50, 10), GREEN, "the top band");
+    assert_eq!(paint.at(50, 13), GREEN, "four rows in");
+    assert_eq!(paint.at(50, 14), WHITE, "the gap below it");
+    assert_eq!(paint.at(50, 69), WHITE, "the box's own last row");
+    assert_eq!(paint.at(50, 76), GREEN, "the bottom band starts 6px past it");
+    assert_eq!(paint.at(50, 79), GREEN, "four rows wide");
+    assert_eq!(paint.at(50, 80), WHITE, "one pixel past the ring");
+}
+
+#[test]
+fn a_negative_outline_offset_paints_inside_the_box() {
+    // `outline-offset: -4px` on a 4px outline puts the band over the box's own
+    // outer 4px: 100*50 - 92*42 = 1136 pixels, with nothing outside the box.
+    let paint = Paint::of(
+        "<div style='width: 100px; height: 50px; margin: 20px; \
+         outline: 4px solid #00ff00; outline-offset: -4px'></div>",
+    );
+    assert_eq!(paint.count(GREEN), 1136, "the band, inside the box");
+    assert_eq!(paint.at(20, 40), GREEN, "the box's first column");
+    assert_eq!(paint.at(23, 40), GREEN, "four columns in");
+    assert_eq!(paint.at(24, 40), WHITE, "the inside is untouched");
+    assert_eq!(paint.at(19, 40), WHITE, "and nothing paints outside the box");
+    assert_eq!(paint.at(50, 10), WHITE, "nor above it");
+    assert_eq!(paint.at(50, 69), GREEN, "the bottom band's last row");
+
+    // Past the box's own half, there is no rect left for the band: the offset is
+    // clamped rather than turning the ring inside out, and nothing paints.
+    let paint = Paint::of(
+        "<div style='width: 100px; height: 50px; margin: 20px; \
+         outline: 4px solid #00ff00; outline-offset: -200px'></div>",
+    );
+    assert_eq!(paint.count(GREEN), 0, "a collapsed ring paints nothing");
+}
+
+#[test]
 fn an_outline_does_not_move_its_sibling() {
     // The second box starts at y = 70, the first one's border-box bottom, so the
     // 4px outline neither pushed it down nor painted over its first rows.

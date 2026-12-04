@@ -497,24 +497,35 @@ fn emit_self(
         }
     }
 
-    // Outline: a ring just *outside* the border box, so it is drawn above the
-    // border and outside the box's own `overflow` clip — but inside the clip of an
+    // Outline: a ring *outside* the border box, so it is drawn above the border
+    // and outside the box's own `overflow` clip — but inside the clip of an
     // ancestor, which is what `clip` already is here. It is the border ring of a
-    // rect inflated by its width, square-cornered: no `border-radius`, and no part
-    // of layout.
+    // rect inflated by `outline-offset + width`, square-cornered: no
+    // `border-radius`, and no part of layout.
     if !b.hidden && b.outline_width > 0.0 {
         if let Some((r, g, bl, alpha)) = b.outline_color {
             let br = b.border_rect();
             let w = b.outline_width;
+            // The band lies between the ring's rect and the same rect inset by
+            // `w`, so laying that rect `offset + w` outside the border box puts
+            // the band's inner edge exactly `offset` px outside it: the offset is
+            // the gap between the border and the ring. A negative offset moves the
+            // gap inside the border box, which is where the ring paints then.
+            let d = b.outline_offset + w;
+            // A large negative offset could shrink the rect past zero and invert
+            // it; clamping per axis stops at zero width/height instead, so the
+            // ring never paints as a mirrored band.
+            let grow_x = d.max(-br.width / 2.0);
+            let grow_y = d.max(-br.height / 2.0);
             list.items.push(DisplayItem {
                 node: b.node.0,
                 clip,
                 paint: Paint::BorderRect {
                     rect: Rect {
-                        x: br.x - w,
-                        y: br.y - w,
-                        width: br.width + w * 2.0,
-                        height: br.height + w * 2.0,
+                        x: br.x - grow_x,
+                        y: br.y - grow_y,
+                        width: br.width + grow_x * 2.0,
+                        height: br.height + grow_y * 2.0,
                     },
                     colors: [(r, g, bl, alpha); 4],
                     border_radius: 0.0,

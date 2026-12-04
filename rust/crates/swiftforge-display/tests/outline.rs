@@ -74,6 +74,49 @@ fn an_outline_takes_no_space() {
 }
 
 #[test]
+fn outline_offset_lays_the_ring_away_from_the_border_box() {
+    // `outline-offset: 6px` leaves a 6px gap between the border box and the ring:
+    // the band is laid on a rect inflated by `offset + width`, 10px here, so a
+    // 100x50 box at (10, 10) gives a 120x70 rect at (0, 0) whose 4px band starts
+    // 6px outside the box.
+    let (root, list) = list(
+        "<div style='width: 100px; height: 50px; margin: 10px; \
+         outline: 4px solid #00ff00; outline-offset: 6px'>x</div>",
+    );
+    let div = find(&root, "x").expect("the block");
+    assert_eq!((div.rect.x, div.rect.y), (10.0, 10.0), "the box is unmoved by it");
+    assert_eq!(div.outline_offset, 6.0, "the offset is resolved onto the box");
+
+    let found = rings(&list, div.node.0);
+    assert_eq!(found.len(), 1, "still one ring");
+    let ((x, y, w, h), width, ..) = found[0];
+    assert_eq!((x, y, w, h), (0.0, 0.0, 120.0, 70.0), "the box inflated by offset + width");
+    assert_eq!(width, 4.0, "and the band is still the outline's own width");
+}
+
+#[test]
+fn a_negative_outline_offset_pulls_the_ring_inside_the_border_box() {
+    // An offset of -4px with a 4px outline cancels the ring's own thickness: the
+    // band is laid on the border box itself and paints over the box's outer 4px.
+    let (root, list) = list(
+        "<div style='width: 100px; height: 50px; margin: 10px; \
+         outline: 4px solid #00ff00; outline-offset: -4px'>x</div>",
+    );
+    let div = find(&root, "x").expect("the block");
+    let found = rings(&list, div.node.0);
+    assert_eq!(found.len(), 1);
+    let ((x, y, w, h), width, ..) = found[0];
+    assert_eq!((x, y, w, h), (10.0, 10.0, 100.0, 50.0), "the border box itself");
+    assert_eq!(width, 4.0, "banded inwards from its edge");
+
+    // The offset is not part of the `outline` shorthand, and on its own it paints
+    // nothing: there is still no outline to move.
+    let (root, list) = self::list("<div style='width: 10px; height: 10px; outline-offset: 6px'>x</div>");
+    let div = find(&root, "x").expect("the block");
+    assert!(rings(&list, div.node.0).is_empty(), "an offset alone is not an outline");
+}
+
+#[test]
 fn the_outline_style_and_color_are_read() {
     // A style with no `outline-style` paints nothing, as in CSS: the initial value
     // is `none`.

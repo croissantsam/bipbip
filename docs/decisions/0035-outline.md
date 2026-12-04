@@ -34,6 +34,9 @@ Three properties follow from where the op is pushed in `emit_self`:
 - **Above the border, below later siblings**: it is the last op of the box's own layer, so a
   following sibling paints over it, as in CSS.
 
+Longhands beat the `outline` shorthand whatever the source order, as they do for a border side
+(0032): `outline: none` therefore cannot cancel an `outline-style` longhand.
+
 `outline-style: none` or `hidden`, and a width of 0, resolve to "no outline" (`outline_color`
 is `None`, `outline_width` 0), so the display list gains no op at all.
 
@@ -59,7 +62,9 @@ is `None`, `outline_width` 0), so the display list gains no op at all.
 
 ## Limits
 
-- **`outline-offset` is not read.** The ring always starts at the border box's edge.
+- **`outline-offset` is not read here**: the ring starts at the border box's edge. 0036 adds it.
+- **`outline: auto` paints nothing** (`auto` is not one of the line styles we know), so a UA
+  focus ring written that way has no outline. A `solid`/`dashed`/`dotted` focus ring works.
 - **A width is required.** `outline: solid` and `outline-width: 3px` with a style but no
   length give width 0, where CSS would use `medium` (3px). This is the same choice as the
   per-side border shorthand (0032), and `outline: 2px solid red` — the form anyone writes —

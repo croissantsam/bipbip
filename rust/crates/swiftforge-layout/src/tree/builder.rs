@@ -34,6 +34,7 @@ impl<'a> Builder<'a> {
                     border_colors: [None; 4],
                     border_styles: [0; 4],
                     outline_width: 0.0,
+                    outline_offset: 0.0,
                     outline_color: None,
                     outline_style: 0,
                     shadows: Vec::new(),
@@ -173,8 +174,7 @@ impl<'a> Builder<'a> {
         let border = resolved_border.0;
         // `outline` is painted outside the border box and takes no space, so
         // nothing below subtracts it from the authored size.
-        let (outline_width, outline_color, outline_style) =
-            resolve_outline(&style, font_size, avail_width, color);
+        let outline = resolve_outline(&style, font_size, avail_width, color);
         // `box-sizing: border-box` measures `width`, `height`, `min-*` and `max-*`
         // from the border box: padding and border come out of the authored size
         // instead of adding to it. Every length below is therefore kept as a
@@ -305,6 +305,7 @@ impl<'a> Builder<'a> {
                 border_colors: [None; 4],
                 border_styles: [0; 4],
                 outline_width: 0.0,
+                outline_offset: 0.0,
                 outline_color: None,
                 outline_style: 0,
                 shadows: Vec::new(),
@@ -387,9 +388,10 @@ impl<'a> Builder<'a> {
             border_radius,
             border_colors: resolved_border.1,
             border_styles: resolved_border.2,
-            outline_width,
-            outline_color,
-            outline_style,
+            outline_width: outline.width,
+            outline_offset: outline.offset,
+            outline_color: outline.color,
+            outline_style: outline.style,
             shadows: resolve_shadows(&style, font_size, avail_width, color),
             flex_column: false,
             flex_wrap: false,

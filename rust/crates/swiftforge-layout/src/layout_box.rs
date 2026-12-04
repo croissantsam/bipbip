@@ -80,6 +80,11 @@ pub struct LayoutBox {
     /// `outline` width (px), painted just outside the border box. An outline
     /// takes no space: it never changes this box's size or its siblings' place.
     pub outline_width: f32,
+    /// `outline-offset` (px): how far outside the border box the ring starts, so
+    /// the gap between the border and the outline is this wide. Negative pulls
+    /// the ring inside the border box, over the border. Not part of the `outline`
+    /// shorthand, and, like the ring itself, no part of layout.
+    pub outline_offset: f32,
     /// `outline` color (RGB plus source alpha); `None` when no outline paints.
     pub outline_color: Option<(u8, u8, u8, f32)>,
     /// `outline` line style, as in `border_styles`.
