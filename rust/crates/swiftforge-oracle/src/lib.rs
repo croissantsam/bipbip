@@ -13,10 +13,16 @@
 //! # What it can compare
 //!
 //! Shapes `tiny-skia` can express exactly as the engine draws them: a square or
-//! rounded fill, an even-odd ring of one width and one color, a hard
-//! `box-shadow`, and a rounded clip. Each is built from the engine's own
-//! [`swiftforge_display`] types, so the oracle mirrors an input, never a parallel
-//! description of one.
+//! rounded fill, at full or partial opacity, an even-odd ring of one width and one
+//! color, a hard `box-shadow`, a rounded clip, and several fills blended in order
+//! where they overlap. Each is built from the engine's own [`swiftforge_display`]
+//! types, so the oracle mirrors an input, never a parallel description of one.
+//!
+//! Opacity is the one place the two painters quantize differently on purpose: the
+//! engine blends with the `f32` opacity, `tiny-skia` with the 8-bit alpha it
+//! rounds it to. That is worth at most a level of a channel, well inside the
+//! budget, and the corpus pins the area so an opacity applied twice — or not at
+//! all — cannot pass.
 //!
 //! # What it deliberately cannot
 //!
@@ -49,4 +55,4 @@ mod scene;
 pub use diff::{Budget, Diff, Worst};
 pub use path::{chords_per_quarter, clamp_radius};
 pub use picture::{coverage_sum, ours, reference, Picture};
-pub use scene::{fill, one, rect, ring, shadow, INK};
+pub use scene::{fill, one, rect, ring, shadow, stack, translucent, CLAY, INK};

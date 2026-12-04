@@ -7,6 +7,10 @@ use swiftforge_display::{Clip, DisplayItem, DisplayList, Paint, Rect};
 /// coverage reads back from any of them.
 pub const INK: (u8, u8, u8) = (32, 96, 160);
 
+/// A second ink for the shapes that overlap: warm, so the mixture of the two is
+/// not mistakable for either.
+pub const CLAY: (u8, u8, u8) = (176, 48, 32);
+
 pub fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     Rect {
         x,
@@ -25,13 +29,34 @@ pub fn one(paint: Paint, clip: Option<Clip>) -> DisplayList {
     }])
 }
 
+/// Several ops on one canvas, blended in the order given: what the engine does,
+/// one paint at a time.
+pub fn stack(paints: Vec<Paint>) -> DisplayList {
+    DisplayList::from_items(
+        paints
+            .into_iter()
+            .map(|paint| DisplayItem {
+                node: 0,
+                paint,
+                clip: None,
+            })
+            .collect(),
+    )
+}
+
 /// A background fill, rounded by `radius`.
 pub fn fill(rect: Rect, radius: f32, color: (u8, u8, u8)) -> Paint {
+    translucent(rect, radius, color, 1.0)
+}
+
+/// The same fill at `opacity`, the way a stylesheet writes `opacity: 0.5`: the ink
+/// is blended over whatever is already there, its own coverage included.
+pub fn translucent(rect: Rect, radius: f32, color: (u8, u8, u8), opacity: f32) -> Paint {
     Paint::FillRect {
         rect,
         color,
         border_radius: radius,
-        opacity: 1.0,
+        opacity,
     }
 }
 

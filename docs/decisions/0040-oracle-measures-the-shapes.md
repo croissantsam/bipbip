@@ -52,7 +52,7 @@ diffs the two pictures.**
 
 ## Consequences
 
-The instrument is four steps, each with a geometry test and a pixel test:
+The instrument is five steps, each with a geometry test and a pixel test:
 
 - `tests/instrument.rs` — the measure itself: a square agrees exactly, only painted pixels count,
   a one-pixel shift is rejected and named, the mean is over painted pixels, and the fractional-edge
@@ -66,6 +66,10 @@ The instrument is four steps, each with a geometry test and a pixel test:
 - `tests/clip_and_shadow.rs` — the compositions: a clipped fill covers the clip's area once, a clip
   larger than the shape changes nothing, a hard shadow is the silhouette grown by its spread, a
   square box's shadow stays square, and an inset shadow is refused.
+- `tests/opacity_and_overlap.rs` — the blends: a fill at half opacity inks half its area (and a
+  rounded one at 0.35), two overlapping fills paint `2800 px²` — the union, never the sum — and the
+  overlap holds half of the second ink over the first, so swapping the two ops moves it by tens of
+  levels and the corpus can see the order.
 
 Measured, at tolerance 16 and a 0.5 % budget:
 
@@ -81,6 +85,9 @@ Measured, at tolerance 16 and a 0.5 % budget:
 | ring 60×60, r8, w30 | 3568 | 15 | 0.02 | 0 |
 | clip 80×80 r24 over a 120 fill | 5972 | 14 | 0.01 | 0 |
 | hard shadow 52×52, r14 | 2568 | 14 | 0.03 | 0 |
+| 40×40 fill at opacity 0.5 | 1600 | 0 | 0.00 | 0 |
+| 60×60 fill, r20, at opacity 0.35 | 3308 | 2 | 1.00 | 0 |
+| two 40×40 fills, CLAY at 0.5 overlapping INK | 2800 | 0 | 0.00 | 0 |
 
 Both painters also hold the analytic area of every shape to `2 px²`: the engine reads high by at
 most `1.3 px²` (0.02 % of a 6000 px² shape) and the reference within `0.5 px²`. A radius or an
@@ -99,6 +106,11 @@ was already there for SVG), and nothing in the library the shell links.
 - **The oracle proves the shape is *this* shape, not that a browser would draw it.** A decision
   that differs from browsers on purpose — 0028's single radius, 0032's corner precedence, 0038's
   outer-boundary phase — passes here by construction.
+- **A partial opacity is a level off by construction.** The engine blends with the `f32` opacity,
+  the reference with the 8-bit alpha it rounds it to: a translucent shape therefore sits a level
+  from the reference everywhere, not only on its edge (mean `1.00`, max `2` on the 0.35 fill), and
+  the budget absorbs it. An opacity applied twice, or dropped, is not a level of difference but
+  half an area, and the geometry test reads that.
 - **One 1/16 coverage step is invisible to it.** A corner may be `14` levels from the analytic
   circle and the budget absorbs it; an error smaller than a quarter-pixel's coverage cannot be
   told from quantization. Making the engine's coverage exact is a separate decision (0027/0028),
