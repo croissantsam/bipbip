@@ -8,6 +8,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var viewController: BrowserViewController!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Without a main menu AppKit has no key equivalents (⌘Q, ⌘W, ⌘C …).
+        NSApp.mainMenu = AppMainMenu.build()
+
         engine = Engine(userAgent: "SwiftForge/0.1 (Macintosh; Apple Silicon)", diagnostics: true)
 
         // Size the window to the main screen's visible area (so the whole

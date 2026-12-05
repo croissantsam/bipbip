@@ -32,7 +32,7 @@ use crate::runtime::{
     ms_to_local_year, ms_to_local_month, ms_to_local_date, ms_to_local_hours,
     ms_to_local_minutes, ms_to_local_seconds, ms_to_local_milliseconds,
     ms_to_utc_day, ms_to_local_day,
-    set_fn_prop, fn_proto_get_or_create, object_keys, object_values,
+    set_fn_prop, set_fn_getter, fn_getter, fn_proto_get_or_create, object_keys, object_values,
     array_ctor, primitive_ctor, to_property_key, FN_PROPS,
 };
 

@@ -188,17 +188,9 @@ impl<'a> Interpreter<'a> {
             let _ = it.invoke(Value::Undefined, cb.clone(), Vec::new());
             Ok(Value::Undefined)
         })))));
-        // TextEncoder: minimal UTF-8 encoder constructor.
-        let te = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, _a| {
-            let inst = Value::object();
-            inst.as_object().borrow_mut().set("encode", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
-                let s = a.first().map(|v| v.to_string()).unwrap_or_default();
-                let bytes: Vec<Value> = s.bytes().map(|b| Value::Number(b as f64)).collect();
-                Ok(Value::array(bytes))
-            })))));
-            Ok(inst)
-        }))));
-        self.global.borrow_mut().define("TextEncoder".to_string(), te);
+        // TextEncoder/TextDecoder are installed by `install_object`
+        // (`runtime/builtins/object.rs`), next to the rest of the typed-array
+        // surface; this module must not define them a second time.
         // Streams queuing strategies (react-dom pulls these in transitively).
         for name in ["ByteLengthQueuingStrategy", "CountQueuingStrategy"] {
             let is_byte = name == "ByteLengthQueuingStrategy";

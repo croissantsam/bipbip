@@ -110,6 +110,10 @@ pub struct Object {
     /// Set by `Object.freeze`: property writes, element writes and deletes are
     /// then ignored (sloppy mode: no TypeError).
     pub frozen: bool,
+    /// Bumped by every property write. The interpreter's inline cache checks it
+    /// so a host-side write (`Object::set` from native code) cannot leave a
+    /// stale value cached.
+    pub version: u64,
     /// Optional hook invoked when an own data property is assigned. Used by
     /// host objects such as `CSSStyleDeclaration` to mirror writes into the
     /// real DOM (e.g. `el.style.width = "10px"`).
@@ -127,6 +131,7 @@ impl Object {
             elements: Vec::new(),
             is_array: false,
             frozen: false,
+            version: 0,
             assign_hook: None,
         }
     }
@@ -141,6 +146,7 @@ impl Object {
             elements: Vec::new(),
             is_array: true,
             frozen: false,
+            version: 0,
             assign_hook: None,
         }
     }
@@ -158,6 +164,7 @@ impl Object {
         if self.frozen {
             return;
         }
+        self.version = self.version.wrapping_add(1);
         // A data assignment overrides any existing accessor.
         self.getters.remove(key);
         if let Some(hook) = &self.assign_hook {
@@ -176,6 +183,7 @@ impl Object {
 
     /// Define an own accessor (getter) property, taking precedence over data.
     pub fn set_accessor(&mut self, key: &str, getter: Value) {
+        self.version = self.version.wrapping_add(1);
         self.props.remove(key);
         if !self.has_own(key) {
             self.order.push(key.to_string());
@@ -278,6 +286,7 @@ impl Value {
             proto: None,
             elements,
             is_array: true,
+            version: 0,
             assign_hook: None,
         })))
     }
@@ -469,22 +478,31 @@ pub fn apply_binary(op: BinaryOp, l: &Value, r: &Value) -> Value {
         BinaryOp::InstanceOf => Value::Bool(false),
         BinaryOp::In => {
             let key = to_property_key(l);
-            // Own properties only: no prototype-chain walk, and a non-object
-            // right operand is `false` rather than a TypeError. Array elements
-            // and `length` are not in `props`, so they are checked here.
-            let has = match r {
-                Value::Object(o) => {
-                    let ob = o.borrow();
-                    let index = key.parse::<usize>().ok();
-                    ob.has_own(&key)
-                        || (ob.is_array
-                            && (key == "length"
-                                // Only a canonical index counts: "0" yes, "01" no.
-                                || index.map_or(false, |i| {
-                                    i.to_string() == key && i < ob.elements.len()
-                                })))
+            // `key in obj` walks the prototype chain; a non-object right operand
+            // is `false` rather than a TypeError. Array elements and `length`
+            // are not in `props`, so they are checked here.
+            let index = key.parse::<usize>().ok();
+            let present = |ob: &Object| {
+                ob.has_own(&key)
+                    || (ob.is_array
+                        && (key == "length"
+                            // Only a canonical index counts: "0" yes, "01" no.
+                            || index.map_or(false, |i| i.to_string() == key && i < ob.elements.len())))
+            };
+            let mut cur = match r {
+                Value::Object(o) => Some(o.clone()),
+                _ => None,
+            };
+            let has = loop {
+                let Some(o) = cur else { break false };
+                let ob = o.borrow();
+                if present(&ob) {
+                    break true;
                 }
-                _ => false,
+                cur = match &ob.proto {
+                    Some(Value::Object(p)) => Some(p.clone()),
+                    _ => None,
+                };
             };
             Value::Bool(has)
         }

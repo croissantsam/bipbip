@@ -241,6 +241,20 @@ impl<'a> Interpreter<'a> {
                             }
                         }
                     }
+                } else if let Value::Function(f) = &obj {
+                    // Function targets (`static get x(){}` on a class) keep
+                    // their data properties and accessors in the function
+                    // tables rather than in an `Object`.
+                    if let Value::Object(d) = &desc {
+                        let d = d.borrow();
+                        if let Some(g) = d.get("get") {
+                            if matches!(g, Value::Function(_)) {
+                                set_fn_getter(f, &key, g.clone());
+                            }
+                        } else if let Some(v) = d.get("value") {
+                            set_fn_prop(f, &key, v.clone());
+                        }
+                    }
                 }
                 Ok(obj)
             })))),

@@ -69,7 +69,7 @@ impl<'a> Interpreter<'a> {
         }
         if let Value::Object(obj) = o {
             // Invalidate the inline cache for this object (write barrier).
-            if let Some((p, _, _)) = &self.ic {
+            if let Some((p, _, _, _)) = &self.ic {
                 if *p == Rc::as_ptr(obj) as usize {
                     self.ic = None;
                 }

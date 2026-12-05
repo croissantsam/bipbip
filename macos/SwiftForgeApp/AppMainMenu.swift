@@ -1,0 +1,93 @@
+// AppMainMenu.swift — the application's main menu.
+//
+// Without a menu AppKit has no key equivalents at all (⌘Q, ⌘W, ⌘C …), so this
+// is what makes the shell feel like a Mac application. Every browser-specific
+// item targets the responder chain: `BrowserViewController` implements the
+// actions, so a menu item does the same thing as its toolbar button.
+
+import AppKit
+
+enum AppMainMenu {
+    static func build(appName: String = "SwiftForge") -> NSMenu {
+        let main = NSMenu()
+
+        main.addItem(submenu(applicationMenu(appName), title: appName))
+        main.addItem(submenu(fileMenu(), title: "File"))
+        main.addItem(submenu(editMenu(), title: "Edit"))
+        main.addItem(submenu(viewMenu(), title: "View"))
+        main.addItem(submenu(windowMenu(), title: "Window"))
+
+        return main
+    }
+
+    private static func submenu(_ menu: NSMenu, title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = menu
+        return item
+    }
+
+    private static func applicationMenu(_ appName: String) -> NSMenu {
+        let menu = NSMenu(title: appName)
+        menu.addItem(item("About \(appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""))
+        menu.addItem(.separator())
+        menu.addItem(item("Hide \(appName)", #selector(NSApplication.hide(_:)), "h"))
+        let hideOthers = item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        menu.addItem(hideOthers)
+        menu.addItem(item("Show All", #selector(NSApplication.unhideAllApplications(_:)), ""))
+        menu.addItem(.separator())
+        menu.addItem(item("Quit \(appName)", #selector(NSApplication.terminate(_:)), "q"))
+        return menu
+    }
+
+    private static func fileMenu() -> NSMenu {
+        let menu = NSMenu(title: "File")
+        menu.addItem(item("Close Window", #selector(NSWindow.performClose(_:)), "w"))
+        return menu
+    }
+
+    /// The standard editing commands, so the address bar and any future text
+    /// field get Cut/Copy/Paste from the system.
+    private static func editMenu() -> NSMenu {
+        let menu = NSMenu(title: "Edit")
+        menu.addItem(item("Undo", Selector(("undo:")), "z"))
+        let redo = item("Redo", Selector(("redo:")), "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        menu.addItem(redo)
+        menu.addItem(.separator())
+        menu.addItem(item("Cut", #selector(NSText.cut(_:)), "x"))
+        menu.addItem(item("Copy", #selector(NSText.copy(_:)), "c"))
+        menu.addItem(item("Paste", #selector(NSText.paste(_:)), "v"))
+        menu.addItem(item("Delete", #selector(NSText.delete(_:)), ""))
+        menu.addItem(item("Select All", #selector(NSText.selectAll(_:)), "a"))
+        return menu
+    }
+
+    private static func viewMenu() -> NSMenu {
+        let menu = NSMenu(title: "View")
+        menu.addItem(item("Reload Page", #selector(BrowserViewController.reloadPressed), "r"))
+        menu.addItem(item("Back", #selector(BrowserViewController.backPressed), "["))
+        menu.addItem(item("Forward", #selector(BrowserViewController.forwardPressed), "]"))
+        menu.addItem(.separator())
+        let fullScreen = item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f")
+        fullScreen.keyEquivalentModifierMask = [.command, .control]
+        menu.addItem(fullScreen)
+        return menu
+    }
+
+    private static func windowMenu() -> NSMenu {
+        let menu = NSMenu(title: "Window")
+        menu.addItem(item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
+        menu.addItem(item("Zoom", #selector(NSWindow.performZoom(_:)), ""))
+        menu.addItem(.separator())
+        menu.addItem(item("Focus Address Bar", #selector(BrowserViewController.focusAddressBar), "l"))
+        NSApp.windowsMenu = menu
+        return menu
+    }
+
+    private static func item(_ title: String, _ action: Selector?, _ key: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = nil // the responder chain
+        return item
+    }
+}

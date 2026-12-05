@@ -5,7 +5,7 @@
 
 import AppKit
 
-final class BrowserViewController: NSViewController {
+final class BrowserViewController: NSViewController, NSMenuItemValidation {
     private let engine: Engine
     private var page: Page?
 
@@ -18,6 +18,7 @@ final class BrowserViewController: NSViewController {
     private let contentView = PageSurfaceView(frame: .zero)
     private var animTimer: Timer?
     private var lastViewportSize = CGSize.zero
+    private var lastScale: CGFloat = 0
     private var lastScrollAt = Date.distantPast
     private var searchNode: UInt32 = 0
     private var searchText = ""
@@ -121,32 +122,14 @@ final class BrowserViewController: NSViewController {
         view.window?.makeFirstResponder(contentView)
     }
 
-    /// The engine's name for a key event: the literal characters for printable
-    /// input, a named key for the ones a text control treats specially.
-    private static func engineKey(for event: NSEvent) -> String? {
-        switch event.keyCode {
-        case 51: return "Backspace"
-        case 36, 76: return "Enter"
-        case 53: return "Escape"
-        case 123: return "ArrowLeft"
-        case 124: return "ArrowRight"
-        case 125: return "ArrowDown"
-        case 126: return "ArrowUp"
-        default:
-            guard let chars = event.characters, !chars.isEmpty,
-                  chars.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7f })
-            else { return nil }
-            return chars
-        }
-    }
-
     private func handleKey(_ event: NSEvent) {
         guard let page else { return }
         // The page's own keyboard first: a click on a text control focuses it,
         // and the engine edits it and repaints. What it takes, the shell leaves
         // alone — the search-box fallback below is only for pages that do not
         // take the key themselves.
-        if let key = Self.engineKey(for: event), page.key(key) {
+        if let key = ShellInput.engineKey(keyCode: event.keyCode, characters: event.characters),
+           page.key(key) {
             presentCurrentFrame()
             return
         }
@@ -197,9 +180,18 @@ final class BrowserViewController: NSViewController {
         let h = max(1, UInt32(size.height))
         // Style + layout dominate a render (~35 ms on a real page), so only
         // re-run them when the viewport actually changed.
-        if size != lastViewportSize {
+        // The viewport is in points (CSS pixels); the scale tells the engine to
+        // rasterize the frame at the display's resolution. A window dragged to
+        // another display changes the scale, so it is part of the cache key.
+        let scale = ShellGeometry.clampedScale(
+            contentView.window?.backingScaleFactor
+                ?? NSScreen.main?.backingScaleFactor
+                ?? 1
+        )
+        if size != lastViewportSize || scale != lastScale {
             lastViewportSize = size
-            page.setViewport(width: w, height: h, scale: Float(NSScreen.main?.backingScaleFactor ?? 1))
+            lastScale = scale
+            page.setViewport(width: w, height: h, scale: Float(scale))
         }
         if ProcessInfo.processInfo.environment["SF_DUMP"] != nil, page.displayItems >= 0 {
             let dump = "viewport=\(w)x\(h) display_items=\(page.displayItems) nodes=\(page.nodeCount)\n" + (page.textRunsJSON() ?? "")
@@ -211,8 +203,12 @@ final class BrowserViewController: NSViewController {
     /// Blit the engine's current frame without re-running style or layout.
     private func presentCurrentFrame() {
         guard let page, !loading else { return }
-        if let pixels = page.copyPixels() {
-            contentView.present(pixels: pixels, width: page.pixelWidth, height: page.pixelHeight, textRunsJSON: page.textRunsJSON())
+        contentView.present(
+            width: page.pixelWidth,
+            height: page.pixelHeight,
+            textRunsJSON: page.textRunsJSON()
+        ) { dst, count in
+            page.copyPixels(into: dst, capacity: count)
         }
     }
 
@@ -242,6 +238,8 @@ final class BrowserViewController: NSViewController {
         backButton.action = #selector(backPressed)
         forwardButton.target = self
         forwardButton.action = #selector(forwardPressed)
+        reloadButton.target = self
+        reloadButton.action = #selector(reloadPressed)
         backButton.isEnabled = false
         forwardButton.isEnabled = false
         for b in [backButton, forwardButton, reloadButton] {
@@ -307,24 +305,20 @@ final class BrowserViewController: NSViewController {
         // A load owns the engine thread; hit-testing would wait for it.
         guard !loading else { return }
         view.window?.makeFirstResponder(contentView)
-        // The surface is unflipped (bottom-left origin) while the engine paints
-        // top-down, so flip y before hit testing.
-        let p = gr.location(in: contentView)
-        let scaleX = CGFloat(page?.pixelWidth ?? 0) / max(1, contentView.bounds.width)
-        let scaleY = CGFloat(page?.pixelHeight ?? 0) / max(1, contentView.bounds.height)
-        let x = Float(p.x * scaleX)
-        let y = Float((contentView.bounds.height - p.y) * scaleY)
-        follow(linkAtX: x, y: y)
+        // The surface is unflipped (bottom-left origin) while the engine takes
+        // points top-down in CSS pixels; the conversion lives in ShellGeometry.
+        let p = ShellGeometry.enginePoint(
+            viewPoint: gr.location(in: contentView),
+            surface: contentView.bounds.size
+        )
+        follow(linkAtX: Float(p.x), y: Float(p.y))
     }
 
     /// Hands a pointer position to the engine so `:hover` rules follow it.
     private func handleMouseMove(_ p: NSPoint) {
         guard !loading, let page else { return }
-        let scaleX = CGFloat(page.pixelWidth) / max(1, contentView.bounds.width)
-        let scaleY = CGFloat(page.pixelHeight) / max(1, contentView.bounds.height)
-        let x = Float(p.x * scaleX)
-        let y = Float((contentView.bounds.height - p.y) * scaleY)
-        if page.mouseMoved(x: x, y: y) {
+        let q = ShellGeometry.enginePoint(viewPoint: p, surface: contentView.bounds.size)
+        if page.mouseMoved(x: Float(q.x), y: Float(q.y)) {
             presentCurrentFrame()
         }
     }
@@ -334,7 +328,9 @@ final class BrowserViewController: NSViewController {
     private func follow(linkAtX x: Float, y: Float) {
         guard let page else { return }
         guard let navigation = page.click(x: x, y: y) else {
-            presentCurrentFrame()
+            // A click may move focus (`:focus`, `:focus-within`) or change the
+            // DOM, so the page is restyled, not just re-blitted.
+            renderCurrentPage()
             updateStatus()
             return
         }
@@ -355,37 +351,54 @@ final class BrowserViewController: NSViewController {
         guard let page, !loading else { return }
         // Trackpads report pixel deltas; a classic wheel reports line counts
         // (±1 per notch), which would otherwise move the page by one pixel.
-        let deltaY = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 24.0
+        let deltaY = ShellGeometry.scrollDelta(
+            hasPreciseDeltas: event.hasPreciseScrollingDeltas,
+            deltaY: event.scrollingDeltaY
+        )
         // A wheel over an isolated cross-site frame scrolls that frame's own
         // document (ADR 0010); only the rest of the surface scrolls the page.
         // The surface is unflipped, so flip y the way hit-testing does.
-        let p = contentView.convert(event.locationInWindow, from: nil)
-        let scaleX = CGFloat(page.pixelWidth) / max(1, contentView.bounds.width)
-        let scaleY = CGFloat(page.pixelHeight) / max(1, contentView.bounds.height)
-        let pointX = Float(p.x * scaleX)
-        let pointY = Float((contentView.bounds.height - p.y) * scaleY)
-        if page.scrollChild(x: pointX, y: pointY, dy: -Float(deltaY)) {
+        let p = ShellGeometry.enginePoint(
+            viewPoint: contentView.convert(event.locationInWindow, from: nil),
+            surface: contentView.bounds.size
+        )
+        if page.scrollChild(x: Float(p.x), y: Float(p.y), dy: -Float(deltaY)) {
             lastScrollAt = Date()
             presentCurrentFrame()
             return
         }
-        let maxScroll = max(0, page.contentHeight - Float(contentView.bounds.height))
-        let next = page.scrollY - Float(deltaY)
         // Engine-side scroll only re-rasterizes its cached layout (~1.5 ms), so
         // no full pipeline run is needed here.
-        page.setScroll(min(max(0, next), maxScroll))
+        let next = ShellGeometry.clampedScroll(
+            CGFloat(page.scrollY) - deltaY,
+            contentHeight: CGFloat(page.contentHeight),
+            viewportHeight: contentView.bounds.height
+        )
+        page.setScroll(Float(next))
         lastScrollAt = Date()
         presentCurrentFrame()
     }
 
-    @objc private func backPressed() {
+    @objc func backPressed() {
         guard let page else { return }
         performLoad("Going back…", { done in page.goBackAsync { done($0 ? nil : "no history") } })
     }
 
-    @objc private func forwardPressed() {
+    @objc func forwardPressed() {
         guard let page else { return }
         performLoad("Going forward…", { done in page.goForwardAsync { done($0 ? nil : "no history") } })
+    }
+
+    /// Reload the current history entry in place (⌘R, or the toolbar button).
+    @objc func reloadPressed() {
+        guard let page else { return }
+        performLoad("Reloading…", { done in page.reloadAsync(completion: done) })
+    }
+
+    /// ⌘L: put the keyboard in the address bar with its text selected.
+    @objc func focusAddressBar() {
+        view.window?.makeFirstResponder(addressBar)
+        addressBar.selectText(nil)
     }
 
     @objc private func goPressed() {
@@ -411,6 +424,21 @@ final class BrowserViewController: NSViewController {
         })
     }
 
+    // Menu items target the responder chain; re-validation keeps Back and
+    // Forward greyed out exactly when the engine has nowhere to go.
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(backPressed) {
+            return page?.canGoBack() ?? false
+        }
+        if menuItem.action == #selector(forwardPressed) {
+            return page?.canGoForward() ?? false
+        }
+        if menuItem.action == #selector(reloadPressed) {
+            return page != nil && !loading
+        }
+        return true
+    }
+
     private func updateStatus() {
         guard let page else {
             statusLabel.stringValue = "No page"
@@ -423,3 +451,4 @@ final class BrowserViewController: NSViewController {
         forwardButton.isEnabled = page.canGoForward()
     }
 }
+

@@ -49,7 +49,7 @@ How to read the status column:
 | `position: sticky` | ✅ | `a_sticky_box_stays_at_the_top_while_scrolling`, `a_sticky_box_leaves_with_its_container` (`swiftforge-page/tests/sticky.rs`). Layout keeps the box in flow (`tree.rs`) and the display list paints it offset on scroll |
 | `z-index` / stacking contexts | ❌ | The property is not read anywhere in layout; paint order is structural |
 | `float` | ❌ | No code |
-| Viewport scroll offset | ✅ | Engine-side scroll of a cached layout, not a scroll container (`swiftforge-page/src/interactive.rs`): `scroll_to`/`redraw` only translate the cached display list (no CSS re-parse, cascade or layout) and clamp the offset to the content. `a_scroll_only_redraw_translates_the_content`, `repeated_redraws_at_the_same_offset_are_identical`, `a_scroll_past_the_content_is_clamped` (`swiftforge-page/tests/scroll.rs`) drive that path with no `render()` in between: 200 px of scroll brings the block that followed into the 200 px viewport at y=50, 10 000 px clamps to `content_height - viewport` (700 px) with the last row still painted, and 20 re-rasterizations at an unchanged 33.5 px offset reproduce the canvas byte for byte (the list is translated by the delta, never from the origin), while the un-scrolled offset still shows the first block. `page_at(scroll)` in `page/tests/sticky.rs` covers the same path while painting sticky boxes. Still not a scroll container: no element scrolls itself (`overflow: auto`) |
+| Viewport scroll offset | ✅ | Engine-side scroll of a cached layout, not a scroll container (`swiftforge-page/src/interactive.rs`): `scroll_to`/`redraw` only translate the cached display list (no CSS re-parse, cascade or layout) and clamp the offset to the content. `a_scroll_only_redraw_translates_the_content`, `repeated_redraws_at_the_same_offset_are_identical`, `a_scroll_past_the_content_is_clamped` (`swiftforge-page/tests/scroll.rs`) drive that path with no `render()` in between: 200 px of scroll brings the block that followed into the 200 px viewport at y=50, 10 000 px clamps to `content_height - viewport` (700 px) with the last row still painted, and 20 re-rasterizations at an unchanged 33.5 px offset reproduce the canvas byte for byte (the list is translated by the delta, never from the origin), while the un-scrolled offset still shows the first block. `page_at(scroll)` in `page/tests/sticky.rs` covers the same path while painting sticky boxes. A scroll frame reuses the previous frame: `redraw` copies it by whole device pixels and paints only the revealed strip (`page/tests/scroll_damage.rs::scrolling_down_matches_a_full_repaint`, with a step back up, a jump past the viewport, and fractional deltas that add up to the frame a full repaint gives, pixel for pixel). The offset is quantized to whole device pixels — the list is translated by exactly what the copy moves, the leftover fraction waits in `scroll_pending` for the next event — so a slow trackpad scroll neither drifts nor separates the text runs from their boxes. A page that paints a `position: sticky` box falls back to a full repaint, because that box moves with the viewport and its pixels cannot be shifted (`DisplayList::has_sticky_paint`). A `position: fixed` box does not: `tree.rs` lays it out like `absolute`, so it is painted in document coordinates and scrolls with the copied pixels. Text runs are likewise reported only for what the viewport can show (`collect_text_runs_in_viewport` in `swiftforge-render`): a run whose glyph box, narrowed by its `overflow: hidden` clip, misses the viewport is dropped before it reaches the host, which used to shape and draw every line of the document on every scroll frame (`swiftforge-page/tests/text_culling.rs`: 200 paragraphs in a 200 px viewport report a handful, and scrolling replaces them; `swiftforge-render/tests/text_culling.rs`: a 2000 px document in a 200 px viewport, a line past the right edge, a clip that scrolled away, and the slack kept for a line whose glyphs still touch an edge). Still not a scroll container: no element scrolls itself (`overflow: auto`) |
 
 ## Flexbox
 
@@ -62,7 +62,7 @@ How to read the status column:
 | `align-items` / `align-content` / `align-self` | ✅ | `the_short_item_grows_to_its_line`, `flex_start_does_not_stretch` (`align_items_stretch.rs`); `space_between_spreads_the_lines_apart`, `space_evenly_gives_the_edges_the_same_gap_as_the_middle` (`align_content.rs`); `stretch_opts_into_the_container_stretch`, `auto_follows_the_container` (`align_self.rs`) |
 | `gap` | ✅ | `flex_basis_zero_item_grows_into_free_space` (`layout.rs`), `a_gap_between_lines_is_counted_once` (`flex_wrap.rs`) |
 | `row-gap` / `column-gap` longhands | ✅ | `column_gap_spaces_the_items_of_a_row`, `row_gap_spaces_the_lines_of_a_wrapping_row`, `row_gap_is_the_main_gap_of_a_column`, `the_gap_shorthand_still_sets_both_on_a_row` (`tests/flex_gap_longhands.rs`): on a flex container one longhand is the main-axis gap and the other the cross-axis gap (rows: `column-gap` between items, `row-gap` between lines; columns: the other way round), each falling back to the `gap` shorthand (`tree/flex.rs`, `cross_gap` in `LayoutBox`). A grid container reads the same two longhands in `tree/builder.rs` (`tests/grid_gap.rs`) |
-| `order` | ❌ | Not read |
+| `order` | ✅ | `tests/flex_order.rs`: items lay out in ascending `order` (ties keep source order), and since the display list walks the layout tree, they paint in that order too. Grid items ignore it |
 
 ## Grid and tables
 
@@ -88,10 +88,10 @@ How to read the status column:
 
 ## Not supported
 
-Floats, margin collapsing, the CSS intrinsic-sizing keywords, `order`,
-`grid-template-areas`/explicit rows/`minmax()`, writing modes, bidi, vertical
-alignment beyond the basics, fragmentation/pagination, scroll containers,
-stacking contexts and `z-index`, and `position: fixed` viewport anchoring.
+Floats, margin collapsing, `grid-template-areas`/explicit rows/`minmax()`,
+writing modes, bidi, vertical alignment beyond the basics,
+fragmentation/pagination, scroll containers, stacking contexts and `z-index`,
+and `position: fixed` viewport anchoring.
 
 ## Reproducing
 

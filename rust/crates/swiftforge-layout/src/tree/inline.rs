@@ -7,6 +7,8 @@ impl<'a> Builder<'a> {
     /// `runs` holds the styled stretches of `buf` (a bold `<span>`, a red link);
     /// layout keeps them through wrapping, so a line can be painted in more than
     /// one face. When it is empty the whole text is drawn in the block's own.
+    /// `flow` carries the whitespace/wrapping/letter-spacing settings of the
+    /// block those stretches belong to.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn flush_inline_text(
         &self,
@@ -20,6 +22,7 @@ impl<'a> Builder<'a> {
         width: f32,
         color: (u8, u8, u8),
         text_align: u8,
+        flow: TextFlow,
         cursor_y: &mut f32,
     ) {
         if buf.trim().is_empty() {
@@ -36,12 +39,21 @@ impl<'a> Builder<'a> {
             font: font.clone(),
             color,
             font_size,
+            letter_spacing: flow.letter_spacing,
+            word_spacing: flow.word_spacing,
         };
         let measure_w = measure_width(measure, width);
         let lines = if styles.is_empty() {
-            self.line_break(&text, std::slice::from_ref(&fallback), font_size, line_height, measure_w)
+            self.line_break(
+                &text,
+                std::slice::from_ref(&fallback),
+                font_size,
+                line_height,
+                measure_w,
+                flow,
+            )
         } else {
-            self.line_break(&text, &styles, font_size, line_height, measure_w)
+            self.line_break(&text, &styles, font_size, line_height, measure_w, flow)
         };
         let h = self.text_height(&lines, font_size);
         let max_w = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
@@ -50,6 +62,8 @@ impl<'a> Builder<'a> {
         let mut tb = make_text_box(text, lines, box_w, h, font_size, line_height, color, font.clone());
         tb.runs = styles;
         tb.text_align = text_align;
+        tb.letter_spacing = flow.letter_spacing;
+        tb.word_spacing = flow.word_spacing;
         layout.children.push(tb);
         *cursor_y += h;
     }
@@ -121,6 +135,8 @@ impl<'a> Builder<'a> {
                         font: inherited.font.clone(),
                         color: inherited.color,
                         font_size: inherited.font_size,
+                        letter_spacing: inherited.letter_spacing,
+                        word_spacing: inherited.word_spacing,
                     });
                 }
             }
@@ -135,8 +151,8 @@ impl<'a> Builder<'a> {
     }
 
     /// The style an inline element's text is drawn with: its own computed font,
-    /// colour and size (the cascade has already inherited what it should), or
-    /// the parent's when the element has no style.
+    /// colour, size and spacing (the cascade has already inherited what it
+    /// should), or the parent's when the element has no style.
     fn inline_spec(&self, id: NodeId, inherited: &TextRunSpec) -> TextRunSpec {
         let mut spec = inherited.clone();
         spec.start = 0;
@@ -150,12 +166,39 @@ impl<'a> Builder<'a> {
             if let Some(rgb) = style.get("color").and_then(|v| v.to_rgb()) {
                 spec.color = rgb;
             }
+            if let Some(spacing) = style.get("letter-spacing") {
+                spec.letter_spacing = spacing.to_px(spec.font_size, 0.0);
+            }
+            if let Some(spacing) = style.get("word-spacing") {
+                spec.word_spacing = spacing.to_px(spec.font_size, 0.0);
+            }
         }
         spec
     }
 
+    /// The advance of one stretch of text, tracking and word spacing included.
+    fn run_width(&self, text: &str, spec: &TextRunSpec) -> f32 {
+        let shaped = self.shaper.shape(text, spec.font_size, &spec.font).width;
+        if spec.letter_spacing == 0.0 && spec.word_spacing == 0.0 {
+            return shaped;
+        }
+        let mut chars = 0usize;
+        let mut spaces = 0usize;
+        for c in text.chars() {
+            chars += 1;
+            if c.is_whitespace() {
+                spaces += 1;
+            }
+        }
+        // Tracking follows every character, the last included — the way browsers
+        // add it — so the widths of neighbouring runs simply add up.
+        shaped + spec.letter_spacing * chars as f32 + spec.word_spacing * spaces as f32
+    }
+
     /// Break `text` into lines at `width`, keeping each stretch's own face.
-    /// `font_size` is the box's own size, which sets the line spacing.
+    /// `font_size` is the box's own size, which sets the line spacing; `flow`
+    /// decides where breaks are allowed at all (`white-space`) and whether a
+    /// word that cannot fit may be cut (`overflow-wrap`/`word-break`).
     pub(crate) fn line_break(
         &self,
         text: &str,
@@ -163,60 +206,12 @@ impl<'a> Builder<'a> {
         font_size: f32,
         line_height: f32,
         width: f32,
+        flow: TextFlow,
     ) -> Vec<LineBox> {
         if text.is_empty() {
-            return vec![LineBox {
-                y: 0.0,
-                height: 0.0,
-                width: 0.0,
-                baseline: 0.0,
-                start: 0,
-                end: 0,
-                ascent: 0.0,
-                pieces: Vec::new(),
-            }];
+            return vec![empty_line()];
         }
-        // Break on whitespace, accumulating the advance of each word (which
-        // carries the space that follows it). A word's advance is the sum of its
-        // runs' advances, so a bold word is as wide as it is drawn. Then measure
-        // every line once, on its whole text: that slice is what gets drawn, so
-        // its shaped width is the width that matters — kerning across a line end
-        // included.
-        let mut ranges: Vec<(usize, usize)> = Vec::new();
-        let mut current: Option<(usize, usize)> = None;
-        let mut current_width = 0.0;
-        for (word, word_start) in split_keep_space(text) {
-            let word_end = word_start + word.len();
-            let word_width = self.measure_between(text, word_start, word_end, runs);
-            match current {
-                None => {
-                    // A space never starts a line; it belongs to the break.
-                    if word.starts_with(|c: char| c.is_whitespace()) {
-                        continue;
-                    }
-                    current = Some((word_start, word_end));
-                    current_width = word_width;
-                }
-                Some((start, _)) => {
-                    if current_width + word_width > width {
-                        ranges.push((start, word_start));
-                        current = None;
-                        current_width = 0.0;
-                        if word.starts_with(|c: char| c.is_whitespace()) {
-                            continue;
-                        }
-                        current = Some((word_start, word_end));
-                        current_width = word_width;
-                    } else {
-                        current = Some((start, word_end));
-                        current_width += word_width;
-                    }
-                }
-            }
-        }
-        if let Some(range) = current {
-            ranges.push(range);
-        }
+        let ranges = self.break_ranges(text, runs, width, flow);
 
         // `normal` line spacing is 1.2 em of the box's own font. A line whose
         // content is taller than that (a bigger run inside the paragraph) grows
@@ -243,18 +238,230 @@ impl<'a> Builder<'a> {
             y += height;
         }
         if lines.is_empty() {
-            lines.push(LineBox {
-                y: 0.0,
-                height: 0.0,
-                width: 0.0,
-                baseline: 0.0,
-                start: 0,
-                end: 0,
-                ascent: 0.0,
-                pieces: Vec::new(),
-            });
+            lines.push(empty_line());
         }
         lines
+    }
+
+    /// The byte ranges each painted line covers, honouring `white-space` and
+    /// `overflow-wrap`. Newline characters themselves are never inside a range,
+    /// so they start a line instead of being drawn as a glyph.
+    fn break_ranges(
+        &self,
+        text: &str,
+        runs: &[TextRunSpec],
+        width: f32,
+        flow: TextFlow,
+    ) -> Vec<(usize, usize)> {
+        match flow.white_space {
+            WhiteSpace::NoWrap => {
+                // One line: leading and trailing whitespace collapse away.
+                let start = text.len() - text.trim_start().len();
+                let end = text.trim_end().len();
+                if end > start {
+                    vec![(start, end)]
+                } else {
+                    Vec::new()
+                }
+            }
+            WhiteSpace::Pre => {
+                // Every newline is a hard break and nothing wraps.
+                let mut out = Vec::new();
+                let mut base = 0usize;
+                for part in text.split('\n') {
+                    out.push((base, base + part.len()));
+                    base += part.len() + 1;
+                }
+                out
+            }
+            WhiteSpace::Normal => self.wrap_collapsed(text, runs, width, 0, text.len(), flow.break_words),
+            WhiteSpace::PreLine | WhiteSpace::PreWrap => {
+                // Newlines are hard breaks; `pre-wrap` also keeps the spaces and
+                // may break the line at one of them.
+                let preserve = flow.white_space == WhiteSpace::PreWrap;
+                let mut out = Vec::new();
+                let mut base = 0usize;
+                for part in text.split('\n') {
+                    let end = base + part.len();
+                    if end == base {
+                        // A blank line still takes a line's height.
+                        out.push((base, base));
+                    } else if preserve {
+                        out.extend(self.wrap_preserved(text, runs, width, base, end, flow.break_words));
+                    } else {
+                        out.extend(self.wrap_collapsed(text, runs, width, base, end, flow.break_words));
+                    }
+                    base = end + 1;
+                }
+                out
+            }
+        }
+    }
+
+    /// Wrap `text[start..end]` the way `white-space: normal` does: whitespace
+    /// collapses and a line breaks at a word boundary. A word wider than the
+    /// line is broken character by character when `break_words` is set.
+    fn wrap_collapsed(
+        &self,
+        text: &str,
+        runs: &[TextRunSpec],
+        width: f32,
+        start: usize,
+        end: usize,
+        break_words: bool,
+    ) -> Vec<(usize, usize)> {
+        let slice = &text[start..end];
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        let mut current: Option<(usize, usize)> = None;
+        let mut current_width = 0.0;
+        for (word, offset) in split_keep_space(slice) {
+            let word_start = start + offset;
+            let word_end = word_start + word.len();
+            let word_width = self.measure_between(text, word_start, word_end, runs);
+            let is_space = word.starts_with(|c: char| c.is_whitespace());
+            if break_words && !is_space && word_width > width && width < f32::MAX {
+                if let Some(range) = current.take() {
+                    ranges.push(range);
+                }
+                let pieces = self.break_long_word(text, word_start, word_end, runs, width);
+                let last = pieces.len().saturating_sub(1);
+                for (i, (s, e)) in pieces.into_iter().enumerate() {
+                    if i == last {
+                        current = Some((s, e));
+                        current_width = self.measure_between(text, s, e, runs);
+                    } else {
+                        ranges.push((s, e));
+                    }
+                }
+                continue;
+            }
+            match current {
+                None => {
+                    // A space never starts a line; it belongs to the break.
+                    if is_space {
+                        continue;
+                    }
+                    current = Some((word_start, word_end));
+                    current_width = word_width;
+                }
+                Some((line_start, _)) => {
+                    if current_width + word_width > width {
+                        ranges.push((line_start, word_start));
+                        current = None;
+                        current_width = 0.0;
+                        if is_space {
+                            continue;
+                        }
+                        current = Some((word_start, word_end));
+                        current_width = word_width;
+                    } else {
+                        current = Some((line_start, word_end));
+                        current_width += word_width;
+                    }
+                }
+            }
+        }
+        if let Some(range) = current {
+            ranges.push(range);
+        }
+        ranges
+    }
+
+    /// Wrap `text[start..end]` the way `white-space: pre-wrap` does: the spaces
+    /// are part of the text, so they take room and a line may break at one of
+    /// them.
+    fn wrap_preserved(
+        &self,
+        text: &str,
+        runs: &[TextRunSpec],
+        width: f32,
+        start: usize,
+        end: usize,
+        break_words: bool,
+    ) -> Vec<(usize, usize)> {
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        let mut current: Option<(usize, usize)> = None;
+        let mut current_width = 0.0;
+        let mut at = start;
+        while at < end {
+            let space = text[at..]
+                .chars()
+                .next()
+                .map(|c| c.is_whitespace())
+                .unwrap_or(false);
+            let mut chunk_end = at;
+            for (i, c) in text[at..end].char_indices() {
+                if c.is_whitespace() != space {
+                    break;
+                }
+                chunk_end = at + i + c.len_utf8();
+            }
+            let w = self.measure_between(text, at, chunk_end, runs);
+            if let Some((line_start, _)) = current {
+                if current_width + w > width {
+                    ranges.push((line_start, at));
+                    current = None;
+                    current_width = 0.0;
+                }
+            }
+            if break_words && !space && w > width && width < f32::MAX {
+                if let Some(range) = current.take() {
+                    ranges.push(range);
+                }
+                let pieces = self.break_long_word(text, at, chunk_end, runs, width);
+                let last = pieces.len().saturating_sub(1);
+                for (i, (s, e)) in pieces.into_iter().enumerate() {
+                    if i == last {
+                        current = Some((s, e));
+                        current_width = self.measure_between(text, s, e, runs);
+                    } else {
+                        ranges.push((s, e));
+                    }
+                }
+            } else {
+                current = match current {
+                    Some((line_start, _)) => Some((line_start, chunk_end)),
+                    None => Some((at, chunk_end)),
+                };
+                current_width += w;
+            }
+            at = chunk_end;
+        }
+        if let Some(range) = current {
+            ranges.push(range);
+        }
+        ranges
+    }
+
+    /// Cut a word that cannot fit into chunks the line can hold.
+    fn break_long_word(
+        &self,
+        text: &str,
+        start: usize,
+        end: usize,
+        runs: &[TextRunSpec],
+        width: f32,
+    ) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut chunk_start = start;
+        for (i, c) in text[start..end].char_indices() {
+            let char_start = start + i;
+            let char_end = char_start + c.len_utf8();
+            if char_end <= chunk_start {
+                continue;
+            }
+            let w = self.measure_between(text, chunk_start, char_end, runs);
+            // Only cut when the chunk already holds something: a single
+            // character wider than the line has nowhere better to go.
+            if w > width && char_start > chunk_start {
+                out.push((chunk_start, char_start));
+                chunk_start = char_start;
+            }
+        }
+        if chunk_start < end {
+            out.push((chunk_start, end));
+        }
+        out
     }
 
     /// Split a byte range at the run boundaries inside it.
@@ -293,10 +500,7 @@ impl<'a> Builder<'a> {
     ) -> f32 {
         let mut width = 0.0;
         for (piece_start, piece_end, spec) in self.split_by_runs(start, end, runs) {
-            width += self
-                .shaper
-                .shape(&text[piece_start..piece_end], spec.font_size, &spec.font)
-                .width;
+            width += self.run_width(&text[piece_start..piece_end], spec);
         }
         width
     }
@@ -309,6 +513,9 @@ impl<'a> Builder<'a> {
         end: usize,
         runs: &[TextRunSpec],
     ) -> (f32, f32, f32, Vec<TextPiece>) {
+        if end <= start {
+            return (0.0, 0.0, 0.0, Vec::new());
+        }
         let parts = self.split_by_runs(start, end, runs);
         // A line in one run is measured whole: kerning across it stays the
         // shaper's, exactly as before styled runs existed.
@@ -317,16 +524,19 @@ impl<'a> Builder<'a> {
             let shaped = self
                 .shaper
                 .shape(&text[start..end], spec.font_size, &spec.font);
+            let width = self.run_width(&text[start..end], spec);
             let piece = TextPiece {
                 start,
                 end,
                 x: 0.0,
-                width: shaped.width,
+                width,
                 font: spec.font.clone(),
                 color: spec.color,
                 font_size: spec.font_size,
+                letter_spacing: spec.letter_spacing,
+                word_spacing: spec.word_spacing,
             };
-            return (shaped.width, shaped.ascent, shaped.descent, vec![piece]);
+            return (width, shaped.ascent, shaped.descent, vec![piece]);
         }
         let mut pieces = Vec::with_capacity(parts.len());
         let mut x = 0.0;
@@ -336,18 +546,21 @@ impl<'a> Builder<'a> {
             let shaped = self
                 .shaper
                 .shape(&text[piece_start..piece_end], spec.font_size, &spec.font);
+            let width = self.run_width(&text[piece_start..piece_end], spec);
             ascent = ascent.max(shaped.ascent);
             descent = descent.max(shaped.descent);
             pieces.push(TextPiece {
                 start: piece_start,
                 end: piece_end,
                 x,
-                width: shaped.width,
+                width,
                 font: spec.font.clone(),
                 color: spec.color,
                 font_size: spec.font_size,
+                letter_spacing: spec.letter_spacing,
+                word_spacing: spec.word_spacing,
             });
-            x += shaped.width;
+            x += width;
         }
         (x, ascent, descent, pieces)
     }
@@ -379,5 +592,19 @@ impl<'a> Builder<'a> {
             bottom: pick("bottom"),
             left: pick("left"),
         }
+    }
+}
+
+/// A line with no text: what a whitespace-only flow keeps for its height.
+fn empty_line() -> LineBox {
+    LineBox {
+        y: 0.0,
+        height: 0.0,
+        width: 0.0,
+        baseline: 0.0,
+        start: 0,
+        end: 0,
+        ascent: 0.0,
+        pieces: Vec::new(),
     }
 }

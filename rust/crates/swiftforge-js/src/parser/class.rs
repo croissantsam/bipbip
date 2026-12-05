@@ -59,7 +59,26 @@ impl Parser {
                 && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::LBrace))
             {
                 self.advance();
-                static_blocks.extend(self.parse_block_body()?);
+                // A static block runs once at class-definition time, with the
+                // class as `this` and its own lexical scope. Inlining its
+                // statements would leave `this` bound to the enclosing scope and
+                // leak its `let`s into the class's surrounding scope, so emit
+                // `(function(){ … }).call(Name)` instead.
+                let body = self.parse_block_body()?;
+                static_blocks.push(Stmt::Expr(Expr::Call {
+                    callee: Box::new(Expr::Member {
+                        object: Box::new(Expr::Function {
+                            name: None,
+                            params: Vec::new(),
+                            body,
+                            async_: false,
+                        }),
+                        property: Box::new(Expr::String("call".to_string())),
+                        computed: false,
+                    }),
+                    args: vec![Expr::Ident(name.clone())],
+                    line: 0,
+                }));
                 continue;
             }
             // Optional getter/setter or static/async modifiers.
@@ -161,7 +180,16 @@ impl Parser {
         // immediately when the class is inspected.
         let mut proto_inits: Vec<Stmt> = Vec::new();
         let mut static_method_inits: Vec<Stmt> = Vec::new();
-        for (mname, computed_name, params, mbody, masync, is_static, accessor) in methods {
+        for (mname, computed_name, params, mut mbody, masync, is_static, accessor) in methods {
+            // `super.m()` / `super.p` inside an *instance* method resolve
+            // against the parent prototype, not just inside the constructor.
+            // Static methods are left alone: `super` there would mean the
+            // parent's statics, which the desugaring does not model.
+            if let Some(parent) = &extends {
+                if !is_static {
+                    desugar_super_stmts(&mut mbody, parent);
+                }
+            }
             // Getter/setter with a static name: define an accessor property via
             // Object.defineProperty instead of a plain method assignment, so
             // `obj.x` invokes the getter. Computed accessors fall back to a

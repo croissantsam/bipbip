@@ -237,7 +237,9 @@ pub(crate) fn make_storage(state: Rc<WebState>, kind: StorageKind) -> Value {
         m.set(
             "__len",
             Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
-                Ok(Value::Number(resolve(&st, kind, &fb, &slot).borrow().len() as f64))
+                Ok(Value::Number(
+                    resolve(&st, kind, &fb, &slot).borrow().len() as f64
+                ))
             })))),
         );
     }

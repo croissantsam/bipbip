@@ -109,7 +109,9 @@ fn control(d: &Document, id: NodeId, submitter: Option<NodeId>) -> Option<(Strin
     }
     match tag {
         "input" => {
-            let ty = attr("type").unwrap_or_else(|| "text".to_string()).to_ascii_lowercase();
+            let ty = attr("type")
+                .unwrap_or_else(|| "text".to_string())
+                .to_ascii_lowercase();
             match ty.as_str() {
                 // Only the pressed submit button is a successful control; the
                 // others contribute nothing.
@@ -162,7 +164,9 @@ fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
+                out.push(b as char)
+            }
             b' ' => out.push('+'),
             _ => out.push_str(&format!("%{b:02X}")),
         }

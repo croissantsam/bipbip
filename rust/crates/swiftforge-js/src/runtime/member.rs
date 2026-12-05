@@ -42,18 +42,43 @@ impl<'a> Interpreter<'a> {
                     return Ok(Value::Function(Rc::new(Function::Native(Box::new(
                         move |_it, _this, args| {
                             let s = args.first().map(|v| v.to_string()).unwrap_or_default();
-                            let ms = crate::regex::find_matches_with_flags(&src, &flags, &s, false);
+                            let ms = crate::regex::find(&src, &flags, &s, false);
                             if is_test {
                                 return Ok(Value::Bool(!ms.is_empty()));
                             }
                             match ms.into_iter().next() {
-                                Some((start, end)) => {
-                                    let matched: String = s.chars().skip(start).take(end - start).collect();
-                                    let arr = Value::array(vec![Value::string(matched)]);
+                                Some(m) => {
+                                    let chars: Vec<char> = s.chars().collect();
+                                    let slice = |a: usize, b: usize| {
+                                        chars[a.min(chars.len())..b.min(chars.len())].iter().collect::<String>()
+                                    };
+                                    let mut items = vec![Value::string(slice(m.start, m.end))];
+                                    for g in &m.groups {
+                                        items.push(match g {
+                                            Some((a, b)) => Value::string(slice(*a, *b)),
+                                            None => Value::Undefined,
+                                        });
+                                    }
+                                    let arr = Value::array(items);
                                     if let Value::Object(a) = &arr {
                                         let mut a = a.borrow_mut();
-                                        a.set("index", Value::Number(start as f64));
+                                        a.set("index", Value::Number(m.start as f64));
                                         a.set("input", Value::string(s.clone()));
+                                        if m.names.iter().any(|n| n.is_some()) {
+                                            let groups = Value::object();
+                                            if let Value::Object(g) = &groups {
+                                                let mut g = g.borrow_mut();
+                                                for (i, name) in m.names.iter().enumerate() {
+                                                    let Some(name) = name else { continue };
+                                                    let v = match m.groups.get(i).copied().flatten() {
+                                                        Some((a, b)) => Value::string(slice(a, b)),
+                                                        None => Value::Undefined,
+                                                    };
+                                                    g.set(name, v);
+                                                }
+                                            }
+                                            a.set("groups", groups);
+                                        }
                                     }
                                     Ok(arr)
                                 }
@@ -65,6 +90,12 @@ impl<'a> Interpreter<'a> {
             }
         }
         if let Value::Function(f) = o {
+            // An accessor installed on the function itself (`static get x(){}`
+            // on a class is `Object.defineProperty(Class, 'x', {get})`) wins
+            // over a data property of the same name.
+            if let Some(g) = fn_getter(f, key) {
+                return self.invoke_getter(o.clone(), g, key);
+            }
             let ptr = Rc::as_ptr(f) as usize;
             let found = FN_PROPS.with(|m| {
                 m.borrow().get(&ptr).and_then(|p| p.borrow().get(key).cloned())

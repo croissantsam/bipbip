@@ -158,15 +158,19 @@ fn not_simple_selector_negates_a_type() {
 }
 
 #[test]
-fn not_with_an_unsupported_argument_never_matches() {
-    // `:not([data-role])` is outside the supported simple-selector forms. It
-    // must be ignored (no rule applies), not negated into "matches everything".
-    // The first rule is the control: it proves the sheet parsed and applied, so
-    // the green below is not just a missing declaration.
+fn not_with_an_attribute_argument_is_a_real_negation() {
+    // `:not([data-role])` used to be outside the supported forms and made the
+    // rule not apply at all. It is a real negation now: an element that carries
+    // the attribute does not match, one that does not is matched. The first
+    // rule is the control: it proves the sheet parsed and applied.
     let doc = parse("<p data-role='note' class='x'>x</p>");
     let sheet = parse_stylesheet(".x { color: green; } .x:not([data-role]) { color: red; }");
     let styles = cascade(&doc, &sheet);
     assert_eq!(color(&styles, element(&doc, "p", Some("x"))), Some((0, 128, 0)));
+
+    let doc = parse("<p class='x'>y</p>");
+    let styles = cascade(&doc, &sheet);
+    assert_eq!(color(&styles, element(&doc, "p", Some("x"))), Some((255, 0, 0)));
 }
 
 #[test]

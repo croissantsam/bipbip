@@ -18,6 +18,17 @@ pub struct Canvas {
     /// The area paint is confined to while this op is drawn (`overflow: hidden`);
     /// `None` = the whole canvas.
     pub clip: Option<Clip>,
+    /// Device pixels per CSS pixel. Display-list coordinates are CSS pixels;
+    /// every primitive is mapped through this factor when it paints, so the
+    /// shape is rasterized at the backing resolution rather than upscaled later.
+    pub scale: f32,
+    /// When set, only pixels inside this rect (device pixels) are painted.
+    ///
+    /// A scroll reveals a strip and moves everything else, so the frame can be
+    /// built by shifting the previous one and repainting that strip — but only
+    /// if every paint op respects the strip, or unchanged pixels get redrawn
+    /// over the copy. `None` = the whole canvas.
+    pub damage: Option<Rect>,
 }
 
 impl Canvas {
@@ -27,6 +38,63 @@ impl Canvas {
             height,
             pixels: vec![255; width * height * 4],
             clip: None,
+            scale: 1.0,
+            damage: None,
+        }
+    }
+
+    /// Copy the previous frame into this canvas, moved by `step` device pixels.
+    ///
+    /// A negative step means the content moves up (the page scrolled down), so
+    /// row `y` comes from row `y + |step|`. The rows left untouched stay the
+    /// canvas's background and are what the damage band repaints.
+    pub fn copy_scrolled(&mut self, previous: &Canvas, step: i32) {
+        if previous.width != self.width || previous.height != self.height {
+            return;
+        }
+        let shift = step.unsigned_abs() as usize;
+        if shift == 0 || shift >= self.height {
+            return;
+        }
+        // The kept rows are contiguous on both sides, so this is one memcpy.
+        let kept = (self.height - shift) * self.width * 4;
+        if step < 0 {
+            self.pixels[..kept].copy_from_slice(&previous.pixels[shift * self.width * 4..]);
+        } else {
+            self.pixels[shift * self.width * 4..].copy_from_slice(&previous.pixels[..kept]);
+        }
+    }
+
+    /// A canvas of `width` × `height` device pixels drawing CSS-pixel input at
+    /// `scale` device pixels per CSS pixel.
+    pub fn new_scaled(width: usize, height: usize, scale: f32) -> Self {
+        let mut canvas = Canvas::new(width, height);
+        canvas.scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        canvas
+    }
+
+    /// A display-list rect in this canvas's pixels.
+    fn scale_rect(&self, rect: &Rect) -> Rect {
+        if self.scale == 1.0 {
+            return *rect;
+        }
+        Rect {
+            x: rect.x * self.scale,
+            y: rect.y * self.scale,
+            width: rect.width * self.scale,
+            height: rect.height * self.scale,
+        }
+    }
+
+    /// A display-list length (radius, blur, border width, font size) in pixels.
+    fn scale_px(&self, value: f32) -> f32 {
+        value * self.scale
+    }
+
+    fn scale_clip(&self, clip: Clip) -> Clip {
+        Clip {
+            rect: self.scale_rect(&clip.rect),
+            radius: self.scale_px(clip.radius),
         }
     }
 
@@ -65,6 +133,18 @@ impl Canvas {
             y0 = y0.max(c.rect.y.max(0.0) as usize);
             x1 = x1.min(((c.rect.x + c.rect.width).max(0.0) as usize).min(self.width));
             y1 = y1.min(((c.rect.y + c.rect.height).max(0.0) as usize).min(self.height));
+        }
+        if let Some(d) = self.damage {
+            x0 = x0.max(d.x.max(0.0) as usize);
+            y0 = y0.max(d.y.max(0.0) as usize);
+            x1 = x1.min(((d.x + d.width).max(0.0) as usize).min(self.width));
+            y1 = y1.min(((d.y + d.height).max(0.0) as usize).min(self.height));
+        }
+        if x1 < x0 {
+            x1 = x0;
+        }
+        if y1 < y0 {
+            y1 = y0;
         }
         (x0, y0, x1, y1)
     }
@@ -377,110 +457,166 @@ impl Canvas {
         }
     }
 
+    /// Draw an image scaled into `rect`, sampling bilinearly.
+    ///
+    /// A nearest-neighbour sample is exact at 1:1 and blocky everywhere else. On
+    /// a 2x frame the same image box is twice as wide in device pixels, so a
+    /// nearest sample turns every source pixel into a hard 2×2 block; the host's
+    /// own `CGImage` upscale used to hide that, and now that the raster is at
+    /// device resolution it has to filter for itself. An exact 1:1 box still
+    /// copies pixel for pixel, so nothing is softened that was not being scaled.
     fn draw_image(&mut self, rect: &Rect, pixels: &[u8], img_width: u32, img_height: u32) {
-        if img_width == 0 || img_height == 0 || pixels.is_empty() { return; }
+        if img_width == 0 || img_height == 0 || pixels.is_empty() {
+            return;
+        }
+        let iw = img_width as usize;
+        let ih = img_height as usize;
+        if pixels.len() < iw * ih * 4 {
+            return;
+        }
         let dst_x0 = rect.x.max(0.0) as usize;
         let dst_y0 = rect.y.max(0.0) as usize;
-        let dst_w = rect.width.max(0.0) as usize;
-        let dst_h = rect.height.max(0.0) as usize;
+        let dst_w = rect.width.max(0.0);
+        let dst_h = rect.height.max(0.0);
+        if dst_w < 1.0 || dst_h < 1.0 {
+            return;
+        }
         let (mut x0, mut y0) = (dst_x0, dst_y0);
-        let mut x1 = (dst_x0 + dst_w).min(self.width);
-        let mut y1 = (dst_y0 + dst_h).min(self.height);
+        let mut x1 = (dst_x0 + dst_w as usize).min(self.width);
+        let mut y1 = (dst_y0 + dst_h as usize).min(self.height);
         if let Some(c) = self.clip {
             x0 = x0.max(c.rect.x.max(0.0) as usize);
             y0 = y0.max(c.rect.y.max(0.0) as usize);
             x1 = x1.min(((c.rect.x + c.rect.width).max(0.0) as usize).min(self.width));
             y1 = y1.min(((c.rect.y + c.rect.height).max(0.0) as usize).min(self.height));
         }
+        if let Some(d) = self.damage {
+            x0 = x0.max(d.x.max(0.0) as usize);
+            y0 = y0.max(d.y.max(0.0) as usize);
+            x1 = x1.min(((d.x + d.width).max(0.0) as usize).min(self.width));
+            y1 = y1.min(((d.y + d.height).max(0.0) as usize).min(self.height));
+        }
         if x0 >= x1 || y0 >= y1 {
             return;
         }
+        let exact = dst_w as usize == iw && dst_h as usize == ih;
+        // Source pixels per destination pixel, so the sample follows the
+        // destination's own pixel grid instead of a truncated integer ratio.
+        let step_x = iw as f32 / dst_w;
+        let step_y = ih as f32 / dst_h;
         for dy in y0..y1 {
             for dx in x0..x1 {
                 let cov = self.clip_coverage(dx, dy);
                 if cov <= 0.0 {
                     continue;
                 }
-                let sx = ((dx - dst_x0) * img_width as usize / dst_w.max(1)).min(img_width as usize - 1);
-                let sy = ((dy - dst_y0) * img_height as usize / dst_h.max(1)).min(img_height as usize - 1);
-                let src_idx = (sy * img_width as usize + sx) * 4;
-                if src_idx + 3 >= pixels.len() { continue; }
                 let idx = (dy * self.width + dx) * 4;
-                let a = (pixels[src_idx + 3] as f32 / 255.0) * cov;
-                self.blend(
-                    idx,
-                    Color {
-                        r: pixels[src_idx],
-                        g: pixels[src_idx + 1],
-                        b: pixels[src_idx + 2],
-                    },
-                    a,
-                );
+                if exact {
+                    let sx = (dx - dst_x0).min(iw - 1);
+                    let sy = (dy - dst_y0).min(ih - 1);
+                    let src = (sy * iw + sx) * 4;
+                    let a = (pixels[src + 3] as f32 / 255.0) * cov;
+                    self.blend(
+                        idx,
+                        Color {
+                            r: pixels[src],
+                            g: pixels[src + 1],
+                            b: pixels[src + 2],
+                        },
+                        a,
+                    );
+                    continue;
+                }
+                // The destination pixel's centre, in source-pixel space.
+                let u = (dx as f32 + 0.5 - dst_x0 as f32) * step_x - 0.5;
+                let v = (dy as f32 + 0.5 - dst_y0 as f32) * step_y - 0.5;
+                let ua = u.floor().max(0.0);
+                let va = v.floor().max(0.0);
+                let sx0 = (ua as usize).min(iw - 1);
+                let sy0 = (va as usize).min(ih - 1);
+                let sx1 = (sx0 + 1).min(iw - 1);
+                let sy1 = (sy0 + 1).min(ih - 1);
+                let tx = (u - ua).clamp(0.0, 1.0);
+                let ty = (v - va).clamp(0.0, 1.0);
+                let (r, g, b, a) = sample_bilinear(pixels, iw, sx0, sx1, sy0, sy1, tx, ty);
+                if a <= 0.0 {
+                    continue;
+                }
+                self.blend_premul(idx, r, g, b, a * cov);
             }
         }
     }
+
+    /// Composite a premultiplied colour (`r`, `g`, `b` already scaled by `a`)
+    /// over the pixel at byte index `idx`.
+    fn blend_premul(&mut self, idx: usize, r: f32, g: f32, b: f32, a: f32) {
+        let a = a.clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return;
+        }
+        let inv = 1.0 - a;
+        for (channel, value) in [r, g, b].into_iter().enumerate() {
+            self.pixels[idx + channel] = (value + self.pixels[idx + channel] as f32 * inv)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+        self.pixels[idx + 3] = 255;
+    }
+}
+
+/// Bilinear sample of an RGBA image at (`tx`, `ty`) between four texels.
+///
+/// Works in premultiplied alpha: interpolating straight alpha would pull the
+/// colour of a fully transparent texel (typically black) into the edge of a
+/// logo or icon and ring it with a dark halo.
+///
+/// Returns a premultiplied colour in 0..255 and its alpha in 0..1.
+#[allow(clippy::too_many_arguments)]
+fn sample_bilinear(
+    pixels: &[u8],
+    width: usize,
+    sx0: usize,
+    sx1: usize,
+    sy0: usize,
+    sy1: usize,
+    tx: f32,
+    ty: f32,
+) -> (f32, f32, f32, f32) {
+    let at = |x: usize, y: usize| -> (f32, f32, f32, f32) {
+        let i = (y * width + x) * 4;
+        let a = pixels[i + 3] as f32;
+        (
+            pixels[i] as f32 * a,
+            pixels[i + 1] as f32 * a,
+            pixels[i + 2] as f32 * a,
+            a,
+        )
+    };
+    let (r00, g00, b00, a00) = at(sx0, sy0);
+    let (r10, g10, b10, a10) = at(sx1, sy0);
+    let (r01, g01, b01, a01) = at(sx0, sy1);
+    let (r11, g11, b11, a11) = at(sx1, sy1);
+    let mix = |v00: f32, v10: f32, v01: f32, v11: f32| {
+        let top = v00 + (v10 - v00) * tx;
+        let bottom = v01 + (v11 - v01) * tx;
+        top + (bottom - top) * ty
+    };
+    let alpha = mix(a00, a10, a01, a11) / 255.0;
+    if alpha <= 0.0 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    (
+        mix(r00, r10, r01, r11) / 255.0,
+        mix(g00, g10, g01, g11) / 255.0,
+        mix(b00, b10, b01, b11) / 255.0,
+        alpha,
+    )
 }
 
 /// Render a display list onto a fresh canvas of the given size.
 pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
     let mut canvas = Canvas::new(width, height);
-    for item in &list.items {
-        canvas.clip = item.clip;
-        match &item.paint {
-            Paint::FillRect { rect, color, border_radius, opacity } => {
-                canvas.fill_rect_rounded(rect, Color { r: color.0, g: color.1, b: color.2 }, *border_radius, *opacity);
-            }
-            Paint::Gradient { rect, gradient, border_radius, opacity } => {
-                canvas.fill_gradient(rect, gradient, *border_radius, *opacity);
-            }
-            Paint::BorderRect { rect, colors, border_radius, top, right, bottom, left, opacity, styles } => {
-                canvas.draw_border(
-                    rect,
-                    colors,
-                    *border_radius,
-                    (*top, *right, *bottom, *left),
-                    *opacity,
-                    styles,
-                );
-            }
-            Paint::BoxShadow { rect, border_radius, dx, dy, blur, spread, color, opacity, inset } => {
-                if *inset {
-                    canvas.fill_inset_shadow(
-                        rect,
-                        *border_radius,
-                        (*dx, *dy),
-                        *blur,
-                        *spread,
-                        Color { r: color.0, g: color.1, b: color.2 },
-                        *opacity,
-                    );
-                } else {
-                    canvas.fill_shadow(
-                        rect,
-                        *border_radius,
-                        (*dx, *dy),
-                        *blur,
-                        *spread,
-                        Color { r: color.0, g: color.1, b: color.2 },
-                        *opacity,
-                    );
-                }
-            }
-            Paint::Image { rect, pixels, img_width, img_height } => {
-                canvas.draw_image(rect, pixels, *img_width, *img_height);
-            }
-            Paint::TextRun {
-                x,
-                baseline_y,
-                font_size,
-                color,
-                text,
-                ..
-            } => {
-                draw_text(&mut canvas, *x, *baseline_y, *font_size, *color, text);
-            }
-        }
-    }
+    paint_list(&mut canvas, list, true);
     canvas
 }
 
@@ -488,58 +624,104 @@ pub fn render(list: &DisplayList, width: usize, height: usize) -> Canvas {
 /// rasterizes text itself from the display list's text runs.
 pub fn render_without_text(list: &DisplayList, width: usize, height: usize) -> Canvas {
     let mut canvas = Canvas::new(width, height);
+    paint_list(&mut canvas, list, false);
+    canvas
+}
+
+/// Paint the non-text ops of `list` onto an existing canvas.
+///
+/// Everything on the canvas that is not painted — a shifted previous frame,
+/// for instance — survives, and [`Canvas::damage`] confines the work to the
+/// region that actually changed.
+pub fn paint_without_text(canvas: &mut Canvas, list: &DisplayList) {
+    paint_list(canvas, list, false);
+}
+
+/// Render the non-text paint at `scale` device pixels per CSS pixel.
+///
+/// The display list stays in CSS pixels — layout, hit testing and the text runs
+/// the host shapes all keep working in them — and each primitive is mapped
+/// through the scale here, so a Retina frame is rasterized at the backing
+/// resolution instead of being upscaled by the host afterwards.
+pub fn render_without_text_scaled(
+    list: &DisplayList,
+    width: usize,
+    height: usize,
+    scale: f32,
+) -> Canvas {
+    let mut canvas = Canvas::new_scaled(width, height, scale);
+    paint_list(&mut canvas, list, false);
+    canvas
+}
+
+/// Paint every item of `list`, text runs included only when `text` is set.
+fn paint_list(canvas: &mut Canvas, list: &DisplayList, text: bool) {
     for item in &list.items {
-        canvas.clip = item.clip;
+        let clip = item.clip.map(|c| canvas.scale_clip(c));
+        canvas.clip = clip;
         match &item.paint {
             // The rounded form, not the square one: `border-radius` backgrounds are
             // what the shell's page image is made of.
-            Paint::FillRect { rect, color, border_radius, opacity } => canvas.fill_rect_rounded(
-                rect,
-                Color { r: color.0, g: color.1, b: color.2 },
-                *border_radius,
-                *opacity,
-            ),
+            Paint::FillRect { rect, color, border_radius, opacity } => {
+                let rect = canvas.scale_rect(rect);
+                canvas.fill_rect_rounded(
+                    &rect,
+                    Color { r: color.0, g: color.1, b: color.2 },
+                    canvas.scale_px(*border_radius),
+                    *opacity,
+                );
+            }
             Paint::Gradient { rect, gradient, border_radius, opacity } => {
-                canvas.fill_gradient(rect, gradient, *border_radius, *opacity);
+                let rect = canvas.scale_rect(rect);
+                canvas.fill_gradient(&rect, gradient, canvas.scale_px(*border_radius), *opacity);
             }
             Paint::BorderRect { rect, colors, border_radius, top, right, bottom, left, opacity, styles } => {
+                let rect = canvas.scale_rect(rect);
                 canvas.draw_border(
-                    rect,
+                    &rect,
                     colors,
-                    *border_radius,
-                    (*top, *right, *bottom, *left),
+                    canvas.scale_px(*border_radius),
+                    (
+                        canvas.scale_px(*top),
+                        canvas.scale_px(*right),
+                        canvas.scale_px(*bottom),
+                        canvas.scale_px(*left),
+                    ),
                     *opacity,
                     styles,
                 );
             }
             Paint::BoxShadow { rect, border_radius, dx, dy, blur, spread, color, opacity, inset } => {
+                let rect = canvas.scale_rect(rect);
+                let radius = canvas.scale_px(*border_radius);
+                let offset = (canvas.scale_px(*dx), canvas.scale_px(*dy));
+                let blur = canvas.scale_px(*blur);
+                let spread = canvas.scale_px(*spread);
+                let color = Color { r: color.0, g: color.1, b: color.2 };
                 if *inset {
-                    canvas.fill_inset_shadow(
-                        rect,
-                        *border_radius,
-                        (*dx, *dy),
-                        *blur,
-                        *spread,
-                        Color { r: color.0, g: color.1, b: color.2 },
-                        *opacity,
-                    );
+                    canvas.fill_inset_shadow(&rect, radius, offset, blur, spread, color, *opacity);
                 } else {
-                    canvas.fill_shadow(
-                        rect,
-                        *border_radius,
-                        (*dx, *dy),
-                        *blur,
-                        *spread,
-                        Color { r: color.0, g: color.1, b: color.2 },
-                        *opacity,
+                    canvas.fill_shadow(&rect, radius, offset, blur, spread, color, *opacity);
+                }
+            }
+            Paint::Image { rect, pixels, img_width, img_height } => {
+                let rect = canvas.scale_rect(rect);
+                canvas.draw_image(&rect, pixels, *img_width, *img_height);
+            }
+            Paint::TextRun { x, baseline_y, font_size, color, text: run, .. } => {
+                if text {
+                    draw_text(
+                        canvas,
+                        canvas.scale_px(*x),
+                        canvas.scale_px(*baseline_y),
+                        canvas.scale_px(*font_size),
+                        *color,
+                        run,
                     );
                 }
             }
-            Paint::Image { rect, pixels, img_width, img_height } => canvas.draw_image(rect, pixels, *img_width, *img_height),
-            _ => {}
         }
     }
-    canvas
 }
 
 /// A text run extracted from the display list for host-side shaping.
@@ -552,28 +734,78 @@ pub struct TextRun {
     pub font: swiftforge_text::FontSpec,
     pub color: (u8, u8, u8),
     pub text: String,
+    /// `letter-spacing` in px: the host shapes the run itself, so it must add
+    /// the same tracking the layout measured it with.
+    pub letter_spacing: f32,
+    /// `word-spacing` in px, added at every word gap.
+    pub word_spacing: f32,
     /// The area the run must stay inside (`overflow: hidden` on an ancestor); the
     /// host clips CoreText to it, corners included.
     pub clip: Option<Clip>,
 }
 
+fn text_run_of(item: &swiftforge_display::DisplayItem) -> Option<TextRun> {
+    if let Paint::TextRun {
+        x,
+        baseline_y,
+        font_size,
+        font,
+        color,
+        text,
+        letter_spacing,
+        word_spacing,
+    } = &item.paint
+    {
+        return Some(TextRun {
+            x: *x,
+            baseline_y: *baseline_y,
+            font_size: *font_size,
+            font: font.clone(),
+            color: *color,
+            text: text.clone(),
+            letter_spacing: *letter_spacing,
+            word_spacing: *word_spacing,
+            clip: item.clip,
+        });
+    }
+    None
+}
+
 /// Collect text runs from a display list, in paint order.
 pub fn collect_text_runs(list: &DisplayList) -> Vec<TextRun> {
-    let mut out = Vec::new();
-    for item in &list.items {
-        if let Paint::TextRun { x, baseline_y, font_size, font, color, text } = &item.paint {
-            out.push(TextRun {
-                x: *x,
-                baseline_y: *baseline_y,
-                font_size: *font_size,
-                font: font.clone(),
-                color: *color,
-                text: text.clone(),
-                clip: item.clip,
-            });
-        }
+    list.items.iter().filter_map(text_run_of).collect()
+}
+
+/// Collect only the text runs a viewport of `width` × `height` CSS pixels can
+/// show, in paint order.
+///
+/// The list is in screen coordinates (scroll baked in), so a run outside the
+/// viewport would be clipped away by the host anyway — but shaping it and
+/// drawing it is paid per run, which makes a long document's scroll frame cost
+/// grow with the document instead of with what is on screen. The run's box is
+/// estimated from its baseline and size (generously), and narrowed by its
+/// `overflow: hidden` clip when it has one.
+pub fn collect_text_runs_in_viewport(list: &DisplayList, width: f32, height: f32) -> Vec<TextRun> {
+    list.items
+        .iter()
+        .filter_map(text_run_of)
+        .filter(|run| run_is_in_viewport(run, width, height))
+        .collect()
+}
+
+fn run_is_in_viewport(run: &TextRun, width: f32, height: f32) -> bool {
+    // Ascenders and descenders are never more than the font size either way.
+    let mut top = run.baseline_y - run.font_size * 1.2;
+    let mut bottom = run.baseline_y + run.font_size * 0.6;
+    let mut left = run.x;
+    let mut right = f32::INFINITY;
+    if let Some(clip) = run.clip {
+        top = top.max(clip.rect.y);
+        bottom = bottom.min(clip.rect.y + clip.rect.height);
+        left = left.max(clip.rect.x);
+        right = right.min(clip.rect.x + clip.rect.width);
     }
-    out
+    bottom > 0.0 && top < height && right > 0.0 && left < width
 }
 
 /// How much of pixel `(x, y)` is inside `rect` with radius-`radius` corners, 0..1.

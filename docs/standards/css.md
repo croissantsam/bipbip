@@ -19,15 +19,21 @@ are the evidence for the row.
 | Adjacent (`+`) / general (`~`) sibling | ✅ | `selectors_extra.rs::adjacent_sibling_matches_only_the_next_element` (only the next element), `general_sibling_matches_every_later_element`, `general_sibling_does_not_match_an_earlier_element` |
 | `[attr]` (presence) | ✅ | `selectors_extra.rs::attribute_presence_matches_any_value` (the value does not matter), `attribute_presence_matches_an_empty_value`, `attribute_presence_does_not_match_a_missing_attribute`; counts as (0,1,0) in specificity (`attribute_selector_counts_in_specificity`) |
 | `[attr=value]` | ✅ | `selectors_extra.rs::attribute_exact_value_matches_quoted`, `attribute_exact_value_matches_unquoted`, `attribute_value_mismatch_does_not_match`; quotes optional. `[attr=""]` is a real empty value, distinct from presence (`attribute_empty_value_matches_only_an_empty_attribute`) |
-| Attribute operators `~=` / `\|=` / `^=` / `$=` / `*=` | ❌ | Presence and exact match only; no substring/prefix/suffix/word matching |
+| Attribute operators `~=` / `\|=` / `^=` / `$=` / `*=` | ✅ | `selectors_full.rs::includes_matches_one_word_of_a_list`, `dash_match_takes_the_value_and_its_language_subtags`, `prefix_suffix_and_substring_match_the_edges_of_the_value`; an empty value never matches (`an_empty_includes_or_substring_value_never_matches`), and the `i` flag compares ASCII case-insensitively (`the_i_flag_makes_the_comparison_case_insensitive`) |
 | `:root` | ✅ | `m5.rs::css_variable_basic` (a `:root` rule's custom property resolves) |
 | `:first-child` | ✅ | `m5.rs::pseudo_first_child` |
 | `:last-child` | ✅ | `selectors_extra.rs::last_child_matches_only_the_last_element` |
-| `:nth-child(N)` | ✅ | `cascade_extra.rs::nth_child_matches`; integer index only, no `An+B`/`odd`/`even` |
-| `:not(simple)` | ✅ | `selectors_extra.rs::not_simple_selector_negates_a_class`, `not_simple_selector_negates_a_type`; one simple selector only (`tag`, `.class` or `#id`). Any other argument (`:not([attr])`, `:not(a:hover)`) makes the rule not apply at all (`not_with_an_unsupported_argument_never_matches`), rather than matching every element. Specificity is the one of its argument (`not_carries_the_specificity_of_its_argument`) |
+| `:nth-child(An+B)` | ✅ | `selectors_full.rs::an_b_odd_and_even_pick_alternating_siblings`, `an_b_with_a_step_and_an_offset_matches_the_right_positions` (`2n+1`, `3n`, `-n+2`); a bare integer still works (`cascade_extra.rs::nth_child_matches`), and `:nth-last-child` counts from the end (`nth_last_child_counts_from_the_end`) |
+| `:not(selector-list)` | ✅ | `selectors_extra.rs::not_simple_selector_negates_a_class`, `not_simple_selector_negates_a_type`, `not_with_an_attribute_argument_is_a_real_negation`; `selectors_full.rs::not_takes_a_full_selector_list`, `not_with_an_attribute_argument_now_works`. A whole selector list is negated, and the specificity is the most specific argument's (`not_carries_the_specificity_of_its_argument`) |
 | `:hover` | ✅ | `swiftforge-page/tests/hover_rules.rs` |
-| `:focus`, `:active`, `:checked`, `:disabled`, `:enabled`, `:visited` | ❌ | Parsed but hard-coded to `false` (`matches_pseudo` in `selector.rs`); no test, none needed while they never match |
-| `:is()`, `:where()`, `:focus-visible`, `:target`, `:has()` | ❌ | |
+| `:active` | ⚠️ | `selectors_full.rs::hover_and_active_read_their_own_chains`; driven by `set_active_chain`, which the page does not set yet (a press has no event of its own in the shell) |
+| `:focus`, `:focus-visible`, `:focus-within` | ✅ | `selectors_full.rs::focus_matches_the_set_focus_chain`, `focus_within_matches_an_ancestor_of_the_focused_element`; the page rebuilds the chain from the element the last click focused (`InteractivePage::focus_chain`) |
+| `:target` | ⚠️ | `selectors_full.rs::target_matches_the_element_the_fragment_points_at`; the hook (`set_target`) exists, but the page does not map the URL fragment onto it yet |
+| `:checked`, `:disabled`, `:enabled`, `:required`, `:optional` | ✅ | `selectors_full.rs::checked_matches_a_checked_input_and_a_selected_option`, `disabled_and_enabled_split_on_the_attribute`; read from the `checked`/`selected`/`disabled`/`required` attributes the form layer maintains |
+| `:visited` | ❌ | Visitedness lives in the embedder's session history, which the cascade cannot see, so it never matches rather than lying |
+| `:is()`, `:where()` | ✅ | `selectors_full.rs::is_matches_any_selector_of_its_list`, `is_keeps_a_space_inside_its_argument`, `where_contributes_no_specificity_but_is_does`; `:where()` contributes no specificity, `:is()` carries its most specific argument's |
+| `:has()` | ✅ | `selectors_full.rs::has_checks_descendants_and_children`, `has_checks_the_next_sibling`; descendant, `>`, `+` and `~`. A complex relative selector (`:has(> .a .b)`) is matched against the candidate subtree as a whole, so the leading combinator is not re-anchored |
+| `:empty`, `:only-child`, `:first-of-type` / `:last-of-type` / `:only-of-type`, `:nth-of-type` / `:nth-last-of-type` | ✅ | `selectors_full.rs::empty_means_no_children_and_no_text`, `only_child_requires_a_single_element_sibling`, `of_type_pseudo_classes_ignore_other_tags`; `:empty` counts whitespace text as content, as CSS does |
 | `::before` / `::after` | ✅ | `swiftforge-layout/tests/layout.rs::before_after_content_generated` |
 | `::first-line`, `::first-letter`, `::selection`, `::marker`, `::placeholder` | ❌ | |
 
@@ -37,10 +43,11 @@ are the evidence for the row.
 |---|---|---|
 | `@media (min-width: …)` | ✅ | `m5.rs::media_query_min_width_applies` |
 | `@media (max-width: …)` | ✅ | `selectors_extra.rs::media_max_width_applies_only_below_the_threshold` (matches at 400 px, not at 800 px, and still at the 600 px threshold) |
-| `@keyframes` | ⚠️ | Parsed (`keyframes.rs::keyframes_final_state_applied` only asserts the frames are stored) and applied/sampled in `cascade.rs:333-360`; no test asserts the interpolated values |
+| `@keyframes` | ✅ | `at_rules.rs::keyframes_interpolate_against_the_animation_clock` (half-way is half way), `animation_timing_function_eases_each_segment`, `steps_quantize_the_fraction`, `keyframes.rs::keyframes_final_state_applied`. Sampled against the animation clock, eased per segment with `linear`/`ease`/`ease-in`/`ease-out`/`ease-in-out`/`cubic-bezier()`/`steps()`, and a multi-offset frame (`0%, 50%`) becomes one frame per offset |
 | Nested rules (CSS nesting) | ✅ | `cascade_extra.rs::nesting_descendant` |
-| `@supports (…)` | ⚠️ | `parser.rs:139` assumes the condition holds and applies the rules; no test — this is not a real support query |
-| `@layer` | ❌ | Ignored (no cascade layers) |
+| `@supports (…)` | ✅ | `supports.rs` unit tests and `at_rules.rs::supports_applies_a_condition_the_engine_meets`, `supports_skips_a_property_the_engine_does_not_implement`, `supports_skips_a_function_the_engine_does_not_implement`, `supports_composes_with_not_and_and_and_or`, `supports_selector_asks_the_selector_parser`. The answer comes from the property and function lists the engine implements, not from an assumption |
+| `@layer` | ✅ | `at_rules.rs::a_later_layer_wins_at_equal_specificity`, `an_unlayered_rule_beats_every_layer`, `a_layer_statement_fixes_the_order_before_the_blocks_appear`, `important_reverses_the_layer_order`, `a_normal_layered_rule_does_not_beat_an_unlayered_important_one`. A named layer keeps one index for the whole sheet, `@layer a, b;` fixes the order, and `!important` reverses it. Nested layers and `revert-layer` are not implemented |
+| `@media` other features | ✅ | `at_rules.rs::orientation_follows_the_viewport_shape`, `a_medium_only_applies_to_its_own_output`, `screen_and_a_width_feature_both_have_to_hold`, `prefers_color_scheme_reads_the_context`, `prefers_reduced_motion_reads_the_context`, `height_features_are_evaluated`, `nested_media_blocks_must_both_match`: `orientation`, `prefers-color-scheme`, `prefers-reduced-motion`, `min`/`max-height`, the `screen`/`print`/`all` media types, and nested blocks |
 | `@font-face` | ❌ | No web fonts: system fonts only |
 | `@container` | ❌ | |
 
@@ -98,7 +105,10 @@ are the evidence for the row.
 | `line-height` | ✅ | `line_boxes.rs::a_multiplier_sets_the_pitch`/`a_multiplier_and_a_length_agree`, `line_height_inherits` |
 | `text-align` | ⚠️ | `center` is tested (`page/tests/text_metrics.rs`); `left` is the default; `right`/`end` are mapped in `builder.rs:225` but untested |
 | `text-decoration` | ⚠️ | `underline` becomes a box flag (`swiftforge-layout/src/tree/builder.rs:235`) and an underline op (`swiftforge-display/src/builder.rs:615`); no test asserts it |
-| `letter-spacing`, `white-space`, `word-break`/`overflow-wrap`, `text-overflow` | ❌ | |
+| `letter-spacing`, `word-spacing` | ✅ | `swiftforge-layout/tests/text_properties.rs`; measured into run widths, wrapping and piece positions, carried through the display list to the host's text runs (`ls`/`ws`) and painted as CoreText tracking by the shell (`swiftforge-page/tests/device_scale.rs`) |
+| `white-space` (`normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`) | ✅ | `swiftforge-layout/tests/text_properties.rs`; newlines are hard breaks, `pre` keeps them and never wraps, `nowrap` never wraps. Interior spaces are not collapsed yet |
+| `overflow-wrap: break-word` / `word-break: break-all` | ✅ | `swiftforge-layout/tests/text_properties.rs`; a word with no break opportunity is cut at the line edge. `overflow-wrap: anywhere` behaves like `break-word` |
+| `text-overflow` | ❌ | No ellipsis painting |
 | `@font-face`, emoji fallback, bidi, `writing-mode`/`direction` | ❌ | |
 
 ### Flexbox
@@ -112,7 +122,7 @@ are the evidence for the row.
 | `gap` | ✅ | `layout.rs::intrinsic_flex_width_includes_gaps`, `flex_wrap.rs::a_gap_between_lines_is_counted_once` |
 | `row-gap` / `column-gap` longhands | ✅ | `flex_gap_longhands.rs::column_gap_spaces_the_items_of_a_row`, `row_gap_spaces_the_lines_of_a_wrapping_row`, `row_gap_is_the_main_gap_of_a_column`, `the_gap_shorthand_still_sets_both_on_a_row` (flex: one longhand is the main-axis gap, the other the cross-axis gap, each falling back to `gap`); `grid_gap.rs::column_gap_spaces_the_tracks_apart`, `row_gap_spaces_the_rows_apart`, `column_gap_alone_leaves_no_vertical_space`, `the_gap_shorthand_sets_both` (grid tracks; `column-gap` alone does not set the row gap) |
 | `flex-grow`, `flex-shrink`, `flex-basis` | ✅ | `layout.rs::flex_grow_distributes_free_space`/`flex_basis_zero_item_grows_into_free_space`, `min_max_width.rs::flex_shrink_stops_at_min_width` |
-| `order` | ❌ | Not read anywhere |
+| `order` | ✅ | `swiftforge-layout/tests/flex_order.rs`; flex items lay out, and therefore paint, in ascending `order` with ties in source order. Grid items ignore it |
 
 ### Grid and tables
 
@@ -151,10 +161,10 @@ are the evidence for the row.
 ## Not supported
 
 `float`, margin collapsing, `z-index`/stacking contexts, transitions,
-per-corner radii, web fonts, `white-space`/ellipsis/letter-spacing, `object-fit`,
-`filter`/`backdrop-filter`, blend modes, masks, `grid-template-areas`, container
-queries, dynamic pseudo-classes other than `:hover`, `prefers-*` media features,
-bidi and writing modes.
+per-corner and elliptical radii, web fonts (`@font-face`), `text-overflow`
+ellipsis, `object-fit`, `filter`/`backdrop-filter`, blend modes, masks,
+`grid-template-areas`, `@container`, the `::first-line`/`::first-letter`/
+`::selection`/`::marker`/`::placeholder` pseudo-elements, bidi and writing modes.
 
 ## Reproducing
 

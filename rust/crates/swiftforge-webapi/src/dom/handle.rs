@@ -1,5 +1,48 @@
 use super::*;
 
+/// A `DocumentFragment` (`#fragment`) is never inserted as an element: its
+/// children move into the target and the fragment is left empty, as the DOM
+/// specifies. Returns those children for a fragment node, `None` otherwise.
+fn fragment_kids(d: &Document, id: NodeId) -> Option<Vec<NodeId>> {
+    if d.node(id).tag() == Some("#fragment") {
+        Some(d.node(id).children().to_vec())
+    } else {
+        None
+    }
+}
+
+/// Append `child` to `parent`, moving a fragment's children instead of the
+/// fragment node. The children are collected before the moves (each `append`
+/// detaches its node), so unwrapping a fragment into itself stays finite.
+fn append_unwrapped(d: &mut Document, parent: NodeId, child: NodeId) {
+    match fragment_kids(d, child) {
+        Some(kids) => {
+            for k in kids {
+                d.append(parent, k);
+            }
+        }
+        None => d.append(parent, child),
+    }
+}
+
+/// Insert `child` into `parent` before `reference`, moving a fragment's
+/// children instead of the fragment node.
+fn insert_unwrapped_before(
+    d: &mut Document,
+    parent: NodeId,
+    child: NodeId,
+    reference: Option<NodeId>,
+) {
+    match fragment_kids(d, child) {
+        Some(kids) => {
+            for k in kids {
+                d.insert_before(parent, k, reference);
+            }
+        }
+        None => d.insert_before(parent, child, reference),
+    }
+}
+
 impl DOMHandle {
     pub fn new(dom: SharedDom) -> Self {
         let docs = Rc::new(RefCell::new(vec![dom.clone()]));
@@ -21,7 +64,9 @@ impl DOMHandle {
     /// Fetch the document for `doc_key`.
     pub fn doc(&self, doc_key: usize) -> SharedDom {
         let docs = self.docs.borrow();
-        docs.get(doc_key).cloned().unwrap_or_else(|| self.dom.clone())
+        docs.get(doc_key)
+            .cloned()
+            .unwrap_or_else(|| self.dom.clone())
     }
 
     /// The docKey of a document.
@@ -39,16 +84,19 @@ impl DOMHandle {
 
         // Helper to create a native function Value capturing dom, doc_key, node
         let docs_for_method = self.docs.clone();
-        let make_method = |dom: SharedDom, doc_key: usize, node: NodeId, method_name: String| -> Value {
-            let dom2 = dom.clone();
-            let key = doc_key;
-            let node_id = node;
-            let method = method_name;
-            let docs = docs_for_method.clone();
-            Value::Function(Rc::new(Function::Native(Box::new(move |interp, _this, args| {
-                DOMHandle::call_static(&docs, &dom2, key, node_id, &method, args, interp)
-            }))))
-        };
+        let make_method =
+            |dom: SharedDom, doc_key: usize, node: NodeId, method_name: String| -> Value {
+                let dom2 = dom.clone();
+                let key = doc_key;
+                let node_id = node;
+                let method = method_name;
+                let docs = docs_for_method.clone();
+                Value::Function(Rc::new(Function::Native(Box::new(
+                    move |interp, _this, args| {
+                        DOMHandle::call_static(&docs, &dom2, key, node_id, &method, args, interp)
+                    },
+                ))))
+            };
 
         match key {
             "nodeType" => Some(Value::Number(match n.kind() {
@@ -65,7 +113,11 @@ impl DOMHandle {
             })),
             "textContent" => Some(Value::string(d.text_content(node))),
             "tagName" => n.tag().map(|t| Value::string(t.to_ascii_uppercase())),
-            "nodeValue" => n.text().map(|t| Value::string(t)).or(if is_doc { Some(Value::Null) } else { None }).or(Some(Value::Null)),
+            "nodeValue" => n
+                .text()
+                .map(|t| Value::string(t))
+                .or(if is_doc { Some(Value::Null) } else { None })
+                .or(Some(Value::Null)),
             "data" if matches!(n.kind(), NodeKind::Text | NodeKind::Comment) => {
                 Some(Value::string(n.text().unwrap_or("")))
             }
@@ -87,31 +139,122 @@ impl DOMHandle {
                 Some(Value::array(arr))
             }
             "classList" => Some(class_list_value(&dom, doc_key, node)),
-            "firstChild" => Some(match n.children().first() { Some(&c) => wrap_node_keyed(&dom, doc_key, c), None => Value::Null }),
-            "lastChild" => Some(match n.children().last() { Some(&c) => wrap_node_keyed(&dom, doc_key, c), None => Value::Null }),
-            "firstElementChild" => Some(n.children().iter().find(|&&c| d.node(c).kind() == NodeKind::Element).map(|&c| wrap_node_keyed(&dom, doc_key, c)).unwrap_or(Value::Null)),
-            "lastElementChild" => Some(n.children().iter().rev().find(|&&c| d.node(c).kind() == NodeKind::Element).map(|&c| wrap_node_keyed(&dom, doc_key, c)).unwrap_or(Value::Null)),
-            "parentNode" => Some(n.parent().map(|p| wrap_node_keyed(&dom, doc_key, p)).unwrap_or(Value::Null)),
-            "parentElement" => Some(n.parent().filter(|&p| d.node(p).kind() == NodeKind::Element).map(|p| wrap_node_keyed(&dom, doc_key, p)).unwrap_or(Value::Null)),
-            "nextSibling" => { let sibs = n.parent().map(|p| d.node(p).children().to_vec()).unwrap_or_default(); let pos = sibs.iter().position(|&c| c == node); Some(pos.and_then(|i| sibs.get(i + 1)).map(|&c| wrap_node_keyed(&dom, doc_key, c)).unwrap_or(Value::Null)) },
-            "previousSibling" => { let sibs = n.parent().map(|p| d.node(p).children().to_vec()).unwrap_or_default(); let pos = sibs.iter().position(|&c| c == node); Some(pos.and_then(|i| i.checked_sub(1)).and_then(|i| sibs.get(i)).map(|&c| wrap_node_keyed(&dom, doc_key, c)).unwrap_or(Value::Null)) },
-            "nextElementSibling" => {
-                let sibs = n.parent().map(|p| d.node(p).children().to_vec()).unwrap_or_default();
+            "firstChild" => Some(match n.children().first() {
+                Some(&c) => wrap_node_keyed(&dom, doc_key, c),
+                None => Value::Null,
+            }),
+            "lastChild" => Some(match n.children().last() {
+                Some(&c) => wrap_node_keyed(&dom, doc_key, c),
+                None => Value::Null,
+            }),
+            "firstElementChild" => Some(
+                n.children()
+                    .iter()
+                    .find(|&&c| d.node(c).kind() == NodeKind::Element)
+                    .map(|&c| wrap_node_keyed(&dom, doc_key, c))
+                    .unwrap_or(Value::Null),
+            ),
+            "lastElementChild" => Some(
+                n.children()
+                    .iter()
+                    .rev()
+                    .find(|&&c| d.node(c).kind() == NodeKind::Element)
+                    .map(|&c| wrap_node_keyed(&dom, doc_key, c))
+                    .unwrap_or(Value::Null),
+            ),
+            "parentNode" => Some(
+                n.parent()
+                    .map(|p| wrap_node_keyed(&dom, doc_key, p))
+                    .unwrap_or(Value::Null),
+            ),
+            "parentElement" => Some(
+                n.parent()
+                    .filter(|&p| d.node(p).kind() == NodeKind::Element)
+                    .map(|p| wrap_node_keyed(&dom, doc_key, p))
+                    .unwrap_or(Value::Null),
+            ),
+            "nextSibling" => {
+                let sibs = n
+                    .parent()
+                    .map(|p| d.node(p).children().to_vec())
+                    .unwrap_or_default();
                 let pos = sibs.iter().position(|&c| c == node);
-                Some(pos.and_then(|i| sibs.get(i + 1..)).and_then(|rest| rest.iter().copied().find(|&c| d.node(c).kind() == NodeKind::Element)).map(|c| wrap_node_keyed(&dom, doc_key, c)).unwrap_or(Value::Null))
+                Some(
+                    pos.and_then(|i| sibs.get(i + 1))
+                        .map(|&c| wrap_node_keyed(&dom, doc_key, c))
+                        .unwrap_or(Value::Null),
+                )
+            }
+            "previousSibling" => {
+                let sibs = n
+                    .parent()
+                    .map(|p| d.node(p).children().to_vec())
+                    .unwrap_or_default();
+                let pos = sibs.iter().position(|&c| c == node);
+                Some(
+                    pos.and_then(|i| i.checked_sub(1))
+                        .and_then(|i| sibs.get(i))
+                        .map(|&c| wrap_node_keyed(&dom, doc_key, c))
+                        .unwrap_or(Value::Null),
+                )
+            }
+            "nextElementSibling" => {
+                let sibs = n
+                    .parent()
+                    .map(|p| d.node(p).children().to_vec())
+                    .unwrap_or_default();
+                let pos = sibs.iter().position(|&c| c == node);
+                Some(
+                    pos.and_then(|i| sibs.get(i + 1..))
+                        .and_then(|rest| {
+                            rest.iter()
+                                .copied()
+                                .find(|&c| d.node(c).kind() == NodeKind::Element)
+                        })
+                        .map(|c| wrap_node_keyed(&dom, doc_key, c))
+                        .unwrap_or(Value::Null),
+                )
             }
             "previousElementSibling" => {
-                let sibs = n.parent().map(|p| d.node(p).children().to_vec()).unwrap_or_default();
+                let sibs = n
+                    .parent()
+                    .map(|p| d.node(p).children().to_vec())
+                    .unwrap_or_default();
                 let pos = sibs.iter().position(|&c| c == node);
-                Some(pos.and_then(|i| sibs.get(..i)).and_then(|prev| prev.iter().copied().rev().find(|&c| d.node(c).kind() == NodeKind::Element)).map(|c| wrap_node_keyed(&dom, doc_key, c)).unwrap_or(Value::Null))
+                Some(
+                    pos.and_then(|i| sibs.get(..i))
+                        .and_then(|prev| {
+                            prev.iter()
+                                .copied()
+                                .rev()
+                                .find(|&c| d.node(c).kind() == NodeKind::Element)
+                        })
+                        .map(|c| wrap_node_keyed(&dom, doc_key, c))
+                        .unwrap_or(Value::Null),
+                )
             }
             "style" => Some(style_value(&dom, doc_key, node)),
-            "dataset" => { let o = Value::object(); for (k, v) in d.node(node).attributes().iter() { if let Some(rest) = k.strip_prefix("data-") { let camel = camelize(rest); o.as_object().borrow_mut().set(&camel, Value::string(v.to_string())); } } Some(o) },
+            "dataset" => {
+                let o = Value::object();
+                for (k, v) in d.node(node).attributes().iter() {
+                    if let Some(rest) = k.strip_prefix("data-") {
+                        let camel = camelize(rest);
+                        o.as_object()
+                            .borrow_mut()
+                            .set(&camel, Value::string(v.to_string()));
+                    }
+                }
+                Some(o)
+            }
             "title" => Some(Value::string("")),
             "value" => Some(Value::string(attr(&d, node, "value"))),
             "src" => Some(Value::string(attr(&d, node, "src"))),
             "href" => Some(Value::string(attr(&d, node, "href"))),
-            "checked" => Some(Value::Bool(attr(&d, node, "checked") == "true" || d.node(node).attributes().get("checked").is_some() && attr(&d, node, "checked") != "false")),
+            "checked" => Some(Value::Bool(
+                attr(&d, node, "checked") == "true"
+                    || d.node(node).attributes().get("checked").is_some()
+                        && attr(&d, node, "checked") != "false",
+            )),
             "id" => Some(Value::string(attr(&d, node, "id"))),
             "className" => Some(Value::string(attr(&d, node, "class"))),
             // String IDL attributes: reflect the content attribute, defaulting
@@ -134,44 +277,220 @@ impl DOMHandle {
             "document" if is_doc => Some(wrap_node_keyed(&dom, doc_key, d.root())),
             "fonts" if is_doc => Some(fonts_value()),
             // Document methods
-            "querySelector" if is_doc => Some(make_method(dom.clone(), doc_key, node, "querySelector".to_string())),
-            "querySelectorAll" if is_doc => Some(make_method(dom.clone(), doc_key, node, "querySelectorAll".to_string())),
-            "getElementById" if is_doc => Some(make_method(dom.clone(), doc_key, node, "getElementById".to_string())),
-            "getElementsByTagName" if is_doc => Some(make_method(dom.clone(), doc_key, node, "getElementsByTagName".to_string())),
-            "getElementsByClassName" if is_doc => Some(make_method(dom.clone(), doc_key, node, "getElementsByClassName".to_string())),
-            "createElement" if is_doc => Some(make_method(dom.clone(), doc_key, node, "createElement".to_string())),
-            "createTextNode" if is_doc => Some(make_method(dom.clone(), doc_key, node, "createTextNode".to_string())),
-            "createDocumentFragment" if is_doc => Some(make_method(dom.clone(), doc_key, node, "createDocumentFragment".to_string())),
-            "createComment" if is_doc => Some(make_method(dom.clone(), doc_key, node, "createComment".to_string())),
-            "createElementNS" if is_doc => Some(make_method(dom.clone(), doc_key, node, "createElementNS".to_string())),
+            "querySelector" if is_doc => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "querySelector".to_string(),
+            )),
+            "querySelectorAll" if is_doc => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "querySelectorAll".to_string(),
+            )),
+            "getElementById" if is_doc => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "getElementById".to_string(),
+            )),
+            "getElementsByTagName" if is_doc => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "getElementsByTagName".to_string(),
+            )),
+            "getElementsByClassName" if is_doc => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "getElementsByClassName".to_string(),
+            )),
+            "createElement" if is_doc => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "createElement".to_string(),
+            )),
+            "createTextNode" if is_doc => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "createTextNode".to_string(),
+            )),
+            "createDocumentFragment" if is_doc => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "createDocumentFragment".to_string(),
+            )),
+            "createComment" if is_doc => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "createComment".to_string(),
+            )),
+            "createElementNS" if is_doc => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "createElementNS".to_string(),
+            )),
             // Element methods (also available on document for querySelector*)
-            "querySelector" if is_element => Some(make_method(dom.clone(), doc_key, node, "querySelector".to_string())),
-            "querySelectorAll" if is_element => Some(make_method(dom.clone(), doc_key, node, "querySelectorAll".to_string())),
-            "getElementsByTagName" if is_element => Some(make_method(dom.clone(), doc_key, node, "getElementsByTagName".to_string())),
-            "getElementsByClassName" if is_element => Some(make_method(dom.clone(), doc_key, node, "getElementsByClassName".to_string())),
-            "matches" if is_element => Some(make_method(dom.clone(), doc_key, node, "matches".to_string())),
-            "closest" if is_element => Some(make_method(dom.clone(), doc_key, node, "closest".to_string())),
-            "contains" if is_element => Some(make_method(dom.clone(), doc_key, node, "contains".to_string())),
-            "compareDocumentPosition" if is_element => Some(make_method(dom.clone(), doc_key, node, "compareDocumentPosition".to_string())),
-            "focus" if is_element => Some(make_method(dom.clone(), doc_key, node, "focus".to_string())),
-            "blur" if is_element => Some(make_method(dom.clone(), doc_key, node, "blur".to_string())),
-            "click" if is_element => Some(make_method(dom.clone(), doc_key, node, "click".to_string())),
-            "getBoundingClientRect" if is_element => Some(make_method(dom.clone(), doc_key, node, "getBoundingClientRect".to_string())),
-            "setAttribute" if is_element => Some(make_method(dom.clone(), doc_key, node, "setAttribute".to_string())),
-            "getAttribute" if is_element => Some(make_method(dom.clone(), doc_key, node, "getAttribute".to_string())),
-            "hasAttribute" if is_element => Some(make_method(dom.clone(), doc_key, node, "hasAttribute".to_string())),
-            "removeAttribute" if is_element => Some(make_method(dom.clone(), doc_key, node, "removeAttribute".to_string())),
-            "insertBefore" if is_element => Some(make_method(dom.clone(), doc_key, node, "insertBefore".to_string())),
-            "insertAdjacentHTML" if is_element => Some(make_method(dom.clone(), doc_key, node, "insertAdjacentHTML".to_string())),
-            "appendChild" if is_element => Some(make_method(dom.clone(), doc_key, node, "appendChild".to_string())),
-            "removeChild" if is_element => Some(make_method(dom.clone(), doc_key, node, "removeChild".to_string())),
-            "replaceChild" if is_element => Some(make_method(dom.clone(), doc_key, node, "replaceChild".to_string())),
-            "append" if is_element => Some(make_method(dom.clone(), doc_key, node, "append".to_string())),
-            "prepend" if is_element => Some(make_method(dom.clone(), doc_key, node, "prepend".to_string())),
-            "replaceChildren" if is_element => Some(make_method(dom.clone(), doc_key, node, "replaceChildren".to_string())),
-            "replaceWith" if is_element => Some(make_method(dom.clone(), doc_key, node, "replaceWith".to_string())),
-            "cloneNode" if is_element => Some(make_method(dom.clone(), doc_key, node, "cloneNode".to_string())),
-            "remove" if is_element => Some(make_method(dom.clone(), doc_key, node, "remove".to_string())),
+            "querySelector" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "querySelector".to_string(),
+            )),
+            "querySelectorAll" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "querySelectorAll".to_string(),
+            )),
+            "getElementsByTagName" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "getElementsByTagName".to_string(),
+            )),
+            "getElementsByClassName" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "getElementsByClassName".to_string(),
+            )),
+            "matches" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "matches".to_string(),
+            )),
+            "closest" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "closest".to_string(),
+            )),
+            "contains" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "contains".to_string(),
+            )),
+            "compareDocumentPosition" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "compareDocumentPosition".to_string(),
+            )),
+            "focus" if is_element => {
+                Some(make_method(dom.clone(), doc_key, node, "focus".to_string()))
+            }
+            "blur" if is_element => {
+                Some(make_method(dom.clone(), doc_key, node, "blur".to_string()))
+            }
+            "click" if is_element => {
+                Some(make_method(dom.clone(), doc_key, node, "click".to_string()))
+            }
+            "getBoundingClientRect" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "getBoundingClientRect".to_string(),
+            )),
+            "setAttribute" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "setAttribute".to_string(),
+            )),
+            "getAttribute" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "getAttribute".to_string(),
+            )),
+            "hasAttribute" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "hasAttribute".to_string(),
+            )),
+            "removeAttribute" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "removeAttribute".to_string(),
+            )),
+            "insertBefore" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "insertBefore".to_string(),
+            )),
+            "insertAdjacentHTML" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "insertAdjacentHTML".to_string(),
+            )),
+            "appendChild" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "appendChild".to_string(),
+            )),
+            "removeChild" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "removeChild".to_string(),
+            )),
+            "replaceChild" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "replaceChild".to_string(),
+            )),
+            "append" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "append".to_string(),
+            )),
+            "prepend" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "prepend".to_string(),
+            )),
+            "replaceChildren" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "replaceChildren".to_string(),
+            )),
+            "replaceWith" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "replaceWith".to_string(),
+            )),
+            "cloneNode" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "cloneNode".to_string(),
+            )),
+            "remove" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "remove".to_string(),
+            )),
             _ => None,
         }
     }
@@ -191,23 +510,78 @@ impl DOMHandle {
             }
             "textContent" | "innerText" => {
                 let children: Vec<NodeId> = d.node(node).children().to_vec();
-                for c in children { d.remove(c); }
+                for c in children {
+                    d.remove(c);
+                }
                 let t = d.create_text(&value.to_string());
                 d.append(node, t);
                 true
             }
-            "id" => { d.node_mut(node).attributes_mut().set("id".into(), value.to_string()); true }
-            "className" => { d.node_mut(node).attributes_mut().set("class".into(), value.to_string()); true }
-            "value" => { d.node_mut(node).attributes_mut().set("value".into(), value.to_string()); true }
-            "checked" => { d.node_mut(node).attributes_mut().set("checked".into(), if value.is_truthy() { "true".into() } else { "false".into() }); true }
+            "id" => {
+                d.node_mut(node)
+                    .attributes_mut()
+                    .set("id".into(), value.to_string());
+                true
+            }
+            "className" => {
+                d.node_mut(node)
+                    .attributes_mut()
+                    .set("class".into(), value.to_string());
+                true
+            }
+            "value" => {
+                d.node_mut(node)
+                    .attributes_mut()
+                    .set("value".into(), value.to_string());
+                true
+            }
+            "checked" => {
+                d.node_mut(node).attributes_mut().set(
+                    "checked".into(),
+                    if value.is_truthy() {
+                        "true".into()
+                    } else {
+                        "false".into()
+                    },
+                );
+                true
+            }
             "innerHTML" => {
                 let html = value.to_string();
                 let children: Vec<NodeId> = d.node(node).children().to_vec();
-                for c in children { d.remove(c); }
+                for c in children {
+                    d.remove(c);
+                }
                 set_inner_html(&mut d, node, &html);
                 true
             }
-            "cookie" => { d.node_mut(node).attributes_mut().set("cookie".into(), value.to_string()); true }
+            // Replacing an element rewrites the tree around it: the parsed nodes
+            // take its place and the element itself is dropped. A parentless
+            // node (the document element) cannot be replaced.
+            "outerHTML" => {
+                let html = value.to_string();
+                if let Some(parent) = d.node(node).parent() {
+                    let parsed = swiftforge_html::parse(&html);
+                    let roots: Vec<NodeId> = find_by_tag_doc(&parsed, "body")
+                        .map(|b| parsed.node(b).children().to_vec())
+                        .unwrap_or_default();
+                    let copies: Vec<NodeId> = roots
+                        .iter()
+                        .map(|&r| copy_node_to(&parsed, r, &mut d))
+                        .collect();
+                    for copy in copies {
+                        d.insert_before(parent, copy, Some(node));
+                    }
+                    d.remove(node);
+                }
+                true
+            }
+            "cookie" => {
+                d.node_mut(node)
+                    .attributes_mut()
+                    .set("cookie".into(), value.to_string());
+                true
+            }
             _ => false,
         }
     }
@@ -228,7 +602,13 @@ impl DOMHandle {
     }
 
     /// Call a method on a DOM node wrapper. Routes to `doc_key`.
-    pub fn call(&self, doc_key: usize, node: NodeId, method: &str, args: Vec<Value>) -> Option<swiftforge_js::Result<Value>> {
+    pub fn call(
+        &self,
+        doc_key: usize,
+        node: NodeId,
+        method: &str,
+        args: Vec<Value>,
+    ) -> Option<swiftforge_js::Result<Value>> {
         let dom = self.doc(doc_key);
         let dom_for_call = dom.clone();
         let d = dom.borrow_mut();
@@ -247,24 +627,22 @@ impl DOMHandle {
         dom: SharedDom,
     ) -> swiftforge_js::Result<Value> {
         match method {
-            "appendChild" => {
-                match args.first() {
-                    Some(a) => match adopt_opt(docs, doc_key, &mut *d, a) {
-                        Some(c) => {
-                            d.append(node, c);
-                            Ok(args.first().cloned().unwrap_or(Value::Null))
-                        }
-                        None => Ok(Value::Null),
-                    },
+            "appendChild" => match args.first() {
+                Some(a) => match adopt_opt(docs, doc_key, &mut *d, a) {
+                    Some(c) => {
+                        append_unwrapped(&mut d, node, c);
+                        Ok(args.first().cloned().unwrap_or(Value::Null))
+                    }
                     None => Ok(Value::Null),
-                }
-            }
+                },
+                None => Ok(Value::Null),
+            },
             "insertBefore" => {
                 let reference = args.get(1).and_then(unwrap_node);
                 match args.first() {
                     Some(a) => match adopt_opt(docs, doc_key, &mut *d, a) {
                         Some(c) => {
-                            d.insert_before(node, c, reference);
+                            insert_unwrapped_before(&mut d, node, c, reference);
                             Ok(args.first().cloned().unwrap_or(Value::Null))
                         }
                         None => Ok(Value::Null),
@@ -274,7 +652,9 @@ impl DOMHandle {
             }
             "removeChild" => {
                 let child = args.first().and_then(unwrap_node);
-                if let Some(c) = child { d.remove(c); }
+                if let Some(c) = child {
+                    d.remove(c);
+                }
                 Ok(args.first().cloned().unwrap_or(Value::Null))
             }
             "insertAdjacentHTML" => {
@@ -310,7 +690,10 @@ impl DOMHandle {
                     "afterend" => {
                         if let Some(parent) = d.node(node).parent() {
                             let sibs = d.node(parent).children().to_vec();
-                            let next = sibs.iter().position(|&c| c == node).and_then(|i| sibs.get(i + 1).copied());
+                            let next = sibs
+                                .iter()
+                                .position(|&c| c == node)
+                                .and_then(|i| sibs.get(i + 1).copied());
                             for k in kids {
                                 let c = copy_node_to(&frag, k, &mut d);
                                 d.insert_before(parent, c, next);
@@ -321,11 +704,14 @@ impl DOMHandle {
                 }
                 Ok(Value::Undefined)
             }
-            "remove" => { d.remove(node); Ok(Value::Undefined) }
+            "remove" => {
+                d.remove(node);
+                Ok(Value::Undefined)
+            }
             "append" => {
                 for a in &args {
                     let id = adopt_node(docs, doc_key, &mut *d, a);
-                    d.append(node, id);
+                    append_unwrapped(&mut d, node, id);
                 }
                 Ok(Value::Undefined)
             }
@@ -333,7 +719,7 @@ impl DOMHandle {
                 let first = d.node(node).children().first().copied();
                 for a in &args {
                     let id = adopt_node(docs, doc_key, &mut *d, a);
-                    d.insert_before(node, id, first);
+                    insert_unwrapped_before(&mut d, node, id, first);
                 }
                 Ok(Value::Undefined)
             }
@@ -345,7 +731,10 @@ impl DOMHandle {
             }
             "getAttribute" => {
                 let name = args.first().map(|v| v.to_string()).unwrap_or_default();
-                Ok(match d.node(node).attributes().get(&name) { Some(v) => Value::string(v), None => Value::Null })
+                Ok(match d.node(node).attributes().get(&name) {
+                    Some(v) => Value::string(v),
+                    None => Value::Null,
+                })
             }
             "hasAttribute" => {
                 let name = args.first().map(|v| v.to_string()).unwrap_or_default();
@@ -358,10 +747,12 @@ impl DOMHandle {
             }
             "replaceChildren" => {
                 let children: Vec<NodeId> = d.node(node).children().to_vec();
-                for c in children { d.remove(c); }
+                for c in children {
+                    d.remove(c);
+                }
                 for a in &args {
                     let id = adopt_node(docs, doc_key, &mut *d, a);
-                    d.append(node, id);
+                    append_unwrapped(&mut d, node, id);
                 }
                 Ok(Value::Undefined)
             }
@@ -371,7 +762,7 @@ impl DOMHandle {
                     let refchild = pos.and_then(|p| d.node(parent).children().get(p).copied());
                     for a in &args {
                         let id = adopt_node(docs, doc_key, &mut *d, a);
-                        match refchild { Some(r) => d.insert_before(parent, id, Some(r)), None => d.append(parent, id) }
+                        insert_unwrapped_before(&mut d, parent, id, refchild);
                     }
                     d.remove(node);
                 }
@@ -381,12 +772,25 @@ impl DOMHandle {
                 let deep = args.first().map(|v| v.is_truthy()).unwrap_or(false);
                 let kind = d.node(node).kind();
                 let cloned = match kind {
-                    NodeKind::Element => { let t = d.node(node).tag().unwrap_or("div").to_string(); let c = d.create_element(&t); copy_attrs(&mut *d, node, c); c }
-                    NodeKind::Text => { let t = d.node(node).text().unwrap_or("").to_string(); d.create_text(&t) },
-                    NodeKind::Comment => { let t = d.node(node).text().unwrap_or("").to_string(); d.create_comment(&t) },
+                    NodeKind::Element => {
+                        let t = d.node(node).tag().unwrap_or("div").to_string();
+                        let c = d.create_element(&t);
+                        copy_attrs(&mut *d, node, c);
+                        c
+                    }
+                    NodeKind::Text => {
+                        let t = d.node(node).text().unwrap_or("").to_string();
+                        d.create_text(&t)
+                    }
+                    NodeKind::Comment => {
+                        let t = d.node(node).text().unwrap_or("").to_string();
+                        d.create_comment(&t)
+                    }
                     NodeKind::Document => d.root(),
                 };
-                if deep { clone_children(&mut *d, node, cloned); }
+                if deep {
+                    clone_children(&mut *d, node, cloned);
+                }
                 let key = doc_key;
                 let dom2 = dom.clone();
                 // can't wrap while borrowed; defer
@@ -400,34 +804,64 @@ impl DOMHandle {
                 let found = d.get_element_by_id(root, &id);
                 let dom2 = dom.clone();
                 drop(d);
-                return Ok(match found { Some(nid) => wrap_node_keyed(&dom2, doc_key, nid), None => Value::Null });
+                return Ok(match found {
+                    Some(nid) => wrap_node_keyed(&dom2, doc_key, nid),
+                    None => Value::Null,
+                });
             }
             "querySelector" => {
                 let sel = args.first().map(|v| v.to_string()).unwrap_or_default();
-                let scope = if d.node(node).kind() == NodeKind::Document { d.root() } else { node };
+                let scope = if d.node(node).kind() == NodeKind::Document {
+                    d.root()
+                } else {
+                    node
+                };
                 let m = query_all(&d, scope, &sel);
                 let dom2 = dom.clone();
                 drop(d);
-                return Ok(m.first().map(|&n| wrap_node_keyed(&dom2, doc_key, n)).unwrap_or(Value::Null));
+                return Ok(m
+                    .first()
+                    .map(|&n| wrap_node_keyed(&dom2, doc_key, n))
+                    .unwrap_or(Value::Null));
             }
             "querySelectorAll" => {
                 let sel = args.first().map(|v| v.to_string()).unwrap_or_default();
-                let scope = if d.node(node).kind() == NodeKind::Document { d.root() } else { node };
+                let scope = if d.node(node).kind() == NodeKind::Document {
+                    d.root()
+                } else {
+                    node
+                };
                 let m = query_all(&d, scope, &sel);
                 let dom2 = dom.clone();
                 drop(d);
                 if std::env::var("SF_DEBUG_QSA").is_ok() {
                     eprintln!("QSA sel={:?} matches={}", sel, m.len());
                 }
-                return Ok(Value::array(m.into_iter().map(|n| wrap_node_keyed(&dom2, doc_key, n)).collect()));
+                return Ok(Value::array(
+                    m.into_iter()
+                        .map(|n| wrap_node_keyed(&dom2, doc_key, n))
+                        .collect(),
+                ));
             }
             "getElementsByTagName" => {
                 let tag = args.first().map(|v| v.to_string()).unwrap_or_default();
-                let scope = if d.node(node).kind() == NodeKind::Document { d.root() } else { node };
-                let m: Vec<NodeId> = d.descendants(scope).into_iter().filter(|&id| tag == "*" || d.node(id).tag() == Some(tag.as_str())).collect();
+                let scope = if d.node(node).kind() == NodeKind::Document {
+                    d.root()
+                } else {
+                    node
+                };
+                let m: Vec<NodeId> = d
+                    .descendants(scope)
+                    .into_iter()
+                    .filter(|&id| tag == "*" || d.node(id).tag() == Some(tag.as_str()))
+                    .collect();
                 let dom2 = dom.clone();
                 drop(d);
-                return Ok(Value::array(m.into_iter().map(|n| wrap_node_keyed(&dom2, doc_key, n)).collect()));
+                return Ok(Value::array(
+                    m.into_iter()
+                        .map(|n| wrap_node_keyed(&dom2, doc_key, n))
+                        .collect(),
+                ));
             }
             "createElement" => {
                 let tag = args.first().map(|v| v.to_string()).unwrap_or_default();
@@ -458,29 +892,52 @@ impl DOMHandle {
             }
             "getBoundingClientRect" => {
                 let rect = Value::object();
-                for (k, v) in [("x", 0.0), ("y", 0.0), ("top", 0.0), ("left", 0.0), ("right", 0.0), ("bottom", 0.0), ("width", 0.0), ("height", 0.0)] {
+                for (k, v) in [
+                    ("x", 0.0),
+                    ("y", 0.0),
+                    ("top", 0.0),
+                    ("left", 0.0),
+                    ("right", 0.0),
+                    ("bottom", 0.0),
+                    ("width", 0.0),
+                    ("height", 0.0),
+                ] {
                     rect.as_object().borrow_mut().set(k, Value::Number(v));
                 }
                 Ok(rect)
             }
-            "focus" => { Ok(Value::Undefined) }
-            "blur" => { Ok(Value::Undefined) }
-            "click" => { Ok(Value::Undefined) }
+            "focus" => Ok(Value::Undefined),
+            "blur" => Ok(Value::Undefined),
+            "click" => Ok(Value::Undefined),
             "getElementsByClassName" => {
                 let class = args.first().map(|v| v.to_string()).unwrap_or_default();
-                let scope = if d.node(node).kind() == NodeKind::Document { d.root() } else { node };
-                let m: Vec<NodeId> = d.descendants(scope).into_iter().filter(|&id| {
-                    let cls = d.node(id).attributes().get("class").unwrap_or("");
-                    cls.split_ascii_whitespace().any(|c| c == class)
-                }).collect();
+                let scope = if d.node(node).kind() == NodeKind::Document {
+                    d.root()
+                } else {
+                    node
+                };
+                let m: Vec<NodeId> = d
+                    .descendants(scope)
+                    .into_iter()
+                    .filter(|&id| {
+                        let cls = d.node(id).attributes().get("class").unwrap_or("");
+                        cls.split_ascii_whitespace().any(|c| c == class)
+                    })
+                    .collect();
                 let dom2 = dom.clone();
                 drop(d);
-                return Ok(Value::array(m.into_iter().map(|n| wrap_node_keyed(&dom2, doc_key, n)).collect()));
+                return Ok(Value::array(
+                    m.into_iter()
+                        .map(|n| wrap_node_keyed(&dom2, doc_key, n))
+                        .collect(),
+                ));
             }
             "matches" => {
                 let sel = args.first().map(|v| v.to_string()).unwrap_or_default();
                 let parsed = swiftforge_css::parse_selector(sel.trim());
-                let matches = parsed.map(|s| swiftforge_css::matches_selector(&d, &s, node)).unwrap_or(false);
+                let matches = parsed
+                    .map(|s| swiftforge_css::matches_selector(&d, &s, node))
+                    .unwrap_or(false);
                 Ok(Value::Bool(matches))
             }
             "closest" => {
@@ -499,7 +956,9 @@ impl DOMHandle {
                 }
                 let dom2 = dom.clone();
                 drop(d);
-                return Ok(result.map(|n| wrap_node_keyed(&dom2, doc_key, n)).unwrap_or(Value::Null));
+                return Ok(result
+                    .map(|n| wrap_node_keyed(&dom2, doc_key, n))
+                    .unwrap_or(Value::Null));
             }
             "contains" => {
                 let other = args.first().and_then(unwrap_node);
@@ -552,7 +1011,7 @@ impl DOMHandle {
                                 // Disconnected or siblings - determine order
                                 // For simplicity, assume disconnected
                                 position |= 0x01; // DOCUMENT_POSITION_DISCONNECTED
-                                // Try to determine preceding/following by tree order
+                                                  // Try to determine preceding/following by tree order
                                 let node_ancestors: Vec<NodeId> = {
                                     let mut v = Vec::new();
                                     let mut cur = Some(node);
@@ -582,8 +1041,10 @@ impl DOMHandle {
                                 if let Some(common_ancestor) = common {
                                     // Get children of common ancestor in order
                                     let children = d.node(common_ancestor).children();
-                                    let node_idx = children.iter().position(|&c| node_ancestors.contains(&c));
-                                    let other_idx = children.iter().position(|&c| other_ancestors.contains(&c));
+                                    let node_idx =
+                                        children.iter().position(|&c| node_ancestors.contains(&c));
+                                    let other_idx =
+                                        children.iter().position(|&c| other_ancestors.contains(&c));
                                     if let (Some(ni), Some(oi)) = (node_idx, other_idx) {
                                         if ni < oi {
                                             position |= 0x02; // PRECEDING
@@ -612,7 +1073,10 @@ impl DOMHandle {
                 let old_child = args.get(1).and_then(unwrap_node);
                 if let Some(old_c) = old_child {
                     if let Some(parent) = d.node(old_c).parent() {
-                        if let Some(new_c) = args.first().and_then(|a| adopt_opt(docs, doc_key, &mut *d, a)) {
+                        if let Some(new_c) = args
+                            .first()
+                            .and_then(|a| adopt_opt(docs, doc_key, &mut *d, a))
+                        {
                             d.insert_before(parent, new_c, Some(old_c));
                             d.remove(old_c);
                         }
@@ -620,7 +1084,10 @@ impl DOMHandle {
                 }
                 Ok(Value::Undefined)
             }
-            _ => Err(swiftforge_js::Error::new(format!("Method '{}' not implemented", method))),
+            _ => Err(swiftforge_js::Error::new(format!(
+                "Method '{}' not implemented",
+                method
+            ))),
         }
     }
 }

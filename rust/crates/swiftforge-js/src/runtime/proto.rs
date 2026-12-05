@@ -17,6 +17,20 @@ pub(crate) fn set_fn_prop(f: &Rc<Function>, key: &str, v: Value) {
     });
 }
 
+/// Set an accessor on a function value (`static get x(){}` on a class).
+pub(crate) fn set_fn_getter(f: &Rc<Function>, key: &str, getter: Value) {
+    let ptr = Rc::as_ptr(f) as usize;
+    FN_GETTERS.with(|m| {
+        m.borrow_mut().entry(ptr).or_default().borrow_mut().insert(key.to_string(), getter);
+    });
+}
+
+/// The accessor installed on a function value for `key`, if any.
+pub(crate) fn fn_getter(f: &Rc<Function>, key: &str) -> Option<Value> {
+    let ptr = Rc::as_ptr(f) as usize;
+    FN_GETTERS.with(|m| m.borrow().get(&ptr).and_then(|g| g.borrow().get(key).cloned()))
+}
+
 pub(crate) fn fn_proto_get_or_create(f: &Rc<Function>) -> Value {
     let ptr = Rc::as_ptr(f) as usize;
     FN_PROTOS.with(|m| {

@@ -135,6 +135,10 @@ pub struct LayoutBox {
     pub margin_auto_right: bool,
     /// underline text
     pub text_decoration: bool,
+    /// `letter-spacing` in px: added between the characters of this box's text.
+    pub letter_spacing: f32,
+    /// `word-spacing` in px: added at every word gap of this box's text.
+    pub word_spacing: f32,
     /// For grid containers: number of columns.
     pub grid_columns: u32,
     /// For grid items: how many column tracks this item spans (`grid-column`).
@@ -184,6 +188,10 @@ pub struct TextRunSpec {
     pub font: swiftforge_text::FontSpec,
     pub color: (u8, u8, u8),
     pub font_size: f32,
+    /// `letter-spacing` of this stretch (px), so a span can add its own tracking.
+    pub letter_spacing: f32,
+    /// `word-spacing` of this stretch (px).
+    pub word_spacing: f32,
 }
 
 /// A stretch of one painted line. Lines are split at run boundaries, so every
@@ -195,10 +203,15 @@ pub struct TextPiece {
     pub end: usize,
     /// Left edge relative to the line's left edge.
     pub x: f32,
+    /// Advance of this piece, tracking and word spacing included.
     pub width: f32,
     pub font: swiftforge_text::FontSpec,
     pub color: (u8, u8, u8),
     pub font_size: f32,
+    /// `letter-spacing` (px) this piece is set with.
+    pub letter_spacing: f32,
+    /// `word-spacing` (px) this piece is set with.
+    pub word_spacing: f32,
 }
 
 /// A single line of text within a text box.

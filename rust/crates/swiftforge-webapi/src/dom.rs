@@ -40,7 +40,9 @@ pub fn wrap_node_keyed(dom: &SharedDom, doc_key: usize, id: NodeId) -> Value {
         .set(DOC_KEY_PROP, Value::Number(doc_key as f64));
     let tag = dom.borrow().node(id).tag().map(|s| s.to_string());
     if let Some(tag) = tag {
-        obj.as_object().borrow_mut().set("__tag", Value::string(tag));
+        obj.as_object()
+            .borrow_mut()
+            .set("__tag", Value::string(tag));
     }
     obj
 }
@@ -95,15 +97,15 @@ pub struct DOMHandle {
     pub docs: DocRegistry,
 }
 
-mod handle;
-mod snapshot;
-mod serialize;
 mod bind;
-mod style;
+mod handle;
 mod selector;
+mod serialize;
+mod snapshot;
+mod style;
 
-pub(crate) use snapshot::*;
-pub(crate) use serialize::*;
 pub use bind::*;
-pub(crate) use style::*;
 pub(crate) use selector::*;
+pub(crate) use serialize::*;
+pub(crate) use snapshot::*;
+pub(crate) use style::*;

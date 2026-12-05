@@ -1056,6 +1056,7 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
                 font: face1,
                 color: c1,
                 text: t1,
+                ..
             },
             Paint::TextRun {
                 x: x2,
@@ -1064,6 +1065,7 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
                 font: face2,
                 color: c2,
                 text: t2,
+                ..
             },
         ) if x1 == x2 && f1 == f2 && face1 == face2 && c1 == c2 && t1 == t2 => Some(y2 - y1),
         _ => None,
@@ -1630,6 +1632,8 @@ mod damage_tests {
                 font: Default::default(),
                 color: (0, 0, 0),
                 text: "hello".into(),
+                letter_spacing: 0.0,
+                word_spacing: 0.0,
             },
         }]);
         let after = list(vec![DisplayItem {
@@ -1642,6 +1646,8 @@ mod damage_tests {
                 font: Default::default(),
                 color: (0, 0, 0),
                 text: "world".into(),
+                letter_spacing: 0.0,
+                word_spacing: 0.0,
             },
         }]);
         assert!(list_damage(Some(&before), Some(&after), 200, 150)

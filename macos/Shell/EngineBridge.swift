@@ -299,6 +299,21 @@ final class Page {
         }
     }
 
+    /// Reload the current history entry on the engine queue, reporting the
+    /// failure message (nil on success) back on the main thread.
+    func reloadAsync(completion: @escaping (String?) -> Void) {
+        guard let handle else {
+            completion("invalid handle")
+            return
+        }
+        let done = UncheckedSendable(value: completion)
+        SFEngineThread.async {
+            let st = sf_page_reload(handle)
+            let failure = st.code == 0 ? nil : (SFResult.lastError() ?? "reload failed")
+            DispatchQueue.main.async { done.value(failure) }
+        }
+    }
+
     func goForwardAsync(completion: @escaping (Bool) -> Void) {
         guard let handle, let eng = engine.raw else {
             completion(false)
@@ -411,18 +426,16 @@ final class Page {
         return SFEngineThread.sync { sf_page_display_items(handle) }
     }
 
-    /// Copy rendered RGBA pixels into a newly allocated buffer.
-    func copyPixels() -> [UInt8]? {
-        guard let handle else { return nil }
+    /// Copy the rendered RGBA pixels into `dst` (needs `width*height*4` bytes).
+    /// The caller owns the buffer, so a host can reuse one per frame instead of
+    /// allocating, filling and copying an 18 MB array at 2x.
+    func copyPixels(into dst: UnsafeMutableRawPointer, capacity: Int) -> Bool {
+        guard let handle else { return false }
         return SFEngineThread.sync {
-            let w = sf_page_width(handle), h = sf_page_height(handle)
-            guard w > 0, h > 0 else { return nil }
-            let count = Int(w * h * 4)
-            var buf = [UInt8](repeating: 255, count: count)
-            let n = buf.withUnsafeMutableBytes { raw -> Int in
-                sf_page_copy_pixels(handle, raw.baseAddress?.assumingMemoryBound(to: UInt8.self), count)
-            }
-            return n == count ? buf : nil
+            let count = Int(sf_page_width(handle)) * Int(sf_page_height(handle)) * 4
+            guard count > 0, count <= capacity else { return false }
+            let n = sf_page_copy_pixels(handle, dst.assumingMemoryBound(to: UInt8.self), count)
+            return n == count
         }
     }
 

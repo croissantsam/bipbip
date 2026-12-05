@@ -32,33 +32,6 @@ pub(crate) fn json_stringify(v: &Value) -> String {
     }
 }
 
-/// Extract parenthesized subpatterns from a regex source for callback args.
-pub(crate) fn regex_group_patterns(src: &str) -> Vec<String> {
-    let chars: Vec<char> = src.chars().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '\\' {
-            i += 2;
-            continue;
-        }
-        if chars[i] == '(' {
-            let start = i + 1;
-            let mut depth = 1;
-            i += 1;
-            while i < chars.len() && depth > 0 {
-                if chars[i] == '\\' { i += 2; continue; }
-                if chars[i] == '(' { depth += 1; }
-                if chars[i] == ')' { depth -= 1; }
-                if depth > 0 { i += 1; }
-            }
-            out.push(chars[start..i.min(chars.len())].iter().collect());
-        }
-        i += 1;
-    }
-    out
-}
-
 /// Minimal JSON.parse: objects, arrays, strings, numbers, bools, null.
 pub(crate) fn json_parse(s: &str) -> Value {
     let b: Vec<char> = s.chars().collect();

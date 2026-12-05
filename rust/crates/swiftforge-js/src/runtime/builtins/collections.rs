@@ -181,6 +181,21 @@ impl<'a> Interpreter<'a> {
                 Ok(Value::Promise(promise))
             },
         ))));
+        // `import.meta` parses to a member read on the `import` function, so
+        // the per-module object comes from a native getter that sees which
+        // module is being evaluated.
+        if let Value::Function(f) = &import_fn {
+            set_fn_getter(f, "meta", Value::Function(Rc::new(Function::Native(Box::new(
+                |it, _t, _a| {
+                    let meta = Value::object();
+                    meta.as_object().borrow_mut().set(
+                        "url",
+                        Value::string(it.current_module.clone().unwrap_or_default()),
+                    );
+                    Ok(meta)
+                },
+            )))));
+        }
         self.global.borrow_mut().define("import".to_string(), import_fn);
     }
 

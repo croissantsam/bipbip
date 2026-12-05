@@ -44,7 +44,15 @@ impl Parser {
 
     pub(crate) fn parse_stmt(&mut self) -> Result<Stmt> {
         match self.peek().clone() {
-            TokenKind::Import => self.parse_import(),
+            TokenKind::Import => match self.tokens.get(self.pos + 1).map(|t| &t.kind) {
+                // `import(...)` and `import.meta` are expressions, not declarations.
+                Some(TokenKind::LParen | TokenKind::Dot) => {
+                    let e = self.parse_expr()?;
+                    self.eat(&TokenKind::Semicolon);
+                    Ok(Stmt::Expr(e))
+                }
+                _ => self.parse_import(),
+            },
             TokenKind::Export => self.parse_export(),
             TokenKind::Let | TokenKind::Const | TokenKind::Var => self.parse_var_decl(),
             TokenKind::Function => self.parse_function_decl(),
@@ -395,6 +403,14 @@ impl Parser {
             }
             self.expect(&TokenKind::RBrace, "'}'")?;
             let init = if self.eat(&TokenKind::Assign) { Some(self.parse_assign()?) } else { None };
+            // Keys bound explicitly above; a rest element must exclude them.
+            let rest_exclusions: Vec<Expr> = props
+                .iter()
+                .map(|(key, _n, _d, _ne, computed_key)| match computed_key {
+                    Some(e) => e.clone(),
+                    None => Expr::String(key.clone()),
+                })
+                .collect();
             let mut stmts = vec![Stmt::VarDecl { kind, name: tmp.clone(), init }];
             for (key, varname, default, nested, computed_key) in props {
                 stmts.extend(nested);
@@ -423,21 +439,61 @@ impl Parser {
                     stmts.push(Stmt::VarDecl { kind, name: varname, init: Some(init_expr) });
                 }
             }
-            // Handle rest element
+            // Handle rest element: `{ a, ...rest }` binds every own enumerable
+            // key of the source **except** the ones destructured above.
             if let Some(rest_name) = rest_name {
-                // Simplified: rest = Object.assign({}, tmp)
-                // A full implementation would need to exclude already-destructured properties
-                stmts.push(Stmt::VarDecl { kind,
-                    name: rest_name,
-                    init: Some(Expr::Call {
-                        callee: Box::new(Expr::Member {
-                            object: Box::new(Expr::Ident("Object".to_string())),
-                            property: Box::new(Expr::String("assign".to_string())),
-                            computed: false,
-                        }),
-                        args: vec![Expr::Object(vec![]), Expr::Ident(tmp)],
-                        line: self.line(),
+                stmts.push(Stmt::VarDecl {
+                    kind,
+                    name: rest_name.clone(),
+                    init: Some(Expr::Object(vec![])),
+                });
+                let kvar = format!("__dk{}", self.pos);
+                let key = || Expr::Ident(kvar.clone());
+                // `__dk === "a" || __dk === "b"`: true for the keys bound above.
+                let excluded = rest_exclusions.into_iter().fold(None, |acc, kexpr| {
+                    let test = Expr::Binary {
+                        op: BinaryOp::EqEqEq,
+                        left: Box::new(key()),
+                        right: Box::new(kexpr),
+                    };
+                    Some(match acc {
+                        Some(t) => Expr::Logical {
+                            op: LogicalOp::Or,
+                            left: Box::new(t),
+                            right: Box::new(test),
+                        },
+                        None => test,
+                    })
+                });
+                let copy = Stmt::Expr(Expr::Assign {
+                    op: AssignOp::Assign,
+                    target: Box::new(Expr::Member {
+                        object: Box::new(Expr::Ident(rest_name)),
+                        property: Box::new(key()),
+                        computed: true,
                     }),
+                    value: Box::new(Expr::Member {
+                        object: Box::new(Expr::Ident(tmp.clone())),
+                        property: Box::new(key()),
+                        computed: true,
+                    }),
+                });
+                // `for..in` only enumerates the source's own keys, so the rest
+                // object inherits nothing; only the explicitly bound keys are
+                // skipped — and with no bound keys every key is copied.
+                let body = match excluded {
+                    Some(ex) => Stmt::If {
+                        test: Expr::Unary { op: UnaryOp::Not, expr: Box::new(ex) },
+                        consequent: Box::new(copy),
+                        alternate: None,
+                    },
+                    None => copy,
+                };
+                stmts.push(Stmt::ForIn {
+                    var: kvar,
+                    kind: None,
+                    object: Expr::Ident(tmp),
+                    body: Box::new(body),
                 });
             }
             return Ok(stmts);

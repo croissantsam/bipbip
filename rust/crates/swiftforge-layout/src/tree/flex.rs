@@ -1,6 +1,16 @@
 use super::*;
 
 impl<'a> Builder<'a> {
+    /// A flex item's `order` (default 0).
+    fn order_of(&self, id: NodeId) -> i64 {
+        match self.style(id).and_then(|style| style.get("order")) {
+            Some(Value::Number(n)) => *n as i64,
+            Some(Value::Length(n, _)) => *n as i64,
+            Some(Value::Ident(s)) | Some(Value::Raw(s)) => s.trim().parse().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
     /// Lay out a flex container (single line, row or column). Children are
     /// sized to their content (or explicit width/height) and positioned along
     /// the main axis; the container's main size is the sum of children.
@@ -73,7 +83,17 @@ impl<'a> Builder<'a> {
         };
 
         let node = self.doc.node(id);
-        let child_ids: Vec<NodeId> = node.children().to_vec();
+        let source_ids: Vec<NodeId> = node.children().to_vec();
+        // `order`: the items are laid out — and painted, since the display list
+        // walks this tree — in ascending `order`. A stable sort keeps the source
+        // order for items with the same value (the default, 0).
+        let mut ordered: Vec<(i64, usize, NodeId)> = source_ids
+            .iter()
+            .enumerate()
+            .map(|(index, &child)| (self.order_of(child), index, child))
+            .collect();
+        ordered.sort_by_key(|(order, index, _)| (*order, *index));
+        let child_ids: Vec<NodeId> = ordered.into_iter().map(|(_, _, child)| child).collect();
         let mut children = Vec::new();
         // Each built child with its flex-grow factor (0 = fixed size).
         let mut child_nodes: Vec<(NodeId, f32)> = Vec::new();

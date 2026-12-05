@@ -13,8 +13,8 @@ use swiftforge_dom::{Document, NodeId};
 use swiftforge_js::{Context, Function, Interpreter, Object, Value};
 
 use crate::dom::{
-    bind_dom, build_snapshot, snapshot_node, unwrap_doc_key, unwrap_node, wrap_node_keyed, DocRegistry,
-    DOMHandle, DOM_NODE_CLASS, NodeSnapshot,
+    bind_dom, build_detached, build_snapshot, snapshot_node, unwrap_doc_key, unwrap_node,
+    wrap_node_keyed, DOMHandle, DocRegistry, NodeSnapshot, DOM_NODE_CLASS,
 };
 use crate::timers::TimerQueue;
 
@@ -158,7 +158,8 @@ pub struct WebState {
     pub dom: Rc<RefCell<Document>>,
     pub timers: RefCell<TimerQueue>,
     /// Event handlers: (doc_key, NodeId, event_type, callback).
-    pub handlers: RefCell<Vec<(usize, NodeId, String, Value)>>,
+    /// Registered DOM listeners: `(docKey, node, type, callback, capture)`.
+    pub handlers: RefCell<Vec<(usize, NodeId, String, Value, bool)>>,
     /// Registered custom element constructors by tag name.
     pub custom_elements: RefCell<std::collections::HashMap<String, Value>>,
     /// Shadow roots by (docKey, host NodeId).
@@ -206,9 +207,16 @@ pub struct WebState {
     /// Monotonic origin for `performance.now()` (real elapsed wall-clock ms,
     /// independent of the virtual timer/RAF clock).
     pub perf_start: std::time::Instant,
-    /// Event-loop pump watchdog: remaining pumps and exhaustion flag.
+    /// Event-loop pump watchdog: the timer fires the whole document may still
+    /// spend in [`crate::EventLoop::pump`], whether it runs one module or fifty.
+    /// Zero means the allowance is gone; a frame or an event dispatch renews it
+    /// ([`WebContext::renew_pump_allowance`]).
     pub pump_budget: std::cell::Cell<u64>,
-    pub pump_exhausted: std::cell::Cell<bool>,
+    /// Timer callbacks fired so far (diagnostics and tests).
+    pub pump_fires: std::cell::Cell<u64>,
+    /// Overrides [`crate::PUMP_MS`] for this document (hosts and tests); `None`
+    /// falls back to `SF_PUMP_MS` and the engine default.
+    pub pump_slice: std::cell::Cell<Option<std::time::Duration>>,
     /// Step budget for nested-frame child scripts (watchdog).
     pub child_step_budget: std::cell::Cell<u64>,
     /// Currently executing classic `<script>` element (`document.currentScript`).
@@ -270,10 +278,10 @@ pub struct WebContext {
     dom_handle: DOMHandle,
 }
 
-mod install;
-mod events;
 mod context_impl;
+mod events;
 mod frames;
+mod install;
 mod storage;
 
 pub(crate) use events::*;

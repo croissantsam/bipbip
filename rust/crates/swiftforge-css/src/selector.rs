@@ -1,9 +1,90 @@
 //! Selector representation and matching.
 //!
-//! M1 supports: type, class, id, universal, and descendant combinators forming
-//! a compound-to-compound chain. Matching walks right-to-left.
+//! Supported: type, class, id and universal selectors; the four combinators;
+//! attribute selectors with every matching operator
+//! (`=`, `~=`, `|=`, `^=`, `$=`, `*=`, plus the `i` flag); the structural
+//! pseudo-classes (`:root`, `:first-child`, `:last-child`, `:only-child`,
+//! `:empty`, `:nth-child(An+B)`, `:nth-last-child`, `:first-of-type`,
+//! `:last-of-type`, `:only-of-type`, `:nth-of-type`, `:nth-last-of-type`);
+//! the logical pseudo-classes (`:is()`, `:where()`, `:not()`, `:has()`);
+//! the form states (`:checked`, `:disabled`, `:enabled`, `:required`,
+//! `:optional`); and the interaction states (`:hover`, `:active`, `:focus`,
+//! `:focus-visible`, `:focus-within`, `:target`) whose state the page sets
+//! before each cascade. Matching walks right-to-left.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 use swiftforge_dom::{Document, NodeId, NodeKind};
+
+use crate::selector_state::{
+    active_chain, focus_chain, hover_chain, target_id,
+};
+
+/// The matching operator of an attribute selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttrOp {
+    /// `[attr]` — the attribute exists, whatever its value is.
+    Present,
+    /// `[attr=value]`
+    Equals,
+    /// `[attr~=value]` — one of the space-separated words.
+    Includes,
+    /// `[attr|=value]` — the value, or a value starting with `value-`.
+    DashMatch,
+    /// `[attr^=value]`
+    Prefix,
+    /// `[attr$=value]`
+    Suffix,
+    /// `[attr*=value]`
+    Substring,
+}
+
+/// One attribute selector, e.g. `[data-role~="note" i]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttrSelector {
+    pub name: String,
+    pub op: AttrOp,
+    /// `None` for `[attr]`; `Some("")` is a real empty value (`[attr=""]`).
+    pub value: Option<String>,
+    /// `[... i]` compares ASCII case-insensitively.
+    pub case_insensitive: bool,
+}
+
+impl AttrSelector {
+    fn matches_value(&self, actual: &str) -> bool {
+        let want = match &self.value {
+            Some(v) => v,
+            None => return true,
+        };
+        if self.case_insensitive {
+            let actual = actual.to_ascii_lowercase();
+            let want = want.to_ascii_lowercase();
+            return self.compare(&actual, &want);
+        }
+        self.compare(actual, want)
+    }
+
+    fn compare(&self, actual: &str, want: &str) -> bool {
+        match self.op {
+            AttrOp::Present | AttrOp::Equals => actual == want,
+            // An empty word never matches, as in CSS.
+            AttrOp::Includes => {
+                !want.is_empty() && actual.split_ascii_whitespace().any(|w| w == want)
+            }
+            AttrOp::DashMatch => {
+                actual == want
+                    || (!want.is_empty()
+                        && actual.len() > want.len()
+                        && actual.starts_with(want)
+                        && actual.as_bytes()[want.len()] == b'-')
+            }
+            AttrOp::Prefix => !want.is_empty() && actual.starts_with(want),
+            AttrOp::Suffix => !want.is_empty() && actual.ends_with(want),
+            AttrOp::Substring => !want.is_empty() && actual.contains(want),
+        }
+    }
+}
 
 /// A compound selector: a sequence of simple selectors on one element.
 #[derive(Debug, Clone, Default)]
@@ -12,9 +93,8 @@ pub struct Compound {
     pub id: Option<String>,
     pub classes: Vec<String>,
     pub pseudos: Vec<String>,
-    /// Attribute selectors: `[name="value"]` or `[name]`.
-    /// `(name, value)`. `None` means the source had no `=` (`[attr]`, presence).
-    pub attrs: Vec<(String, Option<String>)>,
+    /// Attribute selectors. `None` value means presence (`[attr]`).
+    pub attrs: Vec<AttrSelector>,
 }
 
 impl Compound {
@@ -43,12 +123,15 @@ impl Compound {
                 return false;
             }
         }
-        for (name, want) in &self.attrs {
-            match (node.attributes().get(name), want) {
+        for attr in &self.attrs {
+            match node.attributes().get(&attr.name) {
                 // `[attr]` — presence only, whatever the value is.
-                (Some(_), None) => {}
-                (Some(actual), Some(value)) if actual == value => {}
-                _ => return false,
+                None => return false,
+                Some(actual) => {
+                    if !attr.matches_value(actual) {
+                        return false;
+                    }
+                }
             }
         }
         for pseudo in &self.pseudos {
@@ -60,124 +143,296 @@ impl Compound {
     }
 }
 
-thread_local! {
-    /// Elements `:hover` matches: the one under the pointer and its ancestors.
-    /// The page sets this before every cascade (like the animation clock), so a
-    /// later document can never inherit a stale pointer.
-    static HOVERED: std::cell::RefCell<Option<Vec<NodeId>>> = const {
-        std::cell::RefCell::new(None)
-    };
-}
-
 /// Set the elements `:hover` matches: the element under the pointer, innermost
 /// first, followed by its ancestors. `None` clears the pointer.
 pub fn set_hover_chain(nodes: Option<Vec<NodeId>>) {
-    HOVERED.with(|hovered| *hovered.borrow_mut() = nodes);
+    hover_chain::set(nodes);
+}
+
+/// Set the elements `:focus` matches: the focused element followed by its
+/// ancestors (which is also what `:focus-within` matches). `None` clears focus.
+pub fn set_focus_chain(nodes: Option<Vec<NodeId>>) {
+    focus_chain::set(nodes);
+}
+
+/// Set the elements `:active` matches (a pressed control and its ancestors).
+pub fn set_active_chain(nodes: Option<Vec<NodeId>>) {
+    active_chain::set(nodes);
+}
+
+/// Set the element the document's URL fragment points at (`:target`).
+pub fn set_target(node: Option<NodeId>) {
+    target_id::set(node);
 }
 
 fn is_hovered(id: NodeId) -> bool {
-    HOVERED.with(|hovered| {
-        hovered
-            .borrow()
-            .as_ref()
-            .map(|nodes| nodes.contains(&id))
-            .unwrap_or(false)
-    })
+    hover_chain::contains(id)
+}
+
+fn is_focused(id: NodeId) -> bool {
+    focus_chain::contains(id)
+}
+
+fn is_active(id: NodeId) -> bool {
+    active_chain::contains(id)
+}
+
+fn is_target(id: NodeId) -> bool {
+    target_id::get() == Some(id)
+}
+
+/// Element siblings of `id` in document order, plus its own position.
+fn element_siblings(doc: &Document, id: NodeId) -> Option<(Vec<NodeId>, usize)> {
+    let parent = doc.node(id).parent()?;
+    let siblings: Vec<NodeId> = doc
+        .node(parent)
+        .children()
+        .iter()
+        .copied()
+        .filter(|&c| doc.node(c).kind() == NodeKind::Element)
+        .collect();
+    let pos = siblings.iter().position(|&c| c == id)?;
+    Some((siblings, pos))
+}
+
+/// Positions (1-based) of `id` among its siblings, filtered to elements of the
+/// same tag when `same_type` is set.
+fn sibling_positions(doc: &Document, id: NodeId, same_type: bool) -> Option<(usize, usize)> {
+    let (siblings, pos) = element_siblings(doc, id)?;
+    if !same_type {
+        return Some((pos + 1, siblings.len()));
+    }
+    let tag = doc.node(id).tag()?.to_string();
+    let same: Vec<NodeId> = siblings
+        .into_iter()
+        .filter(|&c| doc.node(c).tag() == Some(tag.as_str()))
+        .collect();
+    let index = same.iter().position(|&c| c == id)?;
+    Some((index + 1, same.len()))
+}
+
+/// An `An+B` micro-syntax argument (`odd`, `even`, `2n+1`, `-n+3`, `4`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnB {
+    pub a: i64,
+    pub b: i64,
+}
+
+impl AnB {
+    /// Parse `An+B`, allowing the whitespace CSS allows around the sign.
+    pub fn parse(text: &str) -> Option<AnB> {
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let lower = compact.to_ascii_lowercase();
+        match lower.as_str() {
+            "odd" => return Some(AnB { a: 2, b: 1 }),
+            "even" => return Some(AnB { a: 2, b: 0 }),
+            _ => {}
+        }
+        let Some(n_at) = lower.find('n') else {
+            let b = lower.parse::<i64>().ok()?;
+            return Some(AnB { a: 0, b });
+        };
+        let (a_text, b_text) = (&lower[..n_at], &lower[n_at + 1..]);
+        let a = match a_text {
+            "" | "+" => 1,
+            "-" => -1,
+            other => other.parse::<i64>().ok()?,
+        };
+        let b = if b_text.is_empty() {
+            0
+        } else {
+            // The sign is required before the offset (`2n+1`, `2n - 1`).
+            b_text.parse::<i64>().ok()?
+        };
+        Some(AnB { a, b })
+    }
+
+    /// Does `index` (1-based) satisfy `index = a*k + b` for some `k >= 0`?
+    pub fn matches(&self, index: usize) -> bool {
+        let index = index as i64;
+        if self.a == 0 {
+            return index == self.b;
+        }
+        let diff = index - self.b;
+        diff % self.a == 0 && diff / self.a >= 0
+    }
 }
 
 /// Evaluate a supported pseudo-class on a node.
 fn matches_pseudo(doc: &Document, id: NodeId, pseudo: &str) -> bool {
     match pseudo {
         "root" => doc.node(id).parent() == Some(doc.root()),
-        "first-child" => {
-            if let Some(p) = doc.node(id).parent() {
-                matches!(doc.node(p).children().first(), Some(&first) if first == id)
-            } else {
-                false
-            }
-        }
-        "last-child" => {
-            if let Some(p) = doc.node(id).parent() {
-                matches!(doc.node(p).children().last(), Some(&last) if last == id)
-            } else {
-                false
-            }
-        }
+        "first-child" => sibling_positions(doc, id, false)
+            .map(|(pos, _)| pos == 1)
+            .unwrap_or(false),
+        "last-child" => sibling_positions(doc, id, false)
+            .map(|(pos, total)| pos == total)
+            .unwrap_or(false),
+        "only-child" => sibling_positions(doc, id, false)
+            .map(|(_, total)| total == 1)
+            .unwrap_or(false),
+        "first-of-type" => sibling_positions(doc, id, true)
+            .map(|(pos, _)| pos == 1)
+            .unwrap_or(false),
+        "last-of-type" => sibling_positions(doc, id, true)
+            .map(|(pos, total)| pos == total)
+            .unwrap_or(false),
+        "only-of-type" => sibling_positions(doc, id, true)
+            .map(|(_, total)| total == 1)
+            .unwrap_or(false),
+        "empty" => is_empty_element(doc, id),
         "hover" => is_hovered(id),
-        // Not tracked yet: the pointer is, the keyboard's focus/active state and
-        // visitedness are not.
-        "focus" | "active" | "visited" | "checked" | "disabled" | "enabled" => false,
-        "" => true, // empty pseudo (from "::") — no-op
+        "focus" | "focus-visible" | "focus-within" => is_focused(id),
+        "active" => is_active(id),
+        "target" => is_target(id),
+        // Visitedness lives in the embedder's session history, which the
+        // cascade cannot see, so `:visited` never matches rather than lying.
+        "visited" => false,
+        "checked" => {
+            let tag = doc.node(id).tag().unwrap_or("");
+            let attrs = doc.node(id).attributes();
+            matches!(tag, "input" | "option")
+                && (attrs.get("checked").is_some() || attrs.get("selected").is_some())
+        }
+        "disabled" => is_form_control(doc, id) && doc.node(id).attributes().get("disabled").is_some(),
+        "enabled" => is_form_control(doc, id) && doc.node(id).attributes().get("disabled").is_none(),
+        "required" => {
+            is_form_control(doc, id)
+                && doc.node(id).attributes().get("required").is_some()
+                && doc.node(id).attributes().get("disabled").is_none()
+        }
+        "optional" => {
+            is_form_control(doc, id)
+                && doc.node(id).attributes().get("required").is_none()
+                && doc.node(id).attributes().get("disabled").is_none()
+        }
+        "" => true,                 // empty pseudo (from "::") — no-op
         "before" | "after" => true, // pseudo-elements: match the originating element
         _ => {
-            // :nth-child(N) — 1-based index among element siblings.
-            if let Some(rest) = pseudo.strip_prefix("nth-child(") {
-                if let Some(num) = rest.strip_suffix(')') {
-                    if let Ok(want) = num.trim().parse::<usize>() {
-                        if let Some(p) = doc.node(id).parent() {
-                            let elems: Vec<NodeId> = doc.node(p).children().iter().copied()
-                                .filter(|&c| doc.node(c).kind() == NodeKind::Element).collect();
-                            return elems.iter().position(|&c| c == id).map(|i| i + 1) == Some(want);
-                        }
-                    }
-                }
-                return false;
+            if let Some(inner) = argument(pseudo, "nth-child") {
+                return nth_matches(doc, id, inner, false, false);
             }
-            // :not(simple-selector) — negate a tag/class/id match. Only a bare
-            // tag, `.class` or `#id` is evaluated; anything else
-            // (`:not([attr])`, `:not(a:hover)`) is unsupported and makes the
-            // rule not apply at all, instead of negating into "matches every
-            // element".
-            if let Some(rest) = pseudo.strip_prefix("not(") {
-                if let Some((is_class, is_id, name)) = not_argument(rest) {
-                    let mut comp = Compound::default();
-                    if is_class {
-                        comp.classes.push(name.to_string());
-                    } else if is_id {
-                        comp.id = Some(name.to_string());
-                    } else {
-                        comp.tag = Some(name.to_ascii_lowercase());
-                    }
-                    return !comp.matches(doc, id);
-                }
+            if let Some(inner) = argument(pseudo, "nth-last-child") {
+                return nth_matches(doc, id, inner, false, true);
+            }
+            if let Some(inner) = argument(pseudo, "nth-of-type") {
+                return nth_matches(doc, id, inner, true, false);
+            }
+            if let Some(inner) = argument(pseudo, "nth-last-of-type") {
+                return nth_matches(doc, id, inner, true, true);
+            }
+            if let Some(inner) = argument(pseudo, "not") {
+                return !selector_list(inner).iter().any(|s| s.matches(doc, id));
+            }
+            if let Some(inner) = argument(pseudo, "is") {
+                return selector_list(inner).iter().any(|s| s.matches(doc, id));
+            }
+            if let Some(inner) = argument(pseudo, "where") {
+                return selector_list(inner).iter().any(|s| s.matches(doc, id));
+            }
+            if let Some(inner) = argument(pseudo, "has") {
+                return has_relative(doc, id, inner);
             }
             false
         }
     }
 }
 
-/// Split the argument of `:not(...)` (still ending with `)`) into
-/// `(is_class, is_id, name)`. Returns `None` for an unterminated argument or
-/// anything that is not a bare tag, `.class` or `#id`.
-fn not_argument(inner: &str) -> Option<(bool, bool, &str)> {
-    let tok = inner.trim().strip_suffix(')')?.trim();
-    let (is_class, is_id, name) = if let Some(c) = tok.strip_prefix('.') {
-        (true, false, c)
-    } else if let Some(i) = tok.strip_prefix('#') {
-        (false, true, i)
-    } else {
-        (false, false, tok)
+/// The argument of `name(...)`, with the closing parenthesis removed.
+fn argument<'a>(pseudo: &'a str, name: &str) -> Option<&'a str> {
+    let rest = pseudo.strip_prefix(name)?.strip_prefix('(')?;
+    rest.strip_suffix(')')
+}
+
+fn is_form_control(doc: &Document, id: NodeId) -> bool {
+    matches!(
+        doc.node(id).tag().unwrap_or(""),
+        "input" | "button" | "select" | "textarea" | "option" | "optgroup" | "fieldset"
+    )
+}
+
+/// `:empty` — no element children and no text (comments and processing
+/// instructions do not count, but whitespace text does, as in CSS).
+fn is_empty_element(doc: &Document, id: NodeId) -> bool {
+    for &child in doc.node(id).children() {
+        match doc.node(child).kind() {
+            NodeKind::Element => return false,
+            NodeKind::Text => {
+                if doc.node(child).text().map(|t| !t.is_empty()).unwrap_or(false) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+fn nth_matches(doc: &Document, id: NodeId, inner: &str, same_type: bool, from_end: bool) -> bool {
+    let Some(anb) = AnB::parse(inner) else {
+        return false;
     };
-    let simple = !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '\\' | ':'));
-    if simple {
-        Some((is_class, is_id, name))
-    } else {
-        None
+    let Some((pos, total)) = sibling_positions(doc, id, same_type) else {
+        return false;
+    };
+    let index = if from_end { total - pos + 1 } else { pos };
+    anb.matches(index)
+}
+
+/// `:has(relative-selector-list)`: does the element have a descendant, child or
+/// sibling matching one of the selectors?
+fn has_relative(doc: &Document, id: NodeId, inner: &str) -> bool {
+    let inner = inner.trim();
+    let (combinator, rest) = match inner.chars().next() {
+        Some('>') => (Combinator::Child, inner[1..].trim()),
+        Some('+') => (Combinator::AdjacentSibling, inner[1..].trim()),
+        Some('~') => (Combinator::GeneralSibling, inner[1..].trim()),
+        _ => (Combinator::Descendant, inner),
+    };
+    let selectors = selector_list(rest);
+    if selectors.is_empty() {
+        return false;
+    }
+    let hit = |candidate: NodeId| selectors.iter().any(|s| s.matches(doc, candidate));
+    match combinator {
+        Combinator::Descendant => doc
+            .descendants(id)
+            .into_iter()
+            .any(|d| d != id && hit(d)),
+        Combinator::Child => doc
+            .node(id)
+            .children()
+            .iter()
+            .copied()
+            .filter(|&c| doc.node(c).kind() == NodeKind::Element)
+            .any(hit),
+        Combinator::AdjacentSibling => next_element_sibling(doc, id).map(hit).unwrap_or(false),
+        Combinator::GeneralSibling => match element_siblings(doc, id) {
+            Some((siblings, pos)) => siblings[pos + 1..].iter().copied().any(hit),
+            None => false,
+        },
     }
 }
 
-fn not_argument_specificity(inner: &str) -> Option<(u32, u32, u32)> {
-    let (is_class, is_id, _) = not_argument(inner)?;
-    Some(if is_class {
-        (0, 1, 0)
-    } else if is_id {
-        (1, 0, 0)
-    } else {
-        (0, 0, 1)
-    })
+thread_local! {
+    /// Selector lists written inside `:is()`, `:where()`, `:not()` and `:has()`,
+    /// parsed once per stylesheet instead of once per element.
+    static INNER_LISTS: RefCell<HashMap<String, Vec<Selector>>> = RefCell::new(HashMap::new());
+}
+
+/// Parse a selector list, memoizing the result for functional pseudo-classes.
+fn selector_list(text: &str) -> Vec<Selector> {
+    if let Some(cached) = INNER_LISTS.with(|c| c.borrow().get(text).cloned()) {
+        return cached;
+    }
+    let parsed = crate::parser::parse_selector_list(text);
+    INNER_LISTS.with(|c| c.borrow_mut().insert(text.to_string(), parsed.clone()));
+    parsed
+}
+
+fn next_element_sibling(doc: &Document, id: NodeId) -> Option<NodeId> {
+    let (siblings, pos) = element_siblings(doc, id)?;
+    siblings.get(pos + 1).copied()
 }
 
 /// A combinator between two compounds in a selector.
@@ -201,6 +456,10 @@ pub struct Selector {
 
 impl Selector {
     /// Specificity (a=id, b=class/attr/pseudo-class, c=type/pseudo-element).
+    ///
+    /// `:where()` contributes nothing, `:is()`/`:not()`/`:has()` carry the
+    /// specificity of their most specific argument, and a pseudo-element counts
+    /// as a type.
     pub fn specificity(&self) -> (u32, u32, u32) {
         let mut a = 0;
         let mut b = 0;
@@ -212,21 +471,10 @@ impl Selector {
             b += comp.classes.len() as u32;
             b += comp.attrs.len() as u32;
             for pseudo in &comp.pseudos {
-                if let Some(inner) = pseudo.strip_prefix("not(") {
-                    // `:not()` carries the specificity of its argument.
-                    match not_argument_specificity(inner) {
-                        Some((na, nb, nc)) => {
-                            a += na;
-                            b += nb;
-                            c += nc;
-                        }
-                        None => b += 1,
-                    }
-                } else if pseudo == "before" || pseudo == "after" {
-                    c += 1;
-                } else if !pseudo.is_empty() {
-                    b += 1;
-                }
+                let (na, nb, nc) = pseudo_specificity(pseudo);
+                a += na;
+                b += nb;
+                c += nc;
             }
             if comp.tag.is_some() {
                 c += 1;
@@ -237,6 +485,9 @@ impl Selector {
 
     /// Does this selector match `id` in `doc`?
     pub fn matches(&self, doc: &Document, id: NodeId) -> bool {
+        if self.compounds.is_empty() {
+            return false;
+        }
         self.matches_from(doc, id, self.compounds.len() - 1)
     }
 
@@ -301,17 +552,35 @@ impl Selector {
     }
 }
 
-/// Find the previous element sibling of `id`.
-fn prev_element_sibling(doc: &Document, id: NodeId) -> Option<NodeId> {
-    let parent = doc.node(id).parent()?;
-    let children = doc.node(parent).children();
-    let pos = children.iter().position(|&c| c == id)?;
-    for &c in children[..pos].iter().rev() {
-        if doc.node(c).kind() == NodeKind::Element {
-            return Some(c);
+/// The specificity a single pseudo-class contributes.
+fn pseudo_specificity(pseudo: &str) -> (u32, u32, u32) {
+    if argument(pseudo, "where").is_some() {
+        return (0, 0, 0);
+    }
+    for name in ["is", "not", "has"] {
+        if let Some(inner) = argument(pseudo, name) {
+            return selector_list(inner)
+                .iter()
+                .map(|s| s.specificity())
+                .max()
+                .unwrap_or((0, 0, 0));
         }
     }
-    None
+    if pseudo == "before" || pseudo == "after" {
+        return (0, 0, 1);
+    }
+    if pseudo.is_empty() {
+        return (0, 0, 0);
+    }
+    // Every other pseudo-class (`:root`, `:hover`, `:nth-child(...)`, …) counts
+    // as a class, exactly like CSS's (0,1,0).
+    (0, 1, 0)
+}
+
+/// Find the previous element sibling of `id`.
+fn prev_element_sibling(doc: &Document, id: NodeId) -> Option<NodeId> {
+    let (siblings, pos) = element_siblings(doc, id)?;
+    pos.checked_sub(1).and_then(|p| siblings.get(p).copied())
 }
 
 /// Convenience: does `selector` match `id`?

@@ -72,6 +72,206 @@ fn timers_fire_in_order() {
 }
 
 #[test]
+fn clear_timeout_cancels_and_set_interval_repeats_until_cleared() {
+    let (ctx, mut interp) = setup("<div></div>");
+    let prog = swiftforge_js::parse(
+        "let cancelled = setTimeout(function(){ console.log('never'); }, 5); \
+         clearTimeout(cancelled); \
+         let n = 0; \
+         let iv = setInterval(function(){ \
+             n = n + 1; console.log('tick' + n); \
+             if (n === 3) clearInterval(iv); \
+         }, 1); \
+         let raf = requestAnimationFrame(function(){ console.log('raf'); }); \
+         cancelAnimationFrame(raf);",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    assert_eq!(
+        ctx.state.console.borrow().join(","),
+        "tick1,tick2,tick3",
+        "the cleared timeout and the cancelled frame must not run, the interval must repeat 3 times"
+    );
+}
+
+#[test]
+fn xml_http_request_completes_synchronously_with_status_200() {
+    let (ctx, mut interp) = setup("<div></div>");
+    let prog = swiftforge_js::parse(
+        "let events = ''; \
+         let x = new XMLHttpRequest(); \
+         x.addEventListener('readystatechange', function(){ events = events + 'r' + this.readyState + ','; }); \
+         x.addEventListener('load', function(){ events = events + 'L'; }); \
+         x.addEventListener('loadend', function(){ events = events + 'E'; }); \
+         let before = x.readyState; \
+         x.open('GET', '/data.json'); \
+         let opened = x.readyState; \
+         x.send(); \
+         before + '|' + opened + '|' + events + '|' + x.status \
+           + '|' + x.statusText + '|' + x.readyState + '|' + typeof x.responseText",
+    )
+    .unwrap();
+    let out = interp.run(&prog).unwrap().to_string();
+    assert_eq!(
+        out, "0|1|r2,r3,r4,LE|200|OK|4|string",
+        "open moves to 1, each readystatechange sees the state the stub just set (2, 3, 4), then load/loadend fire once"
+    );
+}
+
+#[test]
+fn text_nodes_build_subtrees() {
+    let (ctx, mut interp) = setup("<div id='host'></div>");
+    let prog = swiftforge_js::parse(
+        "let host = document.getElementById('host'); \
+         let t = document.createTextNode('hi'); \
+         host.appendChild(t); \
+         host.childNodes.length + '|' + host.textContent + '|' + typeof document.createDocumentFragment",
+    )
+    .unwrap();
+    let v = EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    assert_eq!(v.to_string(), "1|hi|function");
+}
+
+#[test]
+fn document_fragments_collect_children_before_insertion() {
+    let (ctx, mut interp) = setup("<div id='host'></div>");
+    let prog = swiftforge_js::parse(
+        "let host = document.getElementById('host'); \
+         let frag = document.createDocumentFragment(); \
+         let a = document.createElement('p'); a.textContent = 'a'; \
+         frag.appendChild(a); \
+         host.appendChild(frag); \
+         host.children.length + '|' + host.textContent + '|' + frag.children.length",
+    )
+    .unwrap();
+    let v = EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    assert_eq!(v.to_string(), "1|a|0", "appending a fragment moves its children out of it");
+}
+
+#[test]
+fn fragments_unwrap_for_prepend_replace_children_and_replace_with() {
+    fn run(html: &str, js: &str) -> String {
+        let (ctx, mut interp) = setup(html);
+        let prog = swiftforge_js::parse(js).unwrap();
+        EventLoop::run(&mut interp, &ctx, &prog).unwrap().to_string()
+    }
+    // prepend: the fragment's children land before the existing ones.
+    assert_eq!(
+        run(
+            "<div id='host'><i>old</i></div>",
+            "let host = document.getElementById('host'); \
+             let f = document.createDocumentFragment(); \
+             let p = document.createElement('p'); p.textContent = 'pre'; \
+             f.appendChild(p); \
+             host.prepend(f); \
+             host.children.length + '|' + host.textContent + '|' + host.firstChild.tagName"
+        ),
+        "2|preold|P"
+    );
+    // replaceChildren: every fragment contributes its children, in order.
+    assert_eq!(
+        run(
+            "<div id='host'><i>old</i></div>",
+            "let host = document.getElementById('host'); \
+             let f1 = document.createDocumentFragment(); \
+             let a = document.createElement('p'); a.textContent = 'a'; f1.appendChild(a); \
+             let f2 = document.createDocumentFragment(); \
+             let b = document.createElement('p'); b.textContent = 'b'; f2.appendChild(b); \
+             host.replaceChildren(f1, f2); \
+             host.children.length + '|' + host.textContent + '|' + host.firstChild.tagName"
+        ),
+        "2|ab|P"
+    );
+    // replaceWith: the fragment's children replace the node, not the fragment.
+    assert_eq!(
+        run(
+            "<div id='host'><i>old</i></div>",
+            "let host = document.getElementById('host'); \
+             let old = host.firstChild; \
+             let f = document.createDocumentFragment(); \
+             let p = document.createElement('p'); p.textContent = 'x'; f.appendChild(p); \
+             old.replaceWith(f); \
+             host.children.length + '|' + host.textContent + '|' + host.firstChild.tagName"
+        ),
+        "1|x|P"
+    );
+}
+
+#[test]
+fn abort_controller_aborts_its_signal_and_notifies_listeners() {
+    let (ctx, mut interp) = setup("<div></div>");
+    let prog = swiftforge_js::parse(
+        "let c = new AbortController(); \
+         let s = c.signal; \
+         let hits = ''; \
+         s.addEventListener('abort', function(e){ hits = hits + 'ev:' + e.type + ','; }); \
+         let removed = function(){ hits = hits + 'removed,'; }; \
+         s.addEventListener('abort', removed); \
+         s.removeEventListener('abort', removed); \
+         s.onabort = function(e){ hits = hits + 'onabort:' + e.type + ':' + (e.target === s); }; \
+         let before = s.aborted; \
+         c.abort('stopped'); \
+         let after = s.aborted; \
+         before + '|' + after + '|' + hits + '|' + s.reason",
+    )
+    .unwrap();
+    let out = EventLoop::run(&mut interp, &ctx, &prog).unwrap().to_string();
+    assert_eq!(
+        out, "false|true|ev:abort,onabort:abort:true|stopped",
+        "the removed listener must not run, the abort reason must be kept"
+    );
+}
+
+#[test]
+fn aborting_twice_is_a_no_op() {
+    let (ctx, mut interp) = setup("<div></div>");
+    let prog = swiftforge_js::parse(
+        "let c = new AbortController(); \
+         let n = 0; \
+         c.signal.addEventListener('abort', function(){ n = n + 1; }); \
+         c.abort(); \
+         let first = c.signal.reason; \
+         c.abort('again'); \
+         n + '|' + (c.signal.reason === first)",
+    )
+    .unwrap();
+    let out = EventLoop::run(&mut interp, &ctx, &prog).unwrap().to_string();
+    assert_eq!(out, "1|true", "a second abort must not fire listeners again");
+}
+
+#[test]
+fn style_set_property_stores_the_declaration() {
+    let (ctx, mut interp) = setup("<div id='a'></div>");
+    let prog = swiftforge_js::parse(
+        "let el = document.getElementById('a'); \
+         el.style.setProperty('color', 'red'); \
+         let set = el.getAttribute('style'); \
+         let got = el.style.getPropertyValue('color'); \
+         let removed = el.style.removeProperty('color'); \
+         set + '|' + got + '|' + removed + '|' + el.getAttribute('style')",
+    )
+    .unwrap();
+    let v = EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    let out = v.to_string();
+    let parts: Vec<&str> = out.split('|').collect();
+    assert_eq!(parts.len(), 4, "{out}");
+    assert!(parts[0].contains("color") && parts[0].contains("red"), "style attribute: {out}");
+    assert_eq!(parts[1], "red", "getPropertyValue: {out}");
+    assert_eq!(parts[2], "red", "removeProperty returns the old value: {out}");
+    assert!(!parts[3].contains("red"), "the declaration is gone after removal: {out}");
+}
+
+#[test]
+fn outer_html_serializes_the_subtree() {
+    let (ctx, mut interp) = setup("<div id='a'><b>x</b></div>");
+    let prog = swiftforge_js::parse("document.getElementById('a').outerHTML").unwrap();
+    let html = EventLoop::run(&mut interp, &ctx, &prog).unwrap().to_string();
+    assert!(html.starts_with("<div") && html.ends_with("</div>"), "{html}");
+    assert!(html.contains("id=\"a\""), "{html}");
+    assert!(html.contains("<b>x</b>"), "{html}");
+}
+
+#[test]
 fn click_event_triggers_handler() {
     let (ctx, mut interp) = setup("<button id='b'>x</button>");
     let prog = swiftforge_js::parse(
@@ -298,4 +498,232 @@ fn element_focus_blur_click() {
     assert!(logs.contains("blur:function"), "logs: {}", logs);
     assert!(logs.contains("click:function"), "logs: {}", logs);
     assert!(logs.contains("checkbox click:function"), "logs: {}", logs);
+}
+#[test]
+fn template_content_is_a_fragment_copy_of_the_templates_children() {
+    let (_ctx, mut interp) = setup("<div id='host'></div>");
+    let prog = swiftforge_js::parse(
+        "let t = document.createElement('template'); \
+         t.innerHTML = '<p>tpl</p>'; \
+         let frag = t.content; \
+         let host = document.getElementById('host'); \
+         host.appendChild(frag); \
+         host.children.length + '|' + host.textContent + '|' + t.content.children.length",
+    )
+    .unwrap();
+    let out = interp.run(&prog).unwrap().to_string();
+    assert_eq!(
+        out, "1|tpl|1",
+        "content is a fragment of the template's children; appending it moves a copy, the template keeps its children"
+    );
+}
+
+#[test]
+fn import_node_copies_the_node_itself_not_its_children() {
+    let (_ctx, mut interp) = setup("<div id='a' class='c'><b>x</b></div>");
+    let prog = swiftforge_js::parse(
+        "let el = document.getElementById('a'); \
+         let copy = document.importNode(el, true); \
+         copy.tagName + '|' + copy.getAttribute('id') + '|' + copy.getAttribute('class') \
+           + '|' + copy.textContent + '|' + (copy === el) + '|' + el.textContent",
+    )
+    .unwrap();
+    let out = interp.run(&prog).unwrap().to_string();
+    assert_eq!(
+        out, "DIV|a|c|x|false|x",
+        "importNode returns a detached deep copy of the element, leaving the original untouched"
+    );
+}
+
+#[test]
+fn create_tree_walker_walks_the_descendants_of_its_root() {
+    let (_ctx, mut interp) = setup("<div id='host'><i>a</i><b>b</b></div>");
+    let prog = swiftforge_js::parse(
+        "let host = document.getElementById('host'); \
+         let w = document.createTreeWalker(host, 1, null); \
+         let out = ''; \
+         let n = w.nextNode(); \
+         while (n !== null) { out = out + n.tagName + ','; n = w.nextNode(); } \
+         out + '|' + (w.currentNode === null)",
+    )
+    .unwrap();
+    let out = interp.run(&prog).unwrap().to_string();
+    assert_eq!(
+        out, "I,B,|true",
+        "nextNode returns each descendant in document order, then null with a null currentNode"
+    );
+}
+
+#[test]
+fn create_tree_walker_previous_node_steps_back_through_the_visible_nodes() {
+    let (_ctx, mut interp) = setup("<div id='host'><i>a</i><b>b</b></div>");
+    let prog = swiftforge_js::parse(
+        "let host = document.getElementById('host'); \
+         let w = document.createTreeWalker(host, 1, null); \
+         let first = w.nextNode(); \
+         let second = w.nextNode(); \
+         let back = w.previousNode(); \
+         let atStart = w.previousNode() === null; \
+         first.tagName + '|' + second.tagName + '|' + back.tagName + '|' + w.currentNode.tagName + '|' + atStart",
+    )
+    .unwrap();
+    let out = interp.run(&prog).unwrap().to_string();
+    assert_eq!(
+        out, "I|B|I|I|true",
+        "previousNode steps back over the element nodes (skipping the text nodes between them), leaves currentNode on the node it returned, and yields null at the first one"
+    );
+}
+
+#[test]
+fn custom_elements_define_makes_the_constructor_build_a_real_element() {
+    let (_ctx, mut interp) = setup("<div id='host'></div>");
+    let prog = swiftforge_js::parse(
+        "function XFoo() { this.setAttribute('made', 'yes'); } \
+         customElements.define('x-foo', XFoo); \
+         let el = new XFoo(); \
+         let host = document.getElementById('host'); \
+         host.appendChild(el); \
+         el.tagName + '|' + el.getAttribute('made') + '|' + host.children.length \
+           + '|' + host.children[0].tagName",
+    )
+    .unwrap();
+    let out = interp.run(&prog).unwrap().to_string();
+    assert_eq!(
+        out, "X-FOO|yes|1|X-FOO",
+        "a registered constructor allocates a real <x-foo> element as `this`, so attributes and insertion work"
+    );
+}
+
+#[test]
+fn dom_events_run_capture_then_target_then_bubble_with_current_target() {
+    let (ctx, mut interp) = setup("<div id='outer'><div id='inner'></div></div>");
+    let prog = swiftforge_js::parse(
+        "let inner = document.getElementById('inner'); \
+         let outer = document.getElementById('outer'); \
+         function note(s) { inner.setAttribute('log', (inner.getAttribute('log') || '') + s + ';'); } \
+         outer.addEventListener('click', function(e){ note('oc:' + e.currentTarget.id + ':' + e.eventPhase); }, true); \
+         inner.addEventListener('click', function(e){ note('ic:' + e.currentTarget.id + ':' + e.eventPhase); }, true); \
+         inner.addEventListener('click', function(e){ note('t:' + e.target.id + ':' + e.currentTarget.id + ':' + e.eventPhase); }); \
+         outer.addEventListener('click', function(e){ note('ob:' + e.currentTarget.id + ':' + e.eventPhase); });",
+    )
+    .unwrap();
+    interp.run(&prog).unwrap();
+    let inner = {
+        let d = ctx.state.dom.borrow();
+        d.get_element_by_id(d.root(), "inner").unwrap()
+    };
+    EventLoop::dispatch(&mut interp, &ctx, inner, "click");
+    let log = {
+        let d = ctx.state.dom.borrow();
+        d.node(inner).attributes().get("log").unwrap_or("").to_string()
+    };
+    assert_eq!(
+        log, "oc:outer:1;ic:inner:2;t:inner:inner:2;ob:outer:3;",
+        "capture listeners run root-down first (phase 1), then both kinds at the target (phase 2), then bubble listeners up (phase 3), with target and currentTarget set"
+    );
+}
+
+#[test]
+fn custom_event_carries_its_detail_to_the_listener() {
+    let (ctx, mut interp) = setup("<div id='outer'><div id='inner'></div></div>");
+    let prog = swiftforge_js::parse(
+        "let inner = document.getElementById('inner'); \
+         let outer = document.getElementById('outer'); \
+         inner.addEventListener('ping', function(e){ \
+             inner.setAttribute('log', e.detail.n + ':' + e.target.id + ':' + e.currentTarget.id + ':' + e.type); \
+         }); \
+         outer.addEventListener('ping', function(e){ \
+             inner.setAttribute('seen', 'bubbled:' + e.detail.n); \
+         });",
+    )
+    .unwrap();
+    interp.run(&prog).unwrap();
+    let (inner, outer) = {
+        let d = ctx.state.dom.borrow();
+        (
+            d.get_element_by_id(d.root(), "inner").unwrap(),
+            d.get_element_by_id(d.root(), "outer").unwrap(),
+        )
+    };
+    let event = interp
+        .run(&swiftforge_js::parse("new CustomEvent('ping', {bubbles: true, detail: {n: 7}})").unwrap())
+        .unwrap();
+    EventLoop::dispatch_event(&mut interp, &ctx, inner, event);
+    let (log, seen) = {
+        let d = ctx.state.dom.borrow();
+        (
+            d.node(inner).attributes().get("log").unwrap_or("").to_string(),
+            d.node(inner).attributes().get("seen").unwrap_or("").to_string(),
+        )
+    };
+    assert_eq!(log, "7:inner:inner:ping", "the CustomEvent detail reaches the target listener with target/currentTarget/type set");
+    assert_eq!(seen, "bubbled:7", "a bubbles:true CustomEvent reaches the ancestor listener");
+    let _ = outer;
+}
+
+#[test]
+fn stop_propagation_halts_the_dispatch_before_the_target() {
+    let (ctx, mut interp) = setup("<div id='outer'><div id='inner'></div></div>");
+    let prog = swiftforge_js::parse(
+        "let inner = document.getElementById('inner'); \
+         let outer = document.getElementById('outer'); \
+         function note(s) { inner.setAttribute('log', (inner.getAttribute('log') || '') + s + ';'); } \
+         outer.addEventListener('click', function(e){ note('capture'); e.stopPropagation(); }, true); \
+         inner.addEventListener('click', function(e){ note('target'); }); \
+         outer.addEventListener('click', function(e){ note('bubble'); });",
+    )
+    .unwrap();
+    interp.run(&prog).unwrap();
+    let (inner, _outer) = {
+        let d = ctx.state.dom.borrow();
+        (
+            d.get_element_by_id(d.root(), "inner").unwrap(),
+            d.get_element_by_id(d.root(), "outer").unwrap(),
+        )
+    };
+    EventLoop::dispatch(&mut interp, &ctx, inner, "click");
+    let log = {
+        let d = ctx.state.dom.borrow();
+        d.node(inner).attributes().get("log").unwrap_or("").to_string()
+    };
+    assert_eq!(log, "capture;", "stopPropagation in the capture phase skips the target and the bubble listeners");
+}
+
+#[test]
+fn jquery_stub_runs_ready_callbacks_and_chains() {
+    let (_ctx, mut interp) = setup("<div id='app'></div>");
+    let prog = swiftforge_js::parse(
+        "let ready = 0; \
+         $(function(){ ready = 1; }); \
+         let q = $(); \
+         ready + '|' + (q.addClass('x').text('yo') === q) + '|' + (jQuery === $) \
+           + '|' + ($.fn === $.prototype) + '|' + $.jquery + '|' + ($.fn.jquery === '3.6.0') \
+           + '|' + (typeof $.extend)",
+    )
+    .unwrap();
+    let out = interp.run(&prog).unwrap().to_string();
+    assert_eq!(
+        out, "1|true|true|true|3.6.0|true|function",
+        "the stub runs `$(fn)` synchronously, every method chains back to the same collection, and the function statics bundles feature-detect (`$.fn.jquery`, `$.extend`) are readable on `$` itself"
+    );
+}
+
+#[test]
+fn outer_html_setter_replaces_the_element_with_the_parsed_nodes() {
+    let (_ctx, mut interp) = setup("<div id='host'><span id='old'>old</span><em>keep</em></div>");
+    let prog = swiftforge_js::parse(
+        "let host = document.getElementById('host'); \
+         let old = document.getElementById('old'); \
+         old.outerHTML = '<a class=\"n\">new</a><i>two</i>'; \
+         let tags = ''; \
+         for (let i = 0; i < host.children.length; i++) { tags = tags + host.children[i].tagName + ','; } \
+         tags + '|' + (document.getElementById('old') === null) + '|' + host.children[0].textContent \
+           + '|' + host.children[0].className + '|' + host.children[2].tagName",
+    )
+    .unwrap();
+    let out = interp.run(&prog).unwrap().to_string();
+    assert_eq!(
+        out, "A,I,EM,|true|new|n|EM",
+        "the setter splices the parsed nodes in at the element's position and drops the element itself"
+    );
 }

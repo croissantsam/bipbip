@@ -50,6 +50,8 @@ fn text_run_marks_pixels() {
                 font: Default::default(),
                 color: (0, 0, 0),
                 text: "AB".to_string(),
+                letter_spacing: 0.0,
+                word_spacing: 0.0,
             },
         }]);
     let canvas = render(&list, 40, 20);

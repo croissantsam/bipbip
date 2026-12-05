@@ -98,6 +98,8 @@ impl<'a> Builder<'a> {
                     margin_auto_left: false,
                     margin_auto_right: false,
                     text_decoration: false,
+                    letter_spacing: 0.0,
+                    word_spacing: 0.0,
                     grid_columns: 1,
                     grid_span: 1,
                     grid_tracks: Vec::new(),
@@ -300,6 +302,10 @@ impl<'a> Builder<'a> {
             _ => false,
         }).unwrap_or(false);
 
+        // `white-space`, `overflow-wrap`/`word-break`, `letter-spacing` and
+        // `word-spacing` for this box's own text flow.
+        let flow = text_flow(&style, font_size);
+
         let grid_columns = parse_grid_columns(style.get("grid-template-columns"));
         let grid_col_gap = style.get("column-gap")
             .or_else(|| style.get("gap"))
@@ -392,6 +398,8 @@ impl<'a> Builder<'a> {
                 margin_auto_left: false,
                 margin_auto_right: false,
                 text_decoration: false,
+                letter_spacing: 0.0,
+                word_spacing: 0.0,
                 grid_columns: 1,
                 grid_span: 1,
                 grid_tracks: Vec::new(),
@@ -477,6 +485,8 @@ impl<'a> Builder<'a> {
             margin_auto_left,
             margin_auto_right,
             text_decoration,
+            letter_spacing: flow.letter_spacing,
+            word_spacing: flow.word_spacing,
             grid_columns,
             grid_span: parse_grid_span(style.get("grid-column")),
             grid_tracks: Vec::new(),
@@ -527,8 +537,10 @@ impl<'a> Builder<'a> {
                 font: font.clone(),
                 color,
                 font_size,
+                letter_spacing: flow.letter_spacing,
+                word_spacing: flow.word_spacing,
             }];
-            layout.lines = self.line_break(&text, &runs, font_size, line_height, measure_w);
+            layout.lines = self.line_break(&text, &runs, font_size, line_height, measure_w, flow);
             layout.rect.height = self.text_height(&layout.lines, font_size);
             if width <= 0.0 {
                 layout.rect.width = layout.lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
@@ -595,6 +607,8 @@ impl<'a> Builder<'a> {
             font: font.clone(),
             color,
             font_size,
+            letter_spacing: flow.letter_spacing,
+            word_spacing: flow.word_spacing,
         };
         // Column cursor for grid auto-placement (track widths per child).
         let mut grid_col = 0usize;
@@ -635,7 +649,7 @@ impl<'a> Builder<'a> {
             if !inline_foldable {
                 self.flush_inline_text(
                     &mut layout, &mut inline_buf, &mut inline_runs, font_size, line_height, &font,
-                    measure, width, color, text_align, &mut cursor_y,
+                    measure, width, color, text_align, flow, &mut cursor_y,
                 );
                 let mut child_avail = width;
                 if !grid_sizes.is_empty() {
@@ -672,7 +686,7 @@ impl<'a> Builder<'a> {
         }
         self.flush_inline_text(
             &mut layout, &mut inline_buf, &mut inline_runs, font_size, line_height, &font,
-            measure, width, color, text_align, &mut cursor_y,
+            measure, width, color, text_align, flow, &mut cursor_y,
         );
 
         // Generate ::before / ::after content as text children.
@@ -687,6 +701,8 @@ impl<'a> Builder<'a> {
                         font: font.clone(),
                         color,
                         font_size,
+                        letter_spacing: flow.letter_spacing,
+                        word_spacing: flow.word_spacing,
                     }];
                     let lines = self.line_break(
                         &t,
@@ -694,6 +710,7 @@ impl<'a> Builder<'a> {
                         font_size,
                         line_height,
                         measure_width(measure, width),
+                        flow,
                     );
                     let h = self.text_height(&lines, font_size);
                     let w = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
@@ -788,8 +805,11 @@ impl<'a> Builder<'a> {
                         font: font.clone(),
                         color: (0x80, 0x80, 0x80),
                         font_size,
+                        letter_spacing: flow.letter_spacing,
+                        word_spacing: flow.word_spacing,
                     }];
-                    layout.lines = self.line_break(&t, &runs, font_size, line_height, avail);
+                    layout.lines =
+                        self.line_break(&t, &runs, font_size, line_height, avail, flow);
                     layout.text = t;
                     layout.color = (0x80, 0x80, 0x80);
                     let lh = font_size * 1.2;

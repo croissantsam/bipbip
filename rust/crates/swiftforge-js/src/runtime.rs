@@ -169,7 +169,9 @@ pub struct Interpreter<'a> {
     /// M9 profiling counters.
     profile: Profile,
     /// M9 monomorphic inline cache: last (object, key) -> value.
-    ic: Option<(usize, String, Value)>,
+    /// `(object pointer, key, object version, value)` — the version catches
+    /// writes that bypass `set_member` (host code calling `Object::set`).
+    ic: Option<(usize, String, u64, Value)>,
     /// Current module URL for relative import resolution.
     current_module: Option<String>,
     /// Most recent module URL evaluated. Used as a fallback base for relative
@@ -233,6 +235,9 @@ impl Profile {
 
 thread_local! {
     static FN_PROPS: std::cell::RefCell<std::collections::HashMap<usize, Rc<std::cell::RefCell<std::collections::HashMap<String, Value>>>>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    /// Accessors on a function value (`Object.defineProperty(Fn, 'x', {get})`,
+    /// which is how `static get x(){}` is desugared on a class).
+    static FN_GETTERS: std::cell::RefCell<std::collections::HashMap<usize, Rc<std::cell::RefCell<std::collections::HashMap<String, Value>>>>> = std::cell::RefCell::new(std::collections::HashMap::new());
     static MUTATION_OBSERVERS: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
     static PENDING_MUTATION_OBSERVERS: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
     static SYMBOL_COUNTER: std::cell::Cell<u64> = std::cell::Cell::new(0);
@@ -415,6 +420,14 @@ impl<'a> Interpreter<'a> {
     /// Public member lookup for hosts driving custom-element lifecycle.
     pub fn host_get_member(&mut self, o: &Value, key: &str) -> Result<Value> {
         self.get_member(o, key)
+    }
+
+    /// Set a property on a function value. Function statics live in the
+    /// interpreter's `FN_PROPS` table (not in an object), so host code that
+    /// builds a function with statics (e.g. the `jQuery` stub's `$.fn`) must go
+    /// through this instead of `Object::set`.
+    pub fn set_function_property(&mut self, f: &Value, key: &str, v: Value) -> Result<()> {
+        self.set_member(f, key, v)
     }
 
     /// Mark a constructor as a registered custom element class.

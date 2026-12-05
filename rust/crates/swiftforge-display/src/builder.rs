@@ -79,6 +79,12 @@ pub enum Paint {
         font: swiftforge_text::FontSpec,
         color: (u8, u8, u8),
         text: String,
+        /// `letter-spacing` in px, added after every glyph. The layout already
+        /// accounted for it in the line's advance; a host that shapes the text
+        /// itself must apply it too, or glyphs overlap.
+        letter_spacing: f32,
+        /// `word-spacing` in px, added at every word gap.
+        word_spacing: f32,
     },
 }
 
@@ -139,6 +145,12 @@ pub struct DisplayList {
     stickies: Vec<StickyRange>,
     /// The scroll offset the list has been translated for (0 = document top).
     scroll: f32,
+    /// Whether some paint op is a `position: sticky` box, which follows the
+    /// viewport instead of moving with the document. Such a frame cannot be
+    /// reused by shifting its pixels. (`position: fixed` is laid out like
+    /// `absolute` and painted in document coordinates, so it does move with
+    /// them and does not set this.)
+    sticky_paint: bool,
 }
 
 /// The rendered pixels of a nested document (`<iframe>`), painted into the
@@ -159,6 +171,12 @@ impl DisplayList {
             items,
             ..DisplayList::default()
         }
+    }
+
+    /// Whether any paint op stays put while the document scrolls, so a frame
+    /// cannot be reused by shifting it.
+    pub fn has_sticky_paint(&self) -> bool {
+        self.sticky_paint
     }
 
     /// Shift every paint op vertically by `dy` (used to apply a scroll offset).
@@ -249,6 +267,7 @@ pub fn build_display_list_with(root: &LayoutBox, frames: &HashMap<u32, FramePain
     for group in deferred {
         let start = list.items.len();
         list.items.extend(group.items);
+        list.sticky_paint = true;
         list.stickies.push(StickyRange {
             start,
             end: list.items.len(),
@@ -363,6 +382,11 @@ fn emit_self(
     frames: &HashMap<u32, FramePaint>,
     clip: Option<Clip>,
 ) {
+    // A sticky box is placed by the scroll offset rather than shifted by it, so
+    // a frame that contains one cannot be recycled by a pixel copy.
+    if b.position == 4 {
+        list.sticky_paint = true;
+    }
     // Outer `box-shadow` layers paint beneath the box, before its background.
     // The first layer listed is on top, so paint them back to front.
     if !b.hidden {
@@ -588,6 +612,8 @@ fn emit_self(
                         font: b.font.clone(),
                         color: b.color,
                         text: text.to_string(),
+                        letter_spacing: b.letter_spacing,
+                        word_spacing: b.word_spacing,
                     },
                 });
             } else {
@@ -608,6 +634,8 @@ fn emit_self(
                             font: piece.font.clone(),
                             color: piece.color,
                             text: text.to_string(),
+                            letter_spacing: piece.letter_spacing,
+                            word_spacing: piece.word_spacing,
                         },
                     });
                 }

@@ -34,7 +34,12 @@ impl TimerQueue {
         self.now
     }
 
-    pub fn schedule(&mut self, delay: f64, interval: Option<f64>, callback: swiftforge_js::Value) -> u64 {
+    pub fn schedule(
+        &mut self,
+        delay: f64,
+        interval: Option<f64>,
+        callback: swiftforge_js::Value,
+    ) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         let due = self.now + delay.max(0.0);
@@ -83,7 +88,9 @@ impl TimerQueue {
 
     /// Advance the virtual clock to the earliest pending timer's due time.
     pub fn advance_to_next_due(&mut self) -> bool {
-        let Some(id) = self.next_due() else { return false };
+        let Some(id) = self.next_due() else {
+            return false;
+        };
         let due = self.timers.get(&id).unwrap().due;
         if due > self.now {
             self.now = due;
@@ -130,7 +137,10 @@ impl TimerQueue {
     /// Advance the clock by one frame (16ms) and return the rAF callbacks to run.
     pub fn next_frame(&mut self) -> Vec<swiftforge_js::Value> {
         self.now += 16.0;
-        std::mem::take(&mut self.raf).into_iter().map(|(_, cb)| cb).collect()
+        std::mem::take(&mut self.raf)
+            .into_iter()
+            .map(|(_, cb)| cb)
+            .collect()
     }
 
     pub fn has_raf(&self) -> bool {

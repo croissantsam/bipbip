@@ -293,6 +293,111 @@ fn math_more() {
     assert_eq!(eval("Math.clamp(15, 0, 10)").to_number(), 10.0);
 }
 
+// async / await inside a function body
+#[test]
+fn async_function_returns_a_promise_that_resolves_to_its_return() {
+    let v = eval(
+        "let out = ''; \
+         async function f() { return 1; } \
+         f().then(function(x){ out = 'got:' + x; }); out",
+    );
+    assert_eq!(v.to_string(), "got:1");
+}
+
+#[test]
+fn await_inside_an_async_function_resumes_with_the_value() {
+    let v = eval(
+        "let out = ''; \
+         async function f() { const x = await Promise.resolve(5); return x + 1; } \
+         f().then(function(x){ out = x; }); out",
+    );
+    assert_eq!(v.to_number(), 6.0);
+    // Awaiting a promise produced by `.then` still resumes the function.
+    let w = eval(
+        "let out = ''; \
+         async function g() { \
+             const x = await Promise.resolve(1).then(function(n){ return n + 4; }); \
+             return x; \
+         } \
+         g().then(function(x){ out = x; }); out",
+    );
+    assert_eq!(w.to_number(), 5.0);
+}
+
+// Headers / Response
+#[test]
+fn headers_are_case_insensitive_and_response_carries_status_and_body() {
+    // Names are case-insensitive; `set` replaces, `delete` removes.
+    assert_eq!(
+        eval("new Headers({'Content-Type': 'text/plain'}).get('content-type')").to_string(),
+        "text/plain"
+    );
+    assert_eq!(
+        eval("let h = new Headers(); h.set('X-A', '1'); h.has('x-a') + '|' + h.has('X-B')")
+            .to_string(),
+        "true|false"
+    );
+    assert_eq!(
+        eval("let h = new Headers(); h.set('X-A', '1'); h.set('x-a', '2'); h.get('X-A')")
+            .to_string(),
+        "2"
+    );
+    assert_eq!(
+        eval("let h = new Headers(); h.set('X-A', '1'); h.delete('x-a'); h.has('X-A')")
+            .to_string(),
+        "false"
+    );
+    // Response: status, ok, instanceof, and an async body.
+    assert_eq!(
+        eval("new Response('hi', {status: 201}).status").to_number(),
+        201.0
+    );
+    assert_eq!(
+        eval("let r = new Response('hi', {status: 201}); r.ok + '|' + (r instanceof Response)")
+            .to_string(),
+        "true|true"
+    );
+    assert_eq!(eval("new Response('hi', {status: 404}).ok").to_string(), "false");
+    assert_eq!(
+        eval("let out = ''; new Response('hi').text().then(function (t) { out = t; }); out")
+            .to_string(),
+        "hi"
+    );
+    assert_eq!(
+        eval("let out = 0; new Response('{\"a\":7}').json().then(function (v) { out = v.a; }); out")
+            .to_string(),
+        "7"
+    );
+    assert_eq!(
+        eval("new Response('hi', {headers: new Headers({'X-B': 'b'})}).headers.get('x-b')")
+            .to_string(),
+        "b"
+    );
+}
+
+// Promise.all / Promise.race
+#[test]
+fn promise_all_keeps_order() {
+    let v = eval(
+        "let out = ''; \
+         Promise.all([Promise.resolve(1), Promise.resolve(2)]).then(function(r){ \
+             out = r[0] + ',' + r[1]; \
+         }); out",
+    );
+    assert_eq!(v.to_string(), "1,2");
+}
+
+#[test]
+fn promise_race_takes_the_first_settled() {
+    let v = eval(
+        "let out = ''; \
+         Promise.race([Promise.resolve('fast'), Promise.resolve('slow')]).then(function(r){ \
+             out = r; \
+         }); out",
+    );
+    assert_eq!(v.to_string(), "fast");
+}
+
 // Promise.allSettled
 #[test]
 fn promise_all_settled() {
@@ -379,9 +484,22 @@ fn findlast_basic() {
 
 #[test]
 fn object_groupby_basic() {
-    let v = eval("Object.groupBy([1,2,3,4], x => x % 2 === 0 ? 'even' : 'odd')");
-    // can't easily inspect object; ensure no throw
-    let _ = v;
+    // Groups are arrays keyed by the callback's result.
+    assert_eq!(
+        eval("Object.groupBy([1,2,3,4], function (x) { return x % 2 === 0 ? 'even' : 'odd'; }).even.join(',')")
+            .to_string(),
+        "2,4"
+    );
+    assert_eq!(
+        eval("Object.groupBy([1,2,3,4], function (x) { return x % 2 === 0 ? 'even' : 'odd'; }).odd.join(',')")
+            .to_string(),
+        "1,3"
+    );
+    // The callback receives the value and its index.
+    assert_eq!(
+        eval("Object.groupBy(['a','b'], function (x, i) { return i; })[1].join(',')").to_string(),
+        "b"
+    );
 }
 
 #[test]

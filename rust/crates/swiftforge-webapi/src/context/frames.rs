@@ -50,7 +50,11 @@ impl WebContext {
 
     pub(crate) fn default_view_for(&self, doc_key: usize) -> Value {
         // nested frame window
-        for (_k, f) in self.state.frames.borrow().iter() { if f.doc_key == doc_key { return f.window.clone(); } }
+        for (_k, f) in self.state.frames.borrow().iter() {
+            if f.doc_key == doc_key {
+                return f.window.clone();
+            }
+        }
         self.window_value()
     }
 
@@ -85,22 +89,40 @@ impl WebContext {
             k
         };
         let frame_window = Value::object();
-        frame_window.as_object().borrow_mut().set("__isWindow", Value::Bool(true));
-        frame_window.as_object().borrow_mut().set("__isFrame", Value::Bool(true));
+        frame_window
+            .as_object()
+            .borrow_mut()
+            .set("__isWindow", Value::Bool(true));
+        frame_window
+            .as_object()
+            .borrow_mut()
+            .set("__isFrame", Value::Bool(true));
         let doc_root = nested.borrow().root();
         let doc_val = wrap_node_keyed(&nested, new_key, doc_root);
-        frame_window.as_object().borrow_mut().set("document", doc_val.clone());
-        doc_val.as_object().borrow_mut().set("defaultView", frame_window.clone());
-        frame_window.as_object().borrow_mut().set("defaultView", frame_window.clone());
-        self.state.frames.borrow_mut().insert((doc_key, node), Frame {
-            document: nested.clone(),
-            window: frame_window,
-            doc_key: new_key,
-            src: String::new(),
-            url: resolve_against(&self.document_url(doc_key), &src),
-            node,
-            parent_key: doc_key,
-        });
+        frame_window
+            .as_object()
+            .borrow_mut()
+            .set("document", doc_val.clone());
+        doc_val
+            .as_object()
+            .borrow_mut()
+            .set("defaultView", frame_window.clone());
+        frame_window
+            .as_object()
+            .borrow_mut()
+            .set("defaultView", frame_window.clone());
+        self.state.frames.borrow_mut().insert(
+            (doc_key, node),
+            Frame {
+                document: nested.clone(),
+                window: frame_window,
+                doc_key: new_key,
+                src: String::new(),
+                url: resolve_against(&self.document_url(doc_key), &src),
+                node,
+                parent_key: doc_key,
+            },
+        );
         Some(doc_val)
     }
 
@@ -123,7 +145,9 @@ impl WebContext {
         }
         // Trigger lazy creation via content_document, then return the window.
         let _ = self.content_document(doc_key, node);
-        if let Some(f) = self.state.frames.borrow().get(&(doc_key, node)).cloned() { return Some(f.window.clone()); }
+        if let Some(f) = self.state.frames.borrow().get(&(doc_key, node)).cloned() {
+            return Some(f.window.clone());
+        }
         Some(Value::object())
     }
 }
@@ -136,30 +160,49 @@ impl WebContext {
 pub(crate) fn upgrade_custom_elements(it: &mut Interpreter, state: &WebState, doc_key: usize) {
     state.active_doc.set(doc_key);
     let registry = state.custom_elements.borrow().clone();
-    if registry.is_empty() { return; }
+    if registry.is_empty() {
+        return;
+    }
     let dom = state.documents.borrow()[doc_key].clone();
     let mut done: std::collections::HashSet<(usize, NodeId)> = std::collections::HashSet::new();
     let mut upgraded: Vec<Value> = Vec::new();
     for _round in 0..2 {
-        let ids = { let d = dom.borrow(); d.descendants(d.root()) };
+        let ids = {
+            let d = dom.borrow();
+            d.descendants(d.root())
+        };
         let mut upgraded_any = false;
         for id in ids {
-            let tag = { let d = dom.borrow(); d.node(id).tag().map(|t| t.to_string()) };
+            let tag = {
+                let d = dom.borrow();
+                d.node(id).tag().map(|t| t.to_string())
+            };
             let Some(tag) = tag else { continue };
-            let Some(ctor) = registry.get(&tag) else { continue };
-            if done.contains(&(doc_key, id)) { continue; }
+            let Some(ctor) = registry.get(&tag) else {
+                continue;
+            };
+            if done.contains(&(doc_key, id)) {
+                continue;
+            }
             done.insert((doc_key, id));
             upgraded_any = true;
             let el = wrap_node_keyed(&dom, doc_key, id);
-            state.custom_instances.borrow_mut().insert((doc_key, id), el.clone());
+            state
+                .custom_instances
+                .borrow_mut()
+                .insert((doc_key, id), el.clone());
             let _ = it.invoke(el.clone(), ctor.clone(), Vec::new());
             upgraded.push(el);
         }
-        if !upgraded_any { break; }
+        if !upgraded_any {
+            break;
+        }
     }
     // Lifecycle callbacks run only after every nested custom element exists.
     for el in upgraded {
-        let connected = it.host_get_member(&el, "connectedCallback").unwrap_or(Value::Undefined);
+        let connected = it
+            .host_get_member(&el, "connectedCallback")
+            .unwrap_or(Value::Undefined);
         if !matches!(connected, Value::Undefined | Value::Null) {
             let _ = it.invoke(el, connected, Vec::new());
         }
@@ -180,7 +223,11 @@ pub fn load_frame(
     let fetcher = swiftforge_net::FileFetcher::new(&root);
     // Resolve src relative to mirror root.
     let url = normalize_src(src);
-    let html = match swiftforge_net::Fetcher::fetch(&fetcher, &url, swiftforge_net::RedirectPolicy::default()) {
+    let html = match swiftforge_net::Fetcher::fetch(
+        &fetcher,
+        &url,
+        swiftforge_net::RedirectPolicy::default(),
+    ) {
         Ok(resp) => resp.into_resource().text(),
         Err(_) => String::new(),
     };
@@ -198,75 +245,150 @@ pub fn load_frame(
 
     // per-frame window
     let frame_window = Value::object();
-    frame_window.as_object().borrow_mut().set("__isWindow", Value::Bool(true));
-    frame_window.as_object().borrow_mut().set("__isFrame", Value::Bool(true));
-    frame_window.as_object().borrow_mut().set("screenX", Value::Number(0.0));
-    frame_window.as_object().borrow_mut().set("screenY", Value::Number(0.0));
+    frame_window
+        .as_object()
+        .borrow_mut()
+        .set("__isWindow", Value::Bool(true));
+    frame_window
+        .as_object()
+        .borrow_mut()
+        .set("__isFrame", Value::Bool(true));
+    frame_window
+        .as_object()
+        .borrow_mut()
+        .set("screenX", Value::Number(0.0));
+    frame_window
+        .as_object()
+        .borrow_mut()
+        .set("screenY", Value::Number(0.0));
     let doc_root = nested.borrow().root();
     let doc_val = wrap_node_keyed(&nested, doc_key, doc_root);
-    frame_window.as_object().borrow_mut().set("document", doc_val.clone());
-    doc_val.as_object().borrow_mut().set("defaultView", frame_window.clone());
-    frame_window.as_object().borrow_mut().set("defaultView", frame_window.clone());
+    frame_window
+        .as_object()
+        .borrow_mut()
+        .set("document", doc_val.clone());
+    doc_val
+        .as_object()
+        .borrow_mut()
+        .set("defaultView", frame_window.clone());
+    frame_window
+        .as_object()
+        .borrow_mut()
+        .set("defaultView", frame_window.clone());
     // location for nested doc
     let loc = Value::object();
     let hash = src
         .split_once('#')
         .map(|(_, h)| format!("#{h}"))
         .unwrap_or_default();
-    loc.as_object().borrow_mut().set("hash", Value::string(hash));
-    loc.as_object().borrow_mut().set("href", Value::string(url.clone()));
-    loc.as_object().borrow_mut().set("pathname", Value::string(url.clone()));
-    loc.as_object().borrow_mut().set("search", Value::string(""));
-    frame_window.as_object().borrow_mut().set("location", loc.clone());
+    loc.as_object()
+        .borrow_mut()
+        .set("hash", Value::string(hash));
+    loc.as_object()
+        .borrow_mut()
+        .set("href", Value::string(url.clone()));
+    loc.as_object()
+        .borrow_mut()
+        .set("pathname", Value::string(url.clone()));
+    loc.as_object()
+        .borrow_mut()
+        .set("search", Value::string(""));
+    frame_window
+        .as_object()
+        .borrow_mut()
+        .set("location", loc.clone());
     doc_val.as_object().borrow_mut().set("location", loc);
     // window.addEventListener
     let st = state.clone();
-    frame_window.as_object().borrow_mut().set("addEventListener", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
-        let ty = args.first().map(|v| v.to_string()).unwrap_or_default();
-        let cb = args.get(1).cloned().unwrap_or(Value::Undefined);
-        st.window_handlers.borrow_mut().push((ty, cb));
-        Ok(Value::Undefined)
-    })))));
-    frame_window.as_object().borrow_mut().set("removeEventListener", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
+    frame_window.as_object().borrow_mut().set(
+        "addEventListener",
+        Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+            let ty = args.first().map(|v| v.to_string()).unwrap_or_default();
+            let cb = args.get(1).cloned().unwrap_or(Value::Undefined);
+            st.window_handlers.borrow_mut().push((ty, cb));
+            Ok(Value::Undefined)
+        })))),
+    );
+    frame_window.as_object().borrow_mut().set(
+        "removeEventListener",
+        Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+            Ok(Value::Undefined)
+        })))),
+    );
     // rAF on frame window
     let st = state.clone();
-    frame_window.as_object().borrow_mut().set("requestAnimationFrame", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
-        let cb = args.first().cloned().unwrap_or(Value::Undefined);
-        let id = st.timers.borrow_mut().schedule_raf(cb);
-        Ok(Value::Number(id as f64))
-    })))));
+    frame_window.as_object().borrow_mut().set(
+        "requestAnimationFrame",
+        Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+            let cb = args.first().cloned().unwrap_or(Value::Undefined);
+            let id = st.timers.borrow_mut().schedule_raf(cb);
+            Ok(Value::Number(id as f64))
+        })))),
+    );
     let st = state.clone();
-    frame_window.as_object().borrow_mut().set("setTimeout", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
-        let cb = args.first().cloned().unwrap_or(Value::Undefined);
-        let delay = args.get(1).map(|v| v.to_number()).unwrap_or(0.0);
-        let id = st.timers.borrow_mut().schedule(delay, None, cb);
-        Ok(Value::Number(id as f64))
-    })))));
+    frame_window.as_object().borrow_mut().set(
+        "setTimeout",
+        Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+            let cb = args.first().cloned().unwrap_or(Value::Undefined);
+            let delay = args.get(1).map(|v| v.to_number()).unwrap_or(0.0);
+            let id = st.timers.borrow_mut().schedule(delay, None, cb);
+            Ok(Value::Number(id as f64))
+        })))),
+    );
     let st = state.clone();
-    frame_window.as_object().borrow_mut().set("clearTimeout", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
-        let id = args.first().map(|v| v.to_number()).unwrap_or(0.0) as u64;
-        st.timers.borrow_mut().clear(id);
-        Ok(Value::Undefined)
-    })))));
+    frame_window.as_object().borrow_mut().set(
+        "clearTimeout",
+        Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+            let id = args.first().map(|v| v.to_number()).unwrap_or(0.0) as u64;
+            st.timers.borrow_mut().clear(id);
+            Ok(Value::Undefined)
+        })))),
+    );
     // getComputedStyle on frame window
-    frame_window.as_object().borrow_mut().set("getComputedStyle", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, args| {
-        let _element = args.first().cloned().unwrap_or(Value::Undefined);
-        let _pseudo = args.get(1).cloned().unwrap_or(Value::Undefined);
-        let style = Value::object();
-        if let Value::Object(o) = &style {
-            o.borrow_mut().set("getPropertyValue", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::string("")))))));
-            o.borrow_mut().set("setProperty", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-            o.borrow_mut().set("removeProperty", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::string("")))))));
-        }
-        Ok(style)
-    })))));
+    frame_window.as_object().borrow_mut().set(
+        "getComputedStyle",
+        Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, args| {
+            let _element = args.first().cloned().unwrap_or(Value::Undefined);
+            let _pseudo = args.get(1).cloned().unwrap_or(Value::Undefined);
+            let style = Value::object();
+            if let Value::Object(o) = &style {
+                o.borrow_mut().set(
+                    "getPropertyValue",
+                    Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                        Ok(Value::string(""))
+                    })))),
+                );
+                o.borrow_mut().set(
+                    "setProperty",
+                    Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                        Ok(Value::Undefined)
+                    })))),
+                );
+                o.borrow_mut().set(
+                    "removeProperty",
+                    Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                        Ok(Value::string(""))
+                    })))),
+                );
+            }
+            Ok(style)
+        })))),
+    );
 
     // store frame
     let document_url = resolve_against(&state.page_url.borrow().clone(), src);
-    state.frames.borrow_mut().insert((parent_key, node), Frame {
-        document: nested.clone(), window: frame_window.clone(), doc_key, src: url.clone(),
-        url: document_url, node, parent_key,
-    });
+    state.frames.borrow_mut().insert(
+        (parent_key, node),
+        Frame {
+            document: nested.clone(),
+            window: frame_window.clone(),
+            doc_key,
+            src: url.clone(),
+            url: document_url,
+            node,
+            parent_key,
+        },
+    );
 
     // Build a child interpreter in the frame context sharing `state`.
     let ctx = WebContext::from_state(state.clone());
@@ -274,9 +396,18 @@ pub fn load_frame(
     child.set_step_budget(state.child_step_budget.get());
     ctx.install_globals(&mut child);
     // frame document + window + globalThis
-    child.global().borrow_mut().define("document".to_string(), doc_val.clone());
-    child.global().borrow_mut().define("window".to_string(), frame_window.clone());
-    child.global().borrow_mut().define("globalThis".to_string(), frame_window.clone());
+    child
+        .global()
+        .borrow_mut()
+        .define("document".to_string(), doc_val.clone());
+    child
+        .global()
+        .borrow_mut()
+        .define("window".to_string(), frame_window.clone());
+    child
+        .global()
+        .borrow_mut()
+        .define("globalThis".to_string(), frame_window.clone());
     // nested document.defaultView
     // share console/navigator etc already installed
 
@@ -287,11 +418,16 @@ pub fn load_frame(
         d.descendants(d.root())
             .into_iter()
             .filter(|&id| {
-                if d.node(id).tag() != Some("script") { return false; }
+                if d.node(id).tag() != Some("script") {
+                    return false;
+                }
                 // Template/data scripts (e.g. `text/template`) are not JS.
                 matches!(
                     d.node(id).attributes().get("type"),
-                    None | Some("") | Some("text/javascript") | Some("module") | Some("application/javascript")
+                    None | Some("")
+                        | Some("text/javascript")
+                        | Some("module")
+                        | Some("application/javascript")
                 )
             })
             .map(|id| {
@@ -304,7 +440,11 @@ pub fn load_frame(
     for (s_src, inline) in scripts {
         if !s_src.is_empty() {
             let surl = join_url(&base_dir, &s_src);
-            if let Ok(resp) = swiftforge_net::Fetcher::fetch(&fetcher, &surl, swiftforge_net::RedirectPolicy::default()) {
+            if let Ok(resp) = swiftforge_net::Fetcher::fetch(
+                &fetcher,
+                &surl,
+                swiftforge_net::RedirectPolicy::default(),
+            ) {
                 let src_text = resp.into_resource().text();
                 child.set_current_module(Some(surl.clone()));
                 if let Err(e) = child.eval_module_at(&src_text, &surl) {
@@ -357,7 +497,11 @@ pub(crate) fn record_child_error(it: &mut Interpreter, message: String) {
         match b.get("__childErrors") {
             Some(Value::Object(o)) => {
                 let is_array = o.borrow().is_array;
-                if is_array { Some(Value::Object(o)) } else { None }
+                if is_array {
+                    Some(Value::Object(o))
+                } else {
+                    None
+                }
             }
             _ => None,
         }
@@ -367,7 +511,8 @@ pub(crate) fn record_child_error(it: &mut Interpreter, message: String) {
         None => {
             let a = Value::array(Vec::new());
             let g = it.global();
-            g.borrow_mut().define("__childErrors".to_string(), a.clone());
+            g.borrow_mut()
+                .define("__childErrors".to_string(), a.clone());
             a
         }
     };
@@ -382,20 +527,42 @@ pub(crate) fn run_child_script(child: &mut Interpreter, src: &str) -> swiftforge
 }
 
 pub(crate) fn normalize_src(src: &str) -> String {
-    let path = src.split('#').next().unwrap_or(src).split('?').next().unwrap_or(src);
+    let path = src
+        .split('#')
+        .next()
+        .unwrap_or(src)
+        .split('?')
+        .next()
+        .unwrap_or(src);
     path.trim_start_matches('/').to_string()
 }
 
 /// Join a base directory with a relative URL.
 pub(crate) fn join_url(base_dir: &str, rel: &str) -> String {
-    if rel.starts_with('/') { return rel.trim_start_matches('/').to_string(); }
-    if rel.starts_with("http") { return rel.to_string(); }
-    if base_dir.is_empty() { return rel.to_string(); }
+    if rel.starts_with('/') {
+        return rel.trim_start_matches('/').to_string();
+    }
+    if rel.starts_with("http") {
+        return rel.to_string();
+    }
+    if base_dir.is_empty() {
+        return rel.to_string();
+    }
     // normalize .. / .
     let mut parts: Vec<&str> = Vec::new();
-    for seg in base_dir.split('/') { if !seg.is_empty() { parts.push(seg); } }
+    for seg in base_dir.split('/') {
+        if !seg.is_empty() {
+            parts.push(seg);
+        }
+    }
     for seg in rel.split('/') {
-        match seg { "" | "." => {}, ".." => { parts.pop(); }, s => parts.push(s) }
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
     }
     parts.join("/")
 }

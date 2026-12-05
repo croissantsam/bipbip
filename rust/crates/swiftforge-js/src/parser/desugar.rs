@@ -123,14 +123,45 @@ pub(crate) fn desugar_super_stmt(stmt: &mut Stmt, parent: &str) {
     }
 }
 
+fn is_super(e: &Expr) -> bool {
+    matches!(e, Expr::Ident(n) | Expr::IdentAt(n, _) if n == "super")
+}
+
+/// `Parent.prototype`, the base every `super` lookup resolves against.
+fn parent_proto(parent: &str) -> Expr {
+    Expr::Member {
+        object: Box::new(Expr::Ident(parent.to_string())),
+        property: Box::new(Expr::String("prototype".to_string())),
+        computed: false,
+    }
+}
+
 pub(crate) fn desugar_super_expr(e: Expr, parent: &str) -> Expr {
     match e {
         Expr::Call { callee, args, line } => {
-            let is_super = match callee.as_ref() {
-                Expr::Ident(n) | Expr::IdentAt(n, _) => n == "super",
-                _ => false,
-            };
-            if is_super {
+            // `super.m(args)` → `Parent.prototype.m.call(this, args...)`, so the
+            // parent's method runs with the derived instance as `this`.
+            if let Expr::Member { object, property, computed } = callee.as_ref() {
+                if is_super(object) {
+                    let method = Expr::Member {
+                        object: Box::new(parent_proto(parent)),
+                        property: Box::new(desugar_super_expr((**property).clone(), parent)),
+                        computed: *computed,
+                    };
+                    let mut call_args = vec![Expr::This];
+                    call_args.extend(args);
+                    return Expr::Call {
+                        callee: Box::new(Expr::Member {
+                            object: Box::new(method),
+                            property: Box::new(Expr::String("call".to_string())),
+                            computed: false,
+                        }),
+                        args: call_args,
+                        line,
+                    };
+                }
+            }
+            if is_super(&callee) {
                 let elems = args.into_iter().map(Some).collect();
                 return Expr::Call {
                     callee: Box::new(Expr::Member {
@@ -151,11 +182,23 @@ pub(crate) fn desugar_super_expr(e: Expr, parent: &str) -> Expr {
                 line,
             }
         }
-        Expr::Member { object, property, computed } => Expr::Member {
-            object: Box::new(desugar_super_expr(*object, parent)),
-            property: Box::new(desugar_super_expr(*property, parent)),
-            computed,
-        },
+        Expr::Member { object, property, computed } => {
+            // A bare `super.p` read resolves on the parent prototype. It is a
+            // plain property read, so a method taken this way loses the
+            // instance's `this` (call it as `super.p(...)` for a bound call).
+            if is_super(&object) {
+                return Expr::Member {
+                    object: Box::new(parent_proto(parent)),
+                    property: Box::new(desugar_super_expr(*property, parent)),
+                    computed: true,
+                };
+            }
+            Expr::Member {
+                object: Box::new(desugar_super_expr(*object, parent)),
+                property: Box::new(desugar_super_expr(*property, parent)),
+                computed,
+            }
+        }
         Expr::OptionalChain { object, property, computed } => Expr::OptionalChain {
             object: Box::new(desugar_super_expr(*object, parent)),
             property: Box::new(desugar_super_expr(*property, parent)),

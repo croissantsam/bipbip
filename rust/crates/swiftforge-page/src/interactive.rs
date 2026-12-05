@@ -7,13 +7,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use swiftforge_css::parse_stylesheet;
-use swiftforge_display::{build_display_list_with, DisplayList, FramePaint};
+use swiftforge_display::{build_display_list_with, DisplayList, FramePaint, Rect};
 use swiftforge_dom::Document;
+use swiftforge_dom::NodeId;
 use swiftforge_html::parse;
 use swiftforge_js::{Interpreter, Value};
-use swiftforge_dom::NodeId;
 use swiftforge_layout::{layout_document, LayoutBox};
-use swiftforge_render::{render_without_text, collect_text_runs, Canvas, TextRun};
+use swiftforge_render::{collect_text_runs_in_viewport, paint_without_text, Canvas, TextRun};
 use swiftforge_webapi::{EventLoop, WebContext};
 
 use crate::pipeline::Viewport;
@@ -66,6 +66,9 @@ pub struct InteractivePage {
     ctx: Rc<WebContext>,
     interp: Interpreter<'static>,
     viewport: Viewport,
+    /// Device pixels per CSS pixel the frame is rasterized at (Retina). Layout
+    /// stays in CSS pixels; only the raster and the host's text runs scale.
+    device_scale: f32,
     last_canvas: Option<Canvas>,
     display_items: usize,
     /// Security: maximum DOM nodes allowed (resource limit).
@@ -80,6 +83,9 @@ pub struct InteractivePage {
     list_scroll: f32,
     /// Viewport size `display_list` was laid out for.
     list_viewport: (usize, usize),
+    /// Device pixels of scroll not yet applied to the frame: the canvas moves
+    /// in whole pixels, so a trackpad's fractional deltas accumulate here.
+    scroll_pending: f32,
     /// Whether any element in the last render had a CSS animation.
     has_animations: bool,
     /// Vertical scroll offset in CSS pixels (applied to the display list).
@@ -151,6 +157,7 @@ impl InteractivePage {
             ctx: ctx_rc,
             interp,
             viewport,
+            device_scale: 1.0,
             last_canvas: None,
             display_items: 0,
             max_nodes: 100_000,
@@ -158,6 +165,7 @@ impl InteractivePage {
             display_list: None,
             list_scroll: 0.0,
             list_viewport: (0, 0),
+            scroll_pending: 0.0,
             has_animations: false,
             scroll_y: 0.0,
             content_height: 0.0,
@@ -194,12 +202,28 @@ impl InteractivePage {
     /// Bound event-loop pumping for this page (timer/rAF watchdog).
     pub fn set_pump_budget(&mut self, budget: u64) {
         self.ctx.state.pump_budget.set(budget);
-        self.ctx.state.pump_exhausted.set(false);
     }
 
-    /// Whether the pump budget was exhausted by this page's script.
+    /// Whether the load has spent the whole timer allowance. The next frame or
+    /// event dispatch renews it.
     pub fn pump_exhausted(&self) -> bool {
-        self.ctx.state.pump_exhausted.get()
+        self.ctx.state.pump_budget.get() == 0
+    }
+
+    /// Bound how long one pump call may fire timers, for this document. `None`
+    /// (the default) leaves `SF_PUMP_MS` and the engine default in charge.
+    pub fn set_pump_slice(&mut self, slice: std::time::Duration) {
+        self.ctx.state.pump_slice.set(Some(slice));
+    }
+
+    /// Timer fires the document may still spend (diagnostics and tests).
+    pub fn pump_budget_remaining(&self) -> u64 {
+        self.ctx.state.pump_budget.get()
+    }
+
+    /// Timer callbacks the document has fired so far.
+    pub fn pump_fires(&self) -> u64 {
+        self.ctx.state.pump_fires.get()
     }
 
     /// Run an external classic `<script src>` body, exposing the script element
@@ -269,7 +293,8 @@ impl InteractivePage {
         self.style_policy = crate::csp::SubresourcePolicy::styles(policy);
         *self.ctx.state.connect_policy.borrow_mut() =
             swiftforge_net::csp::ConnectPolicy::parse(policy);
-        self.script_policy.is_some() || self.frame_policy.is_some()
+        self.script_policy.is_some()
+            || self.frame_policy.is_some()
             || self.ctx.state.connect_policy.borrow().is_some()
     }
 
@@ -501,7 +526,10 @@ impl InteractivePage {
                 }
                 let attrs = n.attributes();
                 let ty = attrs.get("type");
-                if ty.map(|t| t.eq_ignore_ascii_case("module")).unwrap_or(false) {
+                if ty
+                    .map(|t| t.eq_ignore_ascii_case("module"))
+                    .unwrap_or(false)
+                {
                     return None;
                 }
                 if !ty.map(is_js_mime).unwrap_or(true) {
@@ -621,8 +649,7 @@ impl InteractivePage {
                 }
                 None => url,
             };
-            if let Err(e) =
-                crate::navigation::load_module_graph(&mut *self, &*fetcher, &entry, "")
+            if let Err(e) = crate::navigation::load_module_graph(&mut *self, &*fetcher, &entry, "")
             {
                 errors.push(e);
                 continue;
@@ -783,15 +810,13 @@ impl InteractivePage {
     /// The element under the pointer and its ancestors, innermost first, as
     /// `:hover` should match them.
     fn hover_chain(&self) -> Option<Vec<NodeId>> {
-        let node = self.hover_node?;
-        let dom = self.dom.borrow();
-        let mut chain = vec![node];
-        let mut current = dom.node(node).parent();
-        while let Some(id) = current {
-            chain.push(id);
-            current = dom.node(id).parent();
-        }
-        Some(chain)
+        ancestor_chain(&self.dom.borrow(), self.hover_node?)
+    }
+
+    /// The chain `:focus` and `:focus-within` match: the element the last click
+    /// focused, then its ancestors.
+    fn focus_chain(&self) -> Option<Vec<NodeId>> {
+        ancestor_chain(&self.dom.borrow(), self.focus?)
     }
 
     /// Move the pointer to a viewport point (CSS px): the element under it and
@@ -826,7 +851,12 @@ impl InteractivePage {
         // viewport, so add the scroll offset.
         let mut best: Option<(usize, NodeId)> = None;
         hit_test(&root, x, y + self.scroll_y, 0, &mut best);
-        let (_, node) = best?;
+        // A click on empty page area hits no box, but it still takes focus away
+        // from whatever had it, as in a browser.
+        let Some((_, node)) = best else {
+            self.focus = None;
+            return None;
+        };
         // The click moves focus the way a browser does: a form control or a link
         // takes it, anything else clears it.
         let tag = self.dom.borrow().node(node).tag().map(|t| t.to_string());
@@ -1014,7 +1044,8 @@ impl InteractivePage {
         // anything framing it.
         let chain = self.ancestor_chain();
         let ancestors: Vec<&str> = chain.iter().map(|url| url.as_str()).collect();
-        if let Some(policy) = swiftforge_net::csp::framing_refused(&response.headers, &ancestors, &url)
+        if let Some(policy) =
+            swiftforge_net::csp::framing_refused(&response.headers, &ancestors, &url)
         {
             self.ctx.state.console.borrow_mut().push(format!(
                 "frame {url}: refused to be framed (Content-Security-Policy: {policy})"
@@ -1183,7 +1214,10 @@ impl InteractivePage {
         for (node, box_x, box_y, width, height, src) in boxes {
             let srcdoc = {
                 let d = self.dom.borrow();
-                d.node(node).attributes().get("srcdoc").map(|s| s.to_string())
+                d.node(node)
+                    .attributes()
+                    .get("srcdoc")
+                    .map(|s| s.to_string())
             };
             // A frame from another site is not this page's to render: report
             // its box and leave the document to a process of its own.
@@ -1321,7 +1355,10 @@ impl InteractivePage {
                     let attrs = n.attributes();
                     let is_sheet = attrs
                         .get("rel")
-                        .map(|rel| rel.split_whitespace().any(|t| t.eq_ignore_ascii_case("stylesheet")))
+                        .map(|rel| {
+                            rel.split_whitespace()
+                                .any(|t| t.eq_ignore_ascii_case("stylesheet"))
+                        })
                         .unwrap_or(false);
                     if !is_sheet {
                         return None;
@@ -1355,7 +1392,8 @@ impl InteractivePage {
         if let Some(fetcher) = fetcher {
             for script in &plan {
                 if let Some(url) = &script.src {
-                    if let Ok(response) = fetcher.fetch(url, swiftforge_net::RedirectPolicy::default())
+                    if let Ok(response) =
+                        fetcher.fetch(url, swiftforge_net::RedirectPolicy::default())
                     {
                         bodies.insert(url.clone(), response.into_resource().body);
                     }
@@ -1388,11 +1426,18 @@ impl InteractivePage {
 
     /// Recompute styles, layout, display list and pixels from the current DOM.
     pub fn render(&mut self) -> &Canvas {
+        // A frame ends the load's pumping: hand the document a fresh timer
+        // allowance, so a page that stays up keeps its animations and handlers
+        // instead of running dry once the load has spent its thousand fires.
+        self.ctx.renew_pump_allowance();
         swiftforge_css::set_anim_time(self.created.elapsed().as_secs_f64() as f32 * 1000.0);
         // `:hover` is a property of the document being cascaded, so the chain is
         // rebuilt from this page's DOM on every render rather than left behind
         // by whichever page rendered last.
         swiftforge_css::set_hover_chain(self.hover_chain());
+        // Focus is a document property too, and the click that moved it may have
+        // changed which `:focus` / `:focus-within` rules apply.
+        swiftforge_css::set_focus_chain(self.focus_chain());
         // `style-src` without `'unsafe-inline'` suppresses `style` attributes;
         // `<style>` elements are skipped by `collect_css`.
         swiftforge_css::set_inline_styles(self.inline_styles_allowed());
@@ -1403,7 +1448,11 @@ impl InteractivePage {
         };
         let styles = {
             let d = self.dom.borrow();
-            swiftforge_css::cascade_with_viewport(&d, &sheet, self.viewport.width)
+            swiftforge_css::cascade_with_media(
+                &d,
+                &sheet,
+                &swiftforge_css::MediaContext::screen(self.viewport.width, self.viewport.height),
+            )
         };
         // Hosts re-run this (expensive) pipeline on a timer only while
         // something actually animates.
@@ -1417,18 +1466,33 @@ impl InteractivePage {
             let mut d = self.dom.borrow_mut();
             let ids: Vec<_> = d.descendants(d.root());
             for id in ids {
-                if d.node(id).tag() != Some("img") { continue; }
+                if d.node(id).tag() != Some("img") {
+                    continue;
+                }
                 let (src, has_w, has_h) = {
                     let n = d.node(id);
                     let a = n.attributes();
-                    (a.get("src").map(|s| s.to_string()), a.contains("width"), a.contains("height"))
+                    (
+                        a.get("src").map(|s| s.to_string()),
+                        a.contains("width"),
+                        a.contains("height"),
+                    )
                 };
-                let src = match src { Some(s) => s, None => continue };
-                if has_w && has_h { continue; }
+                let src = match src {
+                    Some(s) => s,
+                    None => continue,
+                };
+                if has_w && has_h {
+                    continue;
+                }
                 if let Some((w, h, _)) = cache.get(&src) {
                     let n = d.node_mut(id);
-                    if !has_w { n.attributes_mut().set("width".to_string(), w.to_string()); }
-                    if !has_h { n.attributes_mut().set("height".to_string(), h.to_string()); }
+                    if !has_w {
+                        n.attributes_mut().set("width".to_string(), w.to_string());
+                    }
+                    if !has_h {
+                        n.attributes_mut().set("height".to_string(), h.to_string());
+                    }
                 }
             }
         }
@@ -1469,6 +1533,10 @@ impl InteractivePage {
         self.display_list = Some(list);
         self.list_scroll = 0.0;
         self.sheet_cache = Some((css, sheet));
+        // A full render is not a scroll: the content may have changed anywhere,
+        // so the next frame must not be built by shifting the previous one.
+        self.last_canvas = None;
+        self.scroll_pending = 0.0;
         self.redraw()
     }
 
@@ -1482,6 +1550,24 @@ impl InteractivePage {
     pub fn redraw(&mut self) -> &Canvas {
         let vw = self.viewport.width as usize;
         let vh = self.viewport.height as usize;
+        let scale = self.device_scale;
+        let (w, h) = (
+            (vw as f32 * scale).round() as usize,
+            (vh as f32 * scale).round() as usize,
+        );
+        let max_scroll = (self.content_height - self.viewport.height).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+        let delta = self.list_scroll - self.scroll_y;
+        self.list_scroll = self.scroll_y;
+        // The cached frame can only be reused at the size it was built for.
+        let reusable = self
+            .last_canvas
+            .as_ref()
+            .is_some_and(|c| c.width == w && c.height == h);
+        // Nothing moved: what is on screen is already the answer.
+        if delta == 0.0 && reusable {
+            return self.last_canvas.as_ref().unwrap();
+        }
         let mut list = match self.display_list.take() {
             Some(list) if self.list_viewport == (vw, vh) => list,
             other => {
@@ -1489,15 +1575,78 @@ impl InteractivePage {
                 return self.render();
             }
         };
-        // Clamp, then translate by the delta only: re-translating from the
-        // origin on every frame would accumulate rounding error, and rebuilding
-        // the list would re-copy every image's pixels.
-        let max_scroll = (self.content_height - self.viewport.height).max(0.0);
-        self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
-        list.translate_y(self.list_scroll - self.scroll_y);
-        self.list_scroll = self.scroll_y;
-        self.text_runs = collect_text_runs(&list);
-        let canvas = render_without_text(&list, vw, vh);
+        // Scroll is quantized to whole device pixels. The canvas can only be
+        // shifted by whole pixels, so the list is translated by exactly what the
+        // copy moves and the leftover fraction waits in `scroll_pending` for the
+        // next event: boxes, images and the host's text runs then all sit on the
+        // same grid, and a slow trackpad scroll cannot drift.
+        self.scroll_pending += -delta * scale;
+        let step = self.scroll_pending.round() as i32;
+        let rows = step.unsigned_abs() as usize;
+        // A sticky box moves with the viewport, not with the content, so
+        // shifting the pixels would leave it behind: repaint instead. (A fixed
+        // box is painted in document coordinates, like an absolute one, so it
+        // does move with the copy.)
+        let damage = if reusable && rows == 0 {
+            // Less than half a device pixel of travel: nothing to paint, the
+            // frame stays as it is and the offset waits for the next event.
+            self.display_list = Some(list);
+            return self.last_canvas.as_ref().unwrap();
+        } else if reusable && rows < h && !list.has_sticky_paint() {
+            self.scroll_pending -= step as f32;
+            list.translate_y(-(step as f32) / scale);
+            Some(rows)
+        } else {
+            // A jump, a first frame, or a viewport change repaints everything,
+            // which accounts for the whole accumulated offset.
+            list.translate_y(delta);
+            self.scroll_pending = 0.0;
+            None
+        };
+        // The list is in CSS pixels; the frame is rasterized at the display's
+        // resolution, and the host's text runs are reported in those same
+        // device pixels (its text scale is `raster / viewport`).
+        // Only the runs the frame can show: shaping and drawing the rest would
+        // make a scroll frame cost grow with the document, not the viewport.
+        self.text_runs =
+            collect_text_runs_in_viewport(&list, self.viewport.width, self.viewport.height);
+        if scale != 1.0 {
+            for run in &mut self.text_runs {
+                run.x *= scale;
+                run.baseline_y *= scale;
+                run.font_size *= scale;
+                run.letter_spacing *= scale;
+                run.word_spacing *= scale;
+                if let Some(clip) = &mut run.clip {
+                    clip.rect.x *= scale;
+                    clip.rect.y *= scale;
+                    clip.rect.width *= scale;
+                    clip.rect.height *= scale;
+                    clip.radius *= scale;
+                }
+            }
+        }
+        let mut canvas = Canvas::new_scaled(w, h, scale);
+        // Scroll damage tracking: repainting the whole frame on every scroll is
+        // what cost ~16 ms a frame at 2x on a loaded page, for content that did
+        // not change. A scroll only reveals a strip, so the previous frame is
+        // shifted into place and only that strip is painted.
+        if let (Some(rows), Some(previous)) = (damage, self.last_canvas.take()) {
+            // `step` is how far the content rises (positive when the page
+            // scrolls down); the copy takes the opposite sign. The copy and the
+            // list move by the same whole number of device pixels, so the copy
+            // leaves exactly `rows` blank rows — no margin. The revealed strip
+            // is at the bottom when the content rises, at the top when it falls.
+            canvas.copy_scrolled(&previous, -step);
+            let band_y = if step > 0 { (h - rows) as f32 } else { 0.0 };
+            canvas.damage = Some(Rect {
+                x: 0.0,
+                y: band_y,
+                width: w as f32,
+                height: rows as f32,
+            });
+        }
+        paint_without_text(&mut canvas, &list);
         self.display_list = Some(list);
         self.last_canvas = Some(canvas);
         self.last_canvas.as_ref().unwrap()
@@ -1512,6 +1661,20 @@ impl InteractivePage {
     /// The viewport this page is currently laid out for.
     pub fn viewport(&self) -> Viewport {
         self.viewport
+    }
+
+    /// Device pixels per CSS pixel the last frame was rasterized at.
+    pub fn device_scale(&self) -> f32 {
+        self.device_scale
+    }
+
+    /// Rasterize at `scale` device pixels per CSS pixel. Layout stays in CSS
+    /// pixels; the next render redraws at the new resolution, and scrolling
+    /// reuses the cached display list at that scale.
+    pub fn set_device_scale(&mut self, scale: f32) {
+        if scale.is_finite() && (1.0..=3.0).contains(&scale) {
+            self.device_scale = scale;
+        }
     }
 
     /// Whether the last render found a running CSS animation.
@@ -1591,7 +1754,9 @@ impl InteractivePage {
     pub fn text_runs_json(&self) -> String {
         let mut out = String::from("[");
         for (i, r) in self.text_runs.iter().enumerate() {
-            if i > 0 { out.push(','); }
+            if i > 0 {
+                out.push(',');
+            }
             let clip = match r.clip {
                 Some(c) => format!(
                     "[{},{},{},{},{}]",
@@ -1600,9 +1765,10 @@ impl InteractivePage {
                 None => "null".to_string(),
             };
             out.push_str(&format!(
-                "{{\"x\":{},\"y\":{},\"size\":{},\"family\":{},\"weight\":{},\"italic\":{},\"r\":{},\"g\":{},\"b\":{},\"text\":{},\"clip\":{}}}",
+                "{{\"x\":{},\"y\":{},\"size\":{},\"family\":{},\"weight\":{},\"italic\":{},\"r\":{},\"g\":{},\"b\":{},\"ls\":{},\"ws\":{},\"text\":{},\"clip\":{}}}",
                 r.x, r.baseline_y, r.font_size, json_escape(&r.font.family), r.font.weight,
                 r.font.italic, r.color.0, r.color.1, r.color.2,
+                r.letter_spacing, r.word_spacing,
                 json_escape(&r.text), clip
             ));
         }
@@ -1614,12 +1780,16 @@ impl InteractivePage {
     pub fn fire_load_events(&mut self) {
         // Update document.readyState.
         if let Some(doc) = self.interp.global().borrow().get("document") {
-            doc.as_object().borrow_mut().set("readyState", swiftforge_js::Value::string("complete"));
+            doc.as_object()
+                .borrow_mut()
+                .set("readyState", swiftforge_js::Value::string("complete"));
         }
         for ty in ["DOMContentLoaded", "load"] {
             if ty == "DOMContentLoaded" {
                 if let Some(doc) = self.interp.global().borrow().get("document") {
-                    doc.as_object().borrow_mut().set("readyState", swiftforge_js::Value::string("interactive"));
+                    doc.as_object()
+                        .borrow_mut()
+                        .set("readyState", swiftforge_js::Value::string("interactive"));
                 }
             }
             let handlers: Vec<swiftforge_js::Value> = self
@@ -1632,11 +1802,15 @@ impl InteractivePage {
                 .map(|(_, cb)| cb.clone())
                 .collect();
             for h in handlers {
-                let _ = self.interp.invoke(swiftforge_js::Value::Undefined, h, Vec::new());
+                let _ = self
+                    .interp
+                    .invoke(swiftforge_js::Value::Undefined, h, Vec::new());
             }
         }
         if let Some(doc) = self.interp.global().borrow().get("document") {
-            doc.as_object().borrow_mut().set("readyState", swiftforge_js::Value::string("complete"));
+            doc.as_object()
+                .borrow_mut()
+                .set("readyState", swiftforge_js::Value::string("complete"));
         }
         let _ = self.interp.drain_microtasks();
     }
@@ -1661,7 +1835,10 @@ impl InteractivePage {
 
     /// The original (pre-minification) name at a module's generated position.
     pub fn original_name(&self, module_url: &str, line: usize, col: usize) -> Option<String> {
-        self.sourcemaps.borrow().get(module_url).and_then(|sm| sm.original_name(line, col).map(|s| s.to_string()))
+        self.sourcemaps
+            .borrow()
+            .get(module_url)
+            .and_then(|sm| sm.original_name(line, col).map(|s| s.to_string()))
     }
 
     /// Set the fetcher for on-demand module loading (dynamic import).
@@ -1670,7 +1847,11 @@ impl InteractivePage {
     }
 
     pub fn set_mirror_root(&mut self, root: &str) {
-        self.ctx.state.mirror_root.borrow_mut().clone_from(&root.to_string());
+        self.ctx
+            .state
+            .mirror_root
+            .borrow_mut()
+            .clone_from(&root.to_string());
     }
     /// Debug: get a registered module source.
     pub fn module_source(&self, spec: &str) -> Option<String> {
@@ -1721,11 +1902,7 @@ fn inline_svg_key(xml: &str) -> String {
 
 /// Point the box for `id` at `key`, so its paint comes from the image cached
 /// for this render rather than from a key that another document may reuse.
-fn retarget_image_src(
-    b: &mut swiftforge_layout::LayoutBox,
-    id: swiftforge_dom::NodeId,
-    key: &str,
-) {
+fn retarget_image_src(b: &mut swiftforge_layout::LayoutBox, id: swiftforge_dom::NodeId, key: &str) {
     if b.node == id {
         b.image_src = key.to_string();
         return;
@@ -1735,7 +1912,10 @@ fn retarget_image_src(
     }
 }
 
-fn add_image_paints(root: &swiftforge_layout::LayoutBox, list: &mut swiftforge_display::DisplayList) {
+fn add_image_paints(
+    root: &swiftforge_layout::LayoutBox,
+    list: &mut swiftforge_display::DisplayList,
+) {
     let mut stack = vec![root];
     while let Some(b) = stack.pop() {
         if b.kind == swiftforge_layout::BoxKind::Image && !b.image_src.is_empty() {
@@ -1974,7 +2154,11 @@ fn serialize_node(d: &swiftforge_dom::Document, id: swiftforge_dom::NodeId) -> S
     }
 }
 
-fn serialize_element(d: &swiftforge_dom::Document, id: swiftforge_dom::NodeId, root: bool) -> String {
+fn serialize_element(
+    d: &swiftforge_dom::Document,
+    id: swiftforge_dom::NodeId,
+    root: bool,
+) -> String {
     let n = d.node(id);
     let tag = match n.tag() {
         Some(tag) => tag,
@@ -1988,10 +2172,20 @@ fn serialize_element(d: &swiftforge_dom::Document, id: swiftforge_dom::NodeId, r
     // parser needs the default namespace to read the document at all and the
     // `xlink` one for an `xlink:href` in the source, which is an undeclared
     // prefix in XML and would make the whole document ill-formed.
-    if root && !n.attributes().iter().any(|(k, _)| k.eq_ignore_ascii_case("xmlns")) {
+    if root
+        && !n
+            .attributes()
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("xmlns"))
+    {
         out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"");
     }
-    if root && !n.attributes().iter().any(|(k, _)| k.eq_ignore_ascii_case("xmlns:xlink")) {
+    if root
+        && !n
+            .attributes()
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("xmlns:xlink"))
+    {
         out.push_str(" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
     }
     for (k, v) in n.attributes().iter() {
@@ -2040,7 +2234,22 @@ fn is_js_mime(t: &str) -> bool {
 }
 
 /// The layout box for `node`, if it is in this tree.
-fn find_box<'a>(b: &'a swiftforge_layout::LayoutBox, node: NodeId) -> Option<&'a swiftforge_layout::LayoutBox> {
+/// A node followed by its ancestors, innermost first: the chain `:hover`,
+/// `:focus` and `:focus-within` match.
+fn ancestor_chain(dom: &Document, node: NodeId) -> Option<Vec<NodeId>> {
+    let mut chain = vec![node];
+    let mut current = dom.node(node).parent();
+    while let Some(id) = current {
+        chain.push(id);
+        current = dom.node(id).parent();
+    }
+    Some(chain)
+}
+
+fn find_box<'a>(
+    b: &'a swiftforge_layout::LayoutBox,
+    node: NodeId,
+) -> Option<&'a swiftforge_layout::LayoutBox> {
     if b.node == node {
         return Some(b);
     }
@@ -2054,7 +2263,13 @@ fn find_box<'a>(b: &'a swiftforge_layout::LayoutBox, node: NodeId) -> Option<&'a
 
 /// Deepest layout box containing the point (document coordinates); later
 /// boxes win at the same depth, matching DOM paint order.
-fn hit_test<'a>(b: &'a LayoutBox, x: f32, y: f32, depth: usize, best: &mut Option<(usize, NodeId)>) {
+fn hit_test<'a>(
+    b: &'a LayoutBox,
+    x: f32,
+    y: f32,
+    depth: usize,
+    best: &mut Option<(usize, NodeId)>,
+) {
     if b.hidden {
         return;
     }
@@ -2063,7 +2278,13 @@ fn hit_test<'a>(b: &'a LayoutBox, x: f32, y: f32, depth: usize, best: &mut Optio
     // — but their children (none) would still be visited.
     if b.node.0 != 0 {
         let r = b.border_rect();
-        if r.width > 0.0 && r.height > 0.0 && x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height {
+        if r.width > 0.0
+            && r.height > 0.0
+            && x >= r.x
+            && x <= r.x + r.width
+            && y >= r.y
+            && y <= r.y + r.height
+        {
             match best {
                 Some((d, _)) if *d > depth => {}
                 _ => *best = Some((depth, b.node)),
@@ -2133,7 +2354,11 @@ mod svg_names {
                 );
             }
             for &(lower, camel) in table {
-                assert_eq!(lower, lower.to_ascii_lowercase(), "{lower} is not a lowercased key");
+                assert_eq!(
+                    lower,
+                    lower.to_ascii_lowercase(),
+                    "{lower} is not a lowercased key"
+                );
                 assert_ne!(camel, lower, "{camel} has nothing to restore");
                 assert_eq!(
                     camel.to_ascii_lowercase(),

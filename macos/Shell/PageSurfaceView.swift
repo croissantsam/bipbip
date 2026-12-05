@@ -10,26 +10,6 @@
 import AppKit
 import CoreText
 
-struct TextRun {
-    let x: Float
-    let y: Float
-    let size: Float
-    /// Family already resolved by the engine's cascade ("" = system UI font).
-    let family: String
-    /// CSS font-weight (400 is normal).
-    let weight: UInt16
-    let italic: Bool
-    let r: UInt8
-    let g: UInt8
-    let b: UInt8
-    let text: String
-    /// The engine-space area the run must stay inside (`overflow: hidden`),
-    /// top-left origin; nil = unclipped.
-    let clip: CGRect?
-    /// Corner radius of the clip in engine px (0 = square).
-    let clipRadius: Float
-}
-
 final class PageSurfaceView: NSView {
     private var image: CGImage?
     private var cs = CGColorSpaceCreateDeviceRGB()
@@ -51,6 +31,9 @@ final class PageSurfaceView: NSView {
         let r: UInt8
         let g: UInt8
         let b: UInt8
+        /// Tracking in hundredths of a point, so the key stays integral.
+        let letterSpacing: Int
+        let wordSpacing: Int
     }
     /// Called when the pointer moves over the surface, in view coordinates.
     var onMouseMove: ((NSPoint) -> ())?
@@ -89,19 +72,45 @@ final class PageSurfaceView: NSView {
         return nil
     }
 
-    /// Display an RGBA8 background buffer plus text runs (JSON from the engine).
-    func present(pixels: [UInt8], width: UInt32, height: UInt32, textRunsJSON: String?) {
-        guard width > 0, height > 0 else { return }
+    /// Two frame buffers, alternating: the layer can still reference the image
+    /// built from the last one while the next frame is written.
+    private var frames: [Data] = []
+    private var frameIndex = 0
+
+    /// Display an RGBA8 frame, which `fill` writes straight into this view's
+    /// buffer, plus text runs (JSON from the engine).
+    ///
+    /// Filling in place costs one copy of the frame instead of three: no 18 MB
+    /// array to allocate and fill per frame at 2x, and no `Data` copy before the
+    /// provider takes it.
+    @discardableResult
+    func present(
+        width: UInt32,
+        height: UInt32,
+        textRunsJSON: String?,
+        fill: (UnsafeMutableRawPointer, Int) -> Bool
+    ) -> Bool {
+        guard width > 0, height > 0 else { return false }
         let w = Int(width), h = Int(height)
-        if engineSize.w != w || engineSize.h != h { lineCache.removeAll(keepingCapacity: true) }
+        if engineSize.w != w || engineSize.h != h {
+            lineCache.removeAll(keepingCapacity: true)
+            frames.removeAll(keepingCapacity: true)
+        }
         engineSize = (w, h)
         let bytesPerRow = w * 4
-        guard pixels.count >= bytesPerRow * h else { return }
+        let count = bytesPerRow * h
+        if frames.isEmpty { frames = [Data(count: count), Data(count: count)] }
+        frameIndex = (frameIndex + 1) % frames.count
+        let filled = frames[frameIndex].withUnsafeMutableBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return false }
+            return fill(base, count)
+        }
+        guard filled else { return false }
 
-        let data = Data(pixels)
-        data.withUnsafeBytes { raw in
-            let provider = CGDataProvider(data: data as CFData)!
-            let img = CGImage(
+        // `as CFData` shares the buffer and the provider retains it, so the next
+        // frame goes to the other buffer rather than through a copy.
+        guard let provider = CGDataProvider(data: frames[frameIndex] as CFData),
+              let img = CGImage(
                 width: w,
                 height: h,
                 bitsPerComponent: 8,
@@ -113,12 +122,23 @@ final class PageSurfaceView: NSView {
                 decode: nil,
                 shouldInterpolate: false,
                 intent: .defaultIntent
-            )
-            self.image = img
-        }
-        self.runs = PageSurfaceView.parseRuns(textRunsJSON)
+              )
+        else { return false }
+        self.image = img
+        self.runs = TextRun.parse(textRunsJSON)
         needsDisplay = true
+        return true
     }
+
+#if DEBUG
+    /// Called after every draw with what each pass cost (seconds) and how many
+    /// text runs the CoreText pass drew — the numbers a frame-cost question
+    /// needs, without attaching a profiler. Debug builds only.
+    var onFrameDrawn: ((_ imageSeconds: Double, _ textSeconds: Double, _ runs: Int) -> Void)?
+    /// When false, `draw` skips the CoreText pass, so a measurement can tell the
+    /// background blit and the text apart.
+    var textEnabled = true
+#endif
 
     override func draw(_ dirtyRect: NSRect) {
         guard let image else { return }
@@ -128,23 +148,50 @@ final class PageSurfaceView: NSView {
         // the same orientation the engine uses. Flipping the CTM here (as the
         // old code did) drew every background, image and SVG upside down while
         // CoreText text stayed upright.
+#if DEBUG
+        let started = CFAbsoluteTimeGetCurrent()
+#endif
         ctx?.draw(image, in: bounds)
-
+#if DEBUG
+        let blitted = CFAbsoluteTimeGetCurrent()
+        // Text: draw with CoreText in the view's (top-left) coordinate space.
+        let drawn = textEnabled ? drawText(ctx) : 0
+        onFrameDrawn?(blitted - started, CFAbsoluteTimeGetCurrent() - blitted, drawn)
+#else
         // Text: draw with CoreText in the view's (top-left) coordinate space.
         drawText(ctx)
+#endif
     }
 
-    private func drawText(_ ctx: CGContext?) {
-        guard !runs.isEmpty else { return }
+#if DEBUG
+    /// The view exactly as it is on screen (background and text): what the
+    /// scroll-frame test compares a damaged frame against.
+    func captureBitmap() -> NSBitmapImageRep? {
+        guard bounds.width > 0, bounds.height > 0,
+              let rep = bitmapImageRepForCachingDisplay(in: bounds)
+        else { return nil }
+        cacheDisplay(in: bounds, to: rep)
+        return rep
+    }
+#endif
+
+    @discardableResult
+    private func drawText(_ ctx: CGContext?) -> Int {
+        guard !runs.isEmpty else { return 0 }
+        var drawn = 0
         let sx = bounds.width / CGFloat(engineSize.w)
         let sy = bounds.height / CGFloat(engineSize.h)
         let scale = max(sx, sy)
         if lineCache.count > 4096 { lineCache.removeAll(keepingCapacity: true) }
         for run in runs {
             let size = (CGFloat(run.size) * scale).rounded()
+            let letterSpacing = CGFloat(run.letterSpacing) * scale
+            let wordSpacing = CGFloat(run.wordSpacing) * scale
             let key = LineKey(text: run.text, size: Int(size), family: run.family,
                               weight: run.weight, italic: run.italic,
-                              r: run.r, g: run.g, b: run.b)
+                              r: run.r, g: run.g, b: run.b,
+                              letterSpacing: Int(letterSpacing * 100),
+                              wordSpacing: Int(wordSpacing * 100))
             let line: CTLine
             if let cached = lineCache[key] {
                 line = cached
@@ -157,7 +204,9 @@ final class PageSurfaceView: NSView {
                                              color: NSColor(red: CGFloat(run.r)/255.0,
                                                             green: CGFloat(run.g)/255.0,
                                                             blue: CGFloat(run.b)/255.0,
-                                                            alpha: 1.0))
+                                                            alpha: 1.0),
+                                             letterSpacing: letterSpacing,
+                                             wordSpacing: wordSpacing)
                 line = CTLineCreateWithAttributedString(attr)
                 lineCache[key] = line
             }
@@ -188,39 +237,11 @@ final class PageSurfaceView: NSView {
             ctx?.translateBy(x: x, y: bounds.height - baseline)
             if let ctx { CTLineDraw(line, ctx) }
             ctx?.restoreGState()
+            drawn += 1
         }
+        return drawn
     }
 
-    static func parseRuns(_ json: String?) -> [TextRun] {
-        guard let json, let data = json.data(using: .utf8),
-              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            return []
-        }
-        return arr.compactMap { d in
-            guard let x = (d["x"] as? NSNumber)?.floatValue,
-                  let y = (d["y"] as? NSNumber)?.floatValue,
-                  let size = (d["size"] as? NSNumber)?.floatValue,
-                  let text = d["text"] as? String else { return nil }
-            let clipValues = d["clip"] as? [NSNumber]
-            return TextRun(x: x, y: y, size: size,
-                           family: d["family"] as? String ?? "",
-                           weight: UInt16(clamping: (d["weight"] as? NSNumber)?.intValue ?? 400),
-                           italic: (d["italic"] as? NSNumber)?.boolValue ?? false,
-                           r: UInt8((d["r"] as? NSNumber)?.intValue ?? 0),
-                           g: UInt8((d["g"] as? NSNumber)?.intValue ?? 0),
-                           b: UInt8((d["b"] as? NSNumber)?.intValue ?? 0),
-                           text: text,
-                           clip: clipValues.flatMap { c in
-                               c.count >= 4
-                                   ? CGRect(x: CGFloat(c[0].floatValue), y: CGFloat(c[1].floatValue),
-                                            width: CGFloat(c[2].floatValue), height: CGFloat(c[3].floatValue))
-                                   : nil
-                           },
-                           clipRadius: clipValues.flatMap { c in
-                               c.count >= 5 ? c[4].floatValue : 0
-                           } ?? 0)
-        }
-    }
 }
 
 private enum TextRunAttrs {
@@ -260,11 +281,28 @@ private enum TextRunAttrs {
     }
 
     static func make(text: String, size: CGFloat, family: String, weight: UInt16,
-                     italic: Bool, color: NSColor) -> NSAttributedString {
+                     italic: Bool, color: NSColor,
+                     letterSpacing: CGFloat = 0, wordSpacing: CGFloat = 0) -> NSAttributedString {
         let font = font(size: size, family: family, weight: weight, italic: italic)
-        return NSAttributedString(
+        let attr = NSMutableAttributedString(
             string: text,
             attributes: [.font: font, .foregroundColor: color]
         )
+        // `kern` advances the pen after a glyph, which is exactly what
+        // `letter-spacing` asks for; a word gap carries `word-spacing` too. The
+        // layout measured the line with both, so drawing without them overlaps
+        // glyphs the engine left room for.
+        guard letterSpacing != 0 || wordSpacing != 0 else { return attr }
+        var offset = 0
+        for ch in text {
+            let length = String(ch).utf16.count
+            let advance = letterSpacing + (ch.isWhitespace ? wordSpacing : 0)
+            if advance != 0 {
+                attr.addAttribute(.kern, value: advance,
+                                  range: NSRange(location: offset, length: length))
+            }
+            offset += length
+        }
+        return attr
     }
 }

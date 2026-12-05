@@ -300,3 +300,92 @@ fn an_href_on_another_object_is_just_a_property() {
         "a plain object's href must not navigate"
     );
 }
+
+#[test]
+fn global_aliases_are_the_window_object() {
+    let ctx = ctx_with("<div></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse(
+        "globalThis === window && self === window && top === window && parent === window \
+         && typeof globalThis.parseInt === 'function' \
+         && globalThis.document === document",
+    )
+    .unwrap();
+    assert_eq!(interp.run(&prog).unwrap().to_string(), "true");
+}
+
+#[test]
+fn navigator_exposes_user_agent_and_language() {
+    let ctx = ctx_with("<div></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse(
+        "typeof navigator.userAgent === 'string' && navigator.userAgent.length > 0 \
+         && navigator.language === 'en-US' \
+         && navigator.languages.length === 2 \
+         && navigator.onLine === true \
+         && typeof navigator.sendBeacon === 'function'",
+    )
+    .unwrap();
+    assert_eq!(interp.run(&prog).unwrap().to_string(), "true");
+}
+
+#[test]
+fn match_media_returns_a_query_list_echoing_the_query() {
+    let ctx = ctx_with("<div></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse(
+        "let mql = matchMedia('(min-width: 600px)'); \
+         mql.matches === false \
+         && mql.media === '(min-width: 600px)' \
+         && mql.onchange === null \
+         && typeof mql.addEventListener === 'function' \
+         && typeof mql.addListener === 'function' \
+         && matchMedia('(prefers-color-scheme: dark)').media === '(prefers-color-scheme: dark)'",
+    )
+    .unwrap();
+    assert_eq!(interp.run(&prog).unwrap().to_string(), "true");
+}
+
+#[test]
+fn window_owns_the_document_and_dispatches_its_own_events() {
+    let ctx = ctx_with("<div id='a'>x</div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse(
+        "let fired = ''; \
+         let h = function(e){ fired = fired + 'dcl:' + e.type + ','; }; \
+         window.addEventListener('DOMContentLoaded', h); \
+         window.addEventListener('load', function(){ fired = fired + 'load,'; }); \
+         window.removeEventListener('DOMContentLoaded', h); \
+         window.addEventListener('DOMContentLoaded', h); \
+         window.dispatchEvent(new Event('DOMContentLoaded')); \
+         (window.document === document) \
+           + '|' + window.document.getElementById('a').textContent \
+           + '|' + fired",
+    )
+    .unwrap();
+    let out = interp.run(&prog).unwrap().to_string();
+    assert_eq!(
+        out, "true|x|dcl:DOMContentLoaded,",
+        "window.document is the document, and only the live handler runs (once, for the dispatched type)"
+    );
+}
+
+#[test]
+fn performance_now_is_a_wall_clock() {
+    let ctx = ctx_with("<div></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse(
+        "let t0 = performance.now(); \
+         let t1 = performance.now(); \
+         typeof t0 === 'number' && t1 >= t0 && \
+         typeof performance.timeOrigin === 'number' && \
+         typeof performance.mark === 'function'",
+    )
+    .unwrap();
+    assert_eq!(interp.run(&prog).unwrap().to_string(), "true");
+}

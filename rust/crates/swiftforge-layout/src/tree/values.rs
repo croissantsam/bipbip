@@ -487,6 +487,88 @@ pub(crate) fn is_inline_text_tag(tag: &str) -> bool {
     )
 }
 
+/// How a text flow treats whitespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WhiteSpace {
+    /// Collapse whitespace, wrap at spaces (the default).
+    Normal,
+    /// Collapse whitespace, never wrap.
+    NoWrap,
+    /// Keep spaces and newlines, never wrap.
+    Pre,
+    /// Keep spaces and newlines, still wrap.
+    PreWrap,
+    /// Collapse spaces, keep newlines, still wrap.
+    PreLine,
+}
+
+/// Everything `white-space`, `overflow-wrap`, `word-break`, `letter-spacing`
+/// and `word-spacing` say about one text flow.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TextFlow {
+    pub white_space: WhiteSpace,
+    /// `overflow-wrap: break-word`/`anywhere` or `word-break: break-all`: a word
+    /// that does not fit is broken at the line edge instead of overflowing.
+    pub break_words: bool,
+    pub letter_spacing: f32,
+    pub word_spacing: f32,
+}
+
+impl Default for TextFlow {
+    fn default() -> Self {
+        TextFlow {
+            white_space: WhiteSpace::Normal,
+            break_words: false,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+        }
+    }
+}
+
+/// Read the text-flow properties of a computed style.
+pub(crate) fn text_flow(style: &swiftforge_css::ComputedStyle, font_size: f32) -> TextFlow {
+    let ident = |name: &str| -> Option<String> {
+        match style.get(name) {
+            Some(swiftforge_css::Value::Ident(s)) => Some(s.trim().to_ascii_lowercase()),
+            Some(swiftforge_css::Value::Raw(s)) => Some(s.trim().to_ascii_lowercase()),
+            _ => None,
+        }
+    };
+    // `white-space` can carry two keywords (`pre wrap`); the first is what the
+    // engine needs, except that `nowrap` wins for wrapping.
+    let ws = ident("white-space").unwrap_or_default();
+    let white_space = if ws.contains("nowrap") {
+        WhiteSpace::NoWrap
+    } else if ws.contains("pre-wrap") || ws.contains("break-spaces") {
+        WhiteSpace::PreWrap
+    } else if ws.contains("pre-line") {
+        WhiteSpace::PreLine
+    } else if ws.split_whitespace().any(|part| part == "pre") {
+        WhiteSpace::Pre
+    } else {
+        WhiteSpace::Normal
+    };
+    let break_words = matches!(
+        ident("overflow-wrap").or_else(|| ident("word-wrap")).as_deref(),
+        Some("break-word") | Some("anywhere")
+    ) || matches!(
+        ident("word-break").as_deref(),
+        Some("break-all") | Some("break-word")
+    );
+    TextFlow {
+        white_space,
+        break_words,
+        letter_spacing: style
+            .get("letter-spacing")
+            .map(|v| v.to_px(font_size, 0.0))
+            .unwrap_or(0.0),
+        word_spacing: style
+            .get("word-spacing")
+            .map(|v| v.to_px(font_size, 0.0))
+            .unwrap_or(0.0),
+    }
+}
+
 /// Split text into words, keeping trailing spaces attached to the word.
 pub(crate) fn split_keep_space(text: &str) -> Vec<(&str, usize)> {
     // Group each word with the whitespace that follows it, keeping the byte
@@ -681,6 +763,8 @@ pub(crate) fn make_text_box(
         margin_auto_left: false,
         margin_auto_right: false,
         text_decoration: false,
+        letter_spacing: 0.0,
+        word_spacing: 0.0,
         grid_columns: 1,
         grid_span: 1,
         grid_tracks: Vec::new(),

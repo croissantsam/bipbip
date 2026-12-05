@@ -1,8 +1,35 @@
 //! Parse a stylesheet from CSS text. Aborts a rule on malformed input and
 //! continues with the next, rather than failing the whole sheet.
 
-use crate::selector::{Combinator, Compound, Selector};
-use crate::stylesheet::{Declaration, Rule, Stylesheet};
+use crate::selector::{AttrOp, AttrSelector, Combinator, Compound, Selector};
+use crate::stylesheet::{Declaration, MediaQuery, Rule, Stylesheet};
+
+/// Cascade-layer bookkeeping: every named layer keeps one index for the whole
+/// sheet, so a layer reopened later stays where it first appeared, and an
+/// anonymous layer takes a fresh one.
+#[derive(Default)]
+struct Layers {
+    ids: std::collections::HashMap<String, u32>,
+    next: u32,
+}
+
+impl Layers {
+    fn named(&mut self, name: &str) -> u32 {
+        let key = name.trim().to_ascii_lowercase();
+        if let Some(&id) = self.ids.get(&key) {
+            return id;
+        }
+        self.next += 1;
+        let id = self.next;
+        self.ids.insert(key, id);
+        id
+    }
+
+    fn anonymous(&mut self) -> u32 {
+        self.next += 1;
+        self.next
+    }
+}
 use crate::tokenizer::{tokenize, CssToken};
 use crate::value::parse_value;
 
@@ -11,41 +38,90 @@ pub fn parse_stylesheet(input: &str) -> Stylesheet {
     let tokens = tokenize(input);
     let mut rules = Vec::new();
     let mut keyframes = std::collections::HashMap::new();
+    let mut layers = Layers::default();
     let mut i = 0;
-    parse_rules(&tokens, &mut i, None, &mut rules, &mut keyframes, 0);
+    // Unlayered rules win over every layer; `u32::MAX` marks them.
+    parse_rules(
+        &tokens,
+        &mut i,
+        None,
+        &mut rules,
+        &mut keyframes,
+        u32::MAX,
+        &mut layers,
+    );
     Stylesheet { rules, keyframes }
 }
 
 /// Parse a @keyframes block body into (offset%, declarations).
 fn parse_keyframes(tokens: &[CssToken], i: &mut usize, name: String, out: &mut std::collections::HashMap<String, Vec<(f32, Vec<Declaration>)>>) {
     let mut frames = Vec::new();
-    while *i < tokens.len() && tokens[*i] != CssToken::Delim('}') {
-        // frame selector: "0%", "from", "to", "50%"
+    loop {
+        // Skip the whitespace between frames; the block ends at its own `}`.
+        while *i < tokens.len() && tokens[*i] == CssToken::Whitespace {
+            *i += 1;
+        }
+        if *i >= tokens.len()
+            || tokens[*i] == CssToken::Delim('}')
+            || tokens[*i] == CssToken::Eof
+        {
+            break;
+        }
+        // Frame selector: `0%`, `from`, `to`, or a list of them (`0%, 50%`).
         let mut sel = String::new();
-        while *i < tokens.len() && tokens[*i] != CssToken::Delim('{') {
+        while *i < tokens.len()
+            && tokens[*i] != CssToken::Delim('{')
+            && tokens[*i] != CssToken::Delim('}')
+            && tokens[*i] != CssToken::Eof
+        {
             push_token_text(&mut sel, &tokens[*i]);
             *i += 1;
         }
-        if *i >= tokens.len() || tokens[*i] != CssToken::Delim('{') { break; }
+        if *i >= tokens.len() || tokens[*i] != CssToken::Delim('{') {
+            break;
+        }
         *i += 1; // '{'
         let mut decl_tokens = Vec::new();
-        while *i < tokens.len() && tokens[*i] != CssToken::Delim('}') {
+        while *i < tokens.len()
+            && tokens[*i] != CssToken::Delim('}')
+            && tokens[*i] != CssToken::Eof
+        {
             decl_tokens.push(tokens[*i].clone());
             *i += 1;
         }
-        if *i < tokens.len() && tokens[*i] == CssToken::Delim('}') { *i += 1; }
-        let offset = if sel.trim().eq_ignore_ascii_case("from") { 0.0 }
-            else if sel.trim().eq_ignore_ascii_case("to") { 100.0 }
-            else { sel.trim().strip_suffix('%').unwrap_or("0").parse().unwrap_or(0.0) };
+        if *i < tokens.len() && tokens[*i] == CssToken::Delim('}') {
+            *i += 1;
+        }
         let decls = parse_declarations(&decl_tokens);
-        frames.push((offset, decls));
+        for part in sel.split(',') {
+            let offset = frame_offset(part.trim());
+            frames.push((offset, decls.clone()));
+        }
     }
-    if !name.is_empty() { out.insert(name, frames); }
+    if !name.is_empty() {
+        out.insert(name, frames);
+    }
+}
+
+/// The percentage of a keyframe selector: `from` = 0, `to` = 100, `50%` = 50.
+fn frame_offset(selector: &str) -> f32 {
+    if selector.eq_ignore_ascii_case("from") {
+        0.0
+    } else if selector.eq_ignore_ascii_case("to") {
+        100.0
+    } else {
+        selector
+            .strip_suffix('%')
+            .unwrap_or(selector)
+            .trim()
+            .parse()
+            .unwrap_or(0.0)
+    }
 }
 
 /// Parse a run of rules until EOF or a closing brace (when inside a block).
 /// Parse a declaration block that may contain nested rules.
-fn parse_block_body(tokens: &[CssToken], parent: &[Selector], media: Option<crate::stylesheet::MediaQuery>, rules: &mut Vec<Rule>, keyframes: &mut std::collections::HashMap<String, Vec<(f32, Vec<Declaration>)>>, layer: u32) {
+fn parse_block_body(tokens: &[CssToken], parent: &[Selector], media: Option<Vec<MediaQuery>>, rules: &mut Vec<Rule>, keyframes: &mut std::collections::HashMap<String, Vec<(f32, Vec<Declaration>)>>, layer: u32) {
     // Split top-level by ';' into segments; a segment containing '{' is a nested rule.
     let mut seg: Vec<CssToken> = Vec::new();
     let mut segs: Vec<Vec<CssToken>> = Vec::new();
@@ -96,10 +172,11 @@ fn parse_block_body(tokens: &[CssToken], parent: &[Selector], media: Option<crat
 fn parse_rules(
     tokens: &[CssToken],
     i: &mut usize,
-    media: Option<crate::stylesheet::MediaQuery>,
+    media: Option<Vec<MediaQuery>>,
     rules: &mut Vec<Rule>,
     keyframes: &mut std::collections::HashMap<String, Vec<(f32, Vec<Declaration>)>>,
     layer: u32,
+    layers: &mut Layers,
 ) {
     while *i < tokens.len() && tokens[*i] != CssToken::Eof {
         // Skip leading whitespace between rules.
@@ -109,36 +186,65 @@ fn parse_rules(
         if *i >= tokens.len() || tokens[*i] == CssToken::Eof {
             break;
         }
-        // Detect @media blocks.
+        // Detect at-rules.
         if tokens[*i] == CssToken::Delim('@') {
-            // Read the at-rule prelude up to '{'.
+            // Read the at-rule prelude up to its block or, for a statement
+            // at-rule (`@layer a, b;`, `@import …`), up to the semicolon.
             let mut prelude = String::new();
             *i += 1;
-            while *i < tokens.len() && tokens[*i] != CssToken::Delim('{') {
+            while *i < tokens.len()
+                && tokens[*i] != CssToken::Delim('{')
+                && tokens[*i] != CssToken::Delim(';')
+                && tokens[*i] != CssToken::Eof
+            {
                 push_token_text(&mut prelude, &tokens[*i]);
                 *i += 1;
             }
+            // A statement at-rule has no block. `@layer a, b;` fixes the order
+            // of the layers named there; everything else (`@import`,
+            // `@charset`, `@namespace`) has no effect on this engine.
+            if *i < tokens.len() && tokens[*i] == CssToken::Delim(';') {
+                *i += 1;
+                let trimmed = prelude.trim();
+                if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("layer") {
+                    for name in trimmed[5..].split(',') {
+                        let name = name.trim();
+                        if !name.is_empty() {
+                            layers.named(name);
+                        }
+                    }
+                }
+                continue;
+            }
             if *i < tokens.len() && tokens[*i] == CssToken::Delim('{') {
                 *i += 1; // consume '{'
-                let pl = prelude.trim().to_ascii_lowercase();
-                if pl == "media" || pl.starts_with("media") {
-                    let mq = parse_media_query(&prelude);
-                    parse_rules(tokens, i, Some(mq), rules, keyframes, layer);
+                let trimmed = prelude.trim();
+                let pl = trimmed.to_ascii_lowercase();
+                if pl.starts_with("media") {
+                    // Nested queries accumulate: every enclosing @media must match.
+                    let mut queries = media.clone().unwrap_or_default();
+                    queries.push(parse_media_query(trimmed));
+                    parse_rules(tokens, i, Some(queries), rules, keyframes, layer, layers);
                 } else if pl.starts_with("keyframes") || pl.starts_with("-webkit-keyframes") {
-                    let name = prelude.trim().splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim().to_string();
+                    let name = trimmed.splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim().to_string();
                     parse_keyframes(tokens, i, name, keyframes);
-                } else if pl == "layer" || pl.starts_with("layer") {
-                    let mut next = layer + 1;
-                    if pl.starts_with("layer") && prelude.trim().len() > 5 {
-                        // named layer; still just a new layer index
+                } else if pl.starts_with("layer") {
+                    let name = trimmed.get(5..).unwrap_or("").trim();
+                    let idx = if name.is_empty() {
+                        layers.anonymous()
+                    } else {
+                        layers.named(name)
+                    };
+                    parse_rules(tokens, i, media.clone(), rules, keyframes, idx, layers);
+                } else if pl.starts_with("supports") {
+                    // Ask the engine what it implements instead of assuming yes.
+                    let condition = trimmed.get(8..).unwrap_or("");
+                    if crate::supports::evaluate(condition) {
+                        parse_rules(tokens, i, media.clone(), rules, keyframes, layer, layers);
+                    } else {
+                        skip_block(tokens, i);
                     }
-                    parse_rules(tokens, i, media.clone(), rules, keyframes, next);
-                    next = layer;
-                    let _ = next;
-                } else if pl == "supports" || pl.starts_with("supports") {
-                    // @supports: assume the condition holds, apply its rules.
-                    parse_rules(tokens, i, media.clone(), rules, keyframes, layer);
-                } else if pl == "theme" || pl.starts_with("theme") {
+                } else if pl.starts_with("theme") {
                     // Tailwind v4 `@theme`: design tokens are custom properties
                     // that apply to :root. Parse the body as a :root rule so
                     // `var(--token)` references resolve.
@@ -226,49 +332,89 @@ fn skip_block(tokens: &[CssToken], i: &mut usize) {
 
 /// Parse a media query prelude like `@media (min-width: 600px)`.
 fn parse_media_query(prelude: &str) -> crate::stylesheet::MediaQuery {
-    let mut mq = crate::stylesheet::MediaQuery {
-        min_width: None,
-        max_width: None,
-    };
-    let normalized: String = prelude
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
+    let mut mq = MediaQuery::default();
+    let normalized: String = prelude.chars().filter(|c| !c.is_whitespace()).collect();
     let lower = normalized.to_ascii_lowercase();
-    // Legacy syntax: (min-width: 600px) / (max-width: 600px).
-    if let Some(idx) = lower.find("(min-width:") {
-        let rest = &normalized[idx + "(min-width:".len()..];
-        let num = rest.split(')').next().unwrap_or(rest);
-        mq.min_width = parse_px(num);
+
+    // The medium: the first word of the query, before `and` or a feature.
+    let head = lower.strip_prefix("media").unwrap_or(&lower).trim();
+    let head_end = head.find(|c: char| c == '(' || c == ':').unwrap_or(head.len());
+    let medium = head[..head_end]
+        .split("and")
+        .next()
+        .unwrap_or("")
+        .trim();
+    if matches!(medium, "screen" | "print" | "all") {
+        mq.media_type = Some(medium.to_string());
     }
-    if let Some(idx) = lower.find("(max-width:") {
-        let rest = &normalized[idx + "(max-width:".len()..];
-        let num = rest.split(')').next().unwrap_or(rest);
-        mq.max_width = parse_px(num);
-    }
+
+    // Legacy syntax: (min-width: 600px) / (max-height: 40em).
+    mq.min_width = feature_length(&normalized, &lower, "min-width");
+    mq.max_width = feature_length(&normalized, &lower, "max-width");
+    mq.min_height = feature_length(&normalized, &lower, "min-height");
+    mq.max_height = feature_length(&normalized, &lower, "max-height");
+
     // Media Queries Level 4 range syntax, emitted by Tailwind v4:
-    // (width >= 48rem) / (width < 40rem).
-    if mq.min_width.is_none() {
-        for op in [">=", ">"] {
-            if let Some(idx) = lower.find(&format!("(width{op}")) {
-                let rest = &normalized[idx + format!("(width{op}").len()..];
-                let num = rest.split(')').next().unwrap_or(rest);
-                mq.min_width = parse_px(num);
-                break;
-            }
+    // (width >= 48rem) / (height < 40rem).
+    for (op, feature) in [(">=", "width"), (">", "width")] {
+        if mq.min_width.is_none() {
+            mq.min_width = range_length(&normalized, &lower, feature, op);
         }
     }
-    if mq.max_width.is_none() {
-        for op in ["<=", "<"] {
-            if let Some(idx) = lower.find(&format!("(width{op}")) {
-                let rest = &normalized[idx + format!("(width{op}").len()..];
-                let num = rest.split(')').next().unwrap_or(rest);
-                mq.max_width = parse_px(num);
-                break;
-            }
+    for (op, feature) in [("<=", "width"), ("<", "width")] {
+        if mq.max_width.is_none() {
+            mq.max_width = range_length(&normalized, &lower, feature, op);
         }
     }
+    for (op, feature) in [(">=", "height"), (">", "height")] {
+        if mq.min_height.is_none() {
+            mq.min_height = range_length(&normalized, &lower, feature, op);
+        }
+    }
+    for (op, feature) in [("<=", "height"), ("<", "height")] {
+        if mq.max_height.is_none() {
+            mq.max_height = range_length(&normalized, &lower, feature, op);
+        }
+    }
+
+    mq.orientation = if lower.contains("(orientation:landscape)") {
+        Some(1)
+    } else if lower.contains("(orientation:portrait)") {
+        Some(2)
+    } else {
+        None
+    };
+    mq.prefers_color_scheme = if lower.contains("(prefers-color-scheme:dark)") {
+        Some(2)
+    } else if lower.contains("(prefers-color-scheme:light)") {
+        Some(1)
+    } else {
+        None
+    };
+    mq.prefers_reduced_motion = if lower.contains("(prefers-reduced-motion:reduce)") {
+        Some(1)
+    } else if lower.contains("(prefers-reduced-motion:no-preference)") {
+        Some(2)
+    } else {
+        None
+    };
     mq
+}
+
+/// Read `(feature: value)` from a whitespace-stripped media query.
+fn feature_length(normalized: &str, lower: &str, feature: &str) -> Option<f32> {
+    let needle = format!("({feature}:");
+    let idx = lower.find(&needle)?;
+    let rest = &normalized[idx + needle.len()..];
+    parse_px(rest.split(')').next().unwrap_or(rest))
+}
+
+/// Read `(feature>=value)` / `(feature<value)` (Media Queries Level 4).
+fn range_length(normalized: &str, lower: &str, feature: &str, op: &str) -> Option<f32> {
+    let needle = format!("({feature}{op}");
+    let idx = lower.find(&needle)?;
+    let rest = &normalized[idx + needle.len()..];
+    parse_px(rest.split(')').next().unwrap_or(rest))
 }
 
 fn parse_px(s: &str) -> Option<f32> {
@@ -303,9 +449,31 @@ fn push_token_text(out: &mut String, token: &CssToken) {
 }
 
 /// Parse a comma-separated selector list into selectors.
-fn parse_selector_list(text: &str) -> Vec<Selector> {
-    text.split(',')
-        .map(str::trim)
+///
+/// Commas inside a functional pseudo-class (`:is(a, b)`) or an attribute
+/// selector belong to that argument, not to the list.
+pub(crate) fn parse_selector_list(text: &str) -> Vec<Selector> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0i32;
+    for c in text.chars() {
+        match c {
+            '(' | '[' => {
+                depth += 1;
+                current.push(c);
+            }
+            ')' | ']' => {
+                depth -= 1;
+                current.push(c);
+            }
+            ',' if depth == 0 => parts.push(std::mem::take(&mut current)),
+            _ => current.push(c),
+        }
+    }
+    parts.push(current);
+    parts
+        .iter()
+        .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .filter_map(parse_selector)
         .collect()
@@ -324,10 +492,25 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
     }
 
     loop {
-        // read a compound until whitespace or combinator
+        // Read a compound until whitespace or a combinator. Parentheses and
+        // brackets are part of the compound: `:is(.a .b)` and `[a~='x y']` keep
+        // their spaces and their `~`.
+        let mut depth = 0i32;
         while let Some(&c) = chars.peek() {
-            if c.is_whitespace() || c == '>' || c == '+' || c == '~' {
+            if depth == 0 && (c.is_whitespace() || c == '>' || c == '+' || c == '~') {
                 break;
+            }
+            if c == '\\' {
+                current.push(chars.next().unwrap());
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                }
+                continue;
+            }
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                _ => {}
             }
             current.push(chars.next().unwrap());
         }
@@ -422,6 +605,14 @@ fn parse_compound(part: &str) -> Option<Compound> {
     if i < chars.len() && !is_sep(chars[i]) {
         let tag = read_css_name(&chars, &mut i);
         if tag != "*" && !tag.is_empty() {
+            // A type selector is a CSS identifier; anything else is not a
+            // selector at all (so `selector(!!!)` answers no).
+            if !tag
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii())
+            {
+                return None;
+            }
             comp.tag = Some(tag.to_ascii_lowercase());
         }
     }
@@ -477,27 +668,77 @@ fn parse_compound(part: &str) -> Option<Compound> {
             '[' => {
                 i += 1;
                 let start = i;
-                while i < chars.len() && chars[i] != ']' && chars[i] != '=' {
+                while i < chars.len()
+                    && !matches!(chars[i], ']' | '=' | '~' | '|' | '^' | '$' | '*')
+                {
                     i += 1;
                 }
                 let name: String = chars[start..i].iter().collect::<String>().trim().to_string();
-                // `None` = no `=`, i.e. a presence selector. `Some("")` is a
+                // The operator: `=` alone, or one of `~= |= ^= $= *=`.
+                let mut op = AttrOp::Present;
+                if i < chars.len() && chars[i] != ']' {
+                    if chars[i] == '=' {
+                        op = AttrOp::Equals;
+                        i += 1;
+                    } else if i + 1 < chars.len() && chars[i + 1] == '=' {
+                        op = match chars[i] {
+                            '~' => AttrOp::Includes,
+                            '|' => AttrOp::DashMatch,
+                            '^' => AttrOp::Prefix,
+                            '$' => AttrOp::Suffix,
+                            '*' => AttrOp::Substring,
+                            _ => AttrOp::Present,
+                        };
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                // `None` = no operator, i.e. a presence selector. `Some("")` is a
                 // real empty value (`[attr=""]`), which must stay distinct.
-                let value: Option<String> = if i < chars.len() && chars[i] == '=' {
-                    i += 1;
+                let mut value: Option<String> = None;
+                if op != AttrOp::Present {
+                    while i < chars.len() && chars[i].is_whitespace() {
+                        i += 1;
+                    }
                     let quote = if i < chars.len() && (chars[i] == '"' || chars[i] == '\'') {
-                        let q = chars[i]; i += 1; Some(q)
-                    } else { None };
+                        let q = chars[i];
+                        i += 1;
+                        Some(q)
+                    } else {
+                        None
+                    };
                     let vstart = i;
                     while i < chars.len() && chars[i] != ']' && Some(chars[i]) != quote {
                         i += 1;
                     }
                     let v: String = chars[vstart..i].iter().collect();
-                    if quote.is_some() && i < chars.len() { i += 1; }
-                    Some(v)
-                } else { None };
-                if i < chars.len() && chars[i] == ']' { i += 1; }
-                if !name.is_empty() { comp.attrs.push((name, value)); }
+                    if quote.is_some() && i < chars.len() {
+                        i += 1;
+                    }
+                    value = Some(v);
+                }
+                // A trailing `i` (or `s`) flag, as in `[data-x="a" i]`.
+                let mut case_insensitive = false;
+                while i < chars.len() && chars[i] != ']' {
+                    match chars[i] {
+                        'i' | 'I' => case_insensitive = true,
+                        's' | 'S' => case_insensitive = false,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                if i < chars.len() && chars[i] == ']' {
+                    i += 1;
+                }
+                if !name.is_empty() {
+                    comp.attrs.push(AttrSelector {
+                        name,
+                        op,
+                        value,
+                        case_insensitive,
+                    });
+                }
             }
             _ => {
                 i += 1;

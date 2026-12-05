@@ -4,17 +4,17 @@
 //! [`Context`] implementation. It owns the event loop used by the page.
 
 mod context;
-pub mod forms;
-pub mod sourcemap;
 mod dom;
 mod event;
 mod eventloop;
+pub mod forms;
+pub mod sourcemap;
 mod timers;
 
 pub use context::{NavigationRequest, WebContext, WebState};
-pub use dom::{bind_dom, DOMHandle, unwrap_doc_key, unwrap_node};
+pub use dom::{bind_dom, unwrap_doc_key, unwrap_node, DOMHandle};
 pub use event::{dispatch_dom_event, dispatch_dom_event_with};
-pub use eventloop::{EventLoop, Task};
+pub use eventloop::{default_pump_budget, EventLoop, PUMP_BUDGET, PUMP_MS};
 pub use timers::TimerQueue;
 
 /// A nested document frame (iframe). Each frame gets its own `Document` and

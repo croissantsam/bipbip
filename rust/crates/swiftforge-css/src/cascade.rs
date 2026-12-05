@@ -30,7 +30,7 @@ pub type PropMap = HashMap<String, Value, BuildHasherDefault<FxHasher>>;
 
 use swiftforge_dom::{Document, NodeId, NodeKind};
 
-use crate::stylesheet::{Declaration, Stylesheet};
+use crate::stylesheet::{Declaration, MediaContext, Stylesheet};
 use std::cell::Cell;
 
 thread_local! {
@@ -63,6 +63,11 @@ const INHERITED: &[&str] = &[
     "font-style",
     "line-height",
     "text-align",
+    "letter-spacing",
+    "word-spacing",
+    "visibility",
+    "white-space",
+    "text-transform",
 ];
 
 /// Computed style for one element: a property map.
@@ -149,6 +154,16 @@ pub fn cascade_with_viewport(
     sheet: &Stylesheet,
     viewport_width: f32,
 ) -> HashMap<NodeId, ComputedStyle> {
+    cascade_with_media(doc, sheet, &MediaContext::screen(viewport_width, 800.0))
+}
+
+/// Compute styles against a full device context: the viewport size, the medium
+/// (screen/print) and the two user preferences media queries can ask about.
+pub fn cascade_with_media(
+    doc: &Document,
+    sheet: &Stylesheet,
+    media: &MediaContext,
+) -> HashMap<NodeId, ComputedStyle> {
     let mut out: HashMap<NodeId, ComputedStyle> = HashMap::new();
     // Precompute each rule's specificity once.
     let rule_order: Vec<(usize, (u32, u32, u32))> = sheet
@@ -172,7 +187,7 @@ pub fn cascade_with_viewport(
     // testing every rule against every element while preserving results.
     let index = RuleIndex::build(sheet);
 
-    compute_subtree(doc, doc.root(), sheet, &rule_order, None, &mut out, viewport_width, &index);
+    compute_subtree(doc, doc.root(), sheet, &rule_order, None, &mut out, media, &index);
     out
 }
 
@@ -248,7 +263,7 @@ fn compute_subtree(
     rule_order: &[(usize, (u32, u32, u32))],
     parent: Option<&ComputedStyle>,
     out: &mut HashMap<NodeId, ComputedStyle>,
-    viewport_width: f32,
+    media: &MediaContext,
     index: &RuleIndex,
 ) {
     let mut style = ComputedStyle::default();
@@ -279,8 +294,10 @@ fn compute_subtree(
     let subject_classes: Vec<&str> = class_attr.split_ascii_whitespace().collect();
     for rule_idx in index.candidates(subject_tag, subject_id, &subject_classes) {
         let rule = &sheet.rules[rule_idx];
-        if let Some(mq) = &rule.media {
-            if !mq.matches(viewport_width) {
+        if let Some(queries) = &rule.media {
+            // Every enclosing @media must match; inside one query, every
+            // feature it names must hold.
+            if !queries.iter().all(|q| q.matches_media(media)) {
                 continue;
             }
         }
@@ -298,13 +315,30 @@ fn compute_subtree(
             }
         }
     }
+    // Normal declarations: an unlayered rule (`layer == u32::MAX`) beats every
+    // layer, a later layer beats an earlier one, then specificity and source
+    // order decide inside what is left.
     matched.sort_by(|a, b| {
-        sheet.rules[a.0].layer.cmp(&sheet.rules[b.0].layer) // later layer wins
+        sheet.rules[a.0]
+            .layer
+            .cmp(&sheet.rules[b.0].layer)
             .then(a.1.cmp(&b.1))
             .then(a.0.cmp(&b.0))
     });
-    for important in [false, true] {
-        for &(rule_idx, _, pseudo) in &matched {
+    // `!important` reverses the layer order: an important declaration in an
+    // earlier layer beats one in a later layer, and every layered important
+    // beats an unlayered one. Specificity and source order still apply inside a
+    // layer, so this is a separate ordering over the same matches.
+    let mut important_order = matched.clone();
+    important_order.sort_by(|a, b| {
+        sheet.rules[b.0]
+            .layer
+            .cmp(&sheet.rules[a.0].layer)
+            .then(a.1.cmp(&b.1))
+            .then(a.0.cmp(&b.0))
+    });
+    for (order, important) in [(&matched, false), (&important_order, true)] {
+        for &(rule_idx, _, pseudo) in order {
             for decl in &sheet.rules[rule_idx].declarations {
                 if decl.important != important {
                     continue;
@@ -351,7 +385,14 @@ fn compute_subtree(
                 if w[0].0 <= progress && progress <= w[1].0 { lo = &w[0]; hi = &w[1]; break; }
             }
             let span = (hi.0 - lo.0).max(1.0);
-            let f = ((progress - lo.0) / span).clamp(0.0, 1.0);
+            // `animation-timing-function` eases each keyframe segment, not the
+            // whole animation: the fraction is eased inside the segment.
+            let timing = match style.get("animation-timing-function") {
+                Some(Value::Ident(s)) | Some(Value::Raw(s)) => Some(s.clone()),
+                _ => None,
+            };
+            let linear = ((progress - lo.0) / span).clamp(0.0, 1.0);
+            let f = ease(timing.as_deref(), linear);
             for d in &lo.1 {
                 let v = if let Some(hd) = hi.1.iter().find(|x| x.name == d.name) {
                     interp_value(&d.value, &hd.value, f)
@@ -372,7 +413,7 @@ fn compute_subtree(
 
     for &child in doc.node(id).children() {
         if doc.node(child).kind() == NodeKind::Element {
-            compute_subtree(doc, child, sheet, rule_order, Some(&style), out, viewport_width, index);
+            compute_subtree(doc, child, sheet, rule_order, Some(&style), out, media, index);
         }
     }
     // Move the style into the map: children already borrowed it, so no clone.
@@ -613,6 +654,88 @@ fn expand_flex_shorthand(style: &mut ComputedStyle) {
     if style.get("flex-basis").is_none() {
         style.set("flex-basis", basis);
     }
+}
+
+/// Apply an `animation-timing-function` to a 0..1 fraction.
+///
+/// `linear` and an absent function are the identity; the named curves are the
+/// CSS cubic-béziers, and `steps(n, start|end)` quantizes the fraction to `n`
+/// steps. An unknown or malformed function falls back to linear.
+fn ease(name: Option<&str>, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let Some(raw) = name else { return t };
+    let name = raw.trim().to_ascii_lowercase();
+    match name.as_str() {
+        "linear" | "" => t,
+        "ease" => cubic_bezier(0.25, 0.1, 0.25, 1.0, t),
+        "ease-in" => cubic_bezier(0.42, 0.0, 1.0, 1.0, t),
+        "ease-out" => cubic_bezier(0.0, 0.0, 0.58, 1.0, t),
+        "ease-in-out" => cubic_bezier(0.42, 0.0, 0.58, 1.0, t),
+        // `steps(1, start)` jumps at the beginning, `steps(1, end)` at the end.
+        "step-start" => if t > 0.0 { 1.0 } else { 0.0 },
+        "step-end" => if t >= 1.0 { 1.0 } else { 0.0 },
+        other => {
+            if let Some(inner) = other
+                .strip_prefix("steps(")
+                .and_then(|s| s.strip_suffix(')'))
+            {
+                let parts: Vec<&str> = inner.split(',').collect();
+                let count: f32 = parts
+                    .first()
+                    .and_then(|n| n.trim().parse::<f32>().ok())
+                    .unwrap_or(1.0)
+                    .max(1.0);
+                let start = parts
+                    .get(1)
+                    .map(|p| p.trim().eq_ignore_ascii_case("start"))
+                    .unwrap_or(false);
+                // A step landing exactly on the boundary belongs to the step
+                // that starts there in `steps(n, start)`.
+                let scaled = t * count;
+                let mut k = if start {
+                    (scaled + 1e-6).ceil()
+                } else {
+                    scaled.floor()
+                };
+                k = k.clamp(0.0, count);
+                return if t >= 1.0 { 1.0 } else { k / count };
+            }
+            if let Some(inner) = other
+                .strip_prefix("cubic-bezier(")
+                .and_then(|s| s.strip_suffix(')'))
+            {
+                let nums: Vec<f32> = inner
+                    .split(',')
+                    .filter_map(|n| n.trim().parse().ok())
+                    .collect();
+                if nums.len() == 4 {
+                    return cubic_bezier(nums[0], nums[1], nums[2], nums[3], t);
+                }
+            }
+            t
+        }
+    }
+}
+
+/// The y of a CSS `cubic-bezier(x1, y1, x2, y2)` curve at `x`, solved for the
+/// curve's parameter by bisection (30 halvings are far below a pixel).
+fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    let clamp_unit = |v: f32| v.clamp(0.0, 1.0);
+    let (x1, y1, x2, y2) = (clamp_unit(x1), y1, clamp_unit(x2), y2);
+    let bezier = |a: f32, b: f32, t: f32| {
+        let u = 1.0 - t;
+        3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
+    };
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..30 {
+        let mid = (lo + hi) / 2.0;
+        if bezier(x1, x2, mid) < x {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    bezier(y1, y2, (lo + hi) / 2.0)
 }
 
 /// Linearly interpolate two numeric/color values.

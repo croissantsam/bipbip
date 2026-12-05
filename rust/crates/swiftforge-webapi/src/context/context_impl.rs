@@ -1,7 +1,10 @@
 use super::*;
+use crate::dom::build_detached;
 
 impl Context for WebContext {
-    fn get_global(&self, _name: &str) -> Option<Value> { None }
+    fn get_global(&self, _name: &str) -> Option<Value> {
+        None
+    }
 
     fn get_prop(&self, object: &Value, key: &str) -> Option<Value> {
         // Identity markers on wrapped DOM nodes (used by the interpreter to
@@ -14,11 +17,23 @@ impl Context for WebContext {
         let node = unwrap_node(object)?;
         let doc_key = unwrap_doc_key(object);
         if key == "shadowRoot" {
-            return self.state.shadow_roots.borrow().get(&(doc_key, node)).cloned();
+            return self
+                .state
+                .shadow_roots
+                .borrow()
+                .get(&(doc_key, node))
+                .cloned();
         }
 
         // iframe nested-document model.
-        let tag = self.dom_handle.doc(doc_key).borrow().node(node).tag().unwrap_or("").to_string();
+        let tag = self
+            .dom_handle
+            .doc(doc_key)
+            .borrow()
+            .node(node)
+            .tag()
+            .unwrap_or("")
+            .to_string();
         // `form.submit()`: the request its submit button would make.
         if key == "submit" && tag == "form" {
             let state = self.state.clone();
@@ -32,7 +47,10 @@ impl Context for WebContext {
         }
         if tag == "template" && key == "content" {
             let dom = self.dom_handle.doc(doc_key);
-            let kids: Vec<swiftforge_dom::NodeId> = { let d = dom.borrow(); d.node(node).children().to_vec() };
+            let kids: Vec<swiftforge_dom::NodeId> = {
+                let d = dom.borrow();
+                d.node(node).children().to_vec()
+            };
             let snapshots: Vec<NodeSnapshot> = {
                 let d = dom.borrow();
                 kids.iter().map(|&k| snapshot_node(&d, k)).collect()
@@ -40,15 +58,21 @@ impl Context for WebContext {
             let frag_id = dom.borrow_mut().create_element("#fragment");
             {
                 let mut d = dom.borrow_mut();
-                for s in snapshots { build_snapshot(&mut d, s, frag_id); }
+                for s in snapshots {
+                    build_snapshot(&mut d, s, frag_id);
+                }
             }
             return Some(wrap_node_keyed(&dom, doc_key, frag_id));
         }
         let is_frame = tag == "iframe";
         if is_frame {
             match key {
-                "contentDocument" => { return self.content_document(doc_key, node); }
-                "contentWindow" => { return self.content_window(doc_key, node); }
+                "contentDocument" => {
+                    return self.content_document(doc_key, node);
+                }
+                "contentWindow" => {
+                    return self.content_window(doc_key, node);
+                }
                 _ => {}
             }
         }
@@ -65,12 +89,40 @@ impl Context for WebContext {
             return Some(self.default_view_for(doc_key));
         }
         // body / documentElement on document nodes
-        let is_doc = self.dom_handle.doc(doc_key).borrow().node(node).kind() == swiftforge_dom::NodeKind::Document;
+        let is_doc = self.dom_handle.doc(doc_key).borrow().node(node).kind()
+            == swiftforge_dom::NodeKind::Document;
         if is_doc {
             match key {
-                "body" => { let dom = self.dom_handle.doc(doc_key); let b = find_tag(&dom.borrow(), "body"); return Some(b.map(|n| wrap_node_keyed(&dom, doc_key, n)).unwrap_or(Value::Null)); }
-                "head" => { let dom = self.dom_handle.doc(doc_key); let b = find_tag(&dom.borrow(), "head"); return Some(b.map(|n| wrap_node_keyed(&dom, doc_key, n)).unwrap_or(Value::Null)); }
-                "documentElement" => { let dom = self.dom_handle.doc(doc_key); let b = dom.borrow().descendants(dom.borrow().root()).into_iter().find(|&id| dom.borrow().node(id).kind() == swiftforge_dom::NodeKind::Element); return Some(b.map(|n| wrap_node_keyed(&dom, doc_key, n)).unwrap_or(Value::Null)); }
+                "body" => {
+                    let dom = self.dom_handle.doc(doc_key);
+                    let b = find_tag(&dom.borrow(), "body");
+                    return Some(
+                        b.map(|n| wrap_node_keyed(&dom, doc_key, n))
+                            .unwrap_or(Value::Null),
+                    );
+                }
+                "head" => {
+                    let dom = self.dom_handle.doc(doc_key);
+                    let b = find_tag(&dom.borrow(), "head");
+                    return Some(
+                        b.map(|n| wrap_node_keyed(&dom, doc_key, n))
+                            .unwrap_or(Value::Null),
+                    );
+                }
+                "documentElement" => {
+                    let dom = self.dom_handle.doc(doc_key);
+                    let b = dom
+                        .borrow()
+                        .descendants(dom.borrow().root())
+                        .into_iter()
+                        .find(|&id| {
+                            dom.borrow().node(id).kind() == swiftforge_dom::NodeKind::Element
+                        });
+                    return Some(
+                        b.map(|n| wrap_node_keyed(&dom, doc_key, n))
+                            .unwrap_or(Value::Null),
+                    );
+                }
                 "currentScript" => {
                     let dom = self.dom_handle.doc(doc_key);
                     return Some(match self.state.current_script.get() {
@@ -78,21 +130,33 @@ impl Context for WebContext {
                         _ => Value::Null,
                     });
                 }
-                "readyState" => { return Some(Value::string("complete")); }
+                "readyState" => {
+                    return Some(Value::string("complete"));
+                }
                 _ => {}
             }
         }
         // elementFromPoint
         if key == "elementFromPoint" { /* handled as method */ }
 
-        if let Some(inst) = self.state.custom_instances.borrow().get(&(doc_key, node)).cloned() {
+        if let Some(inst) = self
+            .state
+            .custom_instances
+            .borrow()
+            .get(&(doc_key, node))
+            .cloned()
+        {
             if let Value::Object(o) = &inst {
                 let b = o.borrow();
-                if let Some(v) = b.get(key) { return Some(v.clone()); }
+                if let Some(v) = b.get(key) {
+                    return Some(v.clone());
+                }
                 let mut proto = b.proto.clone();
                 while let Some(Value::Object(p)) = proto {
                     let pb = p.borrow();
-                    if let Some(v) = pb.get(key) { return Some(v.clone()); }
+                    if let Some(v) = pb.get(key) {
+                        return Some(v.clone());
+                    }
                     proto = pb.proto.clone();
                 }
             }
@@ -111,19 +175,33 @@ impl Context for WebContext {
             // A browser shows the new URL straight away; the document itself
             // moves when the embedder loads it.
             if let Value::Object(obj) = object {
-                obj.borrow_mut().set("href", Value::string(resolved.clone()));
+                obj.borrow_mut()
+                    .set("href", Value::string(resolved.clone()));
             }
             *self.state.pending_navigation.borrow_mut() = Some(NavigationRequest::get(resolved));
             return true;
         }
-        let node = match unwrap_node(object) { Some(n) => n, None => return false };
+        let node = match unwrap_node(object) {
+            Some(n) => n,
+            None => return false,
+        };
         let doc_key = unwrap_doc_key(object);
-        let tag = self.dom_handle.doc(doc_key).borrow().node(node).tag().unwrap_or("").to_string();
+        let tag = self
+            .dom_handle
+            .doc(doc_key)
+            .borrow()
+            .node(node)
+            .tag()
+            .unwrap_or("")
+            .to_string();
         let is_frame = tag == "iframe";
 
         if is_frame && key == "src" {
             let src = value.to_string();
-            object.as_object().borrow_mut().set("src", Value::string(src.clone()));
+            object
+                .as_object()
+                .borrow_mut()
+                .set("src", Value::string(src.clone()));
             // schedule frame load as a 0 timer; nested scripts run in frame ctx;
             // onload fires after nested scripts complete.
             let state = self.state.clone();
@@ -137,9 +215,14 @@ impl Context for WebContext {
         }
 
         // onload/onerror etc: store on object; don't route to DOM attributes.
-        if key.starts_with("on") { return false; }
+        if key.starts_with("on") {
+            return false;
+        }
 
-        let content_key = matches!(key, "textContent" | "nodeValue" | "data" | "innerHTML" | "innerText");
+        let content_key = matches!(
+            key,
+            "textContent" | "nodeValue" | "data" | "innerHTML" | "innerText"
+        );
         let pre = if content_key {
             let dom = self.dom_handle.doc(doc_key);
             let d = dom.borrow();
@@ -149,7 +232,9 @@ impl Context for WebContext {
                 d.node(node).children().to_vec(),
                 d.node(node).parent(),
             ))
-        } else { None };
+        } else {
+            None
+        };
 
         let result = self.dom_handle.set(doc_key, node, key, value.clone());
 
@@ -162,10 +247,17 @@ impl Context for WebContext {
                 (d.text_content(node), d.node(node).children().to_vec())
             };
             if old_text != new_text || old_kids != new_kids {
-                let is_text_like = matches!(kind, swiftforge_dom::NodeKind::Text | swiftforge_dom::NodeKind::Comment);
+                let is_text_like = matches!(
+                    kind,
+                    swiftforge_dom::NodeKind::Text | swiftforge_dom::NodeKind::Comment
+                );
                 let rec = Value::object();
-                rec.as_object().borrow_mut().set("attributeName", Value::Null);
-                rec.as_object().borrow_mut().set("attributeNamespace", Value::Null);
+                rec.as_object()
+                    .borrow_mut()
+                    .set("attributeName", Value::Null);
+                rec.as_object()
+                    .borrow_mut()
+                    .set("attributeNamespace", Value::Null);
 
                 if is_text_like {
                     let siblings = parent
@@ -179,14 +271,26 @@ impl Context for WebContext {
                     let (prev, next) = match pos {
                         Some(p) => (
                             if p > 0 { Some(siblings[p - 1]) } else { None },
-                            if p + 1 < siblings.len() { Some(siblings[p + 1]) } else { None },
+                            if p + 1 < siblings.len() {
+                                Some(siblings[p + 1])
+                            } else {
+                                None
+                            },
                         ),
                         None => (None, None),
                     };
-                    rec.as_object().borrow_mut().set("type", Value::string("characterData"));
-                    rec.as_object().borrow_mut().set("oldValue", Value::string(old_text));
-                    rec.as_object().borrow_mut().set("addedNodes", Value::array(Vec::new()));
-                    rec.as_object().borrow_mut().set("removedNodes", Value::array(Vec::new()));
+                    rec.as_object()
+                        .borrow_mut()
+                        .set("type", Value::string("characterData"));
+                    rec.as_object()
+                        .borrow_mut()
+                        .set("oldValue", Value::string(old_text));
+                    rec.as_object()
+                        .borrow_mut()
+                        .set("addedNodes", Value::array(Vec::new()));
+                    rec.as_object()
+                        .borrow_mut()
+                        .set("removedNodes", Value::array(Vec::new()));
                     rec.as_object().borrow_mut().set(
                         "previousSibling",
                         prev.map(|k| wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, k))
@@ -210,18 +314,30 @@ impl Context for WebContext {
                     } else {
                         (&old_kids, &old_kids, false)
                     };
-                    let pos = probe_ids.first().and_then(|id| probe_list.iter().position(|k| k == id));
+                    let pos = probe_ids
+                        .first()
+                        .and_then(|id| probe_list.iter().position(|k| k == id));
                     let (prev, next) = match pos {
                         Some(p) => (
                             if p > 0 { Some(probe_list[p - 1]) } else { None },
-                            if p + 1 < probe_list.len() { Some(probe_list[p + 1]) } else { None },
+                            if p + 1 < probe_list.len() {
+                                Some(probe_list[p + 1])
+                            } else {
+                                None
+                            },
                         ),
                         None => (None, None),
                     };
-                    rec.as_object().borrow_mut().set("type", Value::string("childList"));
+                    rec.as_object()
+                        .borrow_mut()
+                        .set("type", Value::string("childList"));
                     rec.as_object().borrow_mut().set("oldValue", Value::Null);
-                    rec.as_object().borrow_mut().set("removedNodes", Value::array(wrap_all(&old_kids)));
-                    rec.as_object().borrow_mut().set("addedNodes", Value::array(wrap_all(&new_kids)));
+                    rec.as_object()
+                        .borrow_mut()
+                        .set("removedNodes", Value::array(wrap_all(&old_kids)));
+                    rec.as_object()
+                        .borrow_mut()
+                        .set("addedNodes", Value::array(wrap_all(&new_kids)));
                     rec.as_object().borrow_mut().set(
                         "previousSibling",
                         prev.map(|k| wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, k))
@@ -247,14 +363,21 @@ impl Context for WebContext {
                         cur = d.node(p).parent();
                     }
                 }
-                rec.as_object().borrow_mut().set("ancestors", Value::array(anc));
+                rec.as_object()
+                    .borrow_mut()
+                    .set("ancestors", Value::array(anc));
                 swiftforge_js::notify_mutation(rec);
             }
         }
         result
     }
 
-    fn call_method(&self, this: &Value, method: &str, args: Vec<Value>) -> Option<swiftforge_js::Result<Value>> {
+    fn call_method(
+        &self,
+        this: &Value,
+        method: &str,
+        args: Vec<Value>,
+    ) -> Option<swiftforge_js::Result<Value>> {
         let node = unwrap_node(this)?;
         let doc_key = unwrap_doc_key(this);
 
@@ -271,17 +394,29 @@ impl Context for WebContext {
         if method == "addEventListener" {
             let event_type = args.first().map(|v| v.to_string()).unwrap_or_default();
             let cb = args.get(1).cloned().unwrap_or(Value::Undefined);
-            self.add_handler(doc_key, node, event_type, cb);
+            let capture = capture_flag(args.get(2));
+            self.add_handler(doc_key, node, event_type, cb, capture);
             return Some(Ok(Value::Undefined));
         }
         if method == "removeEventListener" {
             let event_type = args.first().map(|v| v.to_string()).unwrap_or_default();
             let cb = args.get(1).cloned();
+            let capture = capture_flag(args.get(2));
             let mut handlers = self.state.handlers.borrow_mut();
-            handlers.retain(|(k, n, ty, h)| {
-                if *k == doc_key && *n == node && ty.as_str() == event_type.as_str() {
-                    match &cb { Some(c) => !values_match(c, h), None => true }
-                } else { true }
+            // Removal matches the same listener in the same phase, as in the DOM.
+            handlers.retain(|(k, n, ty, h, c)| {
+                if *k == doc_key
+                    && *n == node
+                    && ty.as_str() == event_type.as_str()
+                    && *c == capture
+                {
+                    match &cb {
+                        Some(c) => !values_match(c, h),
+                        None => true,
+                    }
+                } else {
+                    true
+                }
             });
             return Some(Ok(Value::Undefined));
         }
@@ -291,79 +426,161 @@ impl Context for WebContext {
             return Some(Ok(ev));
         }
         // document.elementFromPoint
-        if method == "elementFromPoint" { return Some(Ok(Value::Null)); }
+        if method == "elementFromPoint" {
+            return Some(Ok(Value::Null));
+        }
         if method == "createTreeWalker" {
             let root_val = args.first().cloned().unwrap_or(Value::Null);
             let filter = args.get(2).cloned().unwrap_or(Value::Undefined);
             let dom = self.dom_handle.doc(doc_key);
             let mut nodes: Vec<Value> = Vec::new();
             if let Some(rid) = crate::dom::unwrap_node(&root_val) {
-                let ids = { let d = dom.borrow(); d.descendants(rid) };
+                let ids = {
+                    let d = dom.borrow();
+                    d.descendants(rid)
+                };
                 nodes.extend(ids.into_iter().map(|id| wrap_node_keyed(&dom, doc_key, id)));
             }
             let walker = Value::object();
             if let Value::Object(o) = &walker {
                 o.borrow_mut().set("currentNode", root_val.clone());
                 o.borrow_mut().set("root", root_val.clone());
-                o.borrow_mut().set("whatToShow", Value::Number(args.get(1).map(|v| v.to_number()).unwrap_or(1.0)));
+                o.borrow_mut().set(
+                    "whatToShow",
+                    Value::Number(args.get(1).map(|v| v.to_number()).unwrap_or(1.0)),
+                );
+                // `whatToShow` is a bitmask (1 = elements, 4 = text, ...); it
+                // filters `nextNode`/`previousNode` even without a filter.
+                let whats = args.get(1).map(|v| v.to_number()).unwrap_or(1.0) as u32;
+                let dom_next = dom.clone();
+                let dom_prev = dom.clone();
                 let nodes_next = nodes.clone();
                 let nodes_prev = nodes.clone();
-                o.borrow_mut().set("nextNode", Value::Function(Rc::new(Function::Native(Box::new(move |it, this, _a| {
-                    let cur = match &this { Value::Object(o) => o.borrow().get("currentNode").cloned().unwrap_or(Value::Null), _ => Value::Null };
-                    let pos = nodes_next.iter().position(|n| n.strict_eq(&cur)).map(|p| p + 1).unwrap_or(0);
-                    for n in nodes_next.iter().skip(pos) {
-                        let accept = if matches!(filter, Value::Undefined | Value::Null) { true } else {
-                            match it.invoke(Value::Undefined, filter.clone(), vec![n.clone()]) {
-                                Ok(v) => v.is_truthy(),
-                                Err(_) => true,
-                            }
+                o.borrow_mut().set(
+                    "nextNode",
+                    Value::Function(Rc::new(Function::Native(Box::new(move |it, this, _a| {
+                        let cur = match &this {
+                            Value::Object(o) => o
+                                .borrow()
+                                .get("currentNode")
+                                .cloned()
+                                .unwrap_or(Value::Null),
+                            _ => Value::Null,
                         };
-                        if accept {
-                            if let Value::Object(o) = &this { o.borrow_mut().set("currentNode", n.clone()); }
-                            return Ok(n.clone());
+                        let pos = nodes_next
+                            .iter()
+                            .position(|n| n.strict_eq(&cur))
+                            .map(|p| p + 1)
+                            .unwrap_or(0);
+                        for n in nodes_next.iter().skip(pos) {
+                            let visible = match crate::dom::unwrap_node(n) {
+                                Some(nid) => {
+                                    let d = dom_next.borrow();
+                                    if d.node(nid).tag().is_some() {
+                                        whats & 1 != 0
+                                    } else {
+                                        whats & 4 != 0
+                                    }
+                                }
+                                None => true,
+                            };
+                            let accept = visible
+                                && if matches!(filter, Value::Undefined | Value::Null) {
+                                    true
+                                } else {
+                                    match it.invoke(
+                                        Value::Undefined,
+                                        filter.clone(),
+                                        vec![n.clone()],
+                                    ) {
+                                        Ok(v) => v.is_truthy(),
+                                        Err(_) => true,
+                                    }
+                                };
+                            if accept {
+                                if let Value::Object(o) = &this {
+                                    o.borrow_mut().set("currentNode", n.clone());
+                                }
+                                return Ok(n.clone());
+                            }
                         }
-                    }
-                    if let Value::Object(o) = &this { o.borrow_mut().set("currentNode", Value::Null); }
-                    Ok(Value::Null)
-                })))));
+                        if let Value::Object(o) = &this {
+                            o.borrow_mut().set("currentNode", Value::Null);
+                        }
+                        Ok(Value::Null)
+                    })))),
+                );
                 let nodes_prev = nodes.clone();
-                o.borrow_mut().set("previousNode", Value::Function(Rc::new(Function::Native(Box::new(move |_it, this, _a| {
-                    if let Value::Object(o) = &this {
-                        let cur = o.borrow().get("currentNode").cloned().unwrap_or(Value::Null);
-                        let pos = nodes_prev.iter().position(|n| n.strict_eq(&cur)).unwrap_or(0);
-                        if pos > 0 {
-                            let n = nodes_prev[pos - 1].clone();
-                            o.borrow_mut().set("currentNode", n.clone());
-                            return Ok(n);
+                o.borrow_mut().set(
+                    "previousNode",
+                    Value::Function(Rc::new(Function::Native(Box::new(move |_it, this, _a| {
+                        if let Value::Object(o) = &this {
+                            let cur = o
+                                .borrow()
+                                .get("currentNode")
+                                .cloned()
+                                .unwrap_or(Value::Null);
+                            let pos = nodes_prev
+                                .iter()
+                                .position(|n| n.strict_eq(&cur))
+                                .unwrap_or(0);
+                            for n in nodes_prev.iter().take(pos).rev() {
+                                let visible = match crate::dom::unwrap_node(n) {
+                                    Some(nid) => {
+                                        let d = dom_prev.borrow();
+                                        if d.node(nid).tag().is_some() {
+                                            whats & 1 != 0
+                                        } else {
+                                            whats & 4 != 0
+                                        }
+                                    }
+                                    None => true,
+                                };
+                                if !visible {
+                                    continue;
+                                }
+                                o.borrow_mut().set("currentNode", n.clone());
+                                return Ok(n.clone());
+                            }
                         }
-                    }
-                    Ok(Value::Null)
-                })))));
+                        Ok(Value::Null)
+                    })))),
+                );
             }
             return Some(Ok(walker));
         }
         if method == "importNode" {
             let src_id = args.first().and_then(crate::dom::unwrap_node);
-            let src_key = args.first().map(crate::dom::unwrap_doc_key).unwrap_or(doc_key);
-            let dom = self.dom_handle.doc(doc_key);
-            let frag_id = dom.borrow_mut().create_element("#fragment");
+            let src_key = args
+                .first()
+                .map(crate::dom::unwrap_doc_key)
+                .unwrap_or(doc_key);
+            // `importNode` returns a detached copy of the node itself (attributes
+            // and subtree included), not a fragment of its children.
             if let Some(sid) = src_id {
-                let src = self.dom_handle.doc(src_key);
-                let snaps: Vec<NodeSnapshot> = {
+                let snap = {
+                    let src = self.dom_handle.doc(src_key);
                     let d = src.borrow();
-                    d.node(sid).children().iter().map(|&k| snapshot_node(&d, k)).collect()
+                    snapshot_node(&d, sid)
                 };
-                let mut dst = dom.borrow_mut();
-                for s in snaps { build_snapshot(&mut dst, s, frag_id); }
+                let dom = self.dom_handle.doc(doc_key);
+                let copy = {
+                    let mut dst = dom.borrow_mut();
+                    build_detached(&mut dst, snap)
+                };
+                return Some(Ok(wrap_node_keyed(&dom, doc_key, copy)));
             }
-            return Some(Ok(wrap_node_keyed(&dom, doc_key, frag_id)));
+            return Some(Ok(Value::Null));
         }
         if method == "attachShadow" {
             let dom = self.dom_handle.doc(doc_key);
             let nid = dom.borrow_mut().create_element("#shadow-root");
             dom.borrow_mut().append(node, nid);
             let shadow = wrap_node_keyed(&dom, doc_key, nid);
-            self.state.shadow_roots.borrow_mut().insert((doc_key, node), shadow.clone());
+            self.state
+                .shadow_roots
+                .borrow_mut()
+                .insert((doc_key, node), shadow.clone());
             return Some(Ok(shadow));
         }
         // click / focus: dispatch a 'click'/'focus' event then noop. click on checkbox toggles.
@@ -371,20 +588,47 @@ impl Context for WebContext {
             // toggle checkbox `checked`
             let dom = self.dom_handle.doc(doc_key);
             let tag = dom.borrow().node(node).tag().unwrap_or("").to_string();
-            let ty = dom.borrow().node(node).attributes().get("type").unwrap_or("").to_string();
+            let ty = dom
+                .borrow()
+                .node(node)
+                .attributes()
+                .get("type")
+                .unwrap_or("")
+                .to_string();
             if tag == "input" && ty == "checkbox" {
-                let cur = dom.borrow().node(node).attributes().get("checked").is_some();
-                let now = !cur || dom.borrow().node(node).attributes().get("checked") == Some("true");
+                let cur = dom
+                    .borrow()
+                    .node(node)
+                    .attributes()
+                    .get("checked")
+                    .is_some();
+                let now =
+                    !cur || dom.borrow().node(node).attributes().get("checked") == Some("true");
                 // real checkbox `checked` property vs attribute; track via attribute
-                let checked_attr = dom.borrow().node(node).attributes().get("checked").map(|s| s.to_string());
+                let checked_attr = dom
+                    .borrow()
+                    .node(node)
+                    .attributes()
+                    .get("checked")
+                    .map(|s| s.to_string());
                 let currently = checked_attr.as_deref() == Some("true");
                 let newval = !currently;
-                dom.borrow_mut().node_mut(node).attributes_mut().set("checked".into(), if newval { "true".into() } else { "false".into() });
-                let _ = now; let _ = cur;
+                dom.borrow_mut().node_mut(node).attributes_mut().set(
+                    "checked".into(),
+                    if newval {
+                        "true".into()
+                    } else {
+                        "false".into()
+                    },
+                );
+                let _ = now;
+                let _ = cur;
             }
             return Some(Ok(Value::Undefined));
         }
-        if method == "focus" || method == "blur" { return Some(Ok(Value::Undefined)); }
+        if method == "focus" || method == "blur" {
+            return Some(Ok(Value::Undefined));
+        }
 
         let is_attr = matches!(
             method,
@@ -392,8 +636,15 @@ impl Context for WebContext {
         );
         let is_child = matches!(
             method,
-            "appendChild" | "removeChild" | "insertBefore" | "replaceChild" | "remove"
-                | "append" | "prepend" | "replaceChildren" | "replaceWith"
+            "appendChild"
+                | "removeChild"
+                | "insertBefore"
+                | "replaceChild"
+                | "remove"
+                | "append"
+                | "prepend"
+                | "replaceChildren"
+                | "replaceWith"
         );
         let mutating = is_attr || is_child;
 
@@ -403,17 +654,25 @@ impl Context for WebContext {
             let d = dom.borrow();
             (
                 d.node(node).parent(),
-                if is_child { d.node(node).children().to_vec() } else { Vec::new() },
+                if is_child {
+                    d.node(node).children().to_vec()
+                } else {
+                    Vec::new()
+                },
             )
         };
         let pre_old_value = if is_attr {
             let attr_name = attribute_name_of(method, &args);
             let dom = self.dom_handle.doc(doc_key);
             let d = dom.borrow();
-            d.node(node).attributes().get(&attr_name)
+            d.node(node)
+                .attributes()
+                .get(&attr_name)
                 .map(|s| Value::string(s.to_string()))
                 .unwrap_or(Value::Null)
-        } else { Value::Null };
+        } else {
+            Value::Null
+        };
 
         // A record is only queued when the DOM actually changes.
         let changed = if !is_attr {
@@ -421,7 +680,10 @@ impl Context for WebContext {
         } else if matches!(method, "removeAttribute" | "removeAttributeNS") {
             !matches!(pre_old_value, Value::Null)
         } else {
-            let new_value = args.get(attribute_value_index(method)).cloned().unwrap_or(Value::Undefined);
+            let new_value = args
+                .get(attribute_value_index(method))
+                .cloned()
+                .unwrap_or(Value::Undefined);
             match &pre_old_value {
                 Value::Null => true,
                 old => old.to_string() != new_value.to_string(),
@@ -432,32 +694,53 @@ impl Context for WebContext {
 
         if mutating && changed {
             let rec = Value::object();
-            rec.as_object().borrow_mut().set("type", Value::string(if is_attr { "attributes" } else { "childList" }));
+            rec.as_object().borrow_mut().set(
+                "type",
+                Value::string(if is_attr { "attributes" } else { "childList" }),
+            );
 
             // `remove`/`replaceWith` mutate the *parent*, so the record's target
             // is the parent, not the removed node itself.
             let record_node = if matches!(method, "remove" | "replaceWith") {
                 parent_before.unwrap_or(node)
-            } else { node };
+            } else {
+                node
+            };
             rec.as_object().borrow_mut().set(
                 "target",
                 wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, record_node),
             );
 
             if is_attr {
-                rec.as_object().borrow_mut().set("attributeName", Value::string(attribute_name_of(method, &args)));
+                rec.as_object().borrow_mut().set(
+                    "attributeName",
+                    Value::string(attribute_name_of(method, &args)),
+                );
                 rec.as_object().borrow_mut().set(
                     "attributeNamespace",
                     if matches!(method, "setAttributeNS" | "removeAttributeNS") {
-                        match args.first() { Some(v) => v.clone(), None => Value::Null }
-                    } else { Value::Null },
+                        match args.first() {
+                            Some(v) => v.clone(),
+                            None => Value::Null,
+                        }
+                    } else {
+                        Value::Null
+                    },
                 );
                 rec.as_object().borrow_mut().set("oldValue", pre_old_value);
-                rec.as_object().borrow_mut().set("addedNodes", Value::array(Vec::new()));
-                rec.as_object().borrow_mut().set("removedNodes", Value::array(Vec::new()));
+                rec.as_object()
+                    .borrow_mut()
+                    .set("addedNodes", Value::array(Vec::new()));
+                rec.as_object()
+                    .borrow_mut()
+                    .set("removedNodes", Value::array(Vec::new()));
             } else {
-                rec.as_object().borrow_mut().set("attributeName", Value::Null);
-                rec.as_object().borrow_mut().set("attributeNamespace", Value::Null);
+                rec.as_object()
+                    .borrow_mut()
+                    .set("attributeName", Value::Null);
+                rec.as_object()
+                    .borrow_mut()
+                    .set("attributeNamespace", Value::Null);
                 // `oldValue`/`characterDataOldValue` only apply to characterData.
                 rec.as_object().borrow_mut().set("oldValue", Value::Null);
 
@@ -468,8 +751,12 @@ impl Context for WebContext {
                         .map(|k| wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, *k))
                         .collect();
                 }
-                rec.as_object().borrow_mut().set("addedNodes", Value::array(added.clone()));
-                rec.as_object().borrow_mut().set("removedNodes", Value::array(removed.clone()));
+                rec.as_object()
+                    .borrow_mut()
+                    .set("addedNodes", Value::array(added.clone()));
+                rec.as_object()
+                    .borrow_mut()
+                    .set("removedNodes", Value::array(removed.clone()));
 
                 // Siblings are relative to the first inserted node, or — if
                 // nothing was inserted — the first removed node. Insertions are
@@ -487,13 +774,18 @@ impl Context for WebContext {
                 } else {
                     (kids_before.clone(), false)
                 };
-                let (prev, next) = match probe_id.and_then(|id| siblings.iter().position(|k| k.0 == id)) {
-                    Some(p) => (
-                        if p > 0 { Some(siblings[p - 1]) } else { None },
-                        if p + 1 < siblings.len() { Some(siblings[p + 1]) } else { None },
-                    ),
-                    None => (None, None),
-                };
+                let (prev, next) =
+                    match probe_id.and_then(|id| siblings.iter().position(|k| k.0 == id)) {
+                        Some(p) => (
+                            if p > 0 { Some(siblings[p - 1]) } else { None },
+                            if p + 1 < siblings.len() {
+                                Some(siblings[p + 1])
+                            } else {
+                                None
+                            },
+                        ),
+                        None => (None, None),
+                    };
                 rec.as_object().borrow_mut().set(
                     "previousSibling",
                     prev.map(|k| wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, k))
@@ -517,7 +809,9 @@ impl Context for WebContext {
                     cur = d.node(p).parent();
                 }
             }
-            rec.as_object().borrow_mut().set("ancestors", Value::array(anc));
+            rec.as_object()
+                .borrow_mut()
+                .set("ancestors", Value::array(anc));
             swiftforge_js::notify_mutation(rec);
         }
         result
@@ -530,8 +824,15 @@ impl Context for WebContext {
         let mut line = 0usize;
         let mut col = 0usize;
         for (i, c) in src.char_indices() {
-            if i >= offset { break; }
-            if c == '\n' { line += 1; col = 0; } else { col += c.len_utf8(); }
+            if i >= offset {
+                break;
+            }
+            if c == '\n' {
+                line += 1;
+                col = 0;
+            } else {
+                col += c.len_utf8();
+            }
         }
         sm.original_name(line, col).map(|s| s.to_string())
     }
@@ -545,21 +846,36 @@ impl Context for WebContext {
             if spec.starts_with("http") {
                 if let Ok(r) = f.fetch(spec, swiftforge_net::RedirectPolicy::default()) {
                     let src = r.into_resource().text();
-                    self.state.modules.borrow_mut().insert(spec.to_string(), src.clone());
+                    self.state
+                        .modules
+                        .borrow_mut()
+                        .insert(spec.to_string(), src.clone());
                     return Some(src);
                 }
             }
         }
         // Resolve relative imports of nested-frame scripts from the mirror.
         let root = self.state.mirror_root.borrow().clone();
-        if root.is_empty() || root == "." { return None; }
-        let path = spec.trim_start_matches("./").trim_start_matches('/').to_string();
+        if root.is_empty() || root == "." {
+            return None;
+        }
+        let path = spec
+            .trim_start_matches("./")
+            .trim_start_matches('/')
+            .to_string();
         let fetcher = swiftforge_net::FileFetcher::new(&root);
-        let src = swiftforge_net::Fetcher::fetch(&fetcher, &path, swiftforge_net::RedirectPolicy::default())
-            .ok()?
-            .into_resource()
-            .text();
-        self.state.modules.borrow_mut().insert(spec.to_string(), src.clone());
+        let src = swiftforge_net::Fetcher::fetch(
+            &fetcher,
+            &path,
+            swiftforge_net::RedirectPolicy::default(),
+        )
+        .ok()?
+        .into_resource()
+        .text();
+        self.state
+            .modules
+            .borrow_mut()
+            .insert(spec.to_string(), src.clone());
         Some(src)
     }
 
@@ -571,53 +887,63 @@ impl Context for WebContext {
     }
 
     fn node_event_handlers(&self, node: &Value, event_type: &str) -> Vec<swiftforge_js::Value> {
-        let nid = match unwrap_node(node) { Some(n) => n, None => return Vec::new() };
+        let nid = match unwrap_node(node) {
+            Some(n) => n,
+            None => return Vec::new(),
+        };
         let doc_key = unwrap_doc_key(node);
         let mut ids = vec![nid];
         {
             let dom = self.dom_handle.doc(doc_key);
             let d = dom.borrow();
             let mut cur = d.node(nid).parent();
-            while let Some(p) = cur { ids.push(p); cur = d.node(p).parent(); }
+            while let Some(p) = cur {
+                ids.push(p);
+                cur = d.node(p).parent();
+            }
         }
         let handlers = self.state.handlers.borrow();
         let mut out = Vec::new();
         for id in ids {
-            for (k, n, t, cb) in handlers.iter() {
-                if *k == doc_key && *n == id && t == event_type { out.push(cb.clone()); }
+            for (k, n, t, cb, _capture) in handlers.iter() {
+                if *k == doc_key && *n == id && t == event_type {
+                    out.push(cb.clone());
+                }
             }
         }
         out
     }
 
     fn pump_event_loop(&self) -> Option<swiftforge_js::Value> {
-        if self.state.pump_exhausted.get() {
-            return None;
-        }
+        let cb = {
+            let mut timers = self.state.timers.borrow_mut();
+            if let Some(cb) = timers.fire_due() {
+                Some(cb)
+            } else if timers.has_raf() {
+                let mut frame = timers.next_frame();
+                let first = frame.remove(0);
+                for cb in frame {
+                    timers.schedule_raf(cb);
+                }
+                Some(first)
+            } else if timers.advance_to_next_due() {
+                // Nothing due and no frame pending: jump to the next timer's due
+                // time so real `setTimeout` deadlines (timeouts, retries) can be
+                // honoured.
+                timers.fire_due()
+            } else {
+                None
+            }
+        }?;
+        // Only a real callback spends the allowance: an `await` with nothing to
+        // pump must not drain the document's timer fires.
         let remaining = self.state.pump_budget.get();
         if remaining == 0 {
-            self.state.pump_exhausted.set(true);
             return None;
         }
         self.state.pump_budget.set(remaining - 1);
-        let mut timers = self.state.timers.borrow_mut();
-        if let Some(cb) = timers.fire_due() {
-            return Some(cb);
-        }
-        if timers.has_raf() {
-            let mut frame = timers.next_frame();
-            let first = frame.remove(0);
-            for cb in frame {
-                timers.schedule_raf(cb);
-            }
-            return Some(first);
-        }
-        // Nothing due and no frame pending: jump to the next timer's due time
-        // so real `setTimeout` deadlines (timeouts, retries) can be honoured.
-        if timers.advance_to_next_due() {
-            return timers.fire_due();
-        }
-        None
+        self.state.pump_fires.set(self.state.pump_fires.get() + 1);
+        Some(cb)
     }
 }
 

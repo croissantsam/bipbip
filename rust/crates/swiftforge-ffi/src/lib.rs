@@ -218,8 +218,17 @@ pub extern "C" fn sf_page_set_viewport(
             width: width as f32,
             height: height as f32,
         };
-        if ip.viewport() != viewport {
+        // `width`/`height` are CSS pixels (points); the device scale decides
+        // how many pixels the frame is rasterized at. macOS reports 2 on a
+        // Retina display, 1 elsewhere.
+        let scale = if device_scale_factor.is_finite() && (1.0..=3.0).contains(&device_scale_factor) {
+            device_scale_factor
+        } else {
+            1.0
+        };
+        if ip.viewport() != viewport || ip.device_scale() != scale {
             ip.set_viewport(viewport);
+            ip.set_device_scale(scale);
             ip.render();
         }
     }
@@ -427,13 +436,12 @@ fn load_http(
             Err(e) => err(SF_ERR_IO, &e),
         };
     }
+    // The document viewport is in CSS pixels, while the canvas is in device
+    // pixels (see `sf_page_set_viewport`), so the canvas cannot size it.
     let vp = page
         .page
         .as_ref()
-        .and_then(|p| p.canvas().map(|c| Viewport {
-            width: c.width as f32,
-            height: c.height as f32,
-        }))
+        .map(|p| p.viewport())
         .unwrap_or(Viewport {
             width: 1280.0,
             height: 800.0,
@@ -442,12 +450,16 @@ fn load_http(
     // carries no `Referer` at all, so a navigation's policy has nothing to
     // suppress here. Only the out-of-process browser has a document to refer to.
     let _ = referrer_policy;
+    // A new document keeps the display's pixel ratio: it is rasterized at the
+    // same resolution as the one it replaces.
+    let scale = page.page.as_ref().map(|p| p.device_scale()).unwrap_or(1.0);
     let fetcher = swiftforge_net::UreqFetcher::new();
     match swiftforge_page::navigate(&fetcher, url, vp) {
-        Ok((ip, report)) => {
+        Ok((mut ip, report)) => {
             if let Some(first) = report.failed.into_iter().next() {
                 set_error(&format!("subresource error: {first}"));
             }
+            ip.set_device_scale(scale);
             page.page = Some(ip);
             page.source = Some(Source::Url(url.to_string()));
             ok()
@@ -490,18 +502,19 @@ fn load_file(page: &mut SFPage, path: &str) -> SFStatus {
             Err(e) => err(SF_ERR_IO, &e),
         };
     }
+    // The document viewport is in CSS pixels, while the canvas is in device
+    // pixels (see `sf_page_set_viewport`), so the canvas cannot size it.
     let vp = page
         .page
         .as_ref()
-        .and_then(|p| p.canvas().map(|c| Viewport {
-            width: c.width as f32,
-            height: c.height as f32,
-        }))
+        .map(|p| p.viewport())
         .unwrap_or(Viewport {
             width: 1280.0,
             height: 800.0,
         });
+    let scale = page.page.as_ref().map(|p| p.device_scale()).unwrap_or(1.0);
     let mut ip = InteractivePage::new(&html, vp);
+    ip.set_device_scale(scale);
     // Execute inline scripts, then render.
     let errors = ip.run_inline_scripts();
     if let Some(first) = errors.into_iter().next() {
@@ -728,6 +741,29 @@ pub extern "C" fn sf_page_can_go_forward(page: *mut SFPage) -> bool {
 pub extern "C" fn sf_page_history_len(page: *mut SFPage) -> usize {
     if page.is_null() { return 0; }
     unsafe { &*page }.history.len()
+}
+
+/// Reload the current history entry.
+///
+/// A reload replaces the document in place: the entry is fetched again (or the
+/// file re-read) and the history is left exactly as it was, so the back/forward
+/// stack does not grow and the reloaded page is still the current entry.
+#[no_mangle]
+pub extern "C" fn sf_page_reload(page: *mut SFPage) -> SFStatus {
+    if page.is_null() {
+        return err(SF_ERR_INVALID_HANDLE, "null page");
+    }
+    let page = unsafe { &mut *page };
+    let Some(target) = page.history.get(page.history_pos).cloned() else {
+        return err(SF_ERR_INVALID_ARG, "nothing to reload");
+    };
+    // Loading commits a history entry; a reload must not. Restore the stack
+    // either way, so a failed reload does not leave a phantom entry behind.
+    let saved = (page.history.clone(), page.history_pos);
+    let st = load_target(page, &target);
+    page.history = saved.0;
+    page.history_pos = saved.1;
+    st
 }
 
 /// Add a bookmark (title, url). Returns the new count.

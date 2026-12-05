@@ -354,6 +354,8 @@ impl<'a> Builder<'a> {
             font: resolve_font(&style),
             color: (0, 0, 0),
             font_size: cell_size,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
         };
         let mut text = String::new();
         let mut runs = Vec::new();

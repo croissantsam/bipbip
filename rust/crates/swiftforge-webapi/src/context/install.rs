@@ -60,8 +60,9 @@ impl WebContext {
             location_obj: RefCell::new(None),
             pending_navigation: RefCell::new(None),
             perf_start: std::time::Instant::now(),
-            pump_budget: std::cell::Cell::new(u64::MAX),
-            pump_exhausted: std::cell::Cell::new(false),
+            pump_budget: std::cell::Cell::new(crate::eventloop::default_pump_budget()),
+            pump_fires: std::cell::Cell::new(0),
+            pump_slice: std::cell::Cell::new(None),
             child_step_budget: std::cell::Cell::new(2_000_000),
             current_script: std::cell::Cell::new(None),
             history_len: std::cell::Cell::new(1),
@@ -84,11 +85,17 @@ impl WebContext {
         }
     }
 
-    pub(crate) fn dom_handle(&self) -> &DOMHandle { &self.dom_handle }
+    pub(crate) fn dom_handle(&self) -> &DOMHandle {
+        &self.dom_handle
+    }
 
     /// The main window value.
     pub fn window_value(&self) -> Value {
-        self.state.window.borrow().clone().unwrap_or_else(Value::object)
+        self.state
+            .window
+            .borrow()
+            .clone()
+            .unwrap_or_else(Value::object)
     }
 
     /// Wrap a node in its document.
@@ -114,8 +121,15 @@ impl WebContext {
                 m,
                 Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
                     let parts: Vec<String> = args.iter().map(console_arg).collect();
-                    let prefix = if m == "log" { String::new() } else { format!("[{m}] ") };
-                    state.console.borrow_mut().push(format!("{prefix}{}", parts.join(" ")));
+                    let prefix = if m == "log" {
+                        String::new()
+                    } else {
+                        format!("[{m}] ")
+                    };
+                    state
+                        .console
+                        .borrow_mut()
+                        .push(format!("{prefix}{}", parts.join(" ")));
                     Ok(Value::Undefined)
                 })))),
             );
@@ -124,12 +138,27 @@ impl WebContext {
 
         // window
         let window = Value::object();
-        window.as_object().borrow_mut().set("__isWindow", Value::Bool(true));
+        window
+            .as_object()
+            .borrow_mut()
+            .set("__isWindow", Value::Bool(true));
         let win_loc = Value::object();
-        win_loc.as_object().borrow_mut().set("hash", Value::string(""));
-        win_loc.as_object().borrow_mut().set("href", Value::string(""));
-        win_loc.as_object().borrow_mut().set("pathname", Value::string("/"));
-        win_loc.as_object().borrow_mut().set("search", Value::string(""));
+        win_loc
+            .as_object()
+            .borrow_mut()
+            .set("hash", Value::string(""));
+        win_loc
+            .as_object()
+            .borrow_mut()
+            .set("href", Value::string(""));
+        win_loc
+            .as_object()
+            .borrow_mut()
+            .set("pathname", Value::string("/"));
+        win_loc
+            .as_object()
+            .borrow_mut()
+            .set("search", Value::string(""));
         // `location.assign`/`replace`/`reload`: the document asks to navigate,
         // and the embedder (the browser's frame loader) loads the new document.
         // `location.href = …` goes through `set_prop`, which recognises this very
@@ -158,10 +187,18 @@ impl WebContext {
         );
         *self.state.location_obj.borrow_mut() = Some(win_loc.clone());
         window.as_object().borrow_mut().set("location", win_loc);
-        window.as_object().borrow_mut().set("defaultView", window.clone());
-        window.as_object().borrow_mut().set("document", _document.clone());
-        window.as_object().borrow_mut().set("screenX", Value::Number(0.0));
-        window.as_object().borrow_mut().set("screenY", Value::Number(0.0));
+        window
+            .as_object()
+            .borrow_mut()
+            .set("defaultView", window.clone());
+        window
+            .as_object()
+            .borrow_mut()
+            .set("screenX", Value::Number(0.0));
+        window
+            .as_object()
+            .borrow_mut()
+            .set("screenY", Value::Number(0.0));
         // window.history
         //
         // `pushState`/`replaceState` are what client-side routers live on: they
@@ -207,58 +244,132 @@ impl WebContext {
         let state = self.state.clone();
         window.as_object().borrow_mut().set(
             "addEventListener",
-            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(move |_i, _t, args| {
-                let ty = args.first().map(|v| v.to_string()).unwrap_or_default();
-                let cb = args.get(1).cloned().unwrap_or(Value::Undefined);
-                state.window_handlers.borrow_mut().push((ty, cb));
-                Ok(Value::Undefined)
-            })))),
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                move |_i, _t, args| {
+                    let ty = args.first().map(|v| v.to_string()).unwrap_or_default();
+                    let cb = args.get(1).cloned().unwrap_or(Value::Undefined);
+                    state.window_handlers.borrow_mut().push((ty, cb));
+                    Ok(Value::Undefined)
+                },
+            )))),
         );
-        window.as_object().borrow_mut().set("removeEventListener", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
+        // Window is an EventTarget for document-level events (DOMContentLoaded,
+        // load): removals are real, and `dispatchEvent` reaches the same list the
+        // page fires, so both halves are observable from a script.
+        let state = self.state.clone();
+        window.as_object().borrow_mut().set(
+            "removeEventListener",
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                move |_i, _t, args| {
+                    let ty = args.first().map(|v| v.to_string()).unwrap_or_default();
+                    let cb = args.get(1).cloned().unwrap_or(Value::Undefined);
+                    state
+                        .window_handlers
+                        .borrow_mut()
+                        .retain(|(t, h)| !(t == &ty && values_match(h, &cb)));
+                    Ok(Value::Undefined)
+                },
+            )))),
+        );
+        let state = self.state.clone();
+        window.as_object().borrow_mut().set(
+            "dispatchEvent",
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                move |it, _t, args| {
+                    let ev = args.first().cloned().unwrap_or(Value::Undefined);
+                    let ty = match &ev {
+                        Value::Object(o) => o
+                            .borrow()
+                            .get("type")
+                            .map(|v| v.to_string())
+                            .unwrap_or_default(),
+                        v => v.to_string(),
+                    };
+                    let handlers: Vec<Value> = state
+                        .window_handlers
+                        .borrow()
+                        .iter()
+                        .filter(|(t, _)| t == &ty)
+                        .map(|(_, cb)| cb.clone())
+                        .collect();
+                    for h in handlers {
+                        it.invoke(Value::Undefined, h, vec![ev.clone()])?;
+                    }
+                    Ok(Value::Bool(true))
+                },
+            )))),
+        );
         // requestAnimationFrame / cancelAnimationFrame on window too.
         let state = self.state.clone();
         window.as_object().borrow_mut().set(
             "requestAnimationFrame",
-            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(move |_i, _t, args| {
-                let cb = args.first().cloned().unwrap_or(Value::Undefined);
-                let id = state.timers.borrow_mut().schedule_raf(cb);
-                Ok(Value::Number(id as f64))
-            })))),
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                move |_i, _t, args| {
+                    let cb = args.first().cloned().unwrap_or(Value::Undefined);
+                    let id = state.timers.borrow_mut().schedule_raf(cb);
+                    Ok(Value::Number(id as f64))
+                },
+            )))),
         );
-        window.as_object().borrow_mut().set("cancelAnimationFrame", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-        window.as_object().borrow_mut().set("setTimeout", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
+        window.as_object().borrow_mut().set(
+            "cancelAnimationFrame",
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                |_i, _t, _a| Ok(Value::Undefined),
+            )))),
+        );
+        window.as_object().borrow_mut().set(
+            "setTimeout",
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                |_i, _t, _a| Ok(Value::Undefined),
+            )))),
+        );
         *self.state.window.borrow_mut() = Some(window.clone());
-        global.borrow_mut().define("window".to_string(), window.clone());
+        global
+            .borrow_mut()
+            .define("window".to_string(), window.clone());
 
         // reportError: browsers expose it, and React routes recoverable
         // hydration errors through it. Without it those errors vanish and the
         // only trace left is the generic "error #423" fallback.
         let state = self.state.clone();
-        let report_error = Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
-            let v = args.first().cloned().unwrap_or(Value::Undefined);
-            let desc = match &v {
-                Value::Object(o) => {
-                    let b = o.borrow();
-                    let name = b.get("name").map(|x| x.to_string()).unwrap_or_default();
-                    let msg = b.get("message").map(|x| x.to_string()).unwrap_or_default();
-                    let stack = b.get("stack").map(|x| x.to_string()).unwrap_or_default();
-                    drop(b);
-                    if stack.is_empty() {
-                        format!("{name}: {msg}")
-                    } else {
-                        format!("{name}: {msg}\n{stack}")
+        let report_error =
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+                let v = args.first().cloned().unwrap_or(Value::Undefined);
+                let desc = match &v {
+                    Value::Object(o) => {
+                        let b = o.borrow();
+                        let name = b.get("name").map(|x| x.to_string()).unwrap_or_default();
+                        let msg = b.get("message").map(|x| x.to_string()).unwrap_or_default();
+                        let stack = b.get("stack").map(|x| x.to_string()).unwrap_or_default();
+                        drop(b);
+                        if stack.is_empty() {
+                            format!("{name}: {msg}")
+                        } else {
+                            format!("{name}: {msg}\n{stack}")
+                        }
                     }
-                }
-                other => other.to_string(),
-            };
-            state.console.borrow_mut().push(format!("[reportError] {desc}"));
-            Ok(Value::Undefined)
-        }))));
-        global.borrow_mut().define("reportError".to_string(), report_error.clone());
-        window.as_object().borrow_mut().set("reportError", report_error);
-        global.borrow_mut().define("globalThis".to_string(), window.clone());
+                    other => other.to_string(),
+                };
+                state
+                    .console
+                    .borrow_mut()
+                    .push(format!("[reportError] {desc}"));
+                Ok(Value::Undefined)
+            }))));
+        global
+            .borrow_mut()
+            .define("reportError".to_string(), report_error.clone());
+        window
+            .as_object()
+            .borrow_mut()
+            .set("reportError", report_error);
+        global
+            .borrow_mut()
+            .define("globalThis".to_string(), window.clone());
         // `global` is a non-standard alias many bundles expect (Node-style).
-        global.borrow_mut().define("global".to_string(), window.clone());
+        global
+            .borrow_mut()
+            .define("global".to_string(), window.clone());
 
         // fetch: minimal synchronous fetch returning a resolved Promise.
         let state = self.state.clone();
@@ -272,7 +383,9 @@ impl WebContext {
                 let page = state.page_url.borrow().clone();
                 resolve_against(&page, &url)
             };
-            if std::env::var("SF_DEBUG_FETCH").is_ok() { eprintln!("FETCH url={:?} resolved={:?}", url, resolved); }
+            if std::env::var("SF_DEBUG_FETCH").is_ok() {
+                eprintln!("FETCH url={:?} resolved={:?}", url, resolved);
+            }
             // Mixed content: an https document may not reach http, whatever its
             // policy says.
             let mixed = {
@@ -293,9 +406,10 @@ impl WebContext {
                         if policy.allows_url(&resolved, &page) {
                             false
                         } else {
-                            state.console.borrow_mut().push(format!(
-                                "CSP: fetch blocked by connect-src ({resolved})"
-                            ));
+                            state
+                                .console
+                                .borrow_mut()
+                                .push(format!("CSP: fetch blocked by connect-src ({resolved})"));
                             true
                         }
                     }
@@ -346,8 +460,12 @@ impl WebContext {
                     }
                     match swiftforge_net::Fetcher::fetch_request(&*fetcher, &preflight) {
                         Ok(resp) => {
-                            refusal =
-                                preflight_refusal(&resp, doc_origin.as_ref(), &method, &unsafe_headers)
+                            refusal = preflight_refusal(
+                                &resp,
+                                doc_origin.as_ref(),
+                                &method,
+                                &unsafe_headers,
+                            )
                         }
                         Err(e) => refusal = Some(format!("preflight failed: {e}")),
                     }
@@ -359,7 +477,8 @@ impl WebContext {
                     ));
                     (0u16, String::new(), false, true)
                 } else {
-                    let mut req = swiftforge_net::FetchRequest::new(resolved.clone(), method.clone());
+                    let mut req =
+                        swiftforge_net::FetchRequest::new(resolved.clone(), method.clone());
                     if let Some(body) = body_bytes {
                         req.body = Some(body);
                         // A `content-type` the page set wins over the default.
@@ -401,7 +520,11 @@ impl WebContext {
             } else {
                 let root = state.mirror_root.borrow().clone();
                 let fetcher = swiftforge_net::FileFetcher::new(&root);
-                match swiftforge_net::Fetcher::fetch(&fetcher, &resolved, swiftforge_net::RedirectPolicy::default()) {
+                match swiftforge_net::Fetcher::fetch(
+                    &fetcher,
+                    &resolved,
+                    swiftforge_net::RedirectPolicy::default(),
+                ) {
                     Ok(resp) => {
                         let r = resp.into_resource();
                         (200u16, r.text(), true, false)
@@ -419,26 +542,43 @@ impl WebContext {
             }
             let resp = Value::object();
             resp.as_object().borrow_mut().set("ok", Value::Bool(ok));
-            resp.as_object().borrow_mut().set("status", Value::Number(status as f64));
-            resp.as_object().borrow_mut().set("url", Value::string(url.clone()));
+            resp.as_object()
+                .borrow_mut()
+                .set("status", Value::Number(status as f64));
+            resp.as_object()
+                .borrow_mut()
+                .set("url", Value::string(url.clone()));
             let text_c = text.clone();
-            resp.as_object().borrow_mut().set("text", Value::Function(Rc::new(Function::Native(Box::new(move |interp, _t, _a| {
-                let p = interp.new_promise();
-                interp.resolve_promise(p.clone(), Value::string(text_c.clone()))?;
-                Ok(Value::Promise(p))
-            })))));
+            resp.as_object().borrow_mut().set(
+                "text",
+                Value::Function(Rc::new(Function::Native(Box::new(
+                    move |interp, _t, _a| {
+                        let p = interp.new_promise();
+                        interp.resolve_promise(p.clone(), Value::string(text_c.clone()))?;
+                        Ok(Value::Promise(p))
+                    },
+                )))),
+            );
             let text_c = text.clone();
-            resp.as_object().borrow_mut().set("json", Value::Function(Rc::new(Function::Native(Box::new(move |interp, _t, _a| {
-                let p = interp.new_promise();
-                interp.resolve_promise(p.clone(), Value::string(text_c.clone()))?;
-                Ok(Value::Promise(p))
-            })))));
+            resp.as_object().borrow_mut().set(
+                "json",
+                Value::Function(Rc::new(Function::Native(Box::new(
+                    move |interp, _t, _a| {
+                        let p = interp.new_promise();
+                        interp.resolve_promise(p.clone(), Value::string(text_c.clone()))?;
+                        Ok(Value::Promise(p))
+                    },
+                )))),
+            );
             it.resolve_promise(promise.clone(), resp)?;
             Ok(Value::Promise(promise))
         }))));
         global.borrow_mut().define("fetch".to_string(), fetch_fn);
         // document.defaultView -> window
-        _document.as_object().borrow_mut().set("defaultView", self.window_value());
+        _document
+            .as_object()
+            .borrow_mut()
+            .set("defaultView", self.window_value());
 
         // Common DOM constructor globals.
         // Node constructor with constants - returns `this` to work with `super()` calls
@@ -457,33 +597,62 @@ impl WebContext {
             o.borrow_mut().set("ATTRIBUTE_NODE", Value::Number(2.0));
             o.borrow_mut().set("TEXT_NODE", Value::Number(3.0));
             o.borrow_mut().set("CDATA_SECTION_NODE", Value::Number(4.0));
-            o.borrow_mut().set("ENTITY_REFERENCE_NODE", Value::Number(5.0));
+            o.borrow_mut()
+                .set("ENTITY_REFERENCE_NODE", Value::Number(5.0));
             o.borrow_mut().set("ENTITY_NODE", Value::Number(6.0));
-            o.borrow_mut().set("PROCESSING_INSTRUCTION_NODE", Value::Number(7.0));
+            o.borrow_mut()
+                .set("PROCESSING_INSTRUCTION_NODE", Value::Number(7.0));
             o.borrow_mut().set("COMMENT_NODE", Value::Number(8.0));
             o.borrow_mut().set("DOCUMENT_NODE", Value::Number(9.0));
-            o.borrow_mut().set("DOCUMENT_TYPE_NODE", Value::Number(10.0));
-            o.borrow_mut().set("DOCUMENT_FRAGMENT_NODE", Value::Number(11.0));
+            o.borrow_mut()
+                .set("DOCUMENT_TYPE_NODE", Value::Number(10.0));
+            o.borrow_mut()
+                .set("DOCUMENT_FRAGMENT_NODE", Value::Number(11.0));
             o.borrow_mut().set("NOTATION_NODE", Value::Number(12.0));
-            o.borrow_mut().set("DOCUMENT_POSITION_DISCONNECTED", Value::Number(1.0));
-            o.borrow_mut().set("DOCUMENT_POSITION_PRECEDING", Value::Number(2.0));
-            o.borrow_mut().set("DOCUMENT_POSITION_FOLLOWING", Value::Number(4.0));
-            o.borrow_mut().set("DOCUMENT_POSITION_CONTAINS", Value::Number(8.0));
-            o.borrow_mut().set("DOCUMENT_POSITION_CONTAINED_BY", Value::Number(16.0));
-            o.borrow_mut().set("DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC", Value::Number(32.0));
+            o.borrow_mut()
+                .set("DOCUMENT_POSITION_DISCONNECTED", Value::Number(1.0));
+            o.borrow_mut()
+                .set("DOCUMENT_POSITION_PRECEDING", Value::Number(2.0));
+            o.borrow_mut()
+                .set("DOCUMENT_POSITION_FOLLOWING", Value::Number(4.0));
+            o.borrow_mut()
+                .set("DOCUMENT_POSITION_CONTAINS", Value::Number(8.0));
+            o.borrow_mut()
+                .set("DOCUMENT_POSITION_CONTAINED_BY", Value::Number(16.0));
+            o.borrow_mut().set(
+                "DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC",
+                Value::Number(32.0),
+            );
         }
         global.borrow_mut().define("Node".to_string(), node_ctor);
 
         // Element, HTMLElement - return `this` for `super()` calls
         for name in ["Element", "HTMLElement"] {
-            let ctor = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined)))));
+            let ctor = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                Ok(Value::Undefined)
+            }))));
             global.borrow_mut().define(name.to_string(), ctor);
         }
 
-        for name in ["NodeList", "HTMLCollection", "EventTarget", "Event", "CustomEvent", "KeyboardEvent", "MouseEvent", "WheelEvent", "FocusEvent", "InputEvent"] {
-            global.borrow_mut().define(name.to_string(), event_ctor(name));
+        for name in [
+            "NodeList",
+            "HTMLCollection",
+            "EventTarget",
+            "Event",
+            "CustomEvent",
+            "KeyboardEvent",
+            "MouseEvent",
+            "WheelEvent",
+            "FocusEvent",
+            "InputEvent",
+        ] {
+            global
+                .borrow_mut()
+                .define(name.to_string(), event_ctor(name));
         }
-        global.borrow_mut().define("CustomEvent".to_string(), event_ctor("CustomEvent"));
+        global
+            .borrow_mut()
+            .define("CustomEvent".to_string(), event_ctor("CustomEvent"));
 
         // AbortController / AbortSignal: used by fetch and router code to cancel
         // work. Self-contained (no DOM node machinery): listeners are stored in a
@@ -505,7 +674,15 @@ impl WebContext {
                     let ty = args.first().map(|v| v.to_string()).unwrap_or_default();
                     let cb = args.get(1).cloned().unwrap_or(Value::Undefined);
                     if ty == "abort" && matches!(cb, Value::Function(_)) {
-                        sig_add.as_object().borrow().get("__l").unwrap().as_object().borrow_mut().elements.push(cb);
+                        sig_add
+                            .as_object()
+                            .borrow()
+                            .get("__l")
+                            .unwrap()
+                            .as_object()
+                            .borrow_mut()
+                            .elements
+                            .push(cb);
                     }
                     Ok(Value::Undefined)
                 })))),
@@ -517,7 +694,9 @@ impl WebContext {
                     let ty = args.first().map(|v| v.to_string()).unwrap_or_default();
                     let cb = args.get(1).cloned().unwrap_or(Value::Undefined);
                     if ty == "abort" {
-                        if let Some(Value::Object(l)) = sig_rm.as_object().borrow().get("__l").cloned() {
+                        if let Some(Value::Object(l)) =
+                            sig_rm.as_object().borrow().get("__l").cloned()
+                        {
                             let mut b = l.borrow_mut();
                             b.elements.retain(|h| !values_match(h, &cb));
                         }
@@ -548,14 +727,16 @@ impl WebContext {
                 "abort",
                 Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, args| {
                     // Already aborted? no-op.
-                    let already = matches!(sig.as_object().borrow().get("aborted"), Some(Value::Bool(true)));
+                    let already = matches!(
+                        sig.as_object().borrow().get("aborted"),
+                        Some(Value::Bool(true))
+                    );
                     if already {
                         return Ok(Value::Undefined);
                     }
-                    let reason = args
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| Value::string("AbortError: signal is aborted without reason"));
+                    let reason = args.first().cloned().unwrap_or_else(|| {
+                        Value::string("AbortError: signal is aborted without reason")
+                    });
                     {
                         let mut b = sig.as_object().borrow_mut();
                         b.set("aborted", Value::Bool(true));
@@ -563,7 +744,9 @@ impl WebContext {
                     }
                     // Build a minimal abort event and dispatch to listeners + onabort.
                     let ev = Value::object();
-                    ev.as_object().borrow_mut().set("type", Value::string("abort"));
+                    ev.as_object()
+                        .borrow_mut()
+                        .set("type", Value::string("abort"));
                     ev.as_object().borrow_mut().set("target", sig.clone());
                     let listeners = match sig.as_object().borrow().get("__l").cloned() {
                         Some(Value::Object(l)) => l.borrow().elements.clone(),
@@ -572,7 +755,9 @@ impl WebContext {
                     for cb in listeners {
                         let _ = it.invoke(sig.clone(), cb, vec![ev.clone()]);
                     }
-                    if let Some(Value::Function(onabort)) = sig.as_object().borrow().get("onabort").cloned() {
+                    if let Some(Value::Function(onabort)) =
+                        sig.as_object().borrow().get("onabort").cloned()
+                    {
                         let _ = it.invoke(sig.clone(), Value::Function(onabort), vec![ev.clone()]);
                     }
                     Ok(Value::Undefined)
@@ -580,166 +765,308 @@ impl WebContext {
             );
             Ok(ctrl)
         }))));
-        global.borrow_mut().define("AbortController".to_string(), abort_ctor);
+        global
+            .borrow_mut()
+            .define("AbortController".to_string(), abort_ctor);
 
         // navigator
         let navigator = Value::object();
-        navigator.as_object().borrow_mut().set("userAgent", Value::string("SwiftForge"));
-        navigator.as_object().borrow_mut().set("appVersion", Value::string("4.0"));
-        navigator.as_object().borrow_mut().set("language", Value::string("en-US"));
-        navigator.as_object().borrow_mut().set("languages", Value::array(vec![Value::string("en-US"), Value::string("en")]));
-        navigator.as_object().borrow_mut().set("platform", Value::string("macOS"));
-        navigator.as_object().borrow_mut().set("vendor", Value::string(""));
-        navigator.as_object().borrow_mut().set("hardwareConcurrency", Value::Number(1.0));
-        navigator.as_object().borrow_mut().set("maxTouchPoints", Value::Number(0.0));
-        navigator.as_object().borrow_mut().set("onLine", Value::Bool(true));
-        navigator.as_object().borrow_mut().set("clipboard", Value::object());
-        navigator.as_object().borrow_mut().set("sendBeacon", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(true)))))));
-        navigator.as_object().borrow_mut().set("userAgentData", Value::object());
-        global.borrow_mut().define("navigator".to_string(), navigator);
+        navigator
+            .as_object()
+            .borrow_mut()
+            .set("userAgent", Value::string("SwiftForge"));
+        navigator
+            .as_object()
+            .borrow_mut()
+            .set("appVersion", Value::string("4.0"));
+        navigator
+            .as_object()
+            .borrow_mut()
+            .set("language", Value::string("en-US"));
+        navigator.as_object().borrow_mut().set(
+            "languages",
+            Value::array(vec![Value::string("en-US"), Value::string("en")]),
+        );
+        navigator
+            .as_object()
+            .borrow_mut()
+            .set("platform", Value::string("macOS"));
+        navigator
+            .as_object()
+            .borrow_mut()
+            .set("vendor", Value::string(""));
+        navigator
+            .as_object()
+            .borrow_mut()
+            .set("hardwareConcurrency", Value::Number(1.0));
+        navigator
+            .as_object()
+            .borrow_mut()
+            .set("maxTouchPoints", Value::Number(0.0));
+        navigator
+            .as_object()
+            .borrow_mut()
+            .set("onLine", Value::Bool(true));
+        navigator
+            .as_object()
+            .borrow_mut()
+            .set("clipboard", Value::object());
+        navigator.as_object().borrow_mut().set(
+            "sendBeacon",
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                |_i, _t, _a| Ok(Value::Bool(true)),
+            )))),
+        );
+        navigator
+            .as_object()
+            .borrow_mut()
+            .set("userAgentData", Value::object());
+        global
+            .borrow_mut()
+            .define("navigator".to_string(), navigator);
 
         // DOMParser
         let dstate = self.state.clone();
-        global.borrow_mut().define("DOMParser".to_string(), Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
-            let parser = Value::object();
-            let st = dstate.clone();
-            parser.as_object().borrow_mut().set("parseFromString", Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
-                let html = args.first().map(|v| v.to_string()).unwrap_or_default();
-                let doc = Rc::new(RefCell::new(swiftforge_html::parse(&html)));
-                // register in shared registry under a fresh docKey
-                let key = { let mut docs = st.documents.borrow_mut(); docs.push(doc.clone()); docs.len() - 1 };
-                doc.borrow_mut().set_doc_key(key);
-                let root = doc.borrow().root();
-                let dv = wrap_node_keyed(&doc, key, root);
-                dv.as_object().borrow_mut().set("readyState", Value::string("complete"));
-                dv.as_object().borrow_mut().set("__isDomParserDoc", Value::Bool(true));
-                if let Some(b) = find_tag(&doc.borrow(), "body") { dv.as_object().borrow_mut().set("body", wrap_node_keyed(&doc, key, b)); }
-                Ok(dv)
-            })))));
-            Ok(parser)
-        })))));
+        global.borrow_mut().define(
+            "DOMParser".to_string(),
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                let parser = Value::object();
+                let st = dstate.clone();
+                parser.as_object().borrow_mut().set(
+                    "parseFromString",
+                    Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+                        let html = args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let doc = Rc::new(RefCell::new(swiftforge_html::parse(&html)));
+                        // register in shared registry under a fresh docKey
+                        let key = {
+                            let mut docs = st.documents.borrow_mut();
+                            docs.push(doc.clone());
+                            docs.len() - 1
+                        };
+                        doc.borrow_mut().set_doc_key(key);
+                        let root = doc.borrow().root();
+                        let dv = wrap_node_keyed(&doc, key, root);
+                        dv.as_object()
+                            .borrow_mut()
+                            .set("readyState", Value::string("complete"));
+                        dv.as_object()
+                            .borrow_mut()
+                            .set("__isDomParserDoc", Value::Bool(true));
+                        if let Some(b) = find_tag(&doc.borrow(), "body") {
+                            dv.as_object()
+                                .borrow_mut()
+                                .set("body", wrap_node_keyed(&doc, key, b));
+                        }
+                        Ok(dv)
+                    })))),
+                );
+                Ok(parser)
+            })))),
+        );
 
         // XMLHttpRequest (minimal, synchronous stub: completes with status 200
         // and an empty body; enough for feature detection and app init).
-        global.borrow_mut().define("XMLHttpRequest".to_string(), Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
-            let xhr = Value::object();
-            {
-                let o = xhr.as_object();
-                let mut o = o.borrow_mut();
-                o.set("readyState", Value::Number(0.0));
-                o.set("status", Value::Number(0.0));
-                o.set("statusText", Value::string(""));
-                o.set("responseText", Value::string(""));
-                o.set("response", Value::string(""));
-                o.set("responseType", Value::string(""));
-                o.set("responseURL", Value::string(""));
-                o.set("timeout", Value::Number(0.0));
-                o.set("withCredentials", Value::Bool(false));
-                o.set("onreadystatechange", Value::Null);
-                o.set("onload", Value::Null);
-                o.set("onerror", Value::Null);
-                o.set("onloadend", Value::Null);
-                o.set("__h", Value::array(Vec::new()));
-            }
-            let set_state = |xhr: &Value, st: f64| {
-                if let Value::Object(o) = xhr { o.borrow_mut().set("readyState", Value::Number(st)); }
-            };
-            xhr.as_object().borrow_mut().set("open", Value::Function(Rc::new(Function::Native(Box::new(
-                move |_i, this, args| {
-                    if let Value::Object(o) = &this {
-                        let mut o = o.borrow_mut();
-                        o.set("__method", args.first().cloned().unwrap_or(Value::string("GET")));
-                        o.set("__url", args.get(1).cloned().unwrap_or(Value::string("")));
-                        o.set("readyState", Value::Number(1.0));
+        global.borrow_mut().define(
+            "XMLHttpRequest".to_string(),
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                let xhr = Value::object();
+                {
+                    let o = xhr.as_object();
+                    let mut o = o.borrow_mut();
+                    o.set("readyState", Value::Number(0.0));
+                    o.set("status", Value::Number(0.0));
+                    o.set("statusText", Value::string(""));
+                    o.set("responseText", Value::string(""));
+                    o.set("response", Value::string(""));
+                    o.set("responseType", Value::string(""));
+                    o.set("responseURL", Value::string(""));
+                    o.set("timeout", Value::Number(0.0));
+                    o.set("withCredentials", Value::Bool(false));
+                    o.set("onreadystatechange", Value::Null);
+                    o.set("onload", Value::Null);
+                    o.set("onerror", Value::Null);
+                    o.set("onloadend", Value::Null);
+                    o.set("__h", Value::array(Vec::new()));
+                }
+                let set_state = |xhr: &Value, st: f64| {
+                    if let Value::Object(o) = xhr {
+                        o.borrow_mut().set("readyState", Value::Number(st));
                     }
-                    Ok(Value::Undefined)
-                })))));
-            xhr.as_object().borrow_mut().set("setRequestHeader", Value::Function(Rc::new(Function::Native(Box::new(
-                |_i, _t, _a| Ok(Value::Undefined))))));
-            xhr.as_object().borrow_mut().set("overrideMimeType", Value::Function(Rc::new(Function::Native(Box::new(
-                |_i, _t, _a| Ok(Value::Undefined))))));
-            xhr.as_object().borrow_mut().set("getResponseHeader", Value::Function(Rc::new(Function::Native(Box::new(
-                |_i, _t, _a| Ok(Value::Null))))));
-            xhr.as_object().borrow_mut().set("getAllResponseHeaders", Value::Function(Rc::new(Function::Native(Box::new(
-                |_i, _t, _a| Ok(Value::string("")))))));
-            xhr.as_object().borrow_mut().set("abort", Value::Function(Rc::new(Function::Native(Box::new(
-                |_i, _t, _a| Ok(Value::Undefined))))));
-            xhr.as_object().borrow_mut().set("addEventListener", Value::Function(Rc::new(Function::Native(Box::new(
-                move |_i, this, args| {
-                    if let Value::Object(o) = &this {
-                        let ty = args.first().map(|v| v.to_string()).unwrap_or_default();
-                        let cb = args.get(1).cloned().unwrap_or(Value::Undefined);
-                        let arr = o.borrow().get("__h").cloned().unwrap_or_else(|| Value::array(Vec::new()));
-                        if let Value::Object(a) = &arr { a.borrow_mut().elements.push(Value::array(vec![Value::string(ty), cb])); }
-                        o.borrow_mut().set("__h", arr);
-                    }
-                    Ok(Value::Undefined)
-                })))));
-            xhr.as_object().borrow_mut().set("removeEventListener", Value::Function(Rc::new(Function::Native(Box::new(
-                |_i, _t, _a| Ok(Value::Undefined))))));
-            xhr.as_object().borrow_mut().set("send", Value::Function(Rc::new(Function::Native(Box::new(
-                move |it, this, _args| {
-                    let fire = |it: &mut swiftforge_js::Interpreter, ty: &str| -> swiftforge_js::Result<()> {
-                        let ev = Value::object();
-                        if let Value::Object(o) = &ev { o.borrow_mut().set("type", Value::string(ty)); }
-                        let handlers = if let Value::Object(o) = &this {
-                            o.borrow().get("__h").cloned().unwrap_or_else(|| Value::array(Vec::new()))
-                        } else { Value::array(Vec::new()) };
-                        if let Value::Object(a) = &handlers {
-                            for h in a.borrow().elements.clone() {
-                                if let Value::Object(p) = &h {
-                                    let (hty, cb) = { let b = p.borrow(); (b.elements.first().map(|v| v.to_string()).unwrap_or_default(), b.elements.get(1).cloned().unwrap_or(Value::Undefined)) };
-                                    if hty == ty { let _ = it.invoke(this.clone(), cb, vec![ev.clone()]); }
+                };
+                xhr.as_object().borrow_mut().set(
+                    "open",
+                    Value::Function(Rc::new(Function::Native(Box::new(
+                        move |_i, this, args| {
+                            if let Value::Object(o) = &this {
+                                let mut o = o.borrow_mut();
+                                o.set(
+                                    "__method",
+                                    args.first().cloned().unwrap_or(Value::string("GET")),
+                                );
+                                o.set("__url", args.get(1).cloned().unwrap_or(Value::string("")));
+                                o.set("readyState", Value::Number(1.0));
+                            }
+                            Ok(Value::Undefined)
+                        },
+                    )))),
+                );
+                xhr.as_object().borrow_mut().set(
+                    "setRequestHeader",
+                    Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                        Ok(Value::Undefined)
+                    })))),
+                );
+                xhr.as_object().borrow_mut().set(
+                    "overrideMimeType",
+                    Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                        Ok(Value::Undefined)
+                    })))),
+                );
+                xhr.as_object().borrow_mut().set(
+                    "getResponseHeader",
+                    Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                        Ok(Value::Null)
+                    })))),
+                );
+                xhr.as_object().borrow_mut().set(
+                    "getAllResponseHeaders",
+                    Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                        Ok(Value::string(""))
+                    })))),
+                );
+                xhr.as_object().borrow_mut().set(
+                    "abort",
+                    Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                        Ok(Value::Undefined)
+                    })))),
+                );
+                xhr.as_object().borrow_mut().set(
+                    "addEventListener",
+                    Value::Function(Rc::new(Function::Native(Box::new(
+                        move |_i, this, args| {
+                            if let Value::Object(o) = &this {
+                                let ty = args.first().map(|v| v.to_string()).unwrap_or_default();
+                                let cb = args.get(1).cloned().unwrap_or(Value::Undefined);
+                                let arr = o
+                                    .borrow()
+                                    .get("__h")
+                                    .cloned()
+                                    .unwrap_or_else(|| Value::array(Vec::new()));
+                                if let Value::Object(a) = &arr {
+                                    a.borrow_mut()
+                                        .elements
+                                        .push(Value::array(vec![Value::string(ty), cb]));
                                 }
+                                o.borrow_mut().set("__h", arr);
                             }
-                        }
-                        let onprop = format!("on{ty}");
-                        if let Value::Object(o) = &this {
-                            if let Some(cb) = o.borrow().get(&onprop).cloned() {
-                                if !matches!(cb, Value::Null | Value::Undefined) { let _ = it.invoke(this.clone(), cb, vec![ev.clone()]); }
+                            Ok(Value::Undefined)
+                        },
+                    )))),
+                );
+                xhr.as_object().borrow_mut().set(
+                    "removeEventListener",
+                    Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                        Ok(Value::Undefined)
+                    })))),
+                );
+                xhr.as_object().borrow_mut().set(
+                    "send",
+                    Value::Function(Rc::new(Function::Native(Box::new(
+                        move |it, this, _args| {
+                            let fire = |it: &mut swiftforge_js::Interpreter,
+                                        ty: &str|
+                             -> swiftforge_js::Result<()> {
+                                let ev = Value::object();
+                                if let Value::Object(o) = &ev {
+                                    o.borrow_mut().set("type", Value::string(ty));
+                                }
+                                let handlers = if let Value::Object(o) = &this {
+                                    o.borrow()
+                                        .get("__h")
+                                        .cloned()
+                                        .unwrap_or_else(|| Value::array(Vec::new()))
+                                } else {
+                                    Value::array(Vec::new())
+                                };
+                                if let Value::Object(a) = &handlers {
+                                    for h in a.borrow().elements.clone() {
+                                        if let Value::Object(p) = &h {
+                                            let (hty, cb) = {
+                                                let b = p.borrow();
+                                                (
+                                                    b.elements
+                                                        .first()
+                                                        .map(|v| v.to_string())
+                                                        .unwrap_or_default(),
+                                                    b.elements
+                                                        .get(1)
+                                                        .cloned()
+                                                        .unwrap_or(Value::Undefined),
+                                                )
+                                            };
+                                            if hty == ty {
+                                                let _ =
+                                                    it.invoke(this.clone(), cb, vec![ev.clone()]);
+                                            }
+                                        }
+                                    }
+                                }
+                                let onprop = format!("on{ty}");
+                                if let Value::Object(o) = &this {
+                                    if let Some(cb) = o.borrow().get(&onprop).cloned() {
+                                        if !matches!(cb, Value::Null | Value::Undefined) {
+                                            let _ = it.invoke(this.clone(), cb, vec![ev.clone()]);
+                                        }
+                                    }
+                                }
+                                Ok(())
+                            };
+                            set_state(&this, 2.0);
+                            fire(it, "readystatechange")?;
+                            set_state(&this, 3.0);
+                            fire(it, "readystatechange")?;
+                            set_state(&this, 4.0);
+                            if let Value::Object(o) = &this {
+                                let mut ob = o.borrow_mut();
+                                ob.set("status", Value::Number(200.0));
+                                ob.set("statusText", Value::string("OK"));
+                                ob.set("responseText", Value::string(""));
+                                ob.set("response", Value::string(""));
                             }
-                        }
-                        Ok(())
-                    };
-                    set_state(&this, 2.0);
-                    fire(it, "readystatechange")?;
-                    set_state(&this, 3.0);
-                    fire(it, "readystatechange")?;
-                    set_state(&this, 4.0);
-                    if let Value::Object(o) = &this {
-                        let mut ob = o.borrow_mut();
-                        ob.set("status", Value::Number(200.0));
-                        ob.set("statusText", Value::string("OK"));
-                        ob.set("responseText", Value::string(""));
-                        ob.set("response", Value::string(""));
-                    }
-                    fire(it, "readystatechange")?;
-                    fire(it, "load")?;
-                    fire(it, "loadend")?;
-                    Ok(Value::Undefined)
-                })))));
-            Ok(xhr)
-        })))));
+                            fire(it, "readystatechange")?;
+                            fire(it, "load")?;
+                            fire(it, "loadend")?;
+                            Ok(Value::Undefined)
+                        },
+                    )))),
+                );
+                Ok(xhr)
+            })))),
+        );
 
         // Event constructors as globals are native `event_ctor`; also `document.createEvent`.
         // requestAnimationFrame / cancelAnimationFrame (controllable clock).
         let state = self.state.clone();
         global.borrow_mut().define(
             "requestAnimationFrame".to_string(),
-            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(move |_i, _t, args| {
-                let cb = args.first().cloned().unwrap_or(Value::Undefined);
-                let id = state.timers.borrow_mut().schedule_raf(cb);
-                Ok(Value::Number(id as f64))
-            })))),
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                move |_i, _t, args| {
+                    let cb = args.first().cloned().unwrap_or(Value::Undefined);
+                    let id = state.timers.borrow_mut().schedule_raf(cb);
+                    Ok(Value::Number(id as f64))
+                },
+            )))),
         );
         let state = self.state.clone();
         global.borrow_mut().define(
             "cancelAnimationFrame".to_string(),
-            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(move |_i, _t, args| {
-                let id = args.first().map(|v| v.to_number()).unwrap_or(0.0) as u64;
-                state.timers.borrow_mut().cancel_raf(id);
-                Ok(Value::Undefined)
-            })))),
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                move |_i, _t, args| {
+                    let id = args.first().map(|v| v.to_number()).unwrap_or(0.0) as u64;
+                    state.timers.borrow_mut().cancel_raf(id);
+                    Ok(Value::Undefined)
+                },
+            )))),
         );
         // performance.now() + mark/measure
         let state = self.state.clone();
@@ -747,18 +1074,60 @@ impl WebContext {
         let perf = Value::object();
         perf.as_object().borrow_mut().set(
             "now",
-            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(move |_i, _t, _a| {
-                Ok(Value::Number(state_now.perf_start.elapsed().as_secs_f64() * 1000.0))
-            })))),
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                move |_i, _t, _a| {
+                    Ok(Value::Number(
+                        state_now.perf_start.elapsed().as_secs_f64() * 1000.0,
+                    ))
+                },
+            )))),
         );
-        perf.as_object().borrow_mut().set("mark", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-        perf.as_object().borrow_mut().set("measure", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-        perf.as_object().borrow_mut().set("clearMarks", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-        perf.as_object().borrow_mut().set("clearMeasures", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-        perf.as_object().borrow_mut().set("getEntries", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::array(Vec::new())))))));
-        perf.as_object().borrow_mut().set("getEntriesByType", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::array(Vec::new())))))));
-        perf.as_object().borrow_mut().set("getEntriesByName", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, _a| Ok(Value::array(Vec::new())))))));
-        perf.as_object().borrow_mut().set("timeOrigin", Value::Number(state.perf_start.elapsed().as_secs_f64() * 1000.0));
+        perf.as_object().borrow_mut().set(
+            "mark",
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                |_i, _t, _a| Ok(Value::Undefined),
+            )))),
+        );
+        perf.as_object().borrow_mut().set(
+            "measure",
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                |_i, _t, _a| Ok(Value::Undefined),
+            )))),
+        );
+        perf.as_object().borrow_mut().set(
+            "clearMarks",
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                |_i, _t, _a| Ok(Value::Undefined),
+            )))),
+        );
+        perf.as_object().borrow_mut().set(
+            "clearMeasures",
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                |_i, _t, _a| Ok(Value::Undefined),
+            )))),
+        );
+        perf.as_object().borrow_mut().set(
+            "getEntries",
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                |_i, _t, _a| Ok(Value::array(Vec::new())),
+            )))),
+        );
+        perf.as_object().borrow_mut().set(
+            "getEntriesByType",
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                |_i, _t, _a| Ok(Value::array(Vec::new())),
+            )))),
+        );
+        perf.as_object().borrow_mut().set(
+            "getEntriesByName",
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                |_i, _t, _a| Ok(Value::array(Vec::new())),
+            )))),
+        );
+        perf.as_object().borrow_mut().set(
+            "timeOrigin",
+            Value::Number(state.perf_start.elapsed().as_secs_f64() * 1000.0),
+        );
         global.borrow_mut().define("performance".to_string(), perf);
 
         // window.getComputedStyle - returns a mock CSSStyleDeclaration
@@ -771,18 +1140,39 @@ impl WebContext {
                 // Return a mock CSSStyleDeclaration with getPropertyValue
                 let style = Value::object();
                 if let Value::Object(o) = &style {
-                    o.borrow_mut().set("getPropertyValue", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::string("")))))));
-                    o.borrow_mut().set("setProperty", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-                    o.borrow_mut().set("removeProperty", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::string("")))))));
+                    o.borrow_mut().set(
+                        "getPropertyValue",
+                        Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                            Ok(Value::string(""))
+                        })))),
+                    );
+                    o.borrow_mut().set(
+                        "setProperty",
+                        Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                            Ok(Value::Undefined)
+                        })))),
+                    );
+                    o.borrow_mut().set(
+                        "removeProperty",
+                        Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                            Ok(Value::string(""))
+                        })))),
+                    );
                 }
                 Ok(style)
             })))),
         );
 
         // Common browser globals used by framework bundles.
-        global.borrow_mut().define("self".to_string(), window.clone());
-        global.borrow_mut().define("top".to_string(), window.clone());
-        global.borrow_mut().define("parent".to_string(), window.clone());
+        global
+            .borrow_mut()
+            .define("self".to_string(), window.clone());
+        global
+            .borrow_mut()
+            .define("top".to_string(), window.clone());
+        global
+            .borrow_mut()
+            .define("parent".to_string(), window.clone());
 
         for (storage_name, kind) in [
             ("localStorage", StorageKind::Local),
@@ -800,24 +1190,46 @@ impl WebContext {
                 m.set("matches", Value::Bool(false));
                 m.set("media", Value::string(query));
                 m.set("onchange", Value::Null);
-                let noop = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined)))));
+                let noop = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                    Ok(Value::Undefined)
+                }))));
                 m.set("addEventListener", noop.clone());
                 m.set("removeEventListener", noop.clone());
                 m.set("addListener", noop.clone());
                 m.set("removeListener", noop);
-                m.set("dispatchEvent", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(true)))))));
+                m.set(
+                    "dispatchEvent",
+                    Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                        Ok(Value::Bool(true))
+                    })))),
+                );
             }
             Ok(mql)
         }))));
-        window.as_object().borrow_mut().set("matchMedia", match_media.clone());
-        global.borrow_mut().define("matchMedia".to_string(), match_media);
-        let noop_scroll = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined)))));
+        window
+            .as_object()
+            .borrow_mut()
+            .set("matchMedia", match_media.clone());
+        global
+            .borrow_mut()
+            .define("matchMedia".to_string(), match_media);
+        let noop_scroll = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+            Ok(Value::Undefined)
+        }))));
         for scroll_fn in ["scrollTo", "scrollBy", "scroll"] {
-            window.as_object().borrow_mut().set(scroll_fn, noop_scroll.clone());
-            global.borrow_mut().define(scroll_fn.to_string(), noop_scroll.clone());
+            window
+                .as_object()
+                .borrow_mut()
+                .set(scroll_fn, noop_scroll.clone());
+            global
+                .borrow_mut()
+                .define(scroll_fn.to_string(), noop_scroll.clone());
         }
         for scroll_prop in ["scrollX", "scrollY", "pageXOffset", "pageYOffset"] {
-            window.as_object().borrow_mut().set(scroll_prop, Value::Number(0.0));
+            window
+                .as_object()
+                .borrow_mut()
+                .set(scroll_prop, Value::Number(0.0));
         }
         // WeakMap and WeakSet are distinct: WeakMap has get/set/has/delete,
         // WeakSet has add/has/delete. They must NOT share one object, or
@@ -826,11 +1238,19 @@ impl WebContext {
         for name in ["WeakMap", "WeakSet"] {
             let obj = Value::object();
             let is_set = name == "WeakSet";
-            let noop = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined)))));
-            let has = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(false))))));
-            let del = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(false))))));
+            let noop = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                Ok(Value::Undefined)
+            }))));
+            let has = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                Ok(Value::Bool(false))
+            }))));
+            let del = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                Ok(Value::Bool(false))
+            }))));
             let ret = obj.clone();
-            let chain = Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| Ok(ret.clone())))));
+            let chain = Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                Ok(ret.clone())
+            }))));
             if let Value::Object(o) = &obj {
                 o.borrow_mut().set("has", has);
                 o.borrow_mut().set("delete", del);
@@ -842,129 +1262,353 @@ impl WebContext {
                 }
             }
             let ctor_obj = obj.clone();
-            global.borrow_mut().define(name.to_string(), Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| Ok(ctor_obj.clone()))))));
+            global.borrow_mut().define(
+                name.to_string(),
+                Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                    Ok(ctor_obj.clone())
+                })))),
+            );
         }
         let sheet = Value::object();
         if let Value::Object(o) = &sheet {
-            o.borrow_mut().set("replaceSync", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-            o.borrow_mut().set("insertRule", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Number(0.0)))))));
+            o.borrow_mut().set(
+                "replaceSync",
+                Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                    Ok(Value::Undefined)
+                })))),
+            );
+            o.borrow_mut().set(
+                "insertRule",
+                Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                    Ok(Value::Number(0.0))
+                })))),
+            );
         }
-        global.borrow_mut().define("CSSStyleSheet".to_string(), Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| Ok(sheet.clone()))))));
+        global.borrow_mut().define(
+            "CSSStyleSheet".to_string(),
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                Ok(sheet.clone())
+            })))),
+        );
         let cer = Value::object();
         let st_ce = self.state.clone();
         if let Value::Object(o) = &cer {
-            o.borrow_mut().set("define", Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
-                let name = a.first().map(|v| v.to_string()).unwrap_or_default();
-                let ctor = a.get(1).cloned().unwrap_or(Value::Undefined);
-                it.mark_custom_element(&ctor, &name);
-                st_ce.custom_elements.borrow_mut().insert(name, ctor);
-                Ok(Value::Undefined)
-            })))));
-            o.borrow_mut().set("get", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
+            o.borrow_mut().set(
+                "define",
+                Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
+                    let name = a.first().map(|v| v.to_string()).unwrap_or_default();
+                    let ctor = a.get(1).cloned().unwrap_or(Value::Undefined);
+                    it.mark_custom_element(&ctor, &name);
+                    st_ce.custom_elements.borrow_mut().insert(name, ctor);
+                    Ok(Value::Undefined)
+                })))),
+            );
+            o.borrow_mut().set(
+                "get",
+                Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                    Ok(Value::Undefined)
+                })))),
+            );
         }
-        global.borrow_mut().define("customElements".to_string(), cer);
-        for name in ["HTMLElement", "HTMLUnknownElement", "ShadowRoot", "DocumentFragment", "HTMLTemplateElement", "CSSStyleDeclaration", "SVGElement", "Document", "HTMLDivElement", "HTMLInputElement", "HTMLAnchorElement", "HTMLButtonElement", "HTMLUListElement", "HTMLLIElement", "HTMLSpanElement", "HTMLStyleElement"] {
-            global.borrow_mut().define(name.to_string(), event_ctor(name));
+        global
+            .borrow_mut()
+            .define("customElements".to_string(), cer);
+        for name in [
+            "HTMLElement",
+            "HTMLUnknownElement",
+            "ShadowRoot",
+            "DocumentFragment",
+            "HTMLTemplateElement",
+            "CSSStyleDeclaration",
+            "SVGElement",
+            "Document",
+            "HTMLDivElement",
+            "HTMLInputElement",
+            "HTMLAnchorElement",
+            "HTMLButtonElement",
+            "HTMLUListElement",
+            "HTMLLIElement",
+            "HTMLSpanElement",
+            "HTMLStyleElement",
+        ] {
+            global
+                .borrow_mut()
+                .define(name.to_string(), event_ctor(name));
         }
 
         // RegExp (small self-built matcher: classes, escapes, quantifiers,
         // anchors, alternation). Real suite code uses `.source`, `.test()`
         // and regex replacement.
-        global.borrow_mut().define("RegExp".to_string(), Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(|_i, _t, a| {
-            let pattern = a.first().map(|v| v.to_string()).unwrap_or_default();
-            let flags = a.get(1).map(|v| v.to_string()).unwrap_or_default();
-            let obj = Value::object();
-            if let Value::Object(o) = &obj {
-                o.borrow_mut().set("__isRegExp", Value::Bool(true));
-                o.borrow_mut().set("source", Value::string(pattern.clone()));
-                o.borrow_mut().set("flags", Value::string(flags));
-                o.borrow_mut().set("lastIndex", Value::Number(0.0));
-                o.borrow_mut().set("test", Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(move |_i2, t2, a2| {
-                    let src = match &t2 {
-                        Value::Object(o) => o.borrow().get("source").map(|v| v.to_string()).unwrap_or_default(),
-                        _ => String::new(),
-                    };
-                    let text = a2.first().map(|v| v.to_string()).unwrap_or_default();
-                    Ok(Value::Bool(swiftforge_js::regex::test(&src, &text)))
-                })))));
-            }
-            Ok(obj)
-        })))));
+        global.borrow_mut().define(
+            "RegExp".to_string(),
+            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                |_i, _t, a| {
+                    let pattern = a.first().map(|v| v.to_string()).unwrap_or_default();
+                    let flags = a.get(1).map(|v| v.to_string()).unwrap_or_default();
+                    let obj = Value::object();
+                    if let Value::Object(o) = &obj {
+                        o.borrow_mut().set("__isRegExp", Value::Bool(true));
+                        o.borrow_mut().set("source", Value::string(pattern.clone()));
+                        o.borrow_mut().set("flags", Value::string(flags));
+                        o.borrow_mut().set("lastIndex", Value::Number(0.0));
+                        o.borrow_mut().set(
+                            "test",
+                            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
+                                move |_i2, t2, a2| {
+                                    let src = match &t2 {
+                                        Value::Object(o) => o
+                                            .borrow()
+                                            .get("source")
+                                            .map(|v| v.to_string())
+                                            .unwrap_or_default(),
+                                        _ => String::new(),
+                                    };
+                                    let text =
+                                        a2.first().map(|v| v.to_string()).unwrap_or_default();
+                                    Ok(Value::Bool(swiftforge_js::regex::test(&src, &text)))
+                                },
+                            )))),
+                        );
+                    }
+                    Ok(obj)
+                },
+            )))),
+        );
 
         // setTimeout / setInterval / clearTimeout / clearInterval / queueMicrotask
         let state = self.state.clone();
-        global.borrow_mut().define("setTimeout".to_string(), Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
-            let cb = args.first().cloned().unwrap_or(Value::Undefined);
-            let delay = args.get(1).map(|v| v.to_number()).unwrap_or(0.0);
-            let id = state.timers.borrow_mut().schedule(delay, None, cb);
-            Ok(Value::Number(id as f64))
-        })))));
+        global.borrow_mut().define(
+            "setTimeout".to_string(),
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+                let cb = args.first().cloned().unwrap_or(Value::Undefined);
+                let delay = args.get(1).map(|v| v.to_number()).unwrap_or(0.0);
+                let id = state.timers.borrow_mut().schedule(delay, None, cb);
+                Ok(Value::Number(id as f64))
+            })))),
+        );
         let state = self.state.clone();
-        global.borrow_mut().define("setInterval".to_string(), Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
-            let cb = args.first().cloned().unwrap_or(Value::Undefined);
-            let delay = args.get(1).map(|v| v.to_number()).unwrap_or(0.0);
-            let id = state.timers.borrow_mut().schedule(delay, Some(delay.max(1.0)), cb);
-            Ok(Value::Number(id as f64))
-        })))));
+        global.borrow_mut().define(
+            "setInterval".to_string(),
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+                let cb = args.first().cloned().unwrap_or(Value::Undefined);
+                let delay = args.get(1).map(|v| v.to_number()).unwrap_or(0.0);
+                let id = state
+                    .timers
+                    .borrow_mut()
+                    .schedule(delay, Some(delay.max(1.0)), cb);
+                Ok(Value::Number(id as f64))
+            })))),
+        );
         let state = self.state.clone();
-        global.borrow_mut().define("clearTimeout".to_string(), Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
-            let id = args.first().map(|v| v.to_number()).unwrap_or(0.0) as u64;
-            state.timers.borrow_mut().clear(id);
-            Ok(Value::Undefined)
-        })))));
-        let clear_timeout = global.borrow().get("clearTimeout").clone().unwrap_or(Value::Undefined);
-        global.borrow_mut().define("clearInterval".to_string(), clear_timeout);
+        global.borrow_mut().define(
+            "clearTimeout".to_string(),
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+                let id = args.first().map(|v| v.to_number()).unwrap_or(0.0) as u64;
+                state.timers.borrow_mut().clear(id);
+                Ok(Value::Undefined)
+            })))),
+        );
+        let clear_timeout = global
+            .borrow()
+            .get("clearTimeout")
+            .clone()
+            .unwrap_or(Value::Undefined);
+        global
+            .borrow_mut()
+            .define("clearInterval".to_string(), clear_timeout);
         // queueMicrotask: schedule a 0 timer.
         let state = self.state.clone();
-        global.borrow_mut().define("queueMicrotask".to_string(), Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
-            let cb = args.first().cloned().unwrap_or(Value::Undefined);
-            state.timers.borrow_mut().schedule(0.0, None, cb);
-            Ok(Value::Undefined)
-        })))));
-        global.borrow_mut().define("alert".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
-        global.borrow_mut().define("structuredClone".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| Ok(a.first().cloned().unwrap_or(Value::Undefined)))))));
+        global.borrow_mut().define(
+            "queueMicrotask".to_string(),
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+                let cb = args.first().cloned().unwrap_or(Value::Undefined);
+                state.timers.borrow_mut().schedule(0.0, None, cb);
+                Ok(Value::Undefined)
+            })))),
+        );
+        global.borrow_mut().define(
+            "alert".to_string(),
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+                Ok(Value::Undefined)
+            })))),
+        );
+        global.borrow_mut().define(
+            "structuredClone".to_string(),
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                Ok(a.first().cloned().unwrap_or(Value::Undefined))
+            })))),
+        );
         // Proxy: passthrough (returns the target). TanStack Query uses it to
         // track property access; a passthrough is functionally correct (it just
         // skips the re-render tracking optimization).
-        global.borrow_mut().define("Proxy".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, args| {
-            Ok(args.first().cloned().unwrap_or(Value::Undefined))
-        })))));
+        global.borrow_mut().define(
+            "Proxy".to_string(),
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, args| {
+                Ok(args.first().cloned().unwrap_or(Value::Undefined))
+            })))),
+        );
         // Reflect: minimal implementation over the interpreter's member access.
-        global.borrow_mut().define("Reflect".to_string(), Value::object());
+        global
+            .borrow_mut()
+            .define("Reflect".to_string(), Value::object());
 
         // jQuery: minimal stub so jQuery/Backbone bundles load. Full jQuery is
         // not implemented; this provides a callable `jQuery`/`$` that returns a
         // chainable object and runs `$(fn)` ready-callbacks synchronously.
-        let chain_fn: Value = Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| Ok(this)))));
+        let chain_fn: Value =
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| Ok(this)))));
         let jq_proto = Value::object();
         let jq_methods = [
-            "each", "ready", "on", "off", "one", "trigger", "bind", "unbind", "delegate",
-            "undelegate", "live", "die", "hover", "toggle", "click", "focus", "blur",
-            "change", "submit", "keydown", "keyup", "keypress", "mousedown", "mouseup",
-            "mousemove", "mouseenter", "mouseleave", "mouseover", "mouseout", "load",
-            "unload", "resize", "scroll", "error", "ajax", "get", "post", "getJSON",
-            "getScript", "when", "deferred", "Callbacks", "extend", "noConflict",
-            "holdReady", "release", "contains", "unique", "merge", "grep", "map",
-            "inArray", "isArray", "isFunction", "isEmptyObject", "isPlainObject",
-            "type", "now", "trim", "param", "parseJSON", "parseXML", "parseHTML",
-            "makeArray", "globalEval", "css", "attr", "prop", "val", "text", "html",
-            "find", "children", "parent", "append", "prepend", "remove", "empty",
-            "show", "hide", "fadeIn", "fadeOut", "slideDown", "slideUp", "animate",
-            "addClass", "removeClass", "toggleClass", "hasClass", "eq", "first",
-            "last", "next", "prev", "siblings", "closest", "filter", "not", "is",
-            "has", "slice", "toArray", "get", "pushStack", "end", "add", "addBack",
-            "contents", "wrap", "wrapAll", "wrapInner", "unwrap", "replaceWith",
-            "replaceAll", "detach", "before", "after", "insertBefore", "insertAfter",
-            "appendTo", "prependTo", "clone", "removeAttr", "removeProp", "width",
-            "height", "innerWidth", "innerHeight", "outerWidth", "outerHeight",
-            "offset", "position", "scrollTop", "scrollLeft", "offsetParent",
-            "parents", "parentsUntil", "nextAll", "prevAll", "nextUntil",
-            "prevUntil", "contents", "index", "size", "length",
+            "each",
+            "ready",
+            "on",
+            "off",
+            "one",
+            "trigger",
+            "bind",
+            "unbind",
+            "delegate",
+            "undelegate",
+            "live",
+            "die",
+            "hover",
+            "toggle",
+            "click",
+            "focus",
+            "blur",
+            "change",
+            "submit",
+            "keydown",
+            "keyup",
+            "keypress",
+            "mousedown",
+            "mouseup",
+            "mousemove",
+            "mouseenter",
+            "mouseleave",
+            "mouseover",
+            "mouseout",
+            "load",
+            "unload",
+            "resize",
+            "scroll",
+            "error",
+            "ajax",
+            "get",
+            "post",
+            "getJSON",
+            "getScript",
+            "when",
+            "deferred",
+            "Callbacks",
+            "extend",
+            "noConflict",
+            "holdReady",
+            "release",
+            "contains",
+            "unique",
+            "merge",
+            "grep",
+            "map",
+            "inArray",
+            "isArray",
+            "isFunction",
+            "isEmptyObject",
+            "isPlainObject",
+            "type",
+            "now",
+            "trim",
+            "param",
+            "parseJSON",
+            "parseXML",
+            "parseHTML",
+            "makeArray",
+            "globalEval",
+            "css",
+            "attr",
+            "prop",
+            "val",
+            "text",
+            "html",
+            "find",
+            "children",
+            "parent",
+            "append",
+            "prepend",
+            "remove",
+            "empty",
+            "show",
+            "hide",
+            "fadeIn",
+            "fadeOut",
+            "slideDown",
+            "slideUp",
+            "animate",
+            "addClass",
+            "removeClass",
+            "toggleClass",
+            "hasClass",
+            "eq",
+            "first",
+            "last",
+            "next",
+            "prev",
+            "siblings",
+            "closest",
+            "filter",
+            "not",
+            "is",
+            "has",
+            "slice",
+            "toArray",
+            "get",
+            "pushStack",
+            "end",
+            "add",
+            "addBack",
+            "contents",
+            "wrap",
+            "wrapAll",
+            "wrapInner",
+            "unwrap",
+            "replaceWith",
+            "replaceAll",
+            "detach",
+            "before",
+            "after",
+            "insertBefore",
+            "insertAfter",
+            "appendTo",
+            "prependTo",
+            "clone",
+            "removeAttr",
+            "removeProp",
+            "width",
+            "height",
+            "innerWidth",
+            "innerHeight",
+            "outerWidth",
+            "outerHeight",
+            "offset",
+            "position",
+            "scrollTop",
+            "scrollLeft",
+            "offsetParent",
+            "parents",
+            "parentsUntil",
+            "nextAll",
+            "prevAll",
+            "nextUntil",
+            "prevUntil",
+            "contents",
+            "index",
+            "size",
+            "length",
         ];
         let o = jq_proto.as_object();
         let mut b = o.borrow_mut();
-        for m in jq_methods {
-            b.set(m, chain_fn.clone());
+        for m in jq_methods.iter() {
+            b.set(*m, chain_fn.clone());
         }
         b.set("fn", jq_proto.clone());
         b.set("prototype", jq_proto.clone());
@@ -977,8 +1621,22 @@ impl WebContext {
             }
             Ok(jq_proto_c.clone())
         }))));
-        global.borrow_mut().define("jQuery".to_string(), jquery_fn.clone());
-        global.borrow_mut().define("$".to_string(), jquery_fn.clone());
+        // Bundles feature-detect through the *function*: `jQuery.fn.jquery`,
+        // `jQuery.extend`, `jQuery.ajax`. Function statics live in the
+        // interpreter's function-property table, so mirror them there rather
+        // than on the collection object only.
+        for m in jq_methods.iter() {
+            let _ = interp.set_function_property(&jquery_fn, m, chain_fn.clone());
+        }
+        let _ = interp.set_function_property(&jquery_fn, "fn", jq_proto.clone());
+        let _ = interp.set_function_property(&jquery_fn, "prototype", jq_proto.clone());
+        let _ = interp.set_function_property(&jquery_fn, "jquery", Value::string("3.6.0"));
+        global
+            .borrow_mut()
+            .define("jQuery".to_string(), jquery_fn.clone());
+        global
+            .borrow_mut()
+            .define("$".to_string(), jquery_fn.clone());
         let window_val = global.borrow().get("window");
         if let Some(Value::Object(wo)) = window_val {
             let mut wb = wo.borrow_mut();
@@ -987,9 +1645,21 @@ impl WebContext {
         }
     }
 
-    /// Nodes that have event handlers (for dispatch registration).
-    pub fn add_handler(&self, doc_key: usize, node: NodeId, event_type: String, cb: Value) {
-        self.state.handlers.borrow_mut().push((doc_key, node, event_type, cb));
+    /// Nodes that have event handlers (for dispatch registration). `capture`
+    /// marks a listener registered for the capture phase (`addEventListener`'s
+    /// third argument, as a boolean or `{capture: true}`).
+    pub fn add_handler(
+        &self,
+        doc_key: usize,
+        node: NodeId,
+        event_type: String,
+        cb: Value,
+        capture: bool,
+    ) {
+        self.state
+            .handlers
+            .borrow_mut()
+            .push((doc_key, node, event_type, cb, capture));
     }
 }
 
@@ -1037,7 +1707,13 @@ fn cors_allows(
 /// The method and body `fetch(url, init)` asks for. A method the engine does not
 /// know falls back to `GET` (never to something the page did not ask for), and
 /// page script cannot set request headers at all.
-fn fetch_init(init: Option<&Value>) -> (swiftforge_net::Method, Option<Vec<u8>>, Vec<(String, String)>) {
+fn fetch_init(
+    init: Option<&Value>,
+) -> (
+    swiftforge_net::Method,
+    Option<Vec<u8>>,
+    Vec<(String, String)>,
+) {
     let Some(Value::Object(obj)) = init else {
         return (swiftforge_net::Method::Get, None, Vec::new());
     };
@@ -1105,7 +1781,10 @@ fn is_forbidden_header(name: &str) -> bool {
 /// A CORS-safelisted request header: setting one never triggers a preflight.
 fn is_safelisted_header(name: &str, value: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    if matches!(name.as_str(), "accept" | "accept-language" | "content-language") {
+    if matches!(
+        name.as_str(),
+        "accept" | "accept-language" | "content-language"
+    ) {
         return true;
     }
     if name != "content-type" {
@@ -1186,7 +1865,9 @@ fn preflight_refusal(
             }
             None => requested_headers.first().cloned(),
         } {
-            return Some(format!("Access-Control-Allow-Headers does not allow {missing}"));
+            return Some(format!(
+                "Access-Control-Allow-Headers does not allow {missing}"
+            ));
         }
     }
     // A simple method needs no entry: the page may only make it safer (`GET`,
@@ -1201,12 +1882,10 @@ fn preflight_refusal(
         .map(|(_, value)| value.clone());
     match methods {
         Some(value)
-            if value
-                .split(',')
-                .any(|allowed| {
-                    let allowed = allowed.trim();
-                    allowed == "*" || allowed.eq_ignore_ascii_case(method.as_str())
-                }) =>
+            if value.split(',').any(|allowed| {
+                let allowed = allowed.trim();
+                allowed == "*" || allowed.eq_ignore_ascii_case(method.as_str())
+            }) =>
         {
             None
         }
@@ -1230,8 +1909,14 @@ fn push_state(
     replace: bool,
 ) -> Result<Value, swiftforge_js::Error> {
     let current = state.page_url.borrow().clone();
-    let candidate = args.get(2).map(|value| value.to_string()).unwrap_or_default();
-    if !candidate.is_empty() && candidate != "undefined" && candidate != "null" && !current.is_empty()
+    let candidate = args
+        .get(2)
+        .map(|value| value.to_string())
+        .unwrap_or_default();
+    if !candidate.is_empty()
+        && candidate != "undefined"
+        && candidate != "null"
+        && !current.is_empty()
     {
         let resolved = resolve_against(&current, &candidate);
         let same_origin = (resolved.starts_with("http://") || resolved.starts_with("https://"))

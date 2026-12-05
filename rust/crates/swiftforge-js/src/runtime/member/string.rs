@@ -1,5 +1,63 @@
 use super::*;
 
+/// Expand `$$`, `$&`, `$1`…`$9` and `$<name>` in a string replacement, using
+/// the capture spans of the match being replaced (an unmatched group expands
+/// to the empty string).
+fn expand_replacement(text: &str, m: &crate::regex::Match, rep: &str) -> String {
+    if !rep.contains('$') {
+        return rep.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let slice = |a: usize, b: usize| {
+        chars[a.min(chars.len())..b.min(chars.len())].iter().collect::<String>()
+    };
+    let rep: Vec<char> = rep.chars().collect();
+    let mut out = String::with_capacity(rep.len());
+    let mut i = 0;
+    while i < rep.len() {
+        if rep[i] == '$' && i + 1 < rep.len() {
+            match rep[i + 1] {
+                '$' => {
+                    out.push('$');
+                    i += 2;
+                    continue;
+                }
+                '&' => {
+                    out.push_str(&slice(m.start, m.end));
+                    i += 2;
+                    continue;
+                }
+                d if d.is_ascii_digit() && d != '0' => {
+                    let n = d as usize - '0' as usize;
+                    if n <= m.groups.len() {
+                        if let Some((a, b)) = m.groups[n - 1] {
+                            out.push_str(&slice(a, b));
+                        }
+                        i += 2;
+                        continue;
+                    }
+                }
+                '<' => {
+                    if let Some(close) = rep[i + 2..].iter().position(|c| *c == '>') {
+                        let name: String = rep[i + 2..i + 2 + close].iter().collect();
+                        if let Some(gi) = m.names.iter().position(|n| n.as_deref() == Some(name.as_str())) {
+                            if let Some(Some((a, b))) = m.groups.get(gi) {
+                                out.push_str(&slice(*a, *b));
+                            }
+                            i += 2 + close + 1;
+                            continue;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push(rep[i]);
+        i += 1;
+    }
+    out
+}
+
 impl<'a> Interpreter<'a> {
     /// `String` member access: length, indices, character access and the
     /// string/regex methods.
@@ -129,56 +187,43 @@ impl<'a> Interpreter<'a> {
                         } else {
                             (String::new(), String::new())
                         };
-                        let groups = regex_group_patterns(&src);
                         match &to {
                             Value::Function(_) => {
+                                let mut failure: Option<Error> = None;
                                 let out = crate::regex::replace_with_flags(&src, &flags, &s, |m| {
-                                    let mut argv = vec![Value::string(m)];
-                                    for g in &groups {
-                                        let span = crate::regex::find_matches_with_flags(g, &flags, m, false).into_iter().next();
-                                        argv.push(match span {
-                                            Some((a, b)) => Value::string(m.chars().skip(a).take(b - a).collect::<String>()),
+                                    let chars: Vec<char> = s.chars().collect();
+                                    let slice = |a: usize, b: usize| {
+                                        chars[a.min(chars.len())..b.min(chars.len())].iter().collect::<String>()
+                                    };
+                                    // JS calls the replacer with (match, p1…, offset, string).
+                                    let mut argv = vec![Value::string(slice(m.start, m.end))];
+                                    for g in &m.groups {
+                                        argv.push(match g {
+                                            Some((a, b)) => Value::string(slice(*a, *b)),
                                             None => Value::Undefined,
                                         });
                                     }
+                                    argv.push(Value::Number(m.start as f64));
+                                    argv.push(Value::string(s.to_string()));
                                     match it.invoke(Value::Undefined, to.clone(), argv) {
                                         Ok(v) => v.to_string(),
-                                        Err(_) => String::new(),
+                                        // A throwing replacer propagates instead of
+                                        // silently replacing the match with "".
+                                        Err(e) => {
+                                            failure = Some(e);
+                                            String::new()
+                                        }
                                     }
                                 });
+                                if let Some(e) = failure {
+                                    return Err(e);
+                                }
                                 Ok(Value::string(out))
                             }
                             _ => {
                                 let rep = to.to_string();
                                 let out = crate::regex::replace_with_flags(&src, &flags, &s, |m| {
-                                    if !rep.contains('$') {
-                                        return rep.clone();
-                                    }
-                                    let mut res = String::with_capacity(rep.len());
-                                    let chars: Vec<char> = rep.chars().collect();
-                                    let mut i = 0;
-                                    while i < chars.len() {
-                                        if chars[i] == '$' && i + 1 < chars.len() {
-                                            match chars[i + 1] {
-                                                '$' => { res.push('$'); i += 2; continue; }
-                                                '&' => { res.push_str(m); i += 2; continue; }
-                                                d if d.is_ascii_digit() => {
-                                                    let idx = (d as usize - '0' as usize);
-                                                    if idx >= 1 && idx <= groups.len() {
-                                                        if let Some((a, b)) = crate::regex::find_matches_with_flags(&groups[idx - 1], &flags, m, false).into_iter().next() {
-                                                            res.push_str(&m.chars().skip(a).take(b - a).collect::<String>());
-                                                        }
-                                                        i += 2;
-                                                        continue;
-                                                    }
-                                                }
-                                                _ => {}
-                                            }
-                                        }
-                                        res.push(chars[i]);
-                                        i += 1;
-                                    }
-                                    res
+                                    expand_replacement(&s, m, &rep)
                                 });
                                 Ok(Value::string(out))
                             }

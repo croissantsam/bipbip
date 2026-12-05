@@ -1,25 +1,32 @@
-//! CSS: tokenizer, parser, selector matching and a small cascade.
+//! CSS: tokenizer, parser, selector matching and a cascade.
 //!
-//! M1 scope: type/class/id/descendant selectors, a useful subset of properties,
-//! and specificity-based cascade. See docs/standards/css.md for the support
-//! matrix. Unsupported properties are ignored, never faked.
+//! Scope: every selector form in `docs/standards/css.md`, the structural,
+//! logical and interaction pseudo-classes, attribute operators, `@media`,
+//! `@supports`, `@layer` and `@keyframes`, and the properties the layout and
+//! paint stages read. Unsupported syntax is ignored, never faked.
 
 mod cascade;
 pub mod gradient;
 mod parser;
 mod selector;
+mod selector_state;
 mod stylesheet;
+pub mod supports;
 mod tokenizer;
 mod value;
 
 pub use cascade::{
-    cascade, cascade_with_viewport, set_anim_time, set_inline_styles, ComputedStyle,
+    cascade, cascade_with_media, cascade_with_viewport, set_anim_time, set_inline_styles,
+    ComputedStyle,
 };
 pub use gradient::{Gradient, GradientKind};
-pub use parser::{parse_inline_style, parse_stylesheet, parse_selector};
-pub use selector::{matches_selector, set_hover_chain, Selector};
-pub use stylesheet::{Declaration, Rule, Stylesheet};
+pub use parser::{parse_inline_style, parse_selector, parse_stylesheet};
+pub use selector::{
+    matches_selector, set_active_chain, set_focus_chain, set_hover_chain, set_target, AnB,
+    AttrOp, AttrSelector, Selector,
+};
+pub use stylesheet::{Declaration, MediaContext, MediaQuery, Rule, Stylesheet};
 pub use tokenizer::tokenize;
+pub use value::parse_value;
 pub use value::LengthUnit;
 pub use value::Value;
-pub use value::parse_value;

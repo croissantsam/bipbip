@@ -7,16 +7,27 @@ impl<'a> Interpreter<'a> {
         let Value::Object(obj) = o else { return Ok(Value::Undefined) };
             let obj_ref = obj.borrow();
             if key == "forEach" && obj_ref.get(key).is_none() && obj_ref.get("__nodeId").is_none() {
-                let len = obj_ref.get("length").map(|v| v.to_number() as usize).unwrap_or(0);
                 let src = obj.clone();
                 drop(obj_ref);
                 return Ok(Value::Function(Rc::new(Function::Native(Box::new(
                     move |it, _t, a| {
                         let cb = a.first().cloned().unwrap_or(Value::Undefined);
-                        let n = src.borrow().get("length").map(|v| v.to_number() as usize).unwrap_or(len);
-                        for i in 0..n {
-                            let v = src.borrow().get(&i.to_string()).cloned().unwrap_or(Value::Undefined);
-                            let _ = it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64), Value::Object(src.clone())]);
+                        // An array keeps its items in `elements`; an array-like
+                        // (a DOM collection) exposes them as indexed properties.
+                        // Copy them out before calling user code, which may
+                        // mutate the collection.
+                        let items: Vec<Value> = {
+                            let s = src.borrow();
+                            if s.is_array {
+                                s.elements.clone()
+                            } else {
+                                let n = s.get("length").map(|v| v.to_number() as usize).unwrap_or(0);
+                                (0..n).map(|i| s.get(&i.to_string()).cloned().unwrap_or(Value::Undefined)).collect()
+                            }
+                        };
+                        let receiver = Value::Object(src.clone());
+                        for (i, v) in items.into_iter().enumerate() {
+                            it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64), receiver.clone()])?;
                         }
                         Ok(Value::Undefined)
                     },
@@ -518,9 +529,11 @@ impl<'a> Interpreter<'a> {
                 }
             }
             let ptr = Rc::as_ptr(obj) as usize;
-            // Fast path: monomorphic inline cache hit.
-            if let Some((p, k, v)) = &self.ic {
-                if *p == ptr && k == key {
+            let version = obj_ref.version;
+            // Fast path: monomorphic inline cache hit. The version guards host
+            // writes, which mutate the object without going through `set_member`.
+            if let Some((p, k, ver, v)) = &self.ic {
+                if *p == ptr && *ver == version && k == key {
                     self.profile.ic_hits += 1;
                     return Ok(v.clone());
                 }
@@ -560,7 +573,7 @@ impl<'a> Interpreter<'a> {
             }
             drop(obj_ref);
             let val = found.unwrap_or(Value::Undefined);
-            self.ic = Some((ptr, key.to_string(), val.clone()));
+            self.ic = Some((ptr, key.to_string(), version, val.clone()));
             Ok(val)
     }
 }

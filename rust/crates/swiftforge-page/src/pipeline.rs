@@ -41,7 +41,11 @@ pub fn load_html(html: &str, inline_css: &str, viewport: Viewport) -> RenderOutp
         }
     }
     let sheet = parse_stylesheet(&css);
-    let styles = swiftforge_css::cascade_with_viewport(&document, &sheet, viewport.width);
+    let styles = swiftforge_css::cascade_with_media(
+        &document,
+        &sheet,
+        &swiftforge_css::MediaContext::screen(viewport.width, viewport.height),
+    );
 
     tracing::info!("pipeline: layout");
     let root = layout_document(&document, &styles, viewport.width);
