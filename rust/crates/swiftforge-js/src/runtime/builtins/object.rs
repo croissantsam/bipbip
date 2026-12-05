@@ -17,12 +17,16 @@ impl<'a> Interpreter<'a> {
         object.as_object().borrow_mut().set(
             "freeze",
             Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
-                Ok(a.first().cloned().unwrap_or(Value::Undefined))
+                let v = a.first().cloned().unwrap_or(Value::Undefined);
+                if let Value::Object(o) = &v {
+                    o.borrow_mut().frozen = true;
+                }
+                Ok(v)
             })))),
         );
-        // Object.isExtensible / preventExtensions / isFrozen / isSealed / seal.
-        // The engine does not enforce extensibility, so these report the
-        // permissive defaults (extensible, not frozen/sealed).
+        // Object.isExtensible / preventExtensions / isSealed / seal stay
+        // permissive: the engine does not enforce extensibility. `freeze` is
+        // enforced through `Object::frozen`, so `isFrozen` reports it.
         object.as_object().borrow_mut().set(
             "isExtensible",
             Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
@@ -43,7 +47,13 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "isFrozen",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(false)))))),
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                // Primitives are frozen, as in JS; an object reports its flag.
+                Ok(Value::Bool(match a.first() {
+                    Some(Value::Object(o)) => o.borrow().frozen,
+                    _ => true,
+                }))
+            })))),
         );
         object.as_object().borrow_mut().set(
             "isSealed",

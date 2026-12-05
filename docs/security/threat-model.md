@@ -31,9 +31,12 @@ storage/permissions, sandbox, phases and the target profile — is
 [ADR 0010](../decisions/0010-process-isolation-and-origin-model.md). Its phase-4
 status section records exactly what is and is not enforced.
 
-Not a secure browser yet: site isolation for frames does not exist (the engine
-has no painted iframe at all), and policy (SOP/CORS/CSP/mixed content) is
-phase 5. Treat it as untrusted-input research software.
+Not a secure browser yet: frames exist and are painted, and a cross-site frame
+is isolated (its own sandboxed renderer, composited by the browser) when the
+embedder installs a frame loader — the Swift shell does. What is still open is
+the rest of phase 5: the full same-origin policy, permission prompts, CSP
+nonces/hashes, HSTS and per-renderer resource limits. Treat it as
+untrusted-input research software.
 
 ## Trust boundaries
 

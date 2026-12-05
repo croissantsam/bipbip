@@ -84,6 +84,54 @@ fn rawtext_script_is_text() {
 }
 
 #[test]
+fn a_self_closing_tag_closes_only_foreign_content() {
+    // Regression: `read_attributes` ate the trailing `/`, so the flag was never
+    // set and `<stop/>` stayed open around its next sibling.
+    let toks = tokenize("<rect/>");
+    assert!(
+        matches!(
+            toks[0].kind,
+            TokenKind::StartTag {
+                self_closing: true,
+                ..
+            }
+        ),
+        "a trailing slash closes the tag: {:?}",
+        toks[0].kind
+    );
+
+    let doc = parse("<svg><rect width='1'/><rect width='2'/></svg>");
+    let svg = doc
+        .descendants(doc.root())
+        .into_iter()
+        .find(|&id| doc.node(id).tag() == Some("svg"))
+        .unwrap();
+    let kids: Vec<&str> = doc
+        .node(svg)
+        .children()
+        .iter()
+        .filter_map(|id| doc.node(*id).tag())
+        .collect();
+    assert_eq!(kids, vec!["rect", "rect"], "the rects are siblings");
+
+    // HTML keeps the browser behaviour: the `/` on a non-void element is
+    // ignored, so the div stays open around the paragraph.
+    let doc = parse("<div/><p>x</p>");
+    let div = doc
+        .descendants(doc.root())
+        .into_iter()
+        .find(|&id| doc.node(id).tag() == Some("div"))
+        .unwrap();
+    let inside = doc
+        .node(div)
+        .children()
+        .iter()
+        .filter_map(|id| doc.node(*id).tag())
+        .collect::<Vec<_>>();
+    assert_eq!(inside, vec!["p"], "`<div/>` is still an open div");
+}
+
+#[test]
 fn end_tag_mismatch_recovers() {
     // Unmatched </span> should be ignored, not crash.
     let doc = parse("<div><p>x</span></div>");

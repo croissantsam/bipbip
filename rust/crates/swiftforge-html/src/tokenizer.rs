@@ -163,7 +163,7 @@ impl<'a> Tokenizer<'a> {
                 self_closing,
             },
         });
-        if rawtext && !self_closing {
+        if rawtext {
             self.consume_rawtext(&name);
         }
     }
@@ -204,6 +204,12 @@ impl<'a> Tokenizer<'a> {
                 None => break,
                 Some('>') => break,
                 Some('/') => {
+                    // A `/` that closes the tag belongs to the tag end: leave it
+                    // for `consume_tag_end`, or `<rect/>` would be read as an
+                    // open element and swallow its next sibling.
+                    if self.at_self_closing_slash() {
+                        break;
+                    }
                     self.bump();
                     continue;
                 }
@@ -266,6 +272,16 @@ impl<'a> Tokenizer<'a> {
                 decode_entities(&self.input[start..self.pos])
             }
         }
+    }
+
+    /// Whether the `/` at the cursor closes the tag (`<rect/>`, `<rect />`)
+    /// rather than being a stray slash between attributes.
+    fn at_self_closing_slash(&self) -> bool {
+        let mut chars = self.rest().chars();
+        if chars.next() != Some('/') {
+            return false;
+        }
+        chars.find(|c| !c.is_ascii_whitespace()) == Some('>')
     }
 
     /// Consume up to and including '>'. Returns true if self-closing.

@@ -13,7 +13,8 @@ pub struct Compound {
     pub classes: Vec<String>,
     pub pseudos: Vec<String>,
     /// Attribute selectors: `[name="value"]` or `[name]`.
-    pub attrs: Vec<(String, String)>,
+    /// `(name, value)`. `None` means the source had no `=` (`[attr]`, presence).
+    pub attrs: Vec<(String, Option<String>)>,
 }
 
 impl Compound {
@@ -42,9 +43,11 @@ impl Compound {
                 return false;
             }
         }
-        for (name, value) in &self.attrs {
-            match node.attributes().get(name) {
-                Some(actual) if actual == value => {}
+        for (name, want) in &self.attrs {
+            match (node.attributes().get(name), want) {
+                // `[attr]` — presence only, whatever the value is.
+                (Some(_), None) => {}
+                (Some(actual), Some(value)) if actual == value => {}
                 _ => return false,
             }
         }
@@ -120,17 +123,20 @@ fn matches_pseudo(doc: &Document, id: NodeId, pseudo: &str) -> bool {
                 }
                 return false;
             }
-            // :not(simple-selector) — negate a tag/class/id match.
+            // :not(simple-selector) — negate a tag/class/id match. Only a bare
+            // tag, `.class` or `#id` is evaluated; anything else
+            // (`:not([attr])`, `:not(a:hover)`) is unsupported and makes the
+            // rule not apply at all, instead of negating into "matches every
+            // element".
             if let Some(rest) = pseudo.strip_prefix("not(") {
-                if let Some(inner) = rest.strip_suffix(')') {
+                if let Some((is_class, is_id, name)) = not_argument(rest) {
                     let mut comp = Compound::default();
-                    let tok = inner.trim();
-                    if let Some(cls) = tok.strip_prefix('.') {
-                        comp.classes.push(cls.to_string());
-                    } else if let Some(idv) = tok.strip_prefix('#') {
-                        comp.id = Some(idv.to_string());
+                    if is_class {
+                        comp.classes.push(name.to_string());
+                    } else if is_id {
+                        comp.id = Some(name.to_string());
                     } else {
-                        comp.tag = Some(tok.to_ascii_lowercase());
+                        comp.tag = Some(name.to_ascii_lowercase());
                     }
                     return !comp.matches(doc, id);
                 }
@@ -138,6 +144,40 @@ fn matches_pseudo(doc: &Document, id: NodeId, pseudo: &str) -> bool {
             false
         }
     }
+}
+
+/// Split the argument of `:not(...)` (still ending with `)`) into
+/// `(is_class, is_id, name)`. Returns `None` for an unterminated argument or
+/// anything that is not a bare tag, `.class` or `#id`.
+fn not_argument(inner: &str) -> Option<(bool, bool, &str)> {
+    let tok = inner.trim().strip_suffix(')')?.trim();
+    let (is_class, is_id, name) = if let Some(c) = tok.strip_prefix('.') {
+        (true, false, c)
+    } else if let Some(i) = tok.strip_prefix('#') {
+        (false, true, i)
+    } else {
+        (false, false, tok)
+    };
+    let simple = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '\\' | ':'));
+    if simple {
+        Some((is_class, is_id, name))
+    } else {
+        None
+    }
+}
+
+fn not_argument_specificity(inner: &str) -> Option<(u32, u32, u32)> {
+    let (is_class, is_id, _) = not_argument(inner)?;
+    Some(if is_class {
+        (0, 1, 0)
+    } else if is_id {
+        (1, 0, 0)
+    } else {
+        (0, 0, 1)
+    })
 }
 
 /// A combinator between two compounds in a selector.
@@ -160,7 +200,7 @@ pub struct Selector {
 }
 
 impl Selector {
-    /// Specificity (a=id, b=class/attr, c=type) for cascade ordering.
+    /// Specificity (a=id, b=class/attr/pseudo-class, c=type/pseudo-element).
     pub fn specificity(&self) -> (u32, u32, u32) {
         let mut a = 0;
         let mut b = 0;
@@ -170,6 +210,24 @@ impl Selector {
                 a += 1;
             }
             b += comp.classes.len() as u32;
+            b += comp.attrs.len() as u32;
+            for pseudo in &comp.pseudos {
+                if let Some(inner) = pseudo.strip_prefix("not(") {
+                    // `:not()` carries the specificity of its argument.
+                    match not_argument_specificity(inner) {
+                        Some((na, nb, nc)) => {
+                            a += na;
+                            b += nb;
+                            c += nc;
+                        }
+                        None => b += 1,
+                    }
+                } else if pseudo == "before" || pseudo == "after" {
+                    c += 1;
+                } else if !pseudo.is_empty() {
+                    b += 1;
+                }
+            }
             if comp.tag.is_some() {
                 c += 1;
             }

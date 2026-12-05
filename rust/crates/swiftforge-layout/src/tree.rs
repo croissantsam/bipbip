@@ -1,6 +1,6 @@
 //! Layout tree construction: DOM + computed styles -> layout boxes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use swiftforge_css::{ComputedStyle, Value};
 use swiftforge_dom::{Document, NodeId, NodeKind};
@@ -21,11 +21,12 @@ pub fn layout_document(
         doc,
         styles,
         shaper: &shaper,
+        intrinsic_done: HashSet::new(),
     };
     let root = doc.root();
 
     // The document root behaves as a block spanning the viewport.
-    let mut root_box = builder.build_box(root, viewport_width, 0.0, viewport_width);
+    let mut root_box = builder.build_box(root, viewport_width, 0.0, viewport_width, Measure::Line);
     root_box.kind = BoxKind::Block;
     root_box.rect.x = 0.0;
     root_box.rect.y = 0.0;
@@ -146,6 +147,8 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     let column = plant.flex_column;
     let _ = plant.flex_wrap;
     let gap = plant.gap;
+    // Lines are spaced by the cross-axis gap, which is the other longhand.
+    let cross_gap = plant.cross_gap;
     let jc = plant.justify_content;
     let ai = plant.align_items;
     let n = plant.children.len();
@@ -155,7 +158,33 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
 
     // Column layout (no wrap for now).
     if column {
-        let mut offset = 0.0;
+        // The main axis is the height, so free space comes from the container's
+        // height (an explicit `height` or a `min-height`), never from its width.
+        // A column container sized to its items has none, so it packs from the
+        // top exactly as before.
+        let used: f32 = plant
+            .children
+            .iter()
+            .map(|c| {
+                c.rect.height + c.margin.vertical() + c.padding.vertical() + c.border.vertical()
+            })
+            .sum::<f32>()
+            + gap * n.saturating_sub(1) as f32;
+        let free = (plant.rect.height - used).max(0.0);
+        let (mut offset, extra_gap) = match jc {
+            1 => (free / 2.0, 0.0),
+            2 => (free, 0.0),
+            3 if n > 1 => (0.0, free / (n as f32 - 1.0)),
+            4 => {
+                let share = free / n as f32;
+                (share / 2.0, share)
+            }
+            5 => {
+                let share = free / (n as f32 + 1.0);
+                (share, share)
+            }
+            _ => (0.0, 0.0),
+        };
         for (i, child) in plant.children.iter_mut().enumerate() {
             // `align-self` overrides the container's `align-items` for this item.
             let align = child.align_self.unwrap_or(ai);
@@ -190,7 +219,7 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
                 child.rect.height *= child.sy;
             offset += child.margin.top + child.border.top + child.padding.top
                 + child.rect.height + child.padding.bottom + child.border.bottom + child.margin.bottom;
-            if i + 1 < n { offset += gap; }
+            if i + 1 < n { offset += gap + extra_gap; }
         }
         return;
     }
@@ -251,7 +280,7 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         })
         .collect();
     let lines_used: f32 =
-        line_heights.iter().sum::<f32>() + gap * lines.len().saturating_sub(1) as f32;
+        line_heights.iter().sum::<f32>() + cross_gap * lines.len().saturating_sub(1) as f32;
     let free_cross = (plant.rect.height - lines_used).max(0.0);
     let (line_offset, line_extra_gap) = if !plant.flex_wrap || lines.len() < 2 || free_cross <= 0.0 {
         (0.0, 0.0)
@@ -334,13 +363,20 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             }
         }
         // Auto margins on flex items absorb free space (e.g. `margin-left:auto`
-        // pushes an item to the right). They take precedence over justify-content.
-        let has_auto = line.iter().any(|&idx| {
-            let c = &plant.children[idx];
-            c.margin_auto_left || c.margin_auto_right
-        });
+        // pushes an item to the right). They take precedence over justify-content
+        // and every auto margin on the line takes an equal share, so
+        // `margin-left:auto; margin-right:auto` centres an item instead of
+        // pushing it all the way right, and several auto margins share the space.
+        let auto_count: u32 = line
+            .iter()
+            .map(|&idx| {
+                let c = &plant.children[idx];
+                c.margin_auto_left as u32 + c.margin_auto_right as u32
+            })
+            .sum();
+        let has_auto = auto_count > 0;
         let free = if grew { 0.0 } else { free };
-        let mut remaining_free = if has_auto { free } else { 0.0 };
+        let auto_share = if has_auto { free / auto_count as f32 } else { 0.0 };
         let (mut offset, extra_gap) = if has_auto || grew {
             (0.0, 0.0)
         } else { match jc {
@@ -371,8 +407,7 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         for (j, &idx) in line.iter().enumerate() {
             let child = &mut plant.children[idx];
             if child.margin_auto_left {
-                offset += remaining_free;
-                remaining_free = 0.0;
+                offset += auto_share;
             }
             // `align-items: stretch` (the default) fills the line's height: an
             // item shorter than its line grows to it, so rows of cards and columns
@@ -407,30 +442,57 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             let w = child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal();
             offset += w;
             if child.margin_auto_right {
-                offset += remaining_free;
-                remaining_free = 0.0;
+                offset += auto_share;
             }
             if j + 1 < line_count {
                 offset += gap + extra_gap;
             }
         }
-        y_offset += line_height + gap + line_extra_gap;
+        y_offset += line_height + cross_gap + line_extra_gap;
     }
     // The container grows to hold the lines it made. `y_offset` carries a gap
     // (and, when lines were spread out, another one) after the last line, which
     // the height must not count.
     if lines.len() > 1 {
-        plant.rect.height = plant.rect.height.max(y_offset - gap - line_extra_gap);
+        plant.rect.height = plant.rect.height.max(y_offset - cross_gap - line_extra_gap);
     }
     // `min-height`/`max-height` bound the container too, whichever way its height
     // was arrived at.
     plant.rect.height = plant.rect.height.min(plant.max_height).max(plant.min_height);
 }
 
+/// What a box's width is measured from.
+///
+/// `Line` is an ordinary layout: the box is as wide as its containing block
+/// gives it, and a zero width there still means "no width available", which
+/// lays the content out unwrapped (a flex item measured at 0). `MinContent` is
+/// the explicit measuring pass behind `width: min-content`: the content is
+/// broken at every word, so its widest line is its widest unbreakable piece.
+/// `max-content` needs no mode of its own — a box measured at a zero width
+/// already lays out unwrapped.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Measure {
+    Line,
+    MinContent,
+}
+
+/// The width a run of text is broken at under `measure`.
+pub(crate) fn measure_width(measure: Measure, width: f32) -> f32 {
+    match measure {
+        Measure::MinContent => 0.0,
+        Measure::Line if width <= 0.0 => f32::MAX,
+        Measure::Line => width,
+    }
+}
+
 struct Builder<'a> {
     doc: &'a Document,
     styles: &'a HashMap<NodeId, ComputedStyle>,
     shaper: &'a dyn Shaper,
+    /// Nodes whose `min-content`/`max-content`/`fit-content` width is being
+    /// laid out at the measured size: the measuring pass re-enters the same
+    /// node, and without this it would measure itself again for ever.
+    intrinsic_done: HashSet<NodeId>,
 }
 
 mod builder;

@@ -1281,6 +1281,47 @@ The renderer is now confined by the OS, not only by the protocol.
   parent; it remains open for everything phase 5 owes. Blast
   containment (invariant 2) remains met.
 
+## Phase 5 status (partial, 2026-12-04)
+
+Landed, each with tests:
+
+- **CSP subset** enforced for the document and its frames: `script-src` (inline,
+  external and module scripts), `connect-src` (`fetch`), `img-src`,
+  `style-src` including inline `<style>`/`style` attributes, `frame-src`, and
+  `frame-ancestors` checked for every ancestor. The policy follows a document
+  into its own renderer process.
+- **CORS for `fetch`**: cross-origin responses readable only with a matching
+  `Access-Control-Allow-Origin`; non-simple methods/headers preflighted with
+  `OPTIONS`; page-set request headers limited to a safelist plus an opt-in.
+- **Same-origin policy, partial**: a cross-origin frame's
+  `contentDocument`/`contentWindow` answer `null`; `fetch` is the only read path
+  and it is checked. There is no `document.styleSheets`/`cssRules`, no script
+  canvas and no `@font-face`, so those read-back surfaces do not exist.
+- **Mixed content** blocked, and **`Referrer-Policy`** (header, else the last
+  understood `<meta>`) applied by the broker, which composes the referrer so a
+  renderer cannot forge it; `rel="noreferrer"` honoured on links.
+- **Storage quotas** in the browser-side store: 5 MiB per origin per Web Storage
+  area with `QuotaExceededError`, and cookie caps (4096-byte pair, 180 per
+  domain, 3000 total, expired-first eviction).
+- **Brokered subresources**: in the out-of-process page the renderer asks the
+  browser for documents and subresources; the browser owns sockets and the
+  cookie jar.
+
+Still open (not claimed as done):
+
+- The **full same-origin policy** for every surface (`window.open`, timers,
+  event objects, frame-to-frame messaging beyond the checked paths).
+- **Permission prompts** (camera, microphone, geolocation, notifications,
+  clipboard, persistent storage): none are implemented, so nothing is granted.
+- **Per-renderer resource limits** enforced by the browser process (memory/CPU);
+  today the DOM-node cap and step budget live inside the renderer.
+- **CSP nonces, hashes and `'strict-dynamic'`**; CSP reporting
+  (`report-uri`/`report-to`).
+- **HSTS**, certificate pinning, OCSP.
+- **Download policy** (there is no download path yet).
+- The **security fixtures**, WPT subset and `cargo-fuzz` targets required by the
+  acceptance criteria.
+
 ## Non-goals
 
 Chrome-grade defenses (site isolation for all frame types on day one, CET,

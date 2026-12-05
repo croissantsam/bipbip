@@ -443,8 +443,36 @@ fn parse_compound(part: &str) -> Option<Compound> {
             }
             ':' => {
                 i += 1;
-                let pseudo = read_css_name(&chars, &mut i);
-                comp.pseudos.push(pseudo.to_ascii_lowercase());
+                let mut pseudo = read_css_name(&chars, &mut i);
+                // `read_css_name` stops at `.`, `#`, `:` and `[`, so a
+                // functional pseudo-class with a compound argument
+                // (`:not(.active)`) would be cut at `not(` and its argument
+                // reparsed as a class of this compound. Consume the balanced
+                // argument list so `:nth-child(2)` and `:not(...)` arrive whole.
+                if pseudo.ends_with('(') {
+                    let mut depth = 1usize;
+                    while i < chars.len() && depth > 0 {
+                        let c = chars[i];
+                        i += 1;
+                        match c {
+                            '(' => depth += 1,
+                            ')' => depth -= 1,
+                            _ => {}
+                        }
+                        pseudo.push(c);
+                    }
+                }
+                if !pseudo.is_empty() {
+                    // Lowercase the pseudo-class name only: a class name inside
+                    // `:not(.Café)` stays case-sensitive.
+                    let lowered = match pseudo.find('(') {
+                        Some(open) => {
+                            format!("{}{}", pseudo[..open].to_ascii_lowercase(), &pseudo[open..])
+                        }
+                        None => pseudo.to_ascii_lowercase(),
+                    };
+                    comp.pseudos.push(lowered);
+                }
             }
             '[' => {
                 i += 1;
@@ -453,7 +481,9 @@ fn parse_compound(part: &str) -> Option<Compound> {
                     i += 1;
                 }
                 let name: String = chars[start..i].iter().collect::<String>().trim().to_string();
-                let value = if i < chars.len() && chars[i] == '=' {
+                // `None` = no `=`, i.e. a presence selector. `Some("")` is a
+                // real empty value (`[attr=""]`), which must stay distinct.
+                let value: Option<String> = if i < chars.len() && chars[i] == '=' {
                     i += 1;
                     let quote = if i < chars.len() && (chars[i] == '"' || chars[i] == '\'') {
                         let q = chars[i]; i += 1; Some(q)
@@ -464,8 +494,8 @@ fn parse_compound(part: &str) -> Option<Compound> {
                     }
                     let v: String = chars[vstart..i].iter().collect();
                     if quote.is_some() && i < chars.len() { i += 1; }
-                    v
-                } else { String::new() };
+                    Some(v)
+                } else { None };
                 if i < chars.len() && chars[i] == ']' { i += 1; }
                 if !name.is_empty() { comp.attrs.push((name, value)); }
             }

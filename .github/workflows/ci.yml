@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: cargo test --workspace
+    # The engine's text path is CoreText on macOS and many integration tests are
+    # `#![cfg(target_os = "macos")]`, so the macOS runner is the one that
+    # actually exercises them (Apple Silicon, matching the target platform).
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo and target
+        uses: Swatinem/rust-cache@v2
+
+      # The Speedometer tests skip (and pass) when the official suite mirror is
+      # not present, so this needs no /tmp/speedo checkout.
+      - name: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast

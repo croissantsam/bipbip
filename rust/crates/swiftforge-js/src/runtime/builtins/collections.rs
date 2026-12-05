@@ -26,9 +26,11 @@ impl<'a> Interpreter<'a> {
                 }
             }
             let k = keys.clone(); let v = vals.clone();
+            // `set` returns the map, so `m.set(a, 1).set(b, 2)` chains.
+            let ret = obj.clone();
             obj.as_object().borrow_mut().set("set", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
                 let key=a.first().cloned().unwrap_or(Value::Undefined); let val=a.get(1).cloned().unwrap_or(Value::Undefined);
-                map_set(&k,&v,key,val); Ok(Value::Undefined)
+                map_set(&k,&v,key,val); Ok(ret.clone())
             })))));
             let k = keys.clone(); let v = vals.clone();
             obj.as_object().borrow_mut().set("get", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
@@ -43,8 +45,9 @@ impl<'a> Interpreter<'a> {
             let k = keys.clone(); let v = vals.clone();
             obj.as_object().borrow_mut().set("delete", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
                 let key=a.first().cloned().unwrap_or(Value::Undefined);
-                if let Some(i)=map_pos(&k,&key){ k.as_object().borrow_mut().elements.remove(i); v.as_object().borrow_mut().elements.remove(i); }
-                Ok(Value::Undefined)
+                let pos = map_pos(&k,&key);
+                if let Some(i)=pos { k.as_object().borrow_mut().elements.remove(i); v.as_object().borrow_mut().elements.remove(i); }
+                Ok(Value::Bool(pos.is_some()))
             })))));
             let k = keys.clone(); let v = vals.clone();
             obj.as_object().borrow_mut().set("keys", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
@@ -72,7 +75,9 @@ impl<'a> Interpreter<'a> {
                 Ok(Value::Undefined)
             })))));
             let k = keys.clone();
-            obj.as_object().borrow_mut().set("size", Value::Number(k.as_object().borrow().elements.len() as f64));
+            obj.as_object().borrow_mut().set_accessor("size", live_size(move || {
+                k.as_object().borrow().elements.len()
+            }));
             Ok(obj)
         }))));
         self.global.borrow_mut().define("Map".to_string(), map_ctor);

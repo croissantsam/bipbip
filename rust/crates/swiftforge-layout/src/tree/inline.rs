@@ -16,6 +16,7 @@ impl<'a> Builder<'a> {
         font_size: f32,
         line_height: f32,
         font: &swiftforge_text::FontSpec,
+        measure: Measure,
         width: f32,
         color: (u8, u8, u8),
         text_align: u8,
@@ -36,7 +37,7 @@ impl<'a> Builder<'a> {
             color,
             font_size,
         };
-        let measure_w = if width <= 0.0 { f32::MAX } else { width };
+        let measure_w = measure_width(measure, width);
         let lines = if styles.is_empty() {
             self.line_break(&text, std::slice::from_ref(&fallback), font_size, line_height, measure_w)
         } else {

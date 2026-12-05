@@ -7,35 +7,31 @@ No WebKit, Chromium, Gecko, or any other embedded browser engine is used.
 - **Shell:** Swift / AppKit (`macos/`)
 - **GPU (future):** Metal
 
-Status: **M10 — Usability & security (M6–M10 complete).** M6 compatibility
-matrix, M7 reproducible benchmark harness (Speedometer gated on compat, no faked
-scores), M8 rule-index optimization, M9 inline cache + profiling, M10 session
-history, bookmarks, resource-limit hardening, threat model, and a11y foundations.
-Single-process research browser — not yet secure for untrusted browsing.
+Status: **M0–M10 complete, plus a sizeable post-M10 body of work.** The engine
+parses HTML, resolves CSS (cascade, custom properties, flex, grid, tables,
+sticky/absolute positioning, borders/shadows/outlines, `::before`/`::after`,
+`@media`, `@keyframes`), runs a tree-walking JavaScript interpreter with ES
+modules, promises and async/await, loads HTTP/HTTPS with cookies and gzip,
+decodes PNG/JPEG/GIF plus SVG, and paints a software RGBA frame with platform
+text metrics (ADR 0011). M6 compatibility probes, the M7 reproducible
+Speedometer harness (compatibility-gated, no faked scores), the M8 rule-index
+optimization, M9 inline cache + profiler, and M10 session history, bookmarks,
+resource-limit hardening, threat model and a11y foundations are in place.
 
-Recent: the engine now renders the real **Croissant** app (React 19 + TanStack Start)
-— home, contact, explore and stack pages paint real content (see
+Security: the engine runs out of process, one renderer per site (ADR 0010), with
+a macOS seatbelt sandbox, brokered subresources and `fetch`, and a subset of
+SOP/CORS/CSP, mixed-content blocking, referrer policy and storage quotas. It is
+still **not** safe for untrusted browsing: permissions, the full same-origin
+policy and per-renderer resource limits are open (see
+`docs/security/threat-model.md`).
+
+Recent: the engine renders the real **Croissant** app (React 19 + TanStack
+Start) — home, contact, explore and stack pages paint real content (see
 `STREAMING_HYDRATION_STATUS.md`).
 
-## Prior: M5 — Modern CSS. Custom properties + `var()`, flexbox (row/column),
-`@media` (min/max-width) evaluated against the viewport, structural pseudo-classes
-(`:root`/`:first-child`/`:last-child`), and `display:none`. Cascade hardens custom
-property inheritance and var resolution. Flex is single-line; dynamic pseudo-classes
-and grid are next.
-
-## Prior: M4 — Modern JavaScript. Promises with a microtask queue, async/await
-(async runs synchronously; await of fulfilled values), ES modules (import/export),
-arrow functions, template literals, and built-ins (Math, JSON.stringify,
-Object.keys, array push/pop/join). Navigation loads `<script type=module>` and
-registers sources for imports. No JIT or real async suspension yet; correctness
-first.
-
-## Prior: M3 — Real navigation. HTTP/HTTPS loading via a pluggable `Fetcher`
-(offline mock for tests, ureq+rustls for production), with redirects, headers,
-content types, basic cookies and `max-age` cache. `navigate` fetches a document
-and its subresources (stylesheets, scripts, images), resolves relative URLs, runs
-scripts, and renders. TLS is always validated. Still single-process, no CSP or
-site isolation.
+The capability matrices are kept in step with the code:
+`docs/standards/css.md`, `js.md`, `layout.md`, `html.md`, `networking.md`,
+`compat.md`, `accessibility.md`.
 
 ## Requirements
 
@@ -81,6 +77,11 @@ overrides where the renderer is found.
 cargo test --workspace
 ```
 
+This is green by default. The Speedometer tests
+(`swiftforge-bench/tests/speedometer_es5.rs`, `speedometer_full.rs`) print a
+`SKIP` notice and pass when the official suite mirror is not present; mirror
+Speedometer 3.1 into `/tmp/speedo` to run them.
+
 ## Layout
 
 See `docs/architecture/overview.md`. Major design decisions are recorded in
@@ -105,7 +106,8 @@ See `docs/architecture/overview.md`. Major design decisions are recorded in
 - `swiftforge-ipc` — browser ↔ renderer message protocol, framing, in-process and pipe transports.
 - `swiftforge-browser` — browser-side renderer session: spawn, frames, crash detection, reload.
 - `swiftforge-renderer` — the renderer process binary (engine behind the IPC protocol).
-- `swiftforge-bench` — microbenchmark placeholder.
+- `swiftforge-oracle` — differential raster oracle (tiny-skia) for painted shapes.
+- `swiftforge-bench` — microbenchmarks, Speedometer harness, real-site probes.
 
 ## License
 

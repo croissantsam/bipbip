@@ -24,7 +24,7 @@ use crate::runtime::{
     make_symbol, object_symbols, uri_encode, uri_decode, b64_encode, b64_decode,
     structured_clone_value, uuid_random_u64,
     store_set_add, store_set_has, store_set_delete, store_set_size,
-    map_set, map_get, map_pos, percent_decode,
+    map_set, map_get, map_pos, live_size, percent_decode,
     json_stringify, json_parse, date_to_string, parse_date_string,
     ms_to_iso_string, ms_to_utc_string, utc_date_to_ms, local_date_to_ms,
     ms_to_utc_year, ms_to_utc_month, ms_to_utc_date, ms_to_utc_hours,

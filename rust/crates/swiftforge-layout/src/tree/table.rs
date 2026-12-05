@@ -82,7 +82,7 @@ impl<'a> Builder<'a> {
         let mut built: Vec<LayoutBox> = Vec::with_capacity(placed.len());
         for cell in &placed {
             let column: f32 = widths.iter().skip(cell.col).take(cell.colspan).sum();
-            built.push(self.build_box(cell.node, column, 0.0, pct_basis));
+            built.push(self.build_box(cell.node, column, 0.0, pct_basis, Measure::Line));
         }
         // Collapsed borders are shared: each side of a shared line gets half of
         // the wider of the two borders, so the line is painted once. This has to

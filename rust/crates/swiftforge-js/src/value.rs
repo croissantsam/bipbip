@@ -107,6 +107,9 @@ pub struct Object {
     /// For arrays: dense elements. Holes are Undefined.
     pub elements: Vec<Value>,
     pub is_array: bool,
+    /// Set by `Object.freeze`: property writes, element writes and deletes are
+    /// then ignored (sloppy mode: no TypeError).
+    pub frozen: bool,
     /// Optional hook invoked when an own data property is assigned. Used by
     /// host objects such as `CSSStyleDeclaration` to mirror writes into the
     /// real DOM (e.g. `el.style.width = "10px"`).
@@ -123,6 +126,7 @@ impl Object {
             proto: None,
             elements: Vec::new(),
             is_array: false,
+            frozen: false,
             assign_hook: None,
         }
     }
@@ -136,6 +140,7 @@ impl Object {
             proto: None,
             elements: Vec::new(),
             is_array: true,
+            frozen: false,
             assign_hook: None,
         }
     }
@@ -150,6 +155,9 @@ impl Object {
     }
 
     pub fn set(&mut self, key: &str, v: Value) {
+        if self.frozen {
+            return;
+        }
         // A data assignment overrides any existing accessor.
         self.getters.remove(key);
         if let Some(hook) = &self.assign_hook {
@@ -182,6 +190,9 @@ impl Object {
 
     /// Remove a property, keeping `order` consistent.
     pub fn delete(&mut self, key: &str) {
+        if self.frozen {
+            return;
+        }
         let had = self.getters.remove(key).is_some() | self.props.remove(key).is_some();
         if had {
             self.order.retain(|k| k != key);
@@ -263,6 +274,7 @@ impl Value {
             getters: PropMap::default(),
             order: Vec::new(),
             class: "Array".to_string(),
+            frozen: false,
             proto: None,
             elements,
             is_array: true,
@@ -406,6 +418,25 @@ fn cmp_rel(l: &Value, r: &Value) -> Option<std::cmp::Ordering> {
     }
 }
 
+/// JS's ToInt32: truncate towards zero, then wrap the result into 32 bits (NaN
+/// and the infinities become 0).
+///
+/// `rem_euclid` gives a non-negative remainder below 2^32, and the pair of
+/// casts reinterprets it: a plain `as i32` is not enough, because Rust's
+/// float-to-int casts saturate (so 2^32 would clamp to `i32::MAX` instead of
+/// wrapping to 0, and `-1.0 as u32` would be 0, making `-1 >>> 0` zero).
+fn to_int32(n: f64) -> i32 {
+    if !n.is_finite() {
+        return 0;
+    }
+    (n.trunc().rem_euclid(4_294_967_296.0) as u32) as i32
+}
+
+/// A shift count is the operand's low 5 bits, so `1 << 33` is `1 << 1`.
+fn shift_count(r: &Value) -> u32 {
+    (to_int32(r.to_number()) as u32) & 31
+}
+
 pub fn apply_binary(op: BinaryOp, l: &Value, r: &Value) -> Value {
     match op {
         BinaryOp::Add => {
@@ -427,24 +458,31 @@ pub fn apply_binary(op: BinaryOp, l: &Value, r: &Value) -> Value {
         BinaryOp::Gt => Value::Bool(matches!(cmp_rel(l, r), Some(std::cmp::Ordering::Greater))),
         BinaryOp::LtEq => Value::Bool(matches!(cmp_rel(l, r), Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal))),
         BinaryOp::GtEq => Value::Bool(matches!(cmp_rel(l, r), Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal))),
-        BinaryOp::BitAnd => Value::Number(((l.to_number() as i64) & (r.to_number() as i64)) as f64),
-        BinaryOp::BitOr => Value::Number(((l.to_number() as i64) | (r.to_number() as i64)) as f64),
-        BinaryOp::BitXor => Value::Number(((l.to_number() as i64) ^ (r.to_number() as i64)) as f64),
-        BinaryOp::Shl => Value::Number(((l.to_number() as i32).wrapping_shl((r.to_number() as u32) & 31)) as f64),
-        BinaryOp::Shr => Value::Number(((l.to_number() as i32).wrapping_shr((r.to_number() as u32) & 31)) as f64),
+        BinaryOp::BitAnd => Value::Number((to_int32(l.to_number()) & to_int32(r.to_number())) as f64),
+        BinaryOp::BitOr => Value::Number((to_int32(l.to_number()) | to_int32(r.to_number())) as f64),
+        BinaryOp::BitXor => Value::Number((to_int32(l.to_number()) ^ to_int32(r.to_number())) as f64),
+        BinaryOp::Shl => Value::Number(to_int32(l.to_number()).wrapping_shl(shift_count(r)) as f64),
+        BinaryOp::Shr => Value::Number(to_int32(l.to_number()).wrapping_shr(shift_count(r)) as f64),
         BinaryOp::Pow => Value::Number(l.to_number().powf(r.to_number())),
-        BinaryOp::UShr => {
-            let lv = l.to_number() as u32;
-            let rv = (r.to_number() as u32) & 31;
-            Value::Number((lv >> rv) as f64)
-        }
+        // `>>>` shifts the left operand's bits as unsigned: `-1 >>> 0` is 2^32 - 1.
+        BinaryOp::UShr => Value::Number(((to_int32(l.to_number()) as u32) >> shift_count(r)) as f64),
         BinaryOp::InstanceOf => Value::Bool(false),
         BinaryOp::In => {
             let key = to_property_key(l);
+            // Own properties only: no prototype-chain walk, and a non-object
+            // right operand is `false` rather than a TypeError. Array elements
+            // and `length` are not in `props`, so they are checked here.
             let has = match r {
                 Value::Object(o) => {
                     let ob = o.borrow();
-                    ob.get(&key).is_some() || ob.get_accessor(&key).is_some()
+                    let index = key.parse::<usize>().ok();
+                    ob.has_own(&key)
+                        || (ob.is_array
+                            && (key == "length"
+                                // Only a canonical index counts: "0" yes, "01" no.
+                                || index.map_or(false, |i| {
+                                    i.to_string() == key && i < ob.elements.len()
+                                })))
                 }
                 _ => false,
             };
@@ -459,7 +497,7 @@ pub fn apply_unary(op: UnaryOp, v: &Value) -> Result<Value> {
         UnaryOp::Neg => Value::Number(-v.to_number()),
         UnaryOp::Plus => Value::Number(v.to_number()),
         UnaryOp::Not => Value::Bool(!v.is_truthy()),
-        UnaryOp::BitNot => Value::Number(!(v.to_number() as i64) as f64),
+        UnaryOp::BitNot => Value::Number(!to_int32(v.to_number()) as f64),
         UnaryOp::Typeof => Value::string(v.type_of()),
         UnaryOp::Void | UnaryOp::Delete => Value::Undefined,
     })

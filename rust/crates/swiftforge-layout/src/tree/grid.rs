@@ -122,7 +122,9 @@ pub(crate) fn position_grid(plant: &mut LayoutBox, content_x: f32, content_y: f3
         let h = c.rect.height + c.margin.vertical() + c.padding.vertical() + c.border.vertical();
         if h > row_heights[r] { row_heights[r] = h; }
     }
-    let row_gap = if plant.grid_row_gap > 0.0 { plant.grid_row_gap } else { gap };
+    // `grid_row_gap` has already fallen back to the `gap` shorthand in
+    // `tree/builder.rs`; a bare `column-gap` must not leak into the row gap.
+    let row_gap = plant.grid_row_gap;
     let mut row_y = Vec::with_capacity(rows);
     let mut acc = 0.0;
     for h in &row_heights { row_y.push(acc); acc += h + row_gap; }
@@ -167,7 +169,9 @@ pub(crate) fn resolved_track_sizes(tracks: &[f32], columns: u32, container_w: f3
 pub(crate) fn parse_grid_span(value: Option<&swiftforge_css::Value>) -> u32 {
     let s = match value {
         Some(swiftforge_css::Value::Ident(s)) | Some(swiftforge_css::Value::Raw(s)) => s.clone(),
-        Some(swiftforge_css::Value::Number(n)) => return (*n).max(1.0) as u32,
+        // A bare number is a *start line*, not a span. Start lines are not
+        // placed yet, so the item stays one track wide.
+        Some(swiftforge_css::Value::Number(_)) => return 1,
         _ => return 1,
     };
     let s = s.replace(' ', "");

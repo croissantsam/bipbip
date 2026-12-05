@@ -672,6 +672,7 @@ pub(crate) fn make_text_box(
         max_width: f32::INFINITY,
         max_height: f32::INFINITY,
         gap: 0.0,
+        cross_gap: 0.0,
         flex_grow: 0.0,
         flex_shrink: 1.0,
         flex_basis: None,

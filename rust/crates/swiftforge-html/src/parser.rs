@@ -167,10 +167,27 @@ impl TreeBuilder {
         let parent = self.current();
         self.doc.append(parent, node);
 
-        if self_closing || VOID_ELEMENTS.contains(&name.as_str()) {
+        if (self_closing && self.is_foreign(&name)) || VOID_ELEMENTS.contains(&name.as_str()) {
             return;
         }
         self.stack.push(node);
+    }
+
+    /// Whether `name` starts an element in SVG/MathML content, where the
+    /// self-closing flag means something. HTML ignores it (`<div/>` stays open),
+    /// as browsers do; `foreignObject` switches back to HTML inside.
+    fn is_foreign(&self, name: &str) -> bool {
+        if matches!(name, "svg" | "math") {
+            return true;
+        }
+        for &id in self.stack.iter().rev() {
+            match self.doc.node(id).tag() {
+                Some("svg") | Some("math") => return true,
+                Some("foreignobject") => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     fn end_tag(&mut self, name: &str) {

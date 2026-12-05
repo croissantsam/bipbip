@@ -116,6 +116,9 @@ pub struct LayoutBox {
     pub max_height: f32,
     /// Gap between flex children (px).
     pub gap: f32,
+    /// Gap between flex lines on the cross axis (px): `row-gap` for a row
+    /// container, `column-gap` for a column one.
+    pub cross_gap: f32,
     /// flex-grow (default 0): share of positive free space.
     pub flex_grow: f32,
     /// flex-shrink (default 1): share of negative free space (overflow).

@@ -124,3 +124,26 @@ fn thrown_error_still_reaches_catch_after_break_change() {
     // Ensure the break propagation didn't break normal catch handling.
     assert_eq!(num("var r=0; try { throw new Error('x') } catch(e){ r=5 } r"), 5.0);
 }
+
+#[test]
+fn else_branch_runs_when_the_test_is_false() {
+    assert_eq!(
+        strval("var s=''; if (0) { s += 'then' } else { s += 'else' } s"),
+        "else"
+    );
+    assert_eq!(
+        strval("var s=''; if (1) { s += 'then' } else { s += 'else' } s"),
+        "then"
+    );
+}
+
+#[test]
+fn else_if_chain_takes_the_first_true_branch() {
+    assert_eq!(
+        strval(
+            "function grade(n){ if (n>90) { return 'A' } else if (n>80) { return 'B' } else { return 'C' } } \
+             grade(95) + grade(85) + grade(10)"
+        ),
+        "ABC"
+    );
+}

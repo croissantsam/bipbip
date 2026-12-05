@@ -57,10 +57,20 @@ impl<'a> Builder<'a> {
             _ => 0,
         };
 
-        let gap = style
-            .get("gap")
-            .map(|v| v.to_px(font_size, width))
-            .unwrap_or(0.0);
+        // `row-gap`/`column-gap` are the gaps between rows and between columns;
+        // a flex container puts one on its main axis and the other between its
+        // lines, depending on its direction. Each longhand falls back to the
+        // `gap` shorthand, which sets both.
+        let gap_px = |name: &str| -> Option<f32> {
+            style.get(name).map(|v| v.to_px(font_size, width))
+        };
+        let shorthand = gap_px("gap");
+        let longhand = |name: &str| gap_px(name).or(shorthand).unwrap_or(0.0);
+        let (gap, cross_gap) = if column {
+            (longhand("row-gap"), longhand("column-gap"))
+        } else {
+            (longhand("column-gap"), longhand("row-gap"))
+        };
 
         let node = self.doc.node(id);
         let child_ids: Vec<NodeId> = node.children().to_vec();
@@ -83,7 +93,7 @@ impl<'a> Builder<'a> {
             // Row items are measured at their intrinsic size first; column items
             // stretch to the container's cross size (width).
             let child_w = if column { width } else { 0.0 };
-            let mut child_box = self.build_box(child, child_w, 0.0, pct_basis);
+            let mut child_box = self.build_box(child, child_w, 0.0, pct_basis, Measure::Line);
             // Flex items are blockified: their display becomes block-level
             // (inline/inline-block -> block). This is required for nested
             // flex/grid layouts to size and position correctly.
@@ -112,7 +122,7 @@ impl<'a> Builder<'a> {
                 for (i, (nid, g)) in child_nodes.iter().enumerate() {
                     if *g > 0.0 {
                         let w = avail * *g / total_grow;
-                        let mut b = self.build_box(*nid, w, 0.0, pct_basis);
+                        let mut b = self.build_box(*nid, w, 0.0, pct_basis, Measure::Line);
                         if b.kind == BoxKind::Inline {
                             b.kind = BoxKind::Block;
                         }
@@ -151,6 +161,7 @@ impl<'a> Builder<'a> {
         layout.align_items = align_items;
         layout.align_content = align_content;
         layout.gap = gap;
+        layout.cross_gap = cross_gap;
         // Cross-axis size: a row container is as tall as its tallest item, a
         // column container as wide as its widest item. Without this every row
         // flex container had height 0, so its background never painted.
@@ -187,7 +198,7 @@ impl<'a> Builder<'a> {
                 heights.push(line_height);
             }
             if heights.len() > 1 {
-                cross_extent = heights.iter().sum::<f32>() + gap * (heights.len() - 1) as f32;
+                cross_extent = heights.iter().sum::<f32>() + cross_gap * (heights.len() - 1) as f32;
             }
         }
         layout.children = children;

@@ -75,6 +75,11 @@ impl<'a> Interpreter<'a> {
                 }
             }
             let mut obj_ref = obj.borrow_mut();
+            // A frozen object ignores writes: properties, array elements,
+            // `length` and `__proto__` alike (sloppy mode, so no TypeError).
+            if obj_ref.frozen {
+                return Ok(());
+            }
             if obj_ref.is_array {
                 if key == "length" {
                     let n = v.to_number().max(0.0) as usize;

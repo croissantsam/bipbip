@@ -1,35 +1,54 @@
-# Networking support matrix (M3)
+# Networking support matrix
 
 The engine fetches through the `Fetcher` trait. Tests use `MockFetcher`
-(offline, deterministic); production uses `UreqFetcher` (ureq + rustls).
+(offline, deterministic); production uses `UreqFetcher` (ureq 3 + rustls).
 
 | Feature | Status | Notes |
 |---|---|---|
-| HTTP / HTTPS GET | ✅ | TLS validation always on |
-| Redirects (3xx) | ✅ | Manual follow, `max` 10, relative Location resolved |
-| Request/response headers | ✅ | Case-insensitive lookup |
+| HTTP / HTTPS GET | ✅ | HTTP/1.1; TLS validation always on |
+| Request methods + bodies (`fetch`) | ✅ | `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`; `text/plain` default content type unless the page sets one |
+| Redirects (3xx) | ✅ | Manual follow, max 10, relative `Location` resolved |
+| Request/response headers | ✅ | Case-insensitive lookup; page headers filtered through a safelist + CORS opt-in |
 | Content types | ✅ | Params stripped, lowercased |
-| Cache-Control max-age | ✅ | Logical clock (no wall clock in engine) |
-| Cookies | ⚠️ | name=value, path, domain match; no real expiry clock |
+| Compression | ✅ | gzip (ureq `gzip` feature); no brotli/zstd |
+| Charset decoding | ⚠️ | UTF-8 (lossy); other charsets are not decoded |
+| Cache-Control `max-age` | ✅ | Logical clock, in-memory only; no disk cache, no ETag/`Last-Modified` revalidation |
+| Cookies | ✅ | `name=value`, `Domain`/host-only, `Path`, `Secure`, `HttpOnly`, `SameSite` (Lax default), expiry; 4096-byte pair cap, 180/domain, 3000 total, expired-first eviction |
+| `document.cookie` view | ✅ | Never exposes `HttpOnly` cookies |
 | Resource cancellation | ❌ | |
-| Prioritization | ❌ | Sequential loading in M3 |
-| Compression (gzip) | ✅ | via ureq gzip feature |
-| Charset decoding | ⚠️ | UTF-8 (lossy); other charsets not decoded |
-| CSP / origin security | ❌ | Planned; single-process, not isolated |
-| WebSockets, HTTP/2 tuning | ❌ | |
+| Prioritization / parallel subresource loading | ❌ | Sequential loading |
+| HTTP/2, HTTP/3, WebSockets, SSE | ❌ | |
+| Downloads / uploads (`multipart`) | ❌ | Forms submit `application/x-www-form-urlencoded` (GET in URL, POST in body) |
+| Range requests / streaming responses | ❌ | Whole-body fetch |
+| HSTS, certificate pinning, OCSP | ❌ | |
+| Proxy configuration | ❌ | |
 
 ## Subresource loading
 
 `swiftforge_page::navigate` fetches the HTML, then:
-1. `<link rel=stylesheet>` → fetched, CSS concatenated and applied.
-2. External `<script src>` (document order), then inline `<script>`.
-3. `<img src>` → fetched and counted (decode lands with a codec).
+
+1. `<link rel=stylesheet>` → fetched, CSS concatenated and applied (CSP
+   `style-src` respected).
+2. External `<script src>` (document order), then inline `<script>`; modules and
+   their imports are loaded through the same fetcher (`script-src` respected).
+3. `<img src>` → fetched, decoded (PNG/JPEG/GIF) or rendered as SVG via
+   `resvg`/`usvg`, cached and painted; inline `data:` images supported.
 
 Relative URLs resolve against the final document URL. Failures are collected in
 `NavigationReport.failed` and surfaced as the FFI last-error (first failure).
 
 ## Security posture
 
-TLS certificate errors are never ignored. This is a single-process research
-browser: no site isolation, no CSP enforcement yet. Do not treat as a secure
-general-purpose browser until a threat model and isolation exist.
+Enforced today: TLS errors are never ignored; only `http`, `https` and `file`
+are handled; mixed content is blocked; `fetch` applies CORS (including preflight
+for non-simple methods/headers), CSP `connect-src`, and the page's
+`Referrer-Policy`; subresource loads honour `img-src`/`style-src`/`script-src`
+and `frame-src`; `frame-ancestors` is checked for every ancestor.
+
+Still open (ADR 0010 phase 5): the full same-origin policy, permission prompts,
+per-renderer resource limits, CSP nonces/hashes/`'strict-dynamic'`, HSTS, and
+download policy. This is a research browser: do not treat it as secure for
+untrusted browsing.
+
+See `docs/security/threat-model.md` and
+`docs/decisions/0010-process-isolation-and-origin-model.md`.

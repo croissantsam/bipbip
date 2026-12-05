@@ -23,8 +23,12 @@ so it can be added without rearchitecting.
 
 ## Explicit gaps
 
-- No accessibility tree yet.
-- No keyboard focus system yet (input is pointer-first).
-- No ARIA support yet.
+- No accessibility tree yet, so nothing is exposed to VoiceOver.
+- No focus *system*: keyboard text entry into a focused form control works
+  (`swiftforge-page/tests/keyboard.rs`, `typed_text.rs`, `forms.rs`), but Tab /
+  Shift-Tab do not move focus, no focus ring is painted, and the selector engine
+  never matches `:focus`.
+- No ARIA support beyond `aria-hidden`/`aria-label` being consulted when naming
+  form controls; no role/name/state computation.
 
 These are documented so nothing is silently claimed as accessible.

@@ -454,13 +454,13 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate)     fn eval_update(&mut self, op: UpdateOp, prefix: bool, target: &Expr, env: &Env) -> Result<Value> {
-        let old = self.eval(target, env)?;
-        let n = old.to_number();
+        let t = self.resolve_target(target, env)?;
+        let n = self.read_target(&t, env)?.to_number();
         let new = match op {
             UpdateOp::Inc => n + 1.0,
             UpdateOp::Dec => n - 1.0,
         };
-        self.assign_to(target, Value::Number(new), env)?;
+        self.write_target(&t, Value::Number(new), env)?;
         Ok(if prefix { Value::Number(new) } else { Value::Number(n) })
     }
 
@@ -478,81 +478,13 @@ impl<'a> Interpreter<'a> {
         false
     }
 
-    pub(crate)     fn eval_assign(&mut self, op: AssignOp, target: &Expr, value: &Expr, env: &Env) -> Result<Value> {
-        let new = match op {
-            AssignOp::Assign => self.eval(value, env)?,
-            AssignOp::Coalesce => {
-                let cur = self.eval(target, env)?;
-                if matches!(cur, Value::Null | Value::Undefined) {
-                    self.eval(value, env)?
-                } else {
-                    return Ok(cur);
-                }
-            }
-            AssignOp::Or => {
-                let cur = self.eval(target, env)?;
-                if cur.is_truthy() {
-                    return Ok(cur);
-                }
-                self.eval(value, env)?
-            }
-            AssignOp::And => {
-                let cur = self.eval(target, env)?;
-                if !cur.is_truthy() {
-                    return Ok(cur);
-                }
-                self.eval(value, env)?
-            }
-            AssignOp::Add => {
-                let rhs = self.eval(value, env)?;
-                let cur = self.eval(target, env)?;
-                apply_binary(BinaryOp::Add, &cur, &rhs)
-            }
-            AssignOp::Sub => {
-                let rhs = self.eval(value, env)?;
-                let cur = self.eval(target, env)?;
-                apply_binary(BinaryOp::Sub, &cur, &rhs)
-            }
-            AssignOp::Mul => {
-                let rhs = self.eval(value, env)?;
-                let cur = self.eval(target, env)?;
-                apply_binary(BinaryOp::Mul, &cur, &rhs)
-            }
-            AssignOp::Xor => {
-                let rhs = self.eval(value, env)?;
-                let cur = self.eval(target, env)?;
-                apply_binary(BinaryOp::BitXor, &cur, &rhs)
-            }
-            AssignOp::BitOr | AssignOp::BitAnd | AssignOp::Shl | AssignOp::Shr | AssignOp::UShr
-            | AssignOp::Div | AssignOp::Mod | AssignOp::Pow => {
-                let rhs = self.eval(value, env)?;
-                let cur = self.eval(target, env)?;
-                let bop = match op {
-                    AssignOp::BitOr => BinaryOp::BitOr,
-                    AssignOp::BitAnd => BinaryOp::BitAnd,
-                    AssignOp::Shl => BinaryOp::Shl,
-                    AssignOp::Shr => BinaryOp::Shr,
-                    AssignOp::UShr => BinaryOp::UShr,
-                    AssignOp::Div => BinaryOp::Div,
-                    AssignOp::Mod => BinaryOp::Mod,
-                    _ => BinaryOp::Pow,
-                };
-                apply_binary(bop, &cur, &rhs)
-            }
-        };
-        self.assign_to(target, new.clone(), env)?;
-        Ok(new)
-    }
-
-    pub(crate)     fn assign_to(&mut self, target: &Expr, v: Value, env: &Env) -> Result<()> {
+    /// Resolve an assignment target once. A member target's object expression
+    /// and computed key are evaluated here, before the right-hand side, so they
+    /// run once — as in JS — instead of once to read and once to store.
+    fn resolve_target<'t>(&mut self, target: &'t Expr, env: &Env) -> Result<AssignTarget<'t>> {
         match target {
-            Expr::Ident(name) | Expr::IdentAt(name, _) => {
-                if !env.borrow_mut().assign(name, v.clone()) {
-                    // Define on global if missing (sloppy mode).
-                    env.borrow_mut().define(name.clone(), v);
-                }
-                Ok(())
-            }
+            Expr::Ident(name) => Ok(AssignTarget::Ident(name, 0)),
+            Expr::IdentAt(name, off) => Ok(AssignTarget::Ident(name, *off)),
             Expr::Member {
                 object,
                 property,
@@ -560,9 +492,79 @@ impl<'a> Interpreter<'a> {
             } => {
                 let o = self.eval(object, env)?;
                 let key = self.member_key(property, *computed, env)?;
-                self.set_member(&o, &key, v)
+                Ok(AssignTarget::Member(o, key))
             }
             _ => Err(Error::new("Invalid assignment target")),
         }
     }
+
+    fn read_target(&mut self, t: &AssignTarget<'_>, env: &Env) -> Result<Value> {
+        match t {
+            AssignTarget::Ident(name, off) => self.eval_ident(name, *off, env),
+            AssignTarget::Member(o, key) => self.get_member(o, key),
+        }
+    }
+
+    fn write_target(&mut self, t: &AssignTarget<'_>, v: Value, env: &Env) -> Result<()> {
+        match t {
+            AssignTarget::Ident(name, _) => {
+                if !env.borrow_mut().assign(name, v.clone()) {
+                    // Define on global if missing (sloppy mode).
+                    env.borrow_mut().define(name.to_string(), v);
+                }
+                Ok(())
+            }
+            AssignTarget::Member(o, key) => self.set_member(o, key, v),
+        }
+    }
+
+    pub(crate)     fn eval_assign(&mut self, op: AssignOp, target: &Expr, value: &Expr, env: &Env) -> Result<Value> {
+        let t = self.resolve_target(target, env)?;
+        let new = match op {
+            AssignOp::Assign => self.eval(value, env)?,
+            // `||=`/`&&=`/`??=` read the target and usually keep its value,
+            // skipping the right-hand side entirely; only otherwise is the
+            // right-hand side evaluated and stored.
+            AssignOp::Coalesce | AssignOp::Or | AssignOp::And => {
+                let cur = self.read_target(&t, env)?;
+                let keep = match op {
+                    AssignOp::Coalesce => !matches!(cur, Value::Null | Value::Undefined),
+                    AssignOp::Or => cur.is_truthy(),
+                    _ => !cur.is_truthy(),
+                };
+                if keep {
+                    return Ok(cur);
+                }
+                self.eval(value, env)?
+            }
+            _ => {
+                let rhs = self.eval(value, env)?;
+                let cur = self.read_target(&t, env)?;
+                let bop = match op {
+                    AssignOp::Add => BinaryOp::Add,
+                    AssignOp::Sub => BinaryOp::Sub,
+                    AssignOp::Mul => BinaryOp::Mul,
+                    AssignOp::Div => BinaryOp::Div,
+                    AssignOp::Mod => BinaryOp::Mod,
+                    AssignOp::Xor => BinaryOp::BitXor,
+                    AssignOp::BitOr => BinaryOp::BitOr,
+                    AssignOp::BitAnd => BinaryOp::BitAnd,
+                    AssignOp::Shl => BinaryOp::Shl,
+                    AssignOp::Shr => BinaryOp::Shr,
+                    AssignOp::UShr => BinaryOp::UShr,
+                    _ => BinaryOp::Pow,
+                };
+                apply_binary(bop, &cur, &rhs)
+            }
+        };
+        self.write_target(&t, new.clone(), env)?;
+        Ok(new)
+    }
+}
+
+/// A resolved assignment target: a binding, or a member whose object expression
+/// and key are already evaluated.
+enum AssignTarget<'t> {
+    Ident(&'t str, usize),
+    Member(Value, std::borrow::Cow<'t, str>),
 }

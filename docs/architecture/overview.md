@@ -30,18 +30,26 @@ Software rendering backend (Metal planned)
 
 ## Current status
 
-- Milestones M0–M10 are implemented as documented in `README.md` and the ADRs
-  in `docs/decisions/` (M10 single-process research browser).
-- Rendering is currently software-only (RGBA canvas); Metal backend is planned.
-- Text is measured by the platform text system: layout asks CoreText for the
-  width, ascent/descent and per-character advances of the same system UI font
-  the Swift shell draws with, so computed and drawn widths agree (ADR 0011).
-  Elsewhere the deterministic built-in shaper keeps the engine headless.
-- JavaScript is a tree-walking interpreter (no JIT/GC tracing yet).
+- Milestones M0–M10 are implemented, plus post-M10 work (process isolation,
+  CSP/CORS subset, grid/tables/sticky, borders/shadows/outlines, `@keyframes`).
+  The capability detail lives in `docs/standards/` and the ADRs in
+  `docs/decisions/`.
+- The engine runs out of process: a sandboxed renderer per site, a browser-side
+  broker for network and frames, and crash containment (ADR 0010). The Swift
+  shell drives the out-of-process page when built with `SF_RENDERER=1`.
+- Rendering is software-only (RGBA canvas); the Metal backend is still planned.
+  Text is measured by the platform text system (CoreText metrics, ADR 0011) and
+  drawn by the shell; the deterministic built-in shaper keeps the engine
+  headless.
+- JavaScript is a tree-walking interpreter with a microtask queue, ES modules and
+  async/await (pumped event loop), an inline cache and a profiler; no GC tracing
+  and no JIT yet.
 - Networking uses a `Fetcher` trait with `MockFetcher` (tests) and
-  `UreqFetcher` (production, rustls).
-- Speedometer 3.1 runs through the real harness but remains compatibility-gated
-  (no official score claimed).
+  `UreqFetcher` (production, ureq 3 + rustls, gzip); cookies carry
+  `Secure`/`HttpOnly`/`SameSite` and quotas.
+- Speedometer 3.1 runs through the real harness but remains compatibility-gated:
+  3 of 20 suites complete and no official score is claimed. The tests skip when
+  the `/tmp/speedo` mirror is absent.
 - The engine renders the real **Croissant** app (React 19 + TanStack Start): home,
   contact, explore and stack pages paint real content (see
   `STREAMING_HYDRATION_STATUS.md`).

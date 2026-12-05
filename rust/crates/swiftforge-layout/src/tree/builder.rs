@@ -1,5 +1,38 @@
 use super::*;
 
+/// `width: min-content | max-content | fit-content`: the box is as wide as its
+/// content asks for, not as the line it sits in.
+#[derive(Clone, Copy)]
+enum IntrinsicWidth {
+    Min,
+    Max,
+    Fit,
+}
+
+impl IntrinsicWidth {
+    /// How the measuring pass reads the content: unwrapped for `max-content`,
+    /// which `fit-content` also starts from (it clamps afterwards), and broken
+    /// at every word for `min-content`.
+    fn measure(self) -> Measure {
+        match self {
+            Self::Min => Measure::MinContent,
+            Self::Max | Self::Fit => Measure::Line,
+        }
+    }
+}
+
+fn intrinsic_width(style: &ComputedStyle) -> Option<IntrinsicWidth> {
+    match style.get("width")? {
+        Value::Ident(s) | Value::Raw(s) => match s.trim() {
+            "min-content" => Some(IntrinsicWidth::Min),
+            "max-content" => Some(IntrinsicWidth::Max),
+            "fit-content" => Some(IntrinsicWidth::Fit),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl<'a> Builder<'a> {
     pub(crate) fn style(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.styles.get(&id)
@@ -8,7 +41,14 @@ impl<'a> Builder<'a> {
     /// Build a layout box for `id` with the given available content width.
     /// Returns the box with its content rect positioned at (0,0) relative to
     /// its own top-left; the parent positions it.
-    pub(crate) fn build_box(&mut self, id: NodeId, avail_width: f32, _y: f32, pct_basis: f32) -> LayoutBox {
+    pub(crate) fn build_box(
+        &mut self,
+        id: NodeId,
+        avail_width: f32,
+        _y: f32,
+        pct_basis: f32,
+        measure: Measure,
+    ) -> LayoutBox {
         // Inline style="display:none" hides the element (and its subtree).
         let inline_hidden = self.doc.node(id).attributes().get("style")
             .map(|s| { let s = s.replace(' ', ""); s.contains("display:none") })
@@ -49,6 +89,7 @@ impl<'a> Builder<'a> {
                     max_width: f32::INFINITY,
                     max_height: f32::INFINITY,
                     gap: 0.0,
+                    cross_gap: 0.0,
                     flex_grow: 0.0,
                     flex_shrink: 1.0,
                     flex_basis: None,
@@ -84,6 +125,30 @@ impl<'a> Builder<'a> {
         }
         let style = self.style(id).cloned().unwrap_or_default();
         let display = style.display().to_string();
+        // An intrinsic keyword is not a length, so it takes two passes: measure
+        // the content at an intrinsic width, then lay the box out at the width
+        // that measurement chose. `intrinsic_done` marks the node being rebuilt,
+        // so the measuring pass cannot recurse into itself.
+        if measure == Measure::Line && avail_width > 0.0 && !self.intrinsic_done.contains(&id) {
+            if let Some(kind) = intrinsic_width(&style) {
+                // No width available in the measuring pass, so the run is not
+                // broken at all unless the mode says to break at every word.
+                let probe = self.build_box(id, 0.0, _y, pct_basis, kind.measure());
+                let edges = probe.margin.horizontal()
+                    + probe.padding.horizontal()
+                    + probe.border.horizontal();
+                let used = match kind {
+                    IntrinsicWidth::Min | IntrinsicWidth::Max => probe.rect.width,
+                    // `fit-content` is `max-content` clamped to the line: a box
+                    // never exceeds the space its containing block offers.
+                    IntrinsicWidth::Fit => probe.rect.width.min((avail_width - edges).max(0.0)),
+                };
+                self.intrinsic_done.insert(id);
+                let box_ = self.build_box(id, used + edges, _y, pct_basis, Measure::Line);
+                self.intrinsic_done.remove(&id);
+                return box_;
+            }
+        }
         let font_size = style
             .get("font-size")
             .map(|v| v.to_px(16.0, avail_width))
@@ -230,8 +295,6 @@ impl<'a> Builder<'a> {
         let line_height = resolve_line_height(&style, font_size);
 
 
-        let margin_auto_left = style.get("margin-left").map(|v| matches!(v, swiftforge_css::Value::Ident(s) if s == "auto")).unwrap_or(false);
-        let margin_auto_right = style.get("margin-right").map(|v| matches!(v, swiftforge_css::Value::Ident(s) if s == "auto")).unwrap_or(false);
         let text_decoration = style.get("text-decoration").map(|v| match v {
             swiftforge_css::Value::Ident(s) => s.contains("underline"),
             _ => false,
@@ -320,6 +383,7 @@ impl<'a> Builder<'a> {
                 max_width: f32::INFINITY,
                 max_height: f32::INFINITY,
                 gap: 0.0,
+                cross_gap: 0.0,
                 flex_grow: 0.0,
                 flex_shrink: 1.0,
                 flex_basis: None,
@@ -404,6 +468,7 @@ impl<'a> Builder<'a> {
             max_width,
             max_height,
             gap: 0.0,
+            cross_gap: 0.0,
             flex_grow,
             flex_shrink,
             flex_basis,
@@ -455,7 +520,7 @@ impl<'a> Builder<'a> {
             layout.text = text.clone();
             // width <= 0 means "intrinsic" (e.g. a flex item): measure without
             // wrapping and shrink to the widest line.
-            let measure_w = if width <= 0.0 { f32::MAX } else { width };
+            let measure_w = measure_width(measure, width);
             let runs = [TextRunSpec {
                 start: 0,
                 end: text.len(),
@@ -570,20 +635,26 @@ impl<'a> Builder<'a> {
             if !inline_foldable {
                 self.flush_inline_text(
                     &mut layout, &mut inline_buf, &mut inline_runs, font_size, line_height, &font,
-                    width, color, text_align, &mut cursor_y,
+                    measure, width, color, text_align, &mut cursor_y,
                 );
                 let mut child_avail = width;
                 if !grid_sizes.is_empty() {
                     let cols = grid_sizes.len();
                     let span = parse_grid_span(self.style(child).and_then(|s| s.get("grid-column")))
                         .clamp(1, cols as u32) as usize;
-                    let start = grid_col.min(cols - 1);
+                    // Wrap exactly as `position_grid` does: an item that does not
+                    // fit the rest of the row starts the next one, so the width it
+                    // is measured at here is the width it is finally placed at.
+                    let mut start = grid_col.min(cols - 1);
+                    if start + span > cols {
+                        start = 0;
+                    }
                     let take = span.min(cols - start);
                     child_avail = grid_sizes[start..start + take].iter().sum::<f32>()
                         + grid_col_gap * (take.saturating_sub(1)) as f32;
                     grid_col = (start + take) % cols;
                 }
-                let child_box = self.build_box(child, child_avail, cursor_y, pct_basis);
+                let child_box = self.build_box(child, child_avail, cursor_y, pct_basis, measure);
                 // Absolutely/fixed-positioned children are out of flow and must
                 // not contribute to the parent's content height.
                 if child_box.position != 2 && child_box.position != 3 {
@@ -601,7 +672,7 @@ impl<'a> Builder<'a> {
         }
         self.flush_inline_text(
             &mut layout, &mut inline_buf, &mut inline_runs, font_size, line_height, &font,
-            width, color, text_align, &mut cursor_y,
+            measure, width, color, text_align, &mut cursor_y,
         );
 
         // Generate ::before / ::after content as text children.
@@ -622,7 +693,7 @@ impl<'a> Builder<'a> {
                         &runs,
                         font_size,
                         line_height,
-                        if width <= 0.0 { f32::MAX } else { width },
+                        measure_width(measure, width),
                     );
                     let h = self.text_height(&lines, font_size);
                     let w = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);

@@ -22,9 +22,11 @@ pub(crate) fn set_new(elements: Vec<Value>) -> Value {
     for v in elements { store_set_add(&store, v); }
     obj.as_object().borrow_mut().set("__store", store.clone());
     let s = store.clone();
+    // `add` returns the set, so `s.add(1).add(2)` chains.
+    let ret = obj.clone();
     obj.as_object().borrow_mut().set("add", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
         if let Some(v)=a.first().cloned() { store_set_add(&s, v); }
-        Ok(Value::Undefined)
+        Ok(ret.clone())
     })))));
     let s = store.clone();
     obj.as_object().borrow_mut().set("has", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
@@ -34,8 +36,7 @@ pub(crate) fn set_new(elements: Vec<Value>) -> Value {
     let s = store.clone();
     obj.as_object().borrow_mut().set("delete", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
         let v = a.first().cloned().unwrap_or(Value::Undefined);
-        store_set_delete(&s, &v);
-        Ok(Value::Undefined)
+        Ok(Value::Bool(store_set_delete(&s, &v)))
     })))));
     let s = store.clone();
     obj.as_object().borrow_mut().set("values", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
@@ -104,7 +105,7 @@ pub(crate) fn set_new(elements: Vec<Value>) -> Value {
         Ok(Value::Bool(!s.as_object().borrow().elements.iter().any(|v| other.iter().any(|x| crate::runtime::value_eq(x, v)))))
     })))));
     let s = store.clone();
-    obj.as_object().borrow_mut().set("size", Value::Number(store_set_size(&s) as f64));
+    obj.as_object().borrow_mut().set_accessor("size", live_size(move || store_set_size(&s)));
     obj
 }
 }
