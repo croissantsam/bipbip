@@ -198,6 +198,74 @@ fn a_closure_that_escaped_its_frame_keeps_its_bindings() {
     assert_eq!(value.to_string(), "3/4/function");
 }
 
+/// A bounded pass examines at most its slice, whatever the size of the heap, and
+/// a full pass examines everything: that is the contract the pause rests on.
+#[test]
+fn a_bounded_pass_examines_only_its_slice() {
+    gc::set_stress(false);
+    gc::set_threshold(1_000_000);
+    let mut interp = interpreter();
+    run(
+        &mut interp,
+        "var keep = []; for (let i = 0; i < 500; i++) { keep.push({ i: i }); } keep;",
+    );
+    let live = interp.gc_stats().containers();
+    assert!(live > 400, "the test needs a heap larger than the slice, got {live}");
+
+    gc::set_slice(50);
+    for _ in 0..5 {
+        let pass = gc::collect_slice();
+        assert!(
+            pass.examined <= 50,
+            "a bounded pass examined {} candidates, its slice was 50",
+            pass.examined
+        );
+    }
+
+    gc::set_slice(1_000_000);
+    let full = gc::collect_slice();
+    assert!(
+        full.examined >= live,
+        "with a slice larger than the heap the pass must examine all of it: {} of {live}",
+        full.examined
+    );
+    gc::set_slice(20_000);
+}
+
+/// The documented cost of the bound: a garbage cluster that does not fit in one
+/// window is not collected by the bounded passes — as long as one of its
+/// containers is outside the window, the pass cannot prove any of them dead. An
+/// explicit collection, which walks the whole heap, does reclaim it.
+#[test]
+fn a_cluster_wider_than_the_window_is_only_reclaimed_by_a_full_pass() {
+    gc::set_stress(false);
+    gc::set_threshold(1_000_000);
+    let mut interp = interpreter();
+    for _ in 0..500 {
+        run(&mut interp, LEAK);
+    }
+    let before = interp.gc_stats().containers();
+
+    gc::set_slice(1);
+    for _ in 0..40 {
+        gc::collect_slice();
+    }
+    let bounded = interp.gc_stats().containers();
+    assert!(
+        bounded + 100 > before,
+        "a one-candidate window reclaimed {} containers of a two-container cycle",
+        before - bounded
+    );
+
+    let full = interp.collect_garbage();
+    assert!(
+        full.containers() * 4 < before,
+        "the explicit collection left {} of {before} containers",
+        full.containers()
+    );
+    gc::set_slice(20_000);
+}
+
 /// Objects, arrays, prototypes and maps that the program still references are
 /// untouched by a collection, and keep their identity.
 #[test]

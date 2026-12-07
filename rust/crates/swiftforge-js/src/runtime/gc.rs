@@ -65,9 +65,12 @@
 //!   function is cleared, or when the last external holder goes away.
 //! * Nothing reachable only from a value the collector cannot see into (a native
 //!   closure's captures, a generator state, the module cache) is collected.
-//! * The collector is not incremental: a pass walks every live container and its
-//!   slots. That is affordable at the current allocation rate and is what
-//!   step 4 (`docs/standards/gc.md`) has to fix.
+//! * The collector is bounded but not incremental: a pass examines at most
+//!   `SF_GC_SLICE` candidates (and prunes as many registry entries, and reads at
+//!   most 16 384 slots of one container), so its pause follows that window and
+//!   not the size of the heap. What it buys the bound with is coverage: a garbage
+//!   cluster wider than one window is only reclaimed by [`collect`], which walks
+//!   everything. Step 4 (`docs/standards/gc.md`) is what removes the window.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -133,7 +136,10 @@ enum Slot {
     Promise(Rc<RefCell<Promise>>),
 }
 
-fn push_value(v: &Value, out: &mut Vec<NodeId>) {
+fn push_value(v: &Value, out: &mut Vec<NodeId>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
     if let Some(id) = NodeId::of_value(v) {
         out.push(id);
     }
@@ -158,33 +164,46 @@ impl Slot {
         }
     }
 
-    /// Every container this one holds a strong reference to.
+    /// Every container this one holds a strong reference to, at most `limit` of
+    /// them.
     ///
     /// A borrow that fails (a container mutably borrowed right now) contributes
     /// no edges, which understates internal references and therefore keeps the
-    /// target alive: the safe direction.
-    fn edges(&self, out: &mut Vec<NodeId>) {
+    /// target alive: the safe direction. Exceeding `limit` is reported by the
+    /// caller as "no edges" (see `collect_inner`), which is the same safe
+    /// direction: a container with thousands of slots contributes no edge and
+    /// everything it points at stays rooted.
+    fn edges(&self, out: &mut Vec<NodeId>, limit: usize) {
         match self {
             Slot::Object(rc) => {
                 let Ok(o) = rc.try_borrow() else { return };
                 for v in o.props.values() {
-                    push_value(v, out);
+                    if out.len() >= limit {
+                        return;
+                    }
+                    push_value(v, out, limit);
                 }
                 for v in o.getters.values() {
-                    push_value(v, out);
+                    if out.len() >= limit {
+                        return;
+                    }
+                    push_value(v, out, limit);
                 }
                 for v in &o.elements {
-                    push_value(v, out);
+                    if out.len() >= limit {
+                        return;
+                    }
+                    push_value(v, out, limit);
                 }
                 if let Some(v) = &o.proto {
-                    push_value(v, out);
+                    push_value(v, out, limit);
                 }
                 if let Some(v) = &o.boxed {
-                    push_value(v, out);
+                    push_value(v, out, limit);
                 }
                 if let Some((target, handler)) = &o.proxy {
-                    push_value(target, out);
-                    push_value(handler, out);
+                    push_value(target, out, limit);
+                    push_value(handler, out, limit);
                 }
                 // `assign_hook` is a host closure; what it captures is opaque to
                 // the collector and stays an external reference.
@@ -198,17 +217,26 @@ impl Slot {
                 // function and die with it (`Drop for Function` removes the
                 // entry), so they are edges of this node.
                 for v in super::proto::fn_entry_values(rc) {
-                    push_value(&v, out);
+                    if out.len() >= limit {
+                        return;
+                    }
+                    push_value(&v, out, limit);
                 }
             }
             Slot::Scope(rc) => {
                 let Ok(s) = rc.try_borrow() else { return };
                 for v in s.vars.values() {
-                    push_value(v, out);
+                    if out.len() >= limit {
+                        return;
+                    }
+                    push_value(v, out, limit);
                 }
                 if let Some(args) = &s.args {
                     for v in args {
-                        push_value(v, out);
+                        if out.len() >= limit {
+                            return;
+                        }
+                        push_value(v, out, limit);
                     }
                 }
                 if let Some(parent) = &s.parent {
@@ -217,16 +245,19 @@ impl Slot {
             }
             Slot::Promise(rc) => {
                 let Ok(p) = rc.try_borrow() else { return };
-                push_value(&p.value, out);
+                push_value(&p.value, out, limit);
                 for (on_ok, on_err, chained) in &p.reactions {
-                    push_value(on_ok, out);
-                    push_value(on_err, out);
+                    push_value(on_ok, out, limit);
+                    push_value(on_err, out, limit);
                     if let Some(v) = chained {
-                        push_value(v, out);
+                        push_value(v, out, limit);
                     }
                 }
                 for v in p.props.values() {
-                    push_value(v, out);
+                    if out.len() >= limit {
+                        return;
+                    }
+                    push_value(v, out, limit);
                 }
             }
         }
@@ -293,6 +324,21 @@ pub struct GcStats {
     /// `size_of` of the live containers' shells — a floor, not a full heap size:
     /// property maps, strings and element vectors are not included.
     pub live_bytes: usize,
+    /// Candidates the last pass examined, and how long it took; `pass_nanos_max`
+    /// is the longest pass on this thread — the pause to watch.
+    pub examined: usize,
+    pub pass_nanos_last: u64,
+    pub pass_nanos_max: u64,
+}
+
+impl GcStats {
+    pub fn pass_ms_last(&self) -> f64 {
+        self.pass_nanos_last as f64 / 1e6
+    }
+
+    pub fn pass_ms_max(&self) -> f64 {
+        self.pass_nanos_max as f64 / 1e6
+    }
 }
 
 impl GcStats {
@@ -306,7 +352,8 @@ impl std::fmt::Display for GcStats {
         write!(
             f,
             "objects={} functions={} scopes={} promises={} live_bytes={} alloc={} \
-             since_collect={} collections={} reclaimed={}",
+             since_collect={} collections={} reclaimed={} examined={} \
+             pass_ms_last={:.2} pass_ms_max={:.2}",
             self.objects,
             self.functions,
             self.scopes,
@@ -316,6 +363,9 @@ impl std::fmt::Display for GcStats {
             self.allocations_since_collect,
             self.collections,
             self.reclaimed,
+            self.examined,
+            self.pass_ms_last(),
+            self.pass_ms_max(),
         )
     }
 }
@@ -330,10 +380,25 @@ struct Registry {
     allocated: u64,
     collections: u64,
     reclaimed: u64,
+    /// Start of the next bounded pass's window in the registry's virtual index
+    /// space (`objects`, then `functions`, then `scopes`, then `promises`).
+    cursor: usize,
+    /// Candidates the last pass examined.
+    examined: usize,
+    /// Where the bounded prune of each vector left off.
+    prune_cursor: [usize; 4],
+    /// How long the last pass took, and the longest one on this thread.
+    pass_nanos_last: u64,
+    pass_nanos_max: u64,
 }
 
 thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
+}
+
+thread_local! {
+    /// Candidates one pass may examine. `usize::MAX` means "not read yet".
+    static SLICE: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
 thread_local! {
@@ -359,6 +424,16 @@ const MIN_THRESHOLD: usize = 10_000;
 /// Upper bound: a pass costs one walk of the live set, so the live set decides
 /// how often it runs, but never less than this many allocations.
 const MAX_THRESHOLD: usize = 100_000;
+
+/// Candidates one bounded pass examines. A pass is linear in that number, not in
+/// the size of the heap, which is what bounds the pause; the whole heap is
+/// covered over consecutive passes. `SF_GC_SLICE` overrides it.
+const DEFAULT_SLICE: usize = 20_000;
+
+/// Slots of one container the pass reads. Past it the container contributes no
+/// edge (everything it points at stays rooted) so a single huge array cannot
+/// make one pass unbounded.
+const MAX_EDGES_PER_NODE: usize = 16_384;
 
 /// Dead handles are pruned this often (in allocations), independently of a
 /// collection: a `Weak` keeps its container's memory reserved until it is
@@ -416,6 +491,27 @@ fn report_enabled() -> bool {
     }
 }
 
+/// The bounded-pass budget.
+fn slice_budget() -> usize {
+    let cached = SLICE.with(|s| s.get());
+    if cached != usize::MAX {
+        return cached;
+    }
+    let value = std::env::var("SF_GC_SLICE")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_SLICE)
+        .max(1);
+    SLICE.with(|s| s.set(value));
+    value
+}
+
+/// Set the bounded-pass budget for this thread (tests, probes).
+pub fn set_slice(n: usize) {
+    assert!(n > 0, "a slice budget must be at least one candidate");
+    SLICE.with(|s| s.set(n));
+}
+
 /// Pin the allocation threshold for this thread (tests, probes).
 pub fn set_threshold(n: usize) {
     assert!(n > 0, "a collection threshold must be at least one allocation");
@@ -452,7 +548,9 @@ fn register(f: impl FnOnce(&mut Registry)) {
             reg.allocated += 1;
             f(&mut reg);
             if since % PRUNE_EVERY == 0 {
-                reg.prune();
+                // Bounded: visiting the whole registry on an allocation would make
+                // the cost of an allocation grow with the size of the heap.
+                reg.prune_some(PRUNE_EVERY as usize);
             }
         }
     });
@@ -488,15 +586,77 @@ pub(crate) fn promise(p: Promise) -> Rc<RefCell<Promise>> {
     rc
 }
 
+/// Visit at most `budget` live-or-dead handles of `v` from `cursor`, dropping the
+/// ones whose container is gone, and leave `cursor` where the visit stopped.
+///
+/// Dropping a dead handle is the only way a container's memory comes back (a live
+/// `Weak` keeps the allocation reserved after the value inside it was dropped),
+/// but a full `retain` is a walk of the whole heap. This visits a bounded window
+/// instead and wraps around, so the work per call is bounded and the whole
+/// registry is still covered over the following calls. Removal is a `swap_remove`:
+/// registry order is a locality heuristic for the pass window, never a semantic.
+fn prune_window<T>(v: &mut Vec<Weak<T>>, cursor: &mut usize, budget: usize) -> usize {
+    if v.is_empty() {
+        *cursor = 0;
+        return 0;
+    }
+    if *cursor >= v.len() {
+        *cursor = 0;
+    }
+    let mut visited = 0usize;
+    let mut i = *cursor;
+    while visited < budget && i < v.len() {
+        if v[i].strong_count() == 0 {
+            v.swap_remove(i);
+        } else {
+            i += 1;
+            visited += 1;
+        }
+    }
+    *cursor = if i >= v.len() { 0 } else { i };
+    visited
+}
+
 impl Registry {
-    /// Drop the handles whose container is already gone. This is the only way a
-    /// container's memory comes back: a live `Weak` keeps the allocation
-    /// reserved even after the value inside it has been dropped.
+    /// Drop every dead handle. `gc_stats()` and `collect()` use this — an explicit
+    /// host call may walk the heap; a pass uses [`Registry::prune_some`] instead.
     fn prune(&mut self) {
         self.objects.retain(|w| w.strong_count() > 0);
         self.functions.retain(|w| w.strong_count() > 0);
         self.scopes.retain(|w| w.strong_count() > 0);
         self.promises.retain(|w| w.strong_count() > 0);
+    }
+
+    /// Drop dead handles from one bounded window of the registry.
+    fn prune_some(&mut self, budget: usize) {
+        let share = (budget / 4).max(1);
+        prune_window(&mut self.objects, &mut self.prune_cursor[0], share);
+        prune_window(&mut self.functions, &mut self.prune_cursor[1], share);
+        prune_window(&mut self.scopes, &mut self.prune_cursor[2], share);
+        prune_window(&mut self.promises, &mut self.prune_cursor[3], share);
+    }
+
+    /// The accounting, without pruning first: counts of *tracked* handles, which
+    /// can include containers that died since their window was last visited.
+    /// `stats()` is the exact one.
+    fn snapshot(&self) -> GcStats {
+        GcStats {
+            objects: self.objects.len(),
+            functions: self.functions.len(),
+            scopes: self.scopes.len(),
+            promises: self.promises.len(),
+            allocations: self.allocated,
+            allocations_since_collect: SINCE.with(|s| s.get()),
+            collections: self.collections,
+            reclaimed: self.reclaimed,
+            live_bytes: self.objects.len() * std::mem::size_of::<Object>()
+                + self.functions.len() * std::mem::size_of::<Function>()
+                + self.scopes.len() * std::mem::size_of::<Scope>()
+                + self.promises.len() * std::mem::size_of::<Promise>(),
+            examined: self.examined,
+            pass_nanos_last: self.pass_nanos_last,
+            pass_nanos_max: self.pass_nanos_max,
+        }
     }
 }
 
@@ -518,6 +678,9 @@ pub fn stats() -> GcStats {
                 + reg.functions.len() * std::mem::size_of::<Function>()
                 + reg.scopes.len() * std::mem::size_of::<Scope>()
                 + reg.promises.len() * std::mem::size_of::<Promise>(),
+            examined: reg.examined,
+            pass_nanos_last: reg.pass_nanos_last,
+            pass_nanos_max: reg.pass_nanos_max,
         }
     })
 }
@@ -527,56 +690,134 @@ pub fn stats() -> GcStats {
 /// Safe to call anywhere: every container the caller still holds a value of is an
 /// external reference and is therefore kept.
 pub fn collect() -> GcStats {
+    collect_inner(None)
+}
+
+/// One pass over a window of the live set: at most the slice budget of
+/// candidates are examined, and the cursor moves so consecutive passes cover the
+/// whole heap in turn. This is what the interpreter's safepoints run.
+///
+/// A bounded pass is safe for the same reason a full one is: a candidate is
+/// garbage only when its `Rc` count is *exactly* the number of edges the pass
+/// read inside the window. Any reference from outside the window — another
+/// candidate left for a later pass, a Rust frame, a host table — raises the
+/// count above that, and the candidate is kept. What a bounded pass cannot
+/// prove is a garbage cluster that does not fit in one window: as long as one of
+/// its containers is outside the window, no container of it is collected. That
+/// is the documented cost of the bound; `collect()` (an explicit host request)
+/// still walks everything.
+pub fn collect_slice() -> GcStats {
+    collect_inner(Some(slice_budget()))
+}
+
+fn collect_inner(budget: Option<usize>) -> GcStats {
     if COLLECTING.replace(true) {
         // A collection is already running (it cannot start from here in
         // practice, but a drop hook could ask). Do not re-enter.
         return stats();
     }
+    let started = std::time::Instant::now();
 
-    // 1. Candidates: every registered container that is still strong, with the
-    //    count read *before* this pass takes a reference of its own.
+    // 1. Candidates: the registered containers that are still strong, with the
+    //    count read *before* this pass takes a reference of its own. A bounded
+    //    pass takes the next window of the registry (`cursor`), so a heap of a
+    //    million containers costs the same per pass as a heap of twenty
+    //    thousand — spread over as many passes.
     let mut candidates: Vec<(NodeId, usize, Slot)> = Vec::new();
+    let mut examined = 0usize;
+    let mut total_containers = 0usize;
     REGISTRY.with(|cell| {
         let mut reg = cell.borrow_mut();
-        reg.prune();
+        // A full collection may walk the heap (the host asked for it); a bounded
+        // pass prunes a window, so its cost follows the window and not the heap.
+        match budget {
+            Some(window) => reg.prune_some(window.min(64 * 1024)),
+            None => reg.prune(),
+        }
         reg.collections += 1;
         SINCE.with(|s| s.set(0));
 
-        for w in &reg.objects {
-            let strong = w.strong_count();
-            if let Some(rc) = w.upgrade() {
-                let id = NodeId {
-                    kind: Kind::Object,
-                    ptr: Rc::as_ptr(&rc) as usize,
-                };
-                candidates.push((id, strong, Slot::Object(rc)));
+        let lens = [
+            reg.objects.len(),
+            reg.functions.len(),
+            reg.scopes.len(),
+            reg.promises.len(),
+        ];
+        let total: usize = lens.iter().sum();
+        if total == 0 {
+            reg.cursor = 0;
+            reg.examined = 0;
+            return;
+        }
+        total_containers = total;
+        let window = budget.unwrap_or(total).min(total);
+        let start = if window == total { 0 } else { reg.cursor % total };
+        reg.cursor = if window == total { 0 } else { (start + window) % total };
+        reg.examined = window;
+        examined = window;
+
+        // The window is up to two intervals of the registry's virtual index
+        // space, because it wraps.
+        let end = start + window;
+        let mut spans: [Vec<(usize, usize)>; 4] = Default::default();
+        let mut base = 0usize;
+        for (kind, len) in lens.iter().enumerate() {
+            for (lo, hi) in [(start, end.min(total)), (0, end.saturating_sub(total))] {
+                if lo >= hi {
+                    continue;
+                }
+                let a = lo.max(base);
+                let b = hi.min(base + len);
+                if a < b {
+                    spans[kind].push((a - base, b - base));
+                }
+            }
+            base += len;
+        }
+
+        for (lo, hi) in &spans[0] {
+            for w in &reg.objects[*lo..*hi] {
+                let strong = w.strong_count();
+                if let Some(rc) = w.upgrade() {
+                    let id = NodeId {
+                        kind: Kind::Object,
+                        ptr: Rc::as_ptr(&rc) as usize,
+                    };
+                    candidates.push((id, strong, Slot::Object(rc)));
+                }
             }
         }
-        for w in &reg.functions {
-            let strong = w.strong_count();
-            if let Some(rc) = w.upgrade() {
-                let id = NodeId {
-                    kind: Kind::Function,
-                    ptr: Rc::as_ptr(&rc) as usize,
-                };
-                candidates.push((id, strong, Slot::Function(rc)));
+        for (lo, hi) in &spans[1] {
+            for w in &reg.functions[*lo..*hi] {
+                let strong = w.strong_count();
+                if let Some(rc) = w.upgrade() {
+                    let id = NodeId {
+                        kind: Kind::Function,
+                        ptr: Rc::as_ptr(&rc) as usize,
+                    };
+                    candidates.push((id, strong, Slot::Function(rc)));
+                }
             }
         }
-        for w in &reg.scopes {
-            let strong = w.strong_count();
-            if let Some(rc) = w.upgrade() {
-                let id = NodeId::of_env(&rc);
-                candidates.push((id, strong, Slot::Scope(rc)));
+        for (lo, hi) in &spans[2] {
+            for w in &reg.scopes[*lo..*hi] {
+                let strong = w.strong_count();
+                if let Some(rc) = w.upgrade() {
+                    let id = NodeId::of_env(&rc);
+                    candidates.push((id, strong, Slot::Scope(rc)));
+                }
             }
         }
-        for w in &reg.promises {
-            let strong = w.strong_count();
-            if let Some(rc) = w.upgrade() {
-                let id = NodeId {
-                    kind: Kind::Promise,
-                    ptr: Rc::as_ptr(&rc) as usize,
-                };
-                candidates.push((id, strong, Slot::Promise(rc)));
+        for (lo, hi) in &spans[3] {
+            for w in &reg.promises[*lo..*hi] {
+                let strong = w.strong_count();
+                if let Some(rc) = w.upgrade() {
+                    let id = NodeId {
+                        kind: Kind::Promise,
+                        ptr: Rc::as_ptr(&rc) as usize,
+                    };
+                    candidates.push((id, strong, Slot::Promise(rc)));
+                }
             }
         }
     });
@@ -597,7 +838,12 @@ pub fn collect() -> GcStats {
     let mut incoming: Vec<u32> = vec![0; candidates.len()];
     for (_, _, slot) in &candidates {
         let mut out = Vec::new();
-        slot.edges(&mut out);
+        slot.edges(&mut out, MAX_EDGES_PER_NODE);
+        // A container with more slots than the cap contributes no edge at all:
+        // everything it points at stays rooted, which is the safe direction.
+        if out.len() >= MAX_EDGES_PER_NODE {
+            out.clear();
+        }
         let mut kept: Vec<u32> = Vec::with_capacity(out.len());
         for target in &out {
             if let Some(i) = index.get(target) {
@@ -657,14 +903,24 @@ pub fn collect() -> GcStats {
     drop(marked);
     drop(stack);
 
-    REGISTRY.with(|cell| {
-        if let Ok(mut reg) = cell.try_borrow_mut() {
-            reg.reclaimed += reclaimed;
+    // Drop the handles of everything this pass freed: a full pass prunes the
+    // registry, a bounded pass prunes as much as it examined, so the work stays
+    // proportional to the window. Both are charged to the pass (it is work).
+    let full_pass = examined >= total_containers.max(1);
+    let after = REGISTRY.with(|cell| {
+        let mut reg = cell.borrow_mut();
+        if full_pass {
+            reg.prune();
+        } else {
+            reg.prune_some(examined);
         }
+        reg.reclaimed += reclaimed;
+        reg.pass_nanos_last = started.elapsed().as_nanos() as u64;
+        reg.pass_nanos_max = reg.pass_nanos_max.max(reg.pass_nanos_last);
+        reg.examined = examined;
+        reg.snapshot()
     });
     COLLECTING.set(false);
-
-    let after = stats();
     if FIXED.with(|f| f.get()) != 2 {
         let next = after.containers().clamp(MIN_THRESHOLD, MAX_THRESHOLD);
         THRESHOLD.with(|t| t.set(next));

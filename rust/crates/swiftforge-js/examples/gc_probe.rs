@@ -108,9 +108,12 @@ fn main() {
         "shapes" => shapes(n),
         "sustained" => sustained(n as u64),
         "watch" => watch(n as u64, args.get(3).cloned()),
+        "pause" => pause(n),
         "leak" | "control" => run_program(&scenario, n, if scenario == "control" { CONTROL } else { LEAK }),
         other => {
-            eprintln!("unknown scenario {other}: use leak | control | shapes | sustained | watch");
+            eprintln!(
+                "unknown scenario {other}: use leak | control | shapes | sustained | watch | pause"
+            );
             std::process::exit(2);
         }
     }
@@ -179,6 +182,53 @@ fn shapes(n: usize) {
             after_collect.allocations
         );
     }
+}
+
+/// What a pass costs when `live` containers are retained while the heap keeps
+/// allocating. `SF_GC_SLICE` decides how many candidates one automatic pass may
+/// examine (`100000000` makes every pass a full walk): the pause has to follow
+/// the slice, not the size of the heap.
+fn pause(live: usize) {
+    use swiftforge_js::runtime::gc;
+
+    let mut interp = interp();
+    let build = format!("var live = []; for (let i = 0; i < {live}; i++) live.push({{}});");
+    interp.run(&swiftforge_js::parse(&build).expect("parse")).expect("build");
+    let containers = interp.gc_stats().containers();
+
+    // Automatic passes first, so the pass timings below belong to them alone:
+    // a pinned allocation budget makes them fire while the heap keeps changing.
+    gc::set_threshold(10_000);
+    let leak = swiftforge_js::parse(LEAK).expect("parse");
+    for _ in 0..5_000 {
+        interp.run(&leak).expect("run");
+    }
+    let auto = interp.gc_stats();
+
+    // Then one explicit pass, which always walks the whole heap.
+    let started = Instant::now();
+    let full = interp.collect_garbage();
+    let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    println!(
+        "live,{live},{}|{},{:.2},{:.2},{:.2},{:.2}",
+        containers,
+        auto.examined,
+        auto.pass_ms_max(),
+        full.pass_ms_last(),
+        full.examined,
+        wall_ms
+    );
+    println!(
+        "  automatic_passes={} slice_candidates={} max_pass_ms={:.2} full_pass_ms={:.2} \
+         full_wall_ms={wall_ms:.2} examined={} containers={containers}",
+        auto.collections,
+        auto.examined,
+        auto.pass_ms_max(),
+        full.pass_ms_last(),
+        full.examined
+    );
+    print_stats("stats", &interp.gc_stats());
 }
 
 /// The long run: the leak program as fast as the machine goes, with the compiler

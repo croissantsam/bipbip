@@ -511,7 +511,7 @@ impl<'a> Interpreter<'a> {
     /// the end of a run or a microtask drain.
     pub(crate) fn gc_safepoint(&mut self) {
         if gc::collection_due() {
-            gc::collect();
+            gc::collect_slice();
         }
     }
 
