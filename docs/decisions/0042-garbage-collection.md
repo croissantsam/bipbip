@@ -68,13 +68,24 @@ use-after-free.
    pass does not enumerate: each is a real strong reference and therefore a
    root. The pass can only ever be *too conservative*: it subtracts an edge only
    when it read that edge out of a candidate's own slot.
-5. **Collect at safepoints, not per call, on an adaptive budget.** The safepoints
-   are a returning user call, the end of a microtask drain and the end of a run.
-   The budget is the live container count clamped to 10 000–100 000
-   allocations, because a pass is linear in the live set: collecting every 10 000
-   allocations on a heap of a million containers would cost more than the
-   allocations it amortises. `SF_GC_THRESHOLD` pins it, `SF_GC_STRESS=1` collects
-   at every safepoint, `SF_GC_STATS=1` prints the counters.
+5. **Collect at safepoints, not per call, on an adaptive budget, and bound the
+   work of a pass by a window.** The safepoints are a returning user call, the end
+   of a microtask drain and the end of a run. The budget is the live container
+   count clamped to 10 000–100 000 allocations, because a pass is linear in what
+   it examines: collecting every 10 000 allocations on a heap of a million
+   containers would cost more than the allocations it amortises. The pass itself
+   examines at most `SF_GC_SLICE` candidates (20 000 by default) from a rotating
+   cursor, prunes a window of the registry of the same order, and refuses to read
+   more than 16 384 slots of one container, so the pause follows the window and
+   not the heap: 57–69 ms at 1 M live containers before the bound, 0.9–1.0 ms
+   after (`gc_probe pause`, `docs/standards/gc.md`). A candidate left outside the
+   window is a reference the pass did not read, which keeps its target alive —
+   the same safe direction as everything else — so the cost of the bound is
+   coverage: a garbage cluster wider than one window waits for an explicit
+   `collect_garbage()`, which walks the whole heap and is O(live).
+   `SF_GC_THRESHOLD` pins the budget, `SF_GC_SLICE` the window,
+   `SF_GC_STRESS=1` collects at every safepoint, `SF_GC_STATS=1` prints the
+   counters.
 6. **`Drop` keeps no semantics of its own, and the collector uses none.** The one
    `Drop` with meaning is `Drop for Function`, which removes the function's
    prototype/static table entry; the collector never relies on it to decide
@@ -148,12 +159,14 @@ Skipping a step is not an option: each one is what makes the next one provable.
 | test262/WPT harnesses (step 7) | not started |
 
 Measured the same day, release, one interpreter (`docs/standards/gc.md` has the
-raw output): the 100 000-call leak above grows **2 512 KB** instead of
-**142 864 KB**; the witness grows 368 KB and a pass reclaims 0 containers on it; a
-20 s sustained run (19.66 M calls) grows 2 752 KB; a 40 s sampled run holds RSS at
-7 296 KB over 42.9 M calls. Five of the six documented cycle shapes return to
+raw output): the 100 000-call leak above grows **2 128 KB** instead of
+**142 864 KB**; the witness grows 432 KB and a pass reclaims 0 containers on it; a
+20 s sustained run (19.47 M calls) grows 2 736 KB; a 30 s sampled run holds RSS at
+7 344 KB over 31.5 M calls. Five of the six documented cycle shapes return to
 baseline. A suspended generator is still not collected (its continuation is a
-Rust closure; its state is a `uid`-keyed thread-local).
+Rust closure; its state is a `uid`-keyed thread-local). The pause is bounded by
+`SF_GC_SLICE`, not by the heap: 0.8–1.0 ms at 100 k, 300 k and 1 M live
+containers, against 6.4 / 17.2 / 60 ms for a pass over the whole heap.
 
 ## Consequences
 
@@ -163,8 +176,9 @@ Rust closure; its state is a `uid`-keyed thread-local).
   `swiftforge-webapi`, `swiftforge-page` and `swiftforge-ffi` suites pass, and a
   stress mode that collects at every safepoint computes the same answers as the
   default policy (`tests/gc.rs::a_program_computes_the_same_under_stress_collection`).
-- **Cost.** The bookkeeping is per allocation and the pass is linear in the live
-  set. Against `main` in the same release profile: +10.6 % on a non-leaking
+- **Cost.** The bookkeeping is per allocation, and the pass trades coverage for
+  a bounded pause (a cluster wider than one window needs an explicit collection).
+  Against `main` in the same release profile: +10.6 % on a non-leaking
   closure loop (566 → 627 ns per call) and +12.9 % on an allocation-heavy literal
   loop (800 → 903 ns). The plan's `≤ 2 %` budget for step 1 is **not met and not
   demonstrated**: Speedometer was not run, because `/tmp/speedo` is absent and its

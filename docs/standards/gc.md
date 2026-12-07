@@ -18,23 +18,30 @@ on `e94b7ed` + this work, release profile, Apple Silicon.
 | Adaptive allocation budget, `SF_GC_THRESHOLD`, `SF_GC_STRESS` | ✅ | `gc::threshold`, `gc::set_threshold`, `gc::set_stress` | probe `sustained`/`watch` vs pinned thresholds |
 | Reclaimed containers have their slots cleared (`props`, `elements`, `proto`, `boxed`, `proxy`, scope bindings, promise reactions) | ✅ | `sweep_object`, `sweep_scope`, `sweep_promise` | the leak probe's flat RSS |
 | Function tables (`FnEntry`) treated as edges of their function | ✅ | `runtime/proto.rs::fn_entry_values` | `class+method` and `class+static` shapes |
-| Dead `Weak` handles pruned every 4 096 allocations | ✅ | `Registry::prune` | control probe: 368 KB instead of 7.4 MB |
+| Dead `Weak` handles pruned every 4 096 allocations | ✅ | `Registry::prune_some` (bounded window) | control probe: 432 KB instead of 7.4 MB |
+| **Bounded pass**: a candidate window, a bounded registry prune, a per-container edge cap | ✅ | `collect_inner`, `prune_window`, `MAX_EDGES_PER_NODE` | `gc_probe pause`: **0.8–1.0 ms** at 100 k, 300 k and 1 M live containers |
 | `WeakRef`, `FinalizationRegistry`, `WeakMap`/`WeakSet` semantics (step 5) | ❌ | — | `WeakMap` entries are still strong; `js.md` row unchanged |
 | Tracing heap, `ObjId`, `Handle`, `HandleScope`, `RootSet` (step 3) | ❌ | — | needs the bytecode VM (step 2) first |
-| Generational / incremental marking, write barriers, p99 pause target (step 4) | ❌ | — | a pass is one linear stop-the-world walk |
+| Generational / incremental marking, write barriers, p99 pause target (step 4) | ❌ | — | a pass is one stop-the-world window: bounded, but not preemptible |
 | Bytecode VM, JIT (steps 2 and 6) | ❌ | — | tree-walking evaluator, monomorphic inline cache |
 | test262 / WPT harnesses (step 7) | ❌ | — | no suite is wired |
 
 ## How a pass works
 
-1. **Candidates.** The thread-local registry holds one `Weak` per container. A
-   pass prunes the dead handles, then takes one strong reference per survivor so
-   nothing else can free it mid-pass. It records each candidate's
-   `Rc::strong_count` **before** its own reference exists.
+1. **Candidates — a window, not the heap.** The thread-local registry holds one
+   `Weak` per container. A pass prunes a bounded window of it, then takes the next
+   window of at most `SF_GC_SLICE` candidates (20 000 by default) starting at a
+   cursor that advances, so consecutive passes cover the whole heap in turn. It
+   takes one strong reference per candidate so nothing else can free it mid-pass,
+   and records each candidate's `Rc::strong_count` **before** its own reference
+   exists. A full pass (`collect()`, i.e. an explicit `collect_garbage()`) takes
+   the whole registry instead.
 2. **Edges.** Every candidate's own slots are read: object `props`/`getters`/
    `elements`/`proto`/`boxed`/`proxy`; a function's `closure` plus the values in
    its `FnEntry` (prototype object, statics, accessors); a scope's bindings,
-   `arguments` and parent; a promise's value, reactions and properties.
+   `arguments` and parent; a promise's value, reactions and properties. A
+   container with more than 16 384 slots contributes no edge at all (everything it
+   points at stays rooted), so one huge array cannot make a pass unbounded.
 3. **External counts.** Each edge that lands on a candidate is subtracted from
    that candidate's count. What remains is a reference from outside the
    candidate set — a Rust local, an interpreter field, a thread-local table, a
@@ -46,9 +53,57 @@ on `e94b7ed` + this work, release profile, Apple Silicon.
    `Rc<Function>` is immutable, so its `closure` edge is never cleared: it goes
    when the scope that binds it is cleared, or when its last external holder
    releases it.
+5. **Prune.** A full pass prunes the registry; a bounded pass prunes as many
+   entries as it examined. Either way the freed handles are dropped then, so the
+   work stays proportional to the window.
 
 The pass can only be too conservative. It never subtracts a reference it did not
-read out of a candidate's own slot, so live data cannot be freed by mistake.
+read out of a candidate's own slot, so live data cannot be freed by mistake — and
+a candidate left outside the window is exactly that: a reference the pass did not
+read, which keeps its target alive.
+
+### What the window costs
+
+A garbage cluster is reclaimed only by a pass that sees **all** of it: as long as
+one container of the cluster is outside the window, that container's reference
+into the window raises the count of every container it points at, and the pass
+keeps them. Clusters of two or three containers — the leak shapes this work
+started from — are collected by any window that contains them, and the cursor
+makes sure the whole heap is covered. A cluster wider than one window is only
+reclaimed by an explicit `collect_garbage()`, which walks everything and is
+O(live); that is the deal the bounded pause buys, and it is pinned by
+`tests/gc.rs::a_cluster_wider_than_the_window_is_only_reclaimed_by_a_full_pass`.
+
+## Pause
+
+What one pass costs while `N` containers stay alive and the heap keeps
+allocating. `gc_probe pause <live>` builds `live` objects retained in a global
+array, pins the allocation budget so passes fire during a further 5 000
+allocating calls (that is the `max_pass_ms` column), then times one explicit full
+pass. Same process, release, 2026-12-07.
+
+| Live containers | max pass, no bound (`SF_GC_SLICE=100000000`) | max pass, slice 20 000 (default) | max pass, slice 5 000 |
+|---|---|---|---|
+| 100 000 | 6.43 ms | **0.78 ms** | 0.22 ms |
+| 300 000 | 17.24 ms | **1.02 ms** | 0.28 ms |
+| 1 000 000 | 59.71 ms | **0.94 ms** | 0.27 ms |
+
+The bounded column is flat: the pause follows the slice, not the size of the heap
+(13 to 63 times shorter at 1 M). Before the bound, a pass at 1 M live containers
+was 57–69 ms, i.e. four dropped frames at 60 fps; the frame budget is 16.7 ms.
+The explicit full pass still costs what it costs — 6.4 / 17.2 / 60 ms for
+1e5 / 3e5 / 1e6 live containers — and that is the point: the host asks for it.
+On the leak workload the same counters read `pass_ms_last=0.52 pass_ms_max=1.12`
+over 100 000 calls, and a 30 s sampled run reports `pass_ms_max=4.76` over
+31.5 million calls with fewer than 2 000 live containers (the outliers are one
+process being descheduled, not a bigger pass).
+
+```sh
+cargo run --release -p swiftforge-js --example gc_probe -- pause 100000
+cargo run --release -p swiftforge-js --example gc_probe -- pause 1000000
+SF_GC_SLICE=5000 cargo run --release -p swiftforge-js --example gc_probe -- pause 1000000
+SF_GC_SLICE=100000000 cargo run --release -p swiftforge-js --example gc_probe -- pause 1000000
+```
 
 ## Measurements
 
@@ -57,11 +112,11 @@ read out of a candidate's own slot, so live data cannot be freed by mistake.
 | Run | Command | Result |
 |---|---|---|
 | Leak, before this work (`e94b7ed`) | `gc_probe leak 100000` | **+142 864 KB** (139.5 MiB), **1 463 B/call** |
-| Leak, now | `gc_probe leak 100000` | **+2 512 KB (2.5 MB)**, **26 B/call**, flat after 25 000 calls |
+| Leak, now | `gc_probe leak 100000` | **+2 128 KB (2.1 MB)**, **21 B/call**, flat after 25 000 calls |
 | Witness, before | `gc_probe control 100000` | +48 KB |
-| Witness, now | `gc_probe control 100000` | **+368 KB**, `reclaimed=0` — the collector has nothing to reclaim |
-| Sustained 20 s | `gc_probe sustained 20` | 19 660 000 calls, **+2 752 KB**, 11 794 passes, 58 981 686 containers reclaimed |
-| Sampled 40 s | `gc_probe watch 40 /tmp/gc-watch.csv` | RSS **7 296 KB flat** for the whole run, 42 910 879 calls, `result=ok` |
+| Witness, now | `gc_probe control 100000` | **+432 KB**, `reclaimed=0` — the collector has nothing to reclaim |
+| Sustained 20 s | `gc_probe sustained 20` | 19 471 192 calls, **+2 736 KB**, 11 681 passes, 58 416 573 containers reclaimed, `pass_ms_max=4.62` |
+| Sampled 30 s | `gc_probe watch 30 /tmp/gc-watch.csv` | RSS **7 344 KB flat** for the whole run, 31 527 420 calls, `pass_ms_max=4.76`, `result=ok` |
 | Shape: block | `gc_probe shapes 20000` | 829 → **207 containers** after a pass |
 | Shape: `class` + method | same | 707 → **207** |
 | Shape: `class` + static only | same | 707 → **207** |
@@ -70,8 +125,9 @@ read out of a candidate's own slot, so live data cannot be freed by mistake.
 | Shape: suspended generator | same | 80 612 → **80 612** — **still leaks**, see below |
 
 The final leak run's own counters: `objects=1037 functions=1201 scopes=1017
-promises=0 live_bytes=484552 alloc=606211 collections=60 reclaimed=299952`, in
-111 ms — 5.46 million allocations per second.
+promises=0 live_bytes=484552 alloc=606211 collections=60 reclaimed=299952
+examined=5213 pass_ms_last=0.52 pass_ms_max=1.12`, in 109 ms — 5.5 million
+allocations per second.
 
 ### Cost
 
@@ -96,6 +152,7 @@ pointer bump instead of four `Rc` words plus a registry entry).
 |---|---|
 | `SF_GC_THRESHOLD=<n>` | Pin the collection budget to `n` allocations instead of the adaptive `live containers` clamped to 10 000–100 000 |
 | `SF_GC_STRESS=1` | Collect at every safepoint (slow; the correctness mode) |
+| `SF_GC_SLICE=<n>` | Candidates one pass may examine (default 20 000). This is the pause knob: the table above is 0.8–1.0 ms at 20 000 and 0.2–0.3 ms at 5 000, whatever the size of the heap |
 | `SF_GC_STATS=1` | Print the counters on every pass |
 
 ## What still leaks
@@ -119,10 +176,12 @@ Ordered by how much they matter on a real page.
 4. **Per-interpreter built-ins.** Each `Interpreter` installs its own globals;
    a script that never lets go of one retains its cluster. On a page this is
    small, but a WPT harness that builds thousands of interpreters pays for it.
-5. **Not incremental.** A pass walks the whole live set, so a page with a million
-   live containers has a collection pause proportional to that. ADR 0042 step 4
-   is where pauses come under a budget; until then the adaptive threshold is the
-   only protection.
+5. **Bounded, not incremental.** A pass examines a window (`SF_GC_SLICE`) and is
+   not preemptible: it stops the world for ~1 ms at the default slice, whatever
+   the heap, and the same for a bounded prune. What it buys that with is
+   coverage: a garbage cluster wider than one window waits for an explicit
+   `collect_garbage()`, which is O(live) (60 ms at 1 M live containers). ADR 0042
+   step 4 (incremental marking with write barriers) is what removes the window.
 6. **`thrown_values`** (`Interpreter`) appends a `(message, Value)` per thrown
    exception and is only cleared per `run`; a long synchronous task that throws
    repeatedly retains those values.
@@ -158,7 +217,7 @@ or passes the renderer's 1 GiB cap.
 | 1 | Cycle collector (trial deletion), safepoints, adaptive budget | **done** (five of six shapes; generator states open) |
 | 2 | Bytecode VM, explicit frames, AST evaluator kept as oracle | not started |
 | 3 | Compact `Value`, `Heap`, `ObjId`, `Handle`, `RootSet`, tracing mark-sweep | not started |
-| 4 | Generational + incremental, write barriers, p99 < 5 ms | not started |
+| 4 | Generational + incremental, write barriers, p99 < 5 ms | not started (the window keeps a pass at ~1 ms, bounded but not preemptible) |
 | 5 | `WeakRef`, `FinalizationRegistry`, real `WeakMap`/`WeakSet`, host finalizers | not started |
 | 6 | Baseline JIT, then an optimizing tier with deoptimization | not started |
 | 7 | test262 and a WPT subset, score published | not started |

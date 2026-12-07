@@ -256,3 +256,32 @@ Changed, **tous dans `swiftforge-js`** (rien hors périmètre) :
   rouge sur `main` à `b37e15f`** (vérifié en stashant mes changements). Il passe
   maintenant, en collectant explicitement avant l'assertion ; la raison est dans
   le commentaire du test.
+
+### Pause bornée — mesure puis borne du travail par passe (2026-12-07, suite)
+
+Toujours dans `swiftforge-js` (rien hors périmètre) : `runtime/gc.rs`,
+`examples/gc_probe.rs` (scénario `pause`, colonnes `examined`/`pass_ms_*`),
+`tests/gc.rs` (2 tests de la borne), docs.
+
+`gc_probe pause <live>` retient N conteneurs, fixe le budget d'allocation pour que
+des passes tournent pendant 5 000 appels qui allouent, et chronomètre une passe
+explicite complète. **Avant la borne** : 6,43 ms (100 k vivants), 17,24 ms
+(300 k), 59,71 ms (1 M) — quatre images perdues à 60 fps. **Après** :
+**0,78 / 1,02 / 0,94 ms** avec la fenêtre par défaut (`SF_GC_SLICE=20000`),
+0,22 / 0,28 / 0,27 ms avec 5 000 : plat, la pause suit la fenêtre, plus la taille
+du tas.
+
+Trois bornes, toutes du côté sûr (on garde, on ne libère pas) :
+- `SF_GC_SLICE` candidats examinés par passe, curseur tournant ; un candidat hors
+  fenêtre est une référence non lue, donc ses cibles restent vivantes.
+- élagage du registre par fenêtre (`prune_window`, `swap_remove`) au lieu d'un
+  `retain` complet : c'était ~4 ms à 1 M et indépendant de la fenêtre.
+- 16 384 slots lus au plus par conteneur : un tableau d'un million d'éléments ne
+  rend plus une passe non bornée (il ne contribue alors aucune arête).
+
+Coût : un cycle mort plus large qu'une fenêtre n'est récupéré que par
+`collect_garbage()` (O(live), ~60 ms à 1 M vivants), testé par
+`tests/gc.rs::a_cluster_wider_than_the_window_is_only_reclaimed_by_a_full_pass`.
+Fuite 100 k appels : **2 128 KB (21 o/appel)** ; témoin +432 KB ; `sustained 20`
+(19,47 M appels) +2 736 KB ; `watch 30` RSS constant 7 344 KB, `pass_ms_max=4,76`
+sur 31,5 M appels. Suites js / webapi / page / ffi vertes, mode stress vert.

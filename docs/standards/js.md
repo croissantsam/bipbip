@@ -163,16 +163,22 @@ Implemented in `swiftforge-webapi`; see `docs/standards/html.md` and the
   slots are cleared. Passes run at safepoints — a returning user call, the end of
   a microtask drain, the end of a run — when the allocation budget is spent, never
   on every call. The budget is adaptive (the live container count, clamped to
-  10 000–100 000 allocations); `SF_GC_THRESHOLD` pins it, `SF_GC_STRESS=1`
+  10 000–100 000 allocations); a pass examines a bounded window of at most
+  `SF_GC_SLICE` candidates (20 000 by default) and prunes a bounded window of the
+  registry, so its cost follows the window and not the heap: **0.8–1.0 ms** at
+  100 000, 300 000 and 1 000 000 live containers (0.2–0.3 ms at `SF_GC_SLICE=5000`),
+  against 6 / 17 / 60 ms for a pass over the whole heap; a garbage cluster wider
+  than one window is only reclaimed by an explicit `collect_garbage()`, which is
+  O(live). `SF_GC_THRESHOLD` pins the budget, `SF_GC_STRESS=1`
   collects at every safepoint, `SF_GC_STATS=1` prints the counters, and
   `Interpreter::collect_garbage()`/`gc_stats()` expose both to a host.
   Measured with `examples/gc_probe.rs`, release, one interpreter (2026-12-07):
   100 000 calls of `function make(){ function C(){} C.prototype.marker = 1; } make();`
-  grow RSS by **2 512 KB (2.5 MB, 26 bytes per call)** against **142 864 KB
+  grow RSS by **2 128 KB (2.1 MB, 21 bytes per call)** against **142 864 KB
   (1 463 bytes per call)** before, and the growth is flat after 25 000 calls; the
-  witness with the cycle broken by hand grows **368 KB** and a pass reclaims
-  **0** containers on it. A 20 s sustained run (19.66 million calls) grows
-  **2 752 KB**; a 40 s sampled run holds RSS at **7 296 KB** over 42.9 million
+  witness with the cycle broken by hand grows **432 KB** and a pass reclaims
+  **0** containers on it. A 20 s sustained run (19.47 million calls) grows
+  **2 736 KB**; a 30 s sampled run holds RSS at **7 344 KB** over 31.5 million
   calls. The six shapes: a declaration in a block, `class` + method, `class` +
   static only, an object literal that captures the function, and a `for..of`
   binding all return to the interpreter's baseline (207 containers after 20 000
@@ -187,8 +193,8 @@ Implemented in `swiftforge-webapi`; see `docs/standards/html.md` and the
   (its mirror is absent, so the tests skip), so the plan's `≤ 2 %` regression
   budget is **not demonstrated**. Still open: no `WeakRef`/`FinalizationRegistry`
   and `WeakMap`/`WeakSet` entries are still strong (step 5); no bytecode, so a
-  tracing collector is not possible yet (steps 2–3); the pass is not incremental
-  and is linear in the live set; suspended generators, native closure captures and
+  tracing collector is not possible yet (steps 2–3); the pass is not incremental —
+  bounded, but it stops the world for its window; suspended generators, native closure captures and
   the thread-local host tables (`MODULE_CACHE`, symbol registry, observers,
   listeners, timers) are roots; `thrown_values` keeps one entry per throw until
   the next `run`.
