@@ -214,3 +214,39 @@ fn range_and_selection_reject_bad_arguments() {
         "function|function|function|TypeError|IndexSizeError|TypeError|IndexSizeError|TypeError"
     );
 }
+
+/// A native refusal named after a DOM exception (`IndexSizeError`,
+/// `NotFoundError`, `WrongDocumentError`) is still an `Error` object: no global
+/// constructor carries that name, so it takes the class's prototype — `instanceof
+/// Error` holds, `instanceof TypeError` does not, and the tag is `[object Error]`.
+#[test]
+fn web_dom_error_names_carry_the_error_class_and_prototype() {
+    let (_ctx, mut interp) = setup(HTML);
+    assert_eq!(
+        run(
+            &mut interp,
+            "function shape(e) {\
+               return [e.name, Object.prototype.toString.call(e),\
+                       String(Object.getPrototypeOf(e) === Error.prototype),\
+                       String(e instanceof Error),\
+                       String(e instanceof TypeError)].join('|');\
+             }\
+             var seen = [];\
+             var t = document.getElementById('a').firstChild;\
+             var r = document.createRange();\
+             try { r.setStart(t, 99); } catch (e) { seen.push(shape(e)); }\
+             var s = document.getSelection();\
+             s.addRange(document.createRange());\
+             var elsewhere = document.createRange();\
+             elsewhere.selectNode(document.getElementById('b'));\
+             try { s.removeRange(elsewhere); } catch (e) { seen.push(shape(e)); }\
+             s.removeAllRanges();\
+             var parsed = new DOMParser().parseFromString('<p>x</p>', 'text/html');\
+             var foreign = parsed.createRange();\
+             foreign.selectNodeContents(parsed.body);\
+             try { s.addRange(foreign); } catch (e) { seen.push(shape(e)); }\
+             seen.join(' && ')"
+        ),
+        "IndexSizeError|[object Error]|true|true|false && NotFoundError|[object Error]|true|true|false && WrongDocumentError|[object Error]|true|true|false"
+    );
+}
