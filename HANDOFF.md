@@ -42,3 +42,13 @@ Rien pour l'instant. Le collecteur/JS n'est pas touché.
   les offsets du texte source (aucun index inventé).
 - `position_fixed_boxes` ancre aussi un `fixed` imbriqué dans un autre `fixed`,
   contre le viewport.
+
+### Agent A — 2026-12-07 (correctif)
+
+`layout_document(doc, styles, width)` ne délègue plus avec `h = width` : sans
+hauteur de viewport connue, un `position: fixed` ancré par `bottom` se résout
+contre la hauteur du document mis en page (`root_box.rect.height`), jamais
+contre la largeur. Test : `the_plain_layout_api_anchors_fixed_bottom_to_the_document_height`
+(`swiftforge-layout/tests/position.rs`). Pour une hauteur réelle, utiliser
+`layout_document_in_viewport` (c'est ce que font `InteractivePage` et
+`pipeline::load_html`).

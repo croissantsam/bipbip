@@ -96,6 +96,30 @@ fn a_fixed_box_offsets_from_the_viewport_not_the_containing_block() {
 }
 
 #[test]
+fn the_plain_layout_api_anchors_fixed_bottom_to_the_document_height() {
+    let doc = parse("<div class='f'>f</div><div class='tall'>t</div>");
+    let sheet = parse_stylesheet(
+        ".f{position:fixed;bottom:20px;width:20px;height:20px}\
+         .tall{height:200px}",
+    );
+    let styles: HashMap<NodeId, swiftforge_css::ComputedStyle> = cascade(&doc, &sheet);
+    // The legacy signature only knows the width. Its fallback must not treat
+    // that width as the viewport height.
+    let root = layout_document(&doc, &styles, 400.0);
+    assert!(
+        (root.rect.height - 200.0).abs() < 1.0,
+        "the document is 200px tall: {}",
+        root.rect.height
+    );
+    let fixed = find(&root, "div", &doc).expect("the fixed box");
+    assert!(
+        (fixed.rect.y - 160.0).abs() < 1.0,
+        "bottom measures from the document bottom (200 - 20 - 20), not from the width: y={}",
+        fixed.rect.y
+    );
+}
+
+#[test]
 fn fixed_right_and_bottom_measure_from_the_viewport_edges() {
     let doc = parse("<div class='f'>f</div>");
     let sheet = parse_stylesheet(
