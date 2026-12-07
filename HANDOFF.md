@@ -378,3 +378,41 @@ l'allocateur, pas le registre.
 
 Le test du drop est resserré (20 000 handles, 40 000 allocations, < 10 %
 restants) : il échoue avec l'ancien taux fixe.
+
+### Ce que la fenêtre d'élagage coûte par allocation (2026-12-07, suite)
+
+Mesure demandée : `SF_GC_THRESHOLD=1000000000 gc_probe drop 1000000`, en
+chronométrant chaque lot de 20 000 itérations et en lisant `gc::prune_stats()`
+entre les lots (positions visitées, temps d'élagage total, pire tick). Le probe
+compte désormais les conteneurs réels (`gc::allocated()`) : une itération en
+alloue deux, donc les anciens « 140 000 allocations » valent 280 007 conteneurs.
+
+Phase de balayage (plafond 16 384) : 280 007 conteneurs, 230 ns/conteneur dont
+**90,8 ns d'élagage (39,5 %)**, ticks typiques 285–472 µs. Phase stable : 145 ns
+dont 8,2 ns (5,7 %). Le budget proportionnel coûtait donc 25 ns de plus par
+conteneur que le régime établi, et un tick de 0,3 ms.
+
+Le pic dépassait la cible de ~0,1 ms : plafond abaissé à **4 096**. Même run
+maintenant : 1 040 026 conteneurs, 171 ns/conteneur dont **33,4 ns d'élagage
+(19,5 %)**, ticks typiques **57–151 µs** ; stable 146 ns dont 8,4 ns. Table du
+plafond dans `gc.md` (16 384 / 8 192 / 4 096 / 2 048 / 1 024).
+
+Le prix, dit franchement : le million se vide en 520 000 allocations (passes
+coupées) / 440 000 (défaut) au lieu de 140 000, soit 3,1× plus d'allocations et
+~2,3× plus de temps de récupération (150 ms contre 64 ms) pour un pire tick 2,5×
+plus petit. Sous 4 096, la queue de 4 096 handles que le tick visite toujours
+coûte ~0,1 ms à elle seule : 2 048 double les allocations pour presque rien,
+1 024 les quadruple (2 M d'allocations).
+
+Ce que le plafond ne règle pas : chaque run a **un** tick de 6,9–8,7 ms, à un
+point aléatoire (~1/3 du balayage), de taille identique de 1 024 à 16 384 avec un
+quart des positions visitées. Ce n'est donc pas le travail de la fenêtre —
+probablement l'allocateur qui rend les `Rc` boxes d'un coup — et c'est documenté
+comme le pire temps d'allocation mesuré, pas passé sous silence.
+
+Non-régressions : churn 1 M / 12 s **+5 488 KB** (1 003 647 handles pour
+1 000 023 vivants) ; drop 1 M RSS 805 → 821 → 791 MB (défaut 806 → 822 → 793) ;
+300 k défaut 140 000 allocations ; 12 tests GC verts, mode stress vert.
+
+Knobs : `SF_GC_SWEEP` (plafond du balayage), `gc::prune_stats()`,
+`gc::reset_prune_stats()`, `gc::allocated()`.

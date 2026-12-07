@@ -199,13 +199,19 @@ containers, against 6.4 / 17.2 / 60 ms for a pass over the whole heap.
   run. `gc_probe churn` and
   `tests/gc.rs::the_periodic_prune_keeps_up_with_a_churning_heap` pin it.
   The rotating window is sized by the backlog it observed (tracked × dead
-  fraction / 4, capped at 16 384 handles per tick) and shared by vector size,
+  fraction / 4, capped at 4 096 handles per tick) and shared by vector size,
   because the opposite case — a program that drops a million containers in one
   statement — otherwise waits for a lap of the registry: 1 M handles cleared in
-  **140 000 allocations** instead of 4.66 M (7.96 M with the passes pinned off).
-  The cap is what keeps this from becoming a pause: the sweep runs inside an
-  allocation, so it may spend a fraction of a millisecond, never a lap of the
-  heap. `gc_probe drop` and
+  **440 000 allocations** instead of 4.66 M (520 000 instead of 7.96 M with the
+  passes pinned off). The cap is a measured latency decision: at 16 384 a tick
+  charged 285–472 µs to one allocation and the million cleared in 140 000
+  allocations; at 4 096 the tick's own work is ~0.1 ms (the 4 096 sweep positions
+  plus the 4 096 tail ones, 33 ns of prune per container allocated during the
+  sweep against 8 ns once the shells are gone), and the 3× extra allocations are
+  the price. The tail floors the tick at ~0.1 ms whatever the cap. One tick per
+  run still takes 7–9 ms at every cap from 1 024 to 16 384 (it does not scale
+  with the window, so it is the allocator, not the prune); `gc.md` reports it
+  rather than hiding it. `gc_probe drop` and
   `tests/gc.rs::the_rotating_sweep_clears_handles_dropped_in_one_go` pin it.
 - **Rejected alternatives.** A shadow stack over Rust frames (unmaintainable, one
   omission is a silent use-after-free). Per-call collection (measured at +1.8 % to

@@ -57,9 +57,11 @@ on `e94b7ed` + this work, release profile, Apple Silicon.
    entries as it examined. Either way the freed handles are dropped then, so the
    work stays proportional to the window. The periodic prune on the allocation
    path (every 4 096 allocations) is what keeps the registry free of shells
-   between passes: it visits the handles added since the previous tick plus
-   `SWEEP_PER_TICK` from the rotating cursor — one `Weak::strong_count` per
-   allocation at worst, and nothing that depends on the size of the heap.
+   between passes: it visits the handles added since the previous tick plus a
+   rotating window sized by the backlog it is behind on (1 024 positions, up to
+   4 096), so a steady churn costs about one `Weak::strong_count` per allocation
+   and a mass drop is swept at a few handles per allocation. What that charges an
+   allocation is measured in "What the window costs per allocation" below.
 
 The pass can only be too conservative. It never subtracts a reference it did not
 read out of a candidate's own slot, so live data cannot be freed by mistake — and
@@ -121,26 +123,32 @@ handles fall below 1 % of 1 000 022):
 
 | Configuration | Handles gone at | RSS before → after the drop → settled |
 |---|---|---|
-| Rotating sweep alone (`SF_GC_THRESHOLD=1000000000`, no pass) | **140 000 allocations** | 805 → 821 → **791 MB** |
-| Default policy | **140 000 allocations** | 805 → 821 → **791 MB** |
-| `SF_GC_SLICE=5000` | 140 000 allocations | 805 → 821 → 791 MB |
+| Rotating sweep alone (`SF_GC_THRESHOLD=1000000000`, no pass) | **520 000 allocations** | 805 → 821 → **791 MB** |
+| Default policy | **440 000 allocations** | 806 → 822 → **793 MB** |
+| `SF_GC_SLICE=5000` | 500 000 allocations | 805 → 821 → 792 MB |
 | Same run with the fixed-rate window (before) | 4 660 000 / 7 960 000 allocations | 806 → 822 → 792 MB |
-| 300 000 containers, default policy | 60 000 allocations | 244 → 252 → 253 MB |
+| 300 000 containers, default policy | 140 000 allocations | 244 → 252 → 253 MB |
 
-A million dropped handles now take **140 000 allocations** instead of 4.66 M
-under the default policy, and 140 000 instead of 7.96 M with the passes pinned
-off — 33 and 57 times fewer — because the rotating window is sized by the backlog
-it is behind on: `tracked × dead_fraction / 4` handles per tick, floored at
-1 024 and capped at 16 384 (a fraction of a millisecond, since it runs inside an
-allocation). The dead fraction comes from the previous window itself (removed /
-visited), so the sweep accelerates on its own when a mass drop fills the registry
-with shells and drops back to its floor as soon as the windows stop finding dead
-handles. The budget is also shared by vector size now: an equal quarter per
-vector spent three quarters of the window on the functions, scopes and promises a
-program barely fills.
+A million dropped handles take **440 000 allocations** instead of 4.66 M under
+the default policy, and 520 000 instead of 7.96 M with the passes pinned off —
+10 and 15 times fewer — because the rotating window is sized by the backlog it is
+behind on: `tracked × dead_fraction / 4` handles per tick, floored at 1 024 and
+capped at 4 096. The dead fraction comes from the previous window itself (removed
+/ visited), so the sweep accelerates on its own when a mass drop fills the
+registry with shells and drops back to its floor as soon as the windows stop
+finding dead handles. The budget is also shared by vector size: an equal quarter
+per vector spent three quarters of the window on the functions, scopes and
+promises a program barely fills.
+
+The cap is a latency decision, measured below: at 16 384 a tick charged
+285–472 µs to one allocation and the million cleared in 140 000 allocations; at
+4 096 the tick's own work is ~0.1 ms and the million clears in 440 000. The trade
+is stated rather than hidden — recovery pays 3.1× more allocations and ~2.3× more
+wall time (150 ms against 64 ms of churn-rate allocation) to make its worst
+allocation 2.5× smaller.
 
 This is what makes the tail of a mass drop cheap — 300 000 containers clear in
-60 000 allocations — but it is still a tail: the `Rc` boxes are held until the
+140 000 allocations — but it is still a tail: the `Rc` boxes are held until the
 sweep reaches them, and a heap that drops its whole set and then stops allocating
 altogether (no ticks, no passes) keeps the shells until it allocates again. That
 is the documented cost of a prune that keeps up with steady churn without walking
@@ -152,13 +160,69 @@ frees its contents (−13 MB: 822 → 791 MB is the 1.5 % a million empty object
 hold), and pruning the handles frees the `Rc` boxes — `gc_stats()` ends at
 `objects=21`, so the memory really is released — but the allocator keeps the pages
 on this platform. A page that drops a large object graph therefore does not see
-its RSS fall; what it gets back is reusable heap, and only after those 4.7–8 M
+its RSS fall; what it gets back is reusable heap, and only after those 0.44–2 M
 allocations.
 
 ```sh
 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
 SF_GC_THRESHOLD=1000000000 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
 SF_GC_SLICE=5000 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
+```
+
+### What the window costs per allocation
+
+The window runs inside an allocation, so what it charges one allocation is the
+number that matters, not the total. `gc_probe drop` times every 20 000-iteration
+batch and reads the prune's own counters (`gc::prune_stats()`) between batches:
+positions visited, time spent, the longest single tick. With the passes pinned
+off (`SF_GC_THRESHOLD=1000000000`) the sweep is the only thing clearing shells:
+
+| Phase | Containers allocated | ns per container, whole batch | of which prune | prune share | Longest tick |
+|---|---|---|---|---|---|
+| Sweep, 16 384 cap (before) | 280 007 | 230 | 90.8 | 39.5 % | 285–472 µs (plus the one-off below) |
+| Stable after it | 8 000 200 | 145 | 8.2 | 5.7 % | 121 µs |
+| Sweep, 4 096 cap (now) | 1 040 026 | 171 | 33.4 | 19.5 % | 57–151 µs (plus the one-off below) |
+| Stable after it | 8 000 200 | 146 | 8.4 | 5.7 % | 140 µs |
+
+The probe's `allocations` counter is nominal (20 000 per batch, one per loop
+iteration); an iteration allocates two containers — the object and a scope — so
+the throughput columns count containers with `gc::allocated()`. The stable phase
+is the same program once the shells are gone: the window falls back to its
+1 024-position floor plus the tail, and costs 8 ns per container, ~6 % of the
+allocation. During the recovery it is 33 ns per container — 25 ns more than
+stable, a `Weak::strong_count` and usually a `swap_remove` for every four or
+five containers allocated — and 91 ns at the old 16 384 cap.
+
+What the cap buys, same run, `SF_GC_SWEEP=<n>`:
+
+| `MAX_SWEEP_PER_TICK` | Allocations to clear 1 M | Containers allocated | Mean prune ns/container | Longest tick, typical batches | Sweep phase wall time |
+|---|---|---|---|---|---|
+| 16 384 (before) | 140 000 | 280 007 | 90.8 | 285–472 µs | 64 ms |
+| 8 192 | 260 000 | 520 013 | 61.4 | 180–343 µs | 104 ms |
+| **4 096 (now)** | **520 000** | **1 040 026** | **33.4** | **57–151 µs** | **178 ms** |
+| 2 048 | 1 000 000 | 2 000 050 | 21.5 | 66–175 µs | 312 ms |
+| 1 024 | 2 000 000 | 4 000 100 | 13.3 | not sampled | 572 ms |
+
+Sweep phase wall time is the mean ns per container times the containers, i.e.
+what the churn-rate allocation spends before the shells are gone. The total prune
+work barely moves (25 ms at 16 384, 35 ms at 4 096, 53 ms at 1 024): what the
+smaller window changes is where it lands. 4 096 is the knee — the tick is the
+sweep window plus the tail's up-to-4 096 handles, and the tail alone costs
+~0.1 ms, so 2 048 halves the worst window and doubles the allocations the drop
+waits for with almost no tick gain; 1 024 doubles them again. Above it, 8 192 and
+16 384 push the tick past the 0.1 ms budget the pause work set.
+
+One caveat that the cap cannot fix: every run has exactly one tick of **7–9 ms**,
+at a random point about a third of the way through the sweep, with the same size
+at caps from 1 024 to 16 384 (6.9 / 8.2 / 7.4 / 8.7 ms) and a quarter of the
+positions visited. It does not scale with the window, so it is not the prune's
+work — most likely the allocator releasing the freed `Rc` boxes in one go — and
+it is reported here as the measured worst allocation rather than claimed away.
+
+```sh
+SF_GC_THRESHOLD=1000000000 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
+SF_GC_THRESHOLD=1000000000 SF_GC_SWEEP=8192 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
+SF_GC_THRESHOLD=1000000000 SF_GC_SWEEP=2048 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
 ```
 
 ## Pause
@@ -271,11 +335,11 @@ Ordered by how much they matter on a real page.
    step 4 (incremental marking with write barriers) is what removes the window.
 6. **A mass drop pays in allocations, not in RSS.** The periodic prune clears
    fresh shells at the rate they are created, and a workload that drops a large
-   retained set in one statement waits for the rotating sweep — 140 000
-   allocations for 1 M handles, 0.6 s of churn-rate allocation, because the window
-   grows with the backlog (capped at 16 384 handles per tick). What it cannot do
-   is give the RSS back: the boxes are released to the allocator, which keeps the
-   pages. Measured in “Dropping everything at once” above.
+   retained set in one statement waits for the rotating sweep — 440 000
+   allocations for 1 M handles, ~0.15 s of churn-rate allocation, because the
+   window grows with the backlog (capped at 4 096 handles per tick, ~0.1 ms). What
+   it cannot do is give the RSS back: the boxes are released to the allocator,
+   which keeps the pages. Measured in “Dropping everything at once” above.
 7. **`thrown_values`** (`Interpreter`) appends a `(message, Value)` per thrown
    exception and is only cleared per `run`; a long synchronous task that throws
    repeatedly retains those values.
