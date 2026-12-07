@@ -300,6 +300,38 @@ fn the_periodic_prune_keeps_up_with_a_churning_heap() {
     );
 }
 
+/// The other half of the prune's job: containers dropped all at once leave only
+/// old handles, which the rotating sweep reaches at a fixed rate instead of the
+/// tail. The probe measures 1 M of them cleared in 8 M allocations with no pass
+/// and 4.7 M with the default policy, i.e. a few allocations per dropped handle;
+/// this pins the rate on a set small enough to run in a test.
+#[test]
+fn the_rotating_sweep_clears_handles_dropped_in_one_go() {
+    gc::set_stress(false);
+    gc::set_threshold(1_000_000_000);
+    let mut interp = interpreter();
+    run(
+        &mut interp,
+        "var gone = []; for (let i = 0; i < 20000; i++) { gone.push({ i: i }); }",
+    );
+    let held = gc::tracked()[0];
+    assert!(held > 19_000, "the dropped set did not register: {held}");
+    run(&mut interp, "gone = null;");
+
+    // 200 000 allocations that keep nothing, and no pass: only the sweep runs.
+    for _ in 0..10 {
+        run(
+            &mut interp,
+            "for (let j = 0; j < 20000; j++) { let o = { j: j }; }",
+        );
+    }
+    let left = gc::tracked()[0];
+    assert!(
+        left < held / 5,
+        "200 000 allocations left {left} of {held} dropped handles in the registry"
+    );
+}
+
 /// Objects, arrays, prototypes and maps that the program still references are
 /// untouched by a collection, and keep their identity.
 #[test]

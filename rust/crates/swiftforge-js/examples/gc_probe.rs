@@ -110,6 +110,7 @@ fn main() {
         "watch" => watch(n as u64, args.get(3).cloned()),
         "pause" => pause(n),
         "churn" => churn(n, args.get(3).and_then(|s| s.parse().ok()).unwrap_or(10.0)),
+        "drop" => drop_all(n),
         "leak" | "control" => run_program(&scenario, n, if scenario == "control" { CONTROL } else { LEAK }),
         other => {
             eprintln!(
@@ -237,6 +238,76 @@ fn churn(live: usize, seconds: f64) {
     println!(
         "tracked objects={} functions={} scopes={} promises={}",
         tracked[0], tracked[1], tracked[2], tracked[3]
+    );
+    print_stats("stats", &interp.gc_stats());
+}
+
+/// The case churn does not cover: `live` containers dropped **all at once**, so
+/// every dead handle is old and only the rotating sweep can reach it.
+///
+/// Prints the allocation index at which the registry's object handles fall below
+/// a hundredth of the retained set (that is where the `Rc` boxes are finally
+/// released), then the RSS, every 500 000 allocations. `SF_GC_THRESHOLD` pins the
+/// collection budget: pinned high, no pass runs and the number is the rotating
+/// sweep alone; at the default the bounded passes prune windows too.
+fn drop_all(live: usize) {
+    use swiftforge_js::runtime::gc;
+
+    let mut interp = interp();
+    let build = format!("var live = []; for (let i = 0; i < {live}; i++) live.push({{ tag: i }});");
+    interp
+        .run(&swiftforge_js::parse(&build).expect("parse"))
+        .expect("build");
+    let _ = interp.gc_stats();
+    let held = gc::tracked()[0];
+    let base = rss_kb();
+
+    // One statement, so nothing of the set is retained anywhere: the array, then
+    // its elements, go together.
+    interp
+        .run(&swiftforge_js::parse("live = null;").expect("parse"))
+        .expect("drop");
+    let after_drop = rss_kb();
+    println!(
+        "scenario=drop live={live} handles={held} base_rss_kb={base} rss_after_drop_kb={after_drop}"
+    );
+    println!("allocations,rss_kb,object_handles");
+
+    // Allocation pressure that keeps nothing: only the collector's own schedule
+    // decides when the shells go.
+    let churn = swiftforge_js::parse(
+        "for (let j = 0; j < 20000; j++) { let o = { j: j }; }",
+    )
+    .expect("parse");
+    let mut allocations = 0u64;
+    let mut next_report = 0u64;
+    let mut cleared_at: Option<u64> = None;
+    while allocations < 40_000_000 {
+        interp.run(&churn).expect("run");
+        allocations += 20_000;
+        let handles = gc::tracked()[0];
+        if cleared_at.is_none() && handles * 100 < held {
+            cleared_at = Some(allocations);
+            println!(
+                "cleared allocations={allocations} rss_kb={} handles={handles}",
+                rss_kb()
+            );
+        }
+        if allocations >= next_report {
+            println!("{allocations},{},{handles}", rss_kb());
+            next_report = allocations + 500_000;
+        }
+        if let Some(at) = cleared_at {
+            if allocations >= at + 4_000_000 {
+                break;
+            }
+        }
+    }
+    println!(
+        "FINAL allocations={allocations} cleared_at={} rss_kb={} handles={}",
+        cleared_at.map(|a| a.to_string()).unwrap_or_else(|| "not reached".into()),
+        rss_kb(),
+        gc::tracked()[0]
     );
     print_stats("stats", &interp.gc_stats());
 }
