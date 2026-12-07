@@ -35,8 +35,7 @@ Not a secure browser yet: frames exist and are painted, and a cross-site frame
 is isolated (its own sandboxed renderer, composited by the browser) when the
 embedder installs a frame loader — the Swift shell does. What is still open is
 the rest of phase 5: the full same-origin policy, permission prompts, CSP
-nonces/hashes, HSTS and per-renderer resource limits. Treat it as
-untrusted-input research software.
+nonces/hashes and HSTS. Treat it as untrusted-input research software.
 
 ## Trust boundaries
 
@@ -160,8 +159,13 @@ untrusted-input research software.
   open for the script-level paths.
 - Non-macOS platforms cannot confine the renderer yet; they fail closed (the
   renderer exits) rather than run unconfined.
-- Renderer resource limits (memory/CPU/node caps enforced by the browser) are
-  phase 5; the DOM node cap and step budget still live inside the renderer.
+- Renderer resource limits: the browser kills a renderer that exceeds its node
+  count, its resident memory or its per-document CPU budget, or that stops
+  answering while a document loads (ADR 0010, phase 5). Memory and CPU are the
+  OS's accounting of the child (`proc_pid_rusage`), not the renderer's own, and
+  the reason for the kill is shown on the crash page and in the shell. CPU is
+  bounded both here and inside the renderer by its synchronous step and
+  event-loop budgets.
 - Reference-counted JS memory (no GC) — long-running pages can grow unbounded
   within the node cap; cycles leak.
 - Parsers are subsets; fuzzing is not yet wired (planned: HTML/CSS/JS/URL).

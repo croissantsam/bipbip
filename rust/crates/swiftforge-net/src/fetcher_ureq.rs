@@ -26,6 +26,14 @@ use crate::response::Response;
 /// How long a whole chain — every hop of it — has to finish.
 const CHAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Whether a chain that has already made its request has spent its budget.
+///
+/// The only thing a reader can report is an IO error, so this is what separates
+/// a body that never arrived from a connection that broke while it did.
+fn budget_spent(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|at| Instant::now() >= at)
+}
+
 /// A ureq-backed fetcher. Cheap to clone (shares an agent/connection pool).
 #[derive(Clone)]
 pub struct UreqFetcher {
@@ -45,6 +53,11 @@ impl UreqFetcher {
     /// The budget is not per hop: ten redirects that each take four seconds
     /// would otherwise hold a navigation for forty. Each hop is left with what
     /// the deadline has not already spent, and the chain stops where it stands.
+    ///
+    /// A budget too long for the clock to represent is read as "no deadline"
+    /// rather than as a panic: only a caller handing over something like
+    /// `Duration::MAX` asks for that, and taking the engine down is no answer
+    /// to it.
     pub fn with_chain_timeout(timeout: Duration) -> Self {
         let config = ureq::Agent::config_builder()
             // Status codes are answers: keeping them out of the error path is
@@ -84,8 +97,9 @@ impl UreqFetcher {
     ) -> Result<(Response, Vec<(String, String)>), FetchError> {
         // One deadline for the chain: what a hop may spend is what the earlier
         // hops left of it, so a chain cannot outlive its budget by multiplying
-        // it by the number of redirects.
-        let deadline = Instant::now() + self.chain_timeout;
+        // it by the number of redirects. `None` is a budget the clock cannot
+        // reach, which is the same as having none.
+        let deadline = Instant::now().checked_add(self.chain_timeout);
         let mut current = url.to_string();
         let mut method = method;
         let mut body = body;
@@ -96,8 +110,8 @@ impl UreqFetcher {
         // that never had a body keeps whatever the page chose to send.
         let mut dropped_body = false;
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
+            let remaining = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+            if remaining.is_some_and(|left| left.is_zero()) {
                 return Err(FetchError::Timeout);
             }
             let parsed = url::Url::parse(&current).map_err(|e| FetchError::BadUrl(e.to_string()))?;
@@ -121,7 +135,7 @@ impl UreqFetcher {
                 .collect();
             macro_rules! call {
                 ($builder:expr) => {{
-                    let mut request = $builder.config().timeout_global(Some(remaining)).build();
+                    let mut request = $builder.config().timeout_global(remaining).build();
                     for (name, value) in &hop_headers {
                         request = request.header(*name, *value);
                     }
@@ -130,7 +144,7 @@ impl UreqFetcher {
             }
             macro_rules! send {
                 ($builder:expr) => {{
-                    let mut request = $builder.config().timeout_global(Some(remaining)).build();
+                    let mut request = $builder.config().timeout_global(remaining).build();
                     for (name, value) in &hop_headers {
                         request = request.header(*name, *value);
                     }
@@ -244,13 +258,22 @@ impl UreqFetcher {
                 continue;
             }
 
-            // Read the body.
+            // Read the body. Once the headers are in, ureq reports an expired
+            // budget as a plain IO error, like any other read failure: what
+            // tells the two apart is the clock, and a chain whose budget is
+            // spent ran out of time rather than meeting a broken connection.
             let mut body = Vec::new();
             http_resp
                 .into_body()
                 .into_reader()
                 .read_to_end(&mut body)
-                .map_err(|e| FetchError::Transport(e.to_string()))?;
+                .map_err(|e| {
+                    if matches!(e.kind(), std::io::ErrorKind::TimedOut) || budget_spent(deadline) {
+                        FetchError::Timeout
+                    } else {
+                        FetchError::Transport(e.to_string())
+                    }
+                })?;
 
             return Ok((
                 Response {
