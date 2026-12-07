@@ -121,16 +121,31 @@ handles fall below 1 % of 1 000 022):
 
 | Configuration | Handles gone at | RSS before → after the drop → settled |
 |---|---|---|
-| Rotating sweep alone (`SF_GC_THRESHOLD=1000000000`, no pass) | **7 960 000 allocations** | 805 → 821 → **791 MB** |
-| Default policy | **4 660 000 allocations** | 806 → 822 → **792 MB** |
-| `SF_GC_SLICE=5000` | 6 840 000 allocations | 805 → 821 → 791 MB |
+| Rotating sweep alone (`SF_GC_THRESHOLD=1000000000`, no pass) | **140 000 allocations** | 805 → 821 → **791 MB** |
+| Default policy | **140 000 allocations** | 805 → 821 → **791 MB** |
+| `SF_GC_SLICE=5000` | 140 000 allocations | 805 → 821 → 791 MB |
+| Same run with the fixed-rate window (before) | 4 660 000 / 7 960 000 allocations | 806 → 822 → 792 MB |
+| 300 000 containers, default policy | 60 000 allocations | 244 → 252 → 253 MB |
 
-The sweep clears a dropped handle in about 4.7 allocations under the default
-policy (8.0 alone), so the tail is **proportional to the set that was dropped**:
-1 M containers hold their `Rc` boxes for 2–3 seconds of allocation before the
-registry releases them. That is the documented cost of a prune that keeps up with
-steady churn without walking the heap; a generational scheme (ADR 0042 step 4)
-is what would make a mass drop cheap.
+A million dropped handles now take **140 000 allocations** instead of 4.66 M
+under the default policy, and 140 000 instead of 7.96 M with the passes pinned
+off — 33 and 57 times fewer — because the rotating window is sized by the backlog
+it is behind on: `tracked × dead_fraction / 4` handles per tick, floored at
+1 024 and capped at 16 384 (a fraction of a millisecond, since it runs inside an
+allocation). The dead fraction comes from the previous window itself (removed /
+visited), so the sweep accelerates on its own when a mass drop fills the registry
+with shells and drops back to its floor as soon as the windows stop finding dead
+handles. The budget is also shared by vector size now: an equal quarter per
+vector spent three quarters of the window on the functions, scopes and promises a
+program barely fills.
+
+This is what makes the tail of a mass drop cheap — 300 000 containers clear in
+60 000 allocations — but it is still a tail: the `Rc` boxes are held until the
+sweep reaches them, and a heap that drops its whole set and then stops allocating
+altogether (no ticks, no passes) keeps the shells until it allocates again. That
+is the documented cost of a prune that keeps up with steady churn without walking
+the heap; a generational scheme (ADR 0042 step 4) is what would make a mass drop
+free.
 
 The RSS column is its own finding: it does **not** come back. Dropping the set
 frees its contents (−13 MB: 822 → 791 MB is the 1.5 % a million empty objects
@@ -255,11 +270,12 @@ Ordered by how much they matter on a real page.
    `collect_garbage()`, which is O(live) (60 ms at 1 M live containers). ADR 0042
    step 4 (incremental marking with write barriers) is what removes the window.
 6. **A mass drop pays in allocations, not in RSS.** The periodic prune clears
-   fresh shells at the rate they are created, so a workload that drops a large
-   retained set in one statement waits for the rotating sweep: 1 M handles take
-   4.7 M allocations (8 M with the passes pinned off), and the RSS does not fall
-   afterwards because the allocator keeps the pages. Measured in “Dropping
-   everything at once” above; proportional to the set that was dropped.
+   fresh shells at the rate they are created, and a workload that drops a large
+   retained set in one statement waits for the rotating sweep — 140 000
+   allocations for 1 M handles, 0.6 s of churn-rate allocation, because the window
+   grows with the backlog (capped at 16 384 handles per tick). What it cannot do
+   is give the RSS back: the boxes are released to the allocator, which keeps the
+   pages. Measured in “Dropping everything at once” above.
 7. **`thrown_values`** (`Interpreter`) appends a `(message, Value)` per thrown
    exception and is only cleared per `run`; a long synchronous task that throws
    repeatedly retains those values.

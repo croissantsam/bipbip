@@ -173,9 +173,10 @@ Implemented in `swiftforge-webapi`; see `docs/standards/html.md` and the
   **+8.2 MB** above the live heap (`gc_probe churn 1000000 12`), and the dead
   handles the registry keeps between prunes stay within a few thousand. Dropping a
   large retained set is the inverse case: 1 M containers dropped in one statement
-  leave their `Rc` boxes to the rotating sweep for 4.7–8 M allocations, and RSS
-  does not fall afterwards (the allocator keeps the pages) — the memory is
-  released, but the heap only becomes reusable, not smaller. `SF_GC_THRESHOLD` pins the budget, `SF_GC_STRESS=1`
+  leave their `Rc` boxes to the rotating sweep, which sizes its window by the
+  backlog it observed (140 000 allocations for the million, 33 times fewer than a
+  fixed rate), and RSS does not fall afterwards (the allocator keeps the pages) —
+  the memory is released, but the heap only becomes reusable, not smaller. `SF_GC_THRESHOLD` pins the budget, `SF_GC_STRESS=1`
   collects at every safepoint, `SF_GC_STATS=1` prints the counters, and
   `Interpreter::collect_garbage()`/`gc_stats()` expose both to a host.
   Measured with `examples/gc_probe.rs`, release, one interpreter (2026-12-07):

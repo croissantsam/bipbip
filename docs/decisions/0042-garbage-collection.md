@@ -195,9 +195,18 @@ containers, against 6.4 / 17.2 / 60 ms for a pass over the whole heap.
   handles were simply still registered. The prune now visits the handles added
   since the previous tick (one `Weak::strong_count` per allocation, proportional
   to how fast shells appear rather than to how long a lap of the registry takes),
-  plus a small rotating sweep for containers that die old: **+8.2 MB** on the same
+  plus a rotating sweep for containers that die old: **+8.2 MB** on the same
   run. `gc_probe churn` and
   `tests/gc.rs::the_periodic_prune_keeps_up_with_a_churning_heap` pin it.
+  The rotating window is sized by the backlog it observed (tracked × dead
+  fraction / 4, capped at 16 384 handles per tick) and shared by vector size,
+  because the opposite case — a program that drops a million containers in one
+  statement — otherwise waits for a lap of the registry: 1 M handles cleared in
+  **140 000 allocations** instead of 4.66 M (7.96 M with the passes pinned off).
+  The cap is what keeps this from becoming a pause: the sweep runs inside an
+  allocation, so it may spend a fraction of a millisecond, never a lap of the
+  heap. `gc_probe drop` and
+  `tests/gc.rs::the_rotating_sweep_clears_handles_dropped_in_one_go` pin it.
 - **Rejected alternatives.** A shadow stack over Rust frames (unmaintainable, one
   omission is a silent use-after-free). Per-call collection (measured at +1.8 % to
   +2.5 % on the `spike/cycle-collector` attempt and it only recognised

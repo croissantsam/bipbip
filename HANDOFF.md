@@ -345,3 +345,36 @@ est bien libérée, mais le tas redevient réutilisable, pas plus petit).
 Nouveau test : `tests/gc.rs::the_rotating_sweep_clears_handles_dropped_in_one_go`
 (20 000 handles, 200 000 allocations sans passe, exige < 20 % restants) — fige le
 taux. 12 tests GC verts, suites js/webapi/page/ffi et mode stress verts.
+
+### Élagage proportionnel à l'arriéré (2026-12-07)
+
+Le balayage rotatif a maintenant une fenêtre pilotée par l'arriéré qu'il constate
+lui-même : `tracked × dead_fraction / 4` handles par tick, plancher 1 024,
+plafond 16 384 (une fraction de milliseconde, puisque ça tourne dans une
+allocation). `dead_fraction` vient de la fenêtre précédente (removed / visited),
+donc le balayage accélère seul quand un drop massif remplit le registre de coques
+et retombe au plancher dès que les fenêtres ne trouvent plus de morts. Le budget
+est aussi réparti **au prorata de la taille des vecteurs** : un quart égal par
+vecteur dépensait trois quarts de la fenêtre sur les fonctions, scopes et
+promesses qu'un programme remplit à peine.
+
+`gc_probe drop 1000000` (1 M de conteneurs lâchés d'un coup, puis allocations qui
+ne retiennent rien, relevé de l'index où les handles passent sous 1 %) :
+
+| | avant | après |
+|---|---|---|
+| politique par défaut | 4 660 000 allocations | **140 000** (33×) |
+| balayage seul (`SF_GC_THRESHOLD=1000000000`) | 7 960 000 | **140 000** (57×) |
+| `SF_GC_SLICE=5000` | 6 840 000 | 140 000 |
+| 300 000 conteneurs, défaut | — | 60 000 |
+
+Non-régressions : churn 1 M / 12 s +6 896 KB (contre +8 448) avec 1 001 963
+handles pour 1 000 023 vivants ; churn 100 k +4 176 KB ; pause 1,07–1,57 ms à
+1 M (contre 0,78–1,25 : le budget d'élagage d'une passe n'a pas changé, c'est la
+variance de la machine) ; fuite 2 064 KB / 21 o par appel ; témoin 400 KB ;
+suites js/webapi/page/ffi vertes, mode stress vert, `cargo check --workspace`
+propre. Le RSS après drop ne redescend toujours pas (821 → 791 MB) : ça, c'est
+l'allocateur, pas le registre.
+
+Le test du drop est resserré (20 000 handles, 40 000 allocations, < 10 %
+restants) : il échoue avec l'ancien taux fixe.
