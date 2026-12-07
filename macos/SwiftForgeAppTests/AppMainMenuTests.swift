@@ -47,6 +47,13 @@ final class AppMainMenuTests: XCTestCase {
         XCTAssertNil(reopen.target, "it travels the responder chain")
     }
 
+    func testTheSignetsMenuSitsBetweenViewAndWindow() throws {
+        let titles = AppMainMenu.build().items.map(\.title)
+        let view = try XCTUnwrap(titles.firstIndex(of: "View"))
+        let signets = try XCTUnwrap(titles.firstIndex(of: "Signets"))
+        XCTAssertEqual(signets, view + 1)
+    }
+
     func testTheViewMenuShowsTabsByNumber() throws {
         let menu = try XCTUnwrap(viewMenu())
         for number in 1...9 {
@@ -71,6 +78,49 @@ final class AppMainMenuTests: XCTestCase {
         XCTAssertEqual(previous.keyEquivalent, "\t")
         XCTAssertEqual(previous.keyEquivalentModifierMask, [.control, .shift])
         XCTAssertEqual(previous.action, #selector(BrowserViewController.selectPreviousTab))
+    }
+
+    func testTheSignetsMenuAddsAndListsTheSavedPages() throws {
+        let menu = AppMainMenu.bookmarksMenu([
+            .init(id: 7, title: "Docs", url: "https://docs.test/"),
+            .init(id: 9, title: "Home", url: "https://home.test/"),
+        ])
+        XCTAssertEqual(menu.title, "Signets")
+
+        let add = try XCTUnwrap(item("Ajouter la page courante", menu))
+        XCTAssertEqual(add.keyEquivalent, "d")
+        XCTAssertEqual(add.keyEquivalentModifierMask, [.command])
+        XCTAssertEqual(add.action, #selector(BrowserViewController.addBookmark(_:)))
+        XCTAssertNil(add.target, "it travels the responder chain")
+
+        // The saved pages come in store order, each carrying its id.
+        let entries = menu.items.filter {
+            $0.action == #selector(BrowserViewController.openBookmark(_:))
+        }
+        XCTAssertEqual(entries.map(\.title), ["Docs", "Home"])
+        XCTAssertEqual(entries.map(\.tag), [7, 9])
+        XCTAssertEqual(entries.map(\.toolTip), ["https://docs.test/", "https://home.test/"])
+        XCTAssertNil(entries.first?.target)
+
+        let remove = try XCTUnwrap(item("Supprimer le signet de la page courante", menu))
+        XCTAssertEqual(
+            remove.action,
+            #selector(BrowserViewController.removeBookmarkForCurrentPage(_:))
+        )
+        XCTAssertNil(remove.target, "it travels the responder chain")
+    }
+
+    func testTheSignetsMenuIsAlwaysPresent() throws {
+        let menu = try XCTUnwrap(
+            AppMainMenu.build().items.first { $0.title == "Signets" }?.submenu
+        )
+        // With nothing saved, the two commands are still there.
+        XCTAssertNotNil(item("Ajouter la page courante", menu))
+        XCTAssertNotNil(item("Supprimer le signet de la page courante", menu))
+        XCTAssertTrue(
+            menu.items.allSatisfy { $0.action != #selector(BrowserViewController.openBookmark(_:)) },
+            "an empty store lists no bookmark entries"
+        )
     }
 
     func testBrowserCommandsTravelTheResponderChain() throws {

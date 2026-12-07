@@ -29,6 +29,9 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     private let engine: Engine
     /// The document a new tab opens.
     private let home: String
+    /// The bookmark list the Signets menu shows; the store is the persistent
+    /// one, and every write of it happens on a menu action, never in a frame.
+    private let bookmarks: BookmarksStore
 
     /// Every tab, in strip order; the active one is what the chrome shows.
     private(set) var tabs: [ShellTab] = []
@@ -132,9 +135,14 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     /// The document a new tab opens when nothing else names one.
     static let homeURL = "https://www.croissantlabs.com/en"
 
-    init(engine: Engine, home: String = BrowserViewController.homeURL) {
+    init(
+        engine: Engine,
+        home: String = BrowserViewController.homeURL,
+        bookmarks: BookmarksStore = BookmarksStore()
+    ) {
         self.engine = engine
         self.home = home
+        self.bookmarks = bookmarks
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -156,6 +164,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         buildContent()
         startIdleChecks()
         addTab(loading: home)
+        refreshBookmarksMenu()
     }
 
     override func viewDidLayout() {
@@ -1088,8 +1097,66 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         request(.address(url))
     }
 
+    // MARK: - Bookmarks
+
+    /// The address of the page on screen, or nil when there is nothing loaded
+    /// yet: a bookmark needs somewhere to point.
+    var currentPageURL: String? {
+        guard let url = page?.currentURL(), !url.isEmpty else { return nil }
+        return url
+    }
+
+    /// ⌘D: save the page on screen. The store writes the file first, so a
+    /// failure leaves the list unchanged and is reported on the status line.
+    @objc func addBookmark(_ sender: Any?) {
+        guard let url = currentPageURL else { return }
+        let title = page?.title ?? ""
+        do {
+            let bookmark = try bookmarks.add(title: title, url: url)
+            refreshBookmarksMenu()
+            setStatus("Signet ajouté : \(bookmark.title)")
+        } catch {
+            setStatus("Signet non enregistré : \(error.localizedDescription)")
+        }
+    }
+
+    /// A Signets entry: load it in the active tab, like any other navigation.
+    @objc func openBookmark(_ sender: NSMenuItem) {
+        guard let bookmark = bookmarks.bookmarks.first(where: { $0.id == sender.tag }) else {
+            return
+        }
+        go(to: bookmark.url)
+    }
+
+    /// Remove the bookmark that points at the page on screen, if there is one.
+    @objc func removeBookmarkForCurrentPage(_ sender: Any?) {
+        guard let url = currentPageURL,
+              let bookmark = bookmarks.bookmark(forURL: url)
+        else { return }
+        do {
+            try bookmarks.remove(id: bookmark.id)
+            refreshBookmarksMenu()
+            setStatus("Signet supprimé : \(bookmark.title)")
+        } catch {
+            setStatus("Signet non supprimé : \(error.localizedDescription)")
+        }
+    }
+
+    /// Rebuild the Signets submenu from the store. AppKit state only: the page
+    /// is not touched and nothing renders here.
+    func refreshBookmarksMenu() {
+        let items = bookmarks.bookmarks.map {
+            AppMainMenu.BookmarkItem(id: $0.id, title: $0.title, url: $0.url)
+        }
+        guard let main = NSApp?.mainMenu,
+              let entry = main.items.first(where: { $0.title == "Signets" })
+        else { return }
+        entry.submenu = AppMainMenu.bookmarksMenu(items)
+    }
+
     // Menu items target the responder chain; re-validation keeps Back and
-    // Forward greyed out exactly when the engine has nowhere to go.
+    // Forward greyed out exactly when the engine has nowhere to go, and the
+    // bookmark commands greyed out when there is no page to bookmark.
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(backPressed) {
             return page?.canGoBack() ?? false
@@ -1099,6 +1166,16 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         }
         if menuItem.action == #selector(reloadPressed) {
             return page != nil
+        }
+        if menuItem.action == #selector(addBookmark(_:)) {
+            return currentPageURL != nil
+        }
+        if menuItem.action == #selector(removeBookmarkForCurrentPage(_:)) {
+            guard let url = currentPageURL else { return false }
+            return bookmarks.bookmark(forURL: url) != nil
+        }
+        if menuItem.action == #selector(openBookmark(_:)) {
+            return true
         }
         return true
     }
