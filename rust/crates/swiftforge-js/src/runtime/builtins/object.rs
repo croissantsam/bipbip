@@ -429,10 +429,8 @@ impl<'a> Interpreter<'a> {
         // Number static methods.
         let num_ctor = self.global.borrow().get("Number").unwrap_or(Value::Undefined);
         if let Value::Function(nf) = &num_ctor {
-            let ptr = Rc::as_ptr(nf) as usize;
-            FN_PROPS.with(|m| {
-                let mut m = m.borrow_mut();
-                let entry = m.entry(ptr).or_insert_with(|| Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())));
+            let entry = crate::runtime::fn_props_bucket(nf);
+            {
                 entry.borrow_mut().insert("isInteger".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
                     let v = a.first().cloned().unwrap_or(Value::Undefined);
                     Ok(Value::Bool(if let Value::Number(n) = v { n.is_finite() && n == n.trunc() } else { false }))
@@ -480,7 +478,7 @@ impl<'a> Interpreter<'a> {
                 e.insert("POSITIVE_INFINITY".to_string(), Value::Number(f64::INFINITY));
                 e.insert("NEGATIVE_INFINITY".to_string(), Value::Number(f64::NEG_INFINITY));
                 e.insert("NaN".to_string(), Value::Number(f64::NAN));
-            });
+            }
         }
     }
 

@@ -2545,3 +2545,24 @@ fn regexp_and_error_objects_carry_their_class() {
         "RangeError|true|true|false"
     );
 }
+
+/// Every `eval` builds its own interpreter, so a constructor's prototype table
+/// must belong to the interpreter that created it. Keyed by address alone, an
+/// entry outlived its interpreter and a constructor allocated at the same
+/// address could read a dead one's prototype — the intermittent failure this
+/// pins (a new interpreter sweeps the previous ones' tables).
+#[test]
+fn a_new_interpreter_does_not_inherit_a_dead_ones_prototypes() {
+    for _ in 0..40 {
+        assert_eq!(
+            eval("var u = new Uint32Array(2); var a = new Array(1); \
+                  [Object.getPrototypeOf(u) === Uint32Array.prototype, \
+                   u instanceof Uint32Array, \
+                   Object.getPrototypeOf(a) === Array.prototype, \
+                   typeof u.slice, \
+                   String(new TypeError('t') instanceof TypeError)].join('|')")
+                .to_string(),
+            "true|true|true|function|true"
+        );
+    }
+}

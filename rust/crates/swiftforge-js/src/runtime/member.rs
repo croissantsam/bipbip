@@ -69,11 +69,7 @@ impl<'a> Interpreter<'a> {
             if let Some(g) = fn_getter(f, key) {
                 return self.invoke_getter(o.clone(), g, key);
             }
-            let ptr = Rc::as_ptr(f) as usize;
-            let found = FN_PROPS.with(|m| {
-                m.borrow().get(&ptr).and_then(|p| p.borrow().get(key).cloned())
-            });
-            if let Some(v) = found { return Ok(v); }
+            if let Some(v) = fn_prop(f, key) { return Ok(v); }
             // Function.prototype.toString (native functions have no source text).
             if key == "toString" {
                 return Ok(Value::Function(Rc::new(Function::Native(Box::new(

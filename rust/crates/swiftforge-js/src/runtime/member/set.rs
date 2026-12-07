@@ -73,12 +73,7 @@ impl<'a> Interpreter<'a> {
             return Ok(());
         }
         if let Value::Function(f) = o {
-            let ptr = Rc::as_ptr(f) as usize;
-            FN_PROPS.with(|m| {
-                let mut m = m.borrow_mut();
-                let entry = m.entry(ptr).or_insert_with(|| Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())));
-                entry.borrow_mut().insert(key.to_string(), v);
-            });
+            crate::runtime::set_fn_prop(f, key, v);
             return Ok(());
         }
         if let Value::Object(obj) = o {
