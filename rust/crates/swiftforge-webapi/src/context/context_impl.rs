@@ -16,6 +16,66 @@ impl Context for WebContext {
         }
         let node = unwrap_node(object)?;
         let doc_key = unwrap_doc_key(object);
+
+        // Every node is an EventTarget, the document included: these three are
+        // properties (so `typeof document.addEventListener` is `"function"` and
+        // a page can pass one around), not only names the interpreter resolves
+        // when it sees a call. `dispatchEvent` reaches the same dispatcher as
+        // the interpreter's fast path, so both forms behave alike.
+        if matches!(
+            key,
+            "addEventListener" | "removeEventListener" | "dispatchEvent"
+        ) {
+            let state = self.state.clone();
+            let dom = self.dom_handle.doc(doc_key);
+            let method = key.to_string();
+            return Some(Value::Function(Rc::new(Function::Native(Box::new(
+                move |interp, this, args| match method.as_str() {
+                    "addEventListener" => {
+                        let event_type = args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let callback = args.get(1).cloned().unwrap_or(Value::Undefined);
+                        let opts = listener_options(args.get(2));
+                        state.handlers.borrow_mut().push(crate::event::Listener {
+                            id: crate::event::next_listener_id(),
+                            doc_key,
+                            node,
+                            event_type,
+                            callback,
+                            capture: opts.capture,
+                            once: opts.once,
+                            passive: opts.passive,
+                        });
+                        Ok(Value::Undefined)
+                    }
+                    "removeEventListener" => {
+                        let event_type = args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let callback = args.get(1).cloned();
+                        let capture = listener_options(args.get(2)).capture;
+                        state.handlers.borrow_mut().retain(|h| {
+                            let same = h.doc_key == doc_key
+                                && h.node == node
+                                && h.event_type == event_type
+                                && h.capture == capture;
+                            match &callback {
+                                Some(c) => !(same && values_match(c, &h.callback)),
+                                None => !same,
+                            }
+                        });
+                        Ok(Value::Undefined)
+                    }
+                    _ => {
+                        let ev = args.first().cloned().unwrap_or(Value::Undefined);
+                        let target = if unwrap_node(&this).is_some() {
+                            this.clone()
+                        } else {
+                            wrap_node_keyed(&dom, doc_key, node)
+                        };
+                        interp.dispatch_event(target, ev)
+                    }
+                },
+            )))));
+        }
+
         if key == "shadowRoot" {
             return self
                 .state
@@ -394,6 +454,62 @@ impl Context for WebContext {
         result
     }
 
+    fn event_path(&self, node: &Value) -> Vec<Value> {
+        let Some(nid) = unwrap_node(node) else {
+            return vec![node.clone()];
+        };
+        let doc_key = unwrap_doc_key(node);
+        let dom = self.dom_handle.doc(doc_key);
+        let mut path = vec![node.clone()];
+        {
+            let d = dom.borrow();
+            let mut cur = d.node(nid).parent();
+            while let Some(p) = cur {
+                path.push(wrap_node_keyed(&dom, doc_key, p));
+                cur = d.node(p).parent();
+            }
+        }
+        path
+    }
+
+    fn node_listeners(&self, node: &Value, event_type: &str) -> Vec<swiftforge_js::ListenerSpec> {
+        let Some(nid) = unwrap_node(node) else {
+            return Vec::new();
+        };
+        let doc_key = unwrap_doc_key(node);
+        self.state
+            .handlers
+            .borrow()
+            .iter()
+            .filter(|h| {
+                h.doc_key == doc_key && h.node == nid && h.event_type == event_type
+            })
+            .map(|h| swiftforge_js::ListenerSpec {
+                id: h.id,
+                callback: h.callback.clone(),
+                capture: h.capture,
+                once: h.once,
+                passive: h.passive,
+            })
+            .collect()
+    }
+
+    fn remove_listener(&self, id: u64) {
+        self.state.handlers.borrow_mut().retain(|h| h.id != id);
+    }
+
+    fn make_event(&self, type_: &str, bubbles: bool, cancelable: bool) -> Option<Value> {
+        let ev = crate::context::make_event(type_, &Value::Undefined, "Event");
+        if let Value::Object(o) = &ev {
+            let mut b = o.borrow_mut();
+            b.set("bubbles", Value::Bool(bubbles));
+            b.set("cancelable", Value::Bool(cancelable));
+            // The host raises this one, so the page may trust it.
+            b.set("isTrusted", Value::Bool(true));
+        }
+        Some(ev)
+    }
+
     fn call_method(
         &self,
         this: &Value,
@@ -435,32 +551,30 @@ impl Context for WebContext {
         if method == "addEventListener" {
             let event_type = args.first().map(|v| v.to_string()).unwrap_or_default();
             let cb = args.get(1).cloned().unwrap_or(Value::Undefined);
-            let capture = capture_flag(args.get(2));
-            self.add_handler(doc_key, node, event_type, cb, capture);
+            let opts = listener_options(args.get(2));
+            self.add_handler(doc_key, node, event_type, cb, opts);
             return Some(Ok(Value::Undefined));
         }
         if method == "removeEventListener" {
             let event_type = args.first().map(|v| v.to_string()).unwrap_or_default();
             let cb = args.get(1).cloned();
-            let capture = capture_flag(args.get(2));
+            // Only `capture` identifies a registration: `once`/`passive` are
+            // not part of it, so a listener is removed by phase and callback.
+            let capture = listener_options(args.get(2)).capture;
             let mut handlers = self.state.handlers.borrow_mut();
-            // Removal matches the same listener in the same phase, as in the DOM.
-            handlers.retain(|(k, n, ty, h, c)| {
-                if *k == doc_key
-                    && *n == node
-                    && ty.as_str() == event_type.as_str()
-                    && *c == capture
-                {
-                    match &cb {
-                        Some(c) => !values_match(c, h),
-                        None => true,
-                    }
-                } else {
-                    true
+            handlers.retain(|h| {
+                let same = h.doc_key == doc_key
+                    && h.node == node
+                    && h.event_type == event_type
+                    && h.capture == capture;
+                match &cb {
+                    Some(c) => !(same && values_match(c, &h.callback)),
+                    None => !same,
                 }
             });
             return Some(Ok(Value::Undefined));
         }
+
         // document.createEvent
         if method == "createEvent" {
             let ev = make_event("", &Value::Undefined, "Event");
@@ -946,9 +1060,9 @@ impl Context for WebContext {
         let handlers = self.state.handlers.borrow();
         let mut out = Vec::new();
         for id in ids {
-            for (k, n, t, cb, _capture) in handlers.iter() {
-                if *k == doc_key && *n == id && t == event_type {
-                    out.push(cb.clone());
+            for h in handlers.iter() {
+                if h.doc_key == doc_key && h.node == id && h.event_type == event_type {
+                    out.push(h.callback.clone());
                 }
             }
         }

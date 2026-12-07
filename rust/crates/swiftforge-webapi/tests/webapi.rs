@@ -16,8 +16,9 @@ fn setup(html: &str) -> (WebContext, Interpreter<'static>) {
 
 #[test]
 fn documented_window_limits_match_the_engine() {
-    // `document.defaultView` is the window, and `document` itself has no
-    // listener API (only `window` does).
+    // `document.defaultView` is the window, and `document` itself is a full
+    // event target (see `tests/events.rs`); `window` keeps its own, simpler
+    // listener list.
     let (ctx, mut interp) = setup("<div id='out'></div>");
     let prog = swiftforge_js::parse(
         "document.getElementById('out').textContent = \
@@ -28,7 +29,7 @@ fn documented_window_limits_match_the_engine() {
     let d = ctx.state.dom.borrow();
     let root = d.root();
     let out = d.get_element_by_id(root, "out").unwrap();
-    assert_eq!(d.text_content(out), "true|undefined");
+    assert_eq!(d.text_content(out), "true|function");
 
     // Assigning `outerHTML` on the document element replaces it instead of
     // being a no-op: the new element becomes `document.documentElement` and the
@@ -49,8 +50,10 @@ fn documented_window_limits_match_the_engine() {
     let after = d.get_element_by_id(root, "after").unwrap();
     assert_eq!(d.text_content(after), "P|true|true");
 
-    // `once`/`passive` are accepted and ignored: the listener runs on both
-    // dispatches, and a window listener sees no `eventPhase`.
+    // `window`'s list is the simple one: `once`/`passive` are accepted and
+    // ignored there (the page fires `load` from the same list), while the
+    // dispatch itself reports a real phase 2 and current target. Node and
+    // document listeners honour both options (`tests/events.rs`).
     let (ctx, mut interp) = setup("<div id='out'></div>");
     let prog = swiftforge_js::parse(
         "window.log = []; \
@@ -65,7 +68,7 @@ fn documented_window_limits_match_the_engine() {
     let d = ctx.state.dom.borrow();
     let root = d.root();
     let out = d.get_element_by_id(root, "out").unwrap();
-    assert_eq!(d.text_content(out), "undefined,undefined");
+    assert_eq!(d.text_content(out), "2,2");
 }
 
 /// The `customElements` limits in `docs/standards/js.md`: no upgrade of the

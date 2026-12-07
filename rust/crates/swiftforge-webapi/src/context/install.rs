@@ -279,6 +279,7 @@ impl WebContext {
             )))),
         );
         let state = self.state.clone();
+        let window_for_dispatch = window.clone();
         window.as_object().borrow_mut().set(
             "dispatchEvent",
             Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
@@ -292,6 +293,19 @@ impl WebContext {
                             .unwrap_or_default(),
                         v => v.to_string(),
                     };
+                    // The window is a one-node target: it is both the target
+                    // and the current target, at phase 2 (AT_TARGET), and its
+                    // composed path is itself. It keeps its own simple handler
+                    // list (the page fires `DOMContentLoaded`/`load` from it),
+                    // so `once`/`passive` are not honoured here.
+                    let window = window_for_dispatch.clone();
+                    if let Value::Object(o) = &ev {
+                        let mut b = o.borrow_mut();
+                        b.set("target", window.clone());
+                        b.set("currentTarget", window.clone());
+                        b.set("eventPhase", Value::Number(2.0));
+                        b.set("__path", Value::array(vec![window.clone()]));
+                    }
                     let handlers: Vec<Value> = state
                         .window_handlers
                         .borrow()
@@ -300,9 +314,24 @@ impl WebContext {
                         .map(|(_, cb)| cb.clone())
                         .collect();
                     for h in handlers {
-                        it.invoke(Value::Undefined, h, vec![ev.clone()])?;
+                        it.invoke(window.clone(), h, vec![ev.clone()])?;
                     }
-                    Ok(Value::Bool(true))
+                    if let Value::Object(o) = &ev {
+                        let mut b = o.borrow_mut();
+                        b.set("eventPhase", Value::Number(0.0));
+                        b.set("currentTarget", Value::Null);
+                        b.set("__path", Value::array(Vec::new()));
+                    }
+                    // `dispatchEvent` answers the inverse of `defaultPrevented`.
+                    let prevented = match &ev {
+                        Value::Object(o) => o
+                            .borrow()
+                            .get("defaultPrevented")
+                            .map(|v| v.is_truthy())
+                            .unwrap_or(false),
+                        _ => false,
+                    };
+                    Ok(Value::Bool(!prevented))
                 },
             )))),
         );
@@ -1586,21 +1615,26 @@ impl WebContext {
         }
     }
 
-    /// Nodes that have event handlers (for dispatch registration). `capture`
-    /// marks a listener registered for the capture phase (`addEventListener`'s
-    /// third argument, as a boolean or `{capture: true}`).
-    pub fn add_handler(
+    /// Register one listener on a node, with the options `addEventListener`
+    /// was given (`capture`, `once`, `passive`).
+    pub(crate) fn add_handler(
         &self,
         doc_key: usize,
         node: NodeId,
         event_type: String,
         cb: Value,
-        capture: bool,
+        options: ListenerOptions,
     ) {
-        self.state
-            .handlers
-            .borrow_mut()
-            .push((doc_key, node, event_type, cb, capture));
+        self.state.handlers.borrow_mut().push(crate::event::Listener {
+            id: crate::event::next_listener_id(),
+            doc_key,
+            node,
+            event_type,
+            callback: cb,
+            capture: options.capture,
+            once: options.once,
+            passive: options.passive,
+        });
     }
 }
 

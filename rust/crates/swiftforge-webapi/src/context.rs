@@ -157,9 +157,9 @@ pub(crate) fn resolve_against(base: &str, spec: &str) -> String {
 pub struct WebState {
     pub dom: Rc<RefCell<Document>>,
     pub timers: RefCell<TimerQueue>,
-    /// Event handlers: (doc_key, NodeId, event_type, callback).
-    /// Registered DOM listeners: `(docKey, node, type, callback, capture)`.
-    pub handlers: RefCell<Vec<(usize, NodeId, String, Value, bool)>>,
+    /// Registered DOM listeners: one record per `addEventListener`, carrying
+    /// the node, the type, the callback and the options it was registered with.
+    pub handlers: RefCell<Vec<crate::event::Listener>>,
     /// Registered custom element constructors by tag name.
     pub custom_elements: RefCell<std::collections::HashMap<String, Value>>,
     /// Shadow roots by (docKey, host NodeId).
