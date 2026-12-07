@@ -36,9 +36,12 @@ Software rendering backend (Metal planned)
   `docs/decisions/`.
 - Production runs the engine out of process: a sandboxed renderer per site, a
   browser-side broker for network and frames, and crash containment (ADR 0010).
-  If the renderer cannot start, loads fail rather than falling back to the shell
-  process. Only a debug/test host may opt into the in-process engine with
-  `SF_RENDERER=in-process`; a Release binary refuses that escape.
+  The browser also owns each renderer's limits — node count, resident memory,
+  CPU per document and a hang watchdog — and kills a process that crosses one,
+  as it would kill a crashed one, naming the limit on the crash page and in the
+  shell. If the renderer cannot start, loads fail rather than falling back
+  to the shell process. Only a debug/test host may opt into the in-process engine
+  with `SF_RENDERER=in-process`; a Release binary refuses that escape.
 - Rendering is software-only (RGBA canvas); the Metal backend is still planned.
   Text is measured by the platform text system (CoreText metrics, ADR 0011) and
   drawn by the shell; the deterministic built-in shaper keeps the engine

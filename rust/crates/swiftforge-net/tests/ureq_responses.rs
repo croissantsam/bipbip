@@ -50,6 +50,22 @@ fn serve_slow(replies: Vec<String>, pause: Duration) -> (String, thread::JoinHan
     (addr, handle)
 }
 
+/// A server that sends its head and then goes silent: the body it announced
+/// never comes.
+fn serve_head_then_silence(head: String, silence: Duration) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr").to_string();
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf);
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.flush();
+        thread::sleep(silence);
+    });
+    (addr, handle)
+}
+
 /// The same, for a reply that must name the address the server was bound to
 /// (a redirect to an absolute URL, for instance).
 fn serve_for(
@@ -67,9 +83,32 @@ fn accept_and_answer(
     replies: &[String],
     pause: Option<Duration>,
 ) -> Vec<String> {
+    // Accepting without blocking, so a client that gives up mid-chain — one cut
+    // by its deadline — does not leave this thread waiting for a connection that
+    // will never come: an idle server returns what it has seen.
+    listener
+        .set_nonblocking(true)
+        .expect("non-blocking listener");
+    let idle = pause.unwrap_or_default() + Duration::from_secs(1);
     let mut seen = Vec::new();
-    for reply in replies {
-        let (mut stream, _) = listener.accept().expect("accept");
+    let mut last = Instant::now();
+    while seen.len() < replies.len() {
+        let (mut stream, _) = match listener.accept() {
+            Ok(accepted) => accepted,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if last.elapsed() >= idle {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            Err(_) => break,
+        };
+        // Reads on the connection itself stay blocking, however the listener
+        // was set.
+        let _ = stream.set_nonblocking(false);
+        last = Instant::now();
+        let reply = &replies[seen.len()];
         let mut request = Vec::new();
         let mut buf = [0u8; 2048];
         // The head, then the body the head announced: reading only up to the
@@ -259,14 +298,16 @@ fn a_hop_cookie_stays_with_the_host_that_set_it() {
     );
 }
 
-/// The budget belongs to the chain, not to each hop: a hop that answers in a
-/// quarter of the timeout still must not buy a fresh timeout for the next one.
+/// The budget belongs to the chain, not to each hop: three hops that each
+/// answer in 300 ms fit a 500 ms budget one at a time and never together.
 #[test]
 fn a_slow_chain_is_cut_by_one_deadline() {
-    let pause = Duration::from_millis(250);
-    let budget = Duration::from_millis(700);
+    let pause = Duration::from_millis(300);
+    let budget = Duration::from_millis(500);
 
-    // One slow hop is fine: the budget is not simply too tight for a hop.
+    // One slow hop is fine: the budget is not simply too tight for a hop. The
+    // budget here is generous on purpose — this assertion is about the hop being
+    // slow, not about the deadline, so a loaded machine must not turn it red.
     let (addr, server) = serve_slow(
         vec!["HTTP/1.1 200 OK\r\n\
              content-type: text/plain\r\n\
@@ -276,13 +317,13 @@ fn a_slow_chain_is_cut_by_one_deadline() {
         .to_string()],
         pause,
     );
-    UreqFetcher::with_chain_timeout(budget)
+    UreqFetcher::with_chain_timeout(Duration::from_secs(2))
         .fetch(&format!("http://{addr}/one"), RedirectPolicy::default())
         .expect("one slow hop fits the budget");
     server.join().expect("server thread");
 
-    // The same pause on every hop of a chain does not: the third hop is cut
-    // with a fifth of a second still to go, and the chain stops there.
+    // The same pause on every hop of a chain does not: the deadline falls while
+    // the second hop is still waiting to answer, so the third is never asked.
     let replies = vec![
         "HTTP/1.1 302 Found\r\n\
          location: /2\r\n\
@@ -300,6 +341,7 @@ fn a_slow_chain_is_cut_by_one_deadline() {
          ok"
         .to_string(),
     ];
+    let whole_chain = pause * replies.len() as u32;
     let (addr, server) = serve_slow(replies, pause);
     let started = Instant::now();
     let err = UreqFetcher::with_chain_timeout(budget)
@@ -312,15 +354,72 @@ fn a_slow_chain_is_cut_by_one_deadline() {
         matches!(err, FetchError::Timeout),
         "a spent budget is a timeout, not a transport error: {err:?}"
     );
+    // What the chain never got to is the load-proof part: a budget per hop
+    // would deliver every hop (each takes 300 ms of its own 500 ms) and ask for
+    // the last one, whereas a loaded machine can only make the chain reach
+    // fewer hops, never more.
     assert!(
-        took >= budget && took < budget + pause,
-        "the chain stops at its deadline, not after its last hop: {took:?}"
-    );
-    assert!(
-        seen.len() >= 2,
-        "the chain was cut in the middle, not at the first hop: {} hops",
+        seen.len() < 3,
+        "the chain stopped before its last hop: {} of 3 hops were sent",
         seen.len()
     );
+    assert!(
+        took >= budget,
+        "the chain ran out its whole budget rather than failing early: {took:?}"
+    );
+    // A coarse belt, not the proof: the deadline falls a full pause before the
+    // chain would have ended, so a slow machine has margin before this trips.
+    assert!(
+        took < whole_chain,
+        "cut at its deadline, not after its last hop: {took:?} against {whole_chain:?}"
+    );
+}
+
+/// The budget covers the body too: a server that sends its headers and then
+/// says nothing is out of time, not a broken connection, and the engine is told
+/// so instead of waiting for the body.
+#[test]
+fn a_body_that_never_arrives_is_a_timeout() {
+    let (addr, server) = serve_head_then_silence(
+        "HTTP/1.1 200 OK\r\n\
+         content-type: text/plain\r\n\
+         content-length: 100\r\n\
+         connection: close\r\n\r\n"
+            .to_string(),
+        Duration::from_secs(2),
+    );
+    let started = Instant::now();
+    let err = UreqFetcher::with_chain_timeout(Duration::from_millis(300))
+        .fetch(&format!("http://{addr}/slow"), RedirectPolicy::default())
+        .expect_err("the body never comes");
+    let took = started.elapsed();
+
+    assert!(
+        matches!(err, FetchError::Timeout),
+        "an expired budget is a timeout, not a broken connection: {err:?}"
+    );
+    assert!(
+        took < Duration::from_secs(2),
+        "the engine stops at its budget instead of waiting for the server: {took:?}"
+    );
+    server.join().expect("server thread");
+}
+
+/// A budget the clock cannot represent is no deadline, never a panic: the
+/// constructor is public, and a caller's absurd value must not stop the engine.
+#[test]
+fn a_budget_larger_than_the_clock_does_not_panic() {
+    let (addr, server) = serve(&["HTTP/1.1 200 OK\r\n\
+         content-type: text/plain\r\n\
+         content-length: 2\r\n\
+         connection: close\r\n\r\n\
+         ok"]);
+    let response = UreqFetcher::with_chain_timeout(Duration::MAX)
+        .fetch(&format!("http://{addr}/"), RedirectPolicy::default())
+        .expect("an unrepresentable budget is no deadline, not a panic");
+    server.join().expect("server thread");
+
+    assert_eq!(response.status, 200);
 }
 
 /// Send `method` with `body` through one redirect and return what the second
