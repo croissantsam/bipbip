@@ -4,7 +4,6 @@ use swiftforge_css::parse_stylesheet;
 use swiftforge_display::build_display_list;
 use swiftforge_dom::Document;
 use swiftforge_html::parse;
-use swiftforge_layout::layout_document;
 use swiftforge_render::{render, Canvas};
 
 /// Viewport dimensions in CSS pixels.
@@ -48,7 +47,12 @@ pub fn load_html(html: &str, inline_css: &str, viewport: Viewport) -> RenderOutp
     );
 
     tracing::info!("pipeline: layout");
-    let root = layout_document(&document, &styles, viewport.width);
+    let root = swiftforge_layout::layout_document_in_viewport(
+        &document,
+        &styles,
+        viewport.width,
+        viewport.height,
+    );
 
     tracing::info!("pipeline: display list");
     let list = build_display_list(&root);

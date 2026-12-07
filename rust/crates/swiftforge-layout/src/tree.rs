@@ -16,6 +16,18 @@ pub fn layout_document(
     styles: &HashMap<NodeId, ComputedStyle>,
     viewport_width: f32,
 ) -> LayoutBox {
+    layout_document_in_viewport(doc, styles, viewport_width, viewport_width)
+}
+
+/// Lay `doc` out against a viewport of `viewport_width` x `viewport_height`.
+/// `position: fixed` boxes anchor to that viewport, so a page that knows its
+/// height (the interactive page does) resolves their `bottom` offsets too.
+pub fn layout_document_in_viewport(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    viewport_width: f32,
+    viewport_height: f32,
+) -> LayoutBox {
     let shaper = PlatformShaper::default();
     let mut builder = Builder {
         doc,
@@ -34,7 +46,50 @@ pub fn layout_document(
         root_box.rect.width = viewport_width;
     }
     position_children(&mut root_box, 0.0, 0.0);
+    position_fixed_boxes(&mut root_box, viewport_width, viewport_height);
     root_box
+}
+
+/// Move every `position: fixed` box (and the subtree it carries) onto the
+/// viewport: `top`/`left` measure from the viewport's top-left corner,
+/// `right`/`bottom` from its far edges, never from the containing block. The
+/// subtree moves with the box, so its normal-flow descendants keep their place
+/// relative to it, and a fixed box nested in another is re-anchored too.
+fn position_fixed_boxes(plant: &mut LayoutBox, viewport_width: f32, viewport_height: f32) {
+    for child in &mut plant.children {
+        if child.fixed {
+            let top = if !child.off_top.is_nan() {
+                Some(child.off_top)
+            } else if !child.off_bottom.is_nan() {
+                Some(viewport_height - child.off_bottom - child.rect.height)
+            } else {
+                None
+            };
+            let left = if !child.off_left.is_nan() {
+                Some(child.off_left)
+            } else if !child.off_right.is_nan() {
+                Some(viewport_width - child.off_right - child.rect.width)
+            } else {
+                None
+            };
+            let dx = left.map(|x| x - child.rect.x).unwrap_or(0.0);
+            let dy = top.map(|y| y - child.rect.y).unwrap_or(0.0);
+            shift_subtree(child, dx, dy);
+            // A fixed box inside this one is anchored to the viewport as well,
+            // against its already-shifted position.
+            position_fixed_boxes(child, viewport_width, viewport_height);
+        } else {
+            position_fixed_boxes(child, viewport_width, viewport_height);
+        }
+    }
+}
+
+fn shift_subtree(plant: &mut LayoutBox, dx: f32, dy: f32) {
+    plant.rect.x += dx;
+    plant.rect.y += dy;
+    for child in &mut plant.children {
+        shift_subtree(child, dx, dy);
+    }
 }
 
 /// Assign absolute coordinates to a box's children given the box's content

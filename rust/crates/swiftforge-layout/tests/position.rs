@@ -1,13 +1,13 @@
-//! Positioning and content-height coverage: `position: fixed` shares the
-//! absolute path (out of flow, offsets from the containing block) and a block's
-//! height follows its content.
+//! Positioning and content-height coverage: `position: fixed` is out of flow
+//! like `absolute` but anchors to the viewport, and a block's height follows
+//! its content.
 
 use std::collections::HashMap;
 
 use swiftforge_css::{cascade, parse_stylesheet};
 use swiftforge_dom::{Document, NodeId};
 use swiftforge_html::parse;
-use swiftforge_layout::{layout_document, LayoutBox};
+use swiftforge_layout::{layout_document, layout_document_in_viewport, LayoutBox};
 
 fn find<'a>(b: &'a LayoutBox, tag: &str, doc: &Document) -> Option<&'a LayoutBox> {
     if doc.node(b.node).tag() == Some(tag) {
@@ -57,8 +57,8 @@ fn position_fixed_is_out_of_flow_like_absolute() {
     let fixed = &div.children[0];
     let following = &div.children[1];
 
-    // Offsets are applied from the containing block, as for `absolute`. This
-    // engine does not anchor `fixed` to the viewport (see layout.md).
+    // The container sits at the origin, so anchoring to the viewport gives the
+    // same offsets as the old containing-block path did.
     assert!((fixed.rect.x - 20.0).abs() < 1.0, "fixed x={}", fixed.rect.x);
     assert!((fixed.rect.y - 10.0).abs() < 1.0, "fixed y={}", fixed.rect.y);
 
@@ -67,6 +67,52 @@ fn position_fixed_is_out_of_flow_like_absolute() {
         (following.rect.y - 0.0).abs() < 1.0,
         "following sibling y={}",
         following.rect.y
+    );
+}
+
+#[test]
+fn a_fixed_box_offsets_from_the_viewport_not_the_containing_block() {
+    let doc = parse(
+        "<div class='p'><span class='f'>f</span></div>",
+    );
+    let sheet = parse_stylesheet(
+        ".p{position:relative;margin-top:100px;margin-left:50px;width:200px;height:200px}\
+         .f{position:fixed;top:10px;left:20px;width:20px;height:20px}",
+    );
+    let styles: HashMap<NodeId, swiftforge_css::ComputedStyle> = cascade(&doc, &sheet);
+    let root = layout_document_in_viewport(&doc, &styles, 400.0, 300.0);
+    let fixed = find(&root, "span", &doc).expect("the fixed box");
+    // The containing block starts at (50, 100); the viewport starts at (0, 0).
+    assert!(
+        (fixed.rect.x - 20.0).abs() < 1.0,
+        "fixed left is measured from the viewport: x={}",
+        fixed.rect.x
+    );
+    assert!(
+        (fixed.rect.y - 10.0).abs() < 1.0,
+        "fixed top is measured from the viewport: y={}",
+        fixed.rect.y
+    );
+}
+
+#[test]
+fn fixed_right_and_bottom_measure_from_the_viewport_edges() {
+    let doc = parse("<div class='f'>f</div>");
+    let sheet = parse_stylesheet(
+        ".f{position:fixed;right:30px;bottom:40px;width:20px;height:20px}",
+    );
+    let styles: HashMap<NodeId, swiftforge_css::ComputedStyle> = cascade(&doc, &sheet);
+    let root = layout_document_in_viewport(&doc, &styles, 400.0, 300.0);
+    let fixed = find(&root, "div", &doc).expect("the fixed box");
+    assert!(
+        (fixed.rect.x - 350.0).abs() < 1.0,
+        "right measures from the viewport's right edge: x={}",
+        fixed.rect.x
+    );
+    assert!(
+        (fixed.rect.y - 240.0).abs() < 1.0,
+        "bottom measures from the viewport's bottom edge: y={}",
+        fixed.rect.y
     );
 }
 
