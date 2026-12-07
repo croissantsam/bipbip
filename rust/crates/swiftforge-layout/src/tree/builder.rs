@@ -108,6 +108,10 @@ impl<'a> Builder<'a> {
                     image_src: String::new(),
                     frame_src: String::new(),
                     position: 0,
+                    z_index: None,
+                    stacking_context: false,
+                    fixed: false,
+                    text_overflow: 0,
                     off_top: f32::NAN,
                     off_left: f32::NAN,
                     off_right: f32::NAN,
@@ -286,6 +290,24 @@ impl<'a> Builder<'a> {
         let off_left = style.get("left").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN);
         let off_right = style.get("right").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN);
         let off_bottom = style.get("bottom").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN);
+        let fixed = position == 3;
+        // `z-index` is an integer; `auto` (the default) carries no index. Only a
+        // positioned box uses it, which `stacking_context` below decides.
+        let z_index = match style.get("z-index") {
+            Some(swiftforge_css::Value::Number(n)) => Some(*n as i32),
+            Some(swiftforge_css::Value::Ident(s)) | Some(swiftforge_css::Value::Raw(s)) => {
+                let t = s.trim();
+                if t == "auto" { None } else { t.parse::<i32>().ok() }
+            }
+            _ => None,
+        };
+        // `text-overflow: ellipsis` — `clip` is the default, and any other
+        // keyword cuts at the edge like it.
+        let text_overflow = match style.get("text-overflow") {
+            Some(swiftforge_css::Value::Ident(s)) | Some(swiftforge_css::Value::Raw(s))
+                if s.contains("ellipsis") => 1,
+            _ => 0,
+        };
 
         let text_align = match style.get("text-align") {
             Some(swiftforge_css::Value::Ident(s)) if s == "center" => 1,
@@ -408,6 +430,10 @@ impl<'a> Builder<'a> {
                 image_src: String::new(),
                 frame_src: String::new(),
                 position: 0,
+                z_index: None,
+                stacking_context: false,
+                fixed: false,
+                text_overflow: 0,
                 off_top: f32::NAN,
                 off_left: f32::NAN,
                 off_right: f32::NAN,
@@ -495,6 +521,10 @@ impl<'a> Builder<'a> {
             image_src,
             frame_src: String::new(),
             position,
+            z_index,
+            stacking_context: false,
+            fixed,
+            text_overflow,
             off_top,
             off_left,
             off_right,
@@ -760,6 +790,14 @@ impl<'a> Builder<'a> {
                 if s.trim() == "hidden" || s.trim() == "clip" => 1,
             _ => 0,
         };
+        // `text-overflow` only has an effect on a clipped box, and only on a
+        // line that does not wrap: a single line. `flush_inline_text` built the
+        // text boxes already, so the ellipsis is applied here, once the box's
+        // own overflow is known.
+        layout.text_overflow = text_overflow;
+        if layout.overflow == 1 && layout.text_overflow == 1 && !layout.hidden {
+            self.ellipsize_text_children(&mut layout);
+        }
         // `clip-path: inset(50%)` (Tailwind's `.sr-only`) clips the box to zero
         // area: none of its text is visible even though the box still exists.
         if let Some(swiftforge_css::Value::Raw(s)) | Some(swiftforge_css::Value::Ident(s)) = style.get("clip-path") {
@@ -777,6 +815,14 @@ impl<'a> Builder<'a> {
         let (tx, ty, tsx, tsy) = parse_transform(style.get("transform"), font_size, pct_basis);
         layout.tx = tx; layout.ty = ty; layout.sx = tsx; layout.sy = tsy;
         layout.opacity = match style.get("opacity") { Some(swiftforge_css::Value::Number(n)) => *n, _ => 1.0 };
+        // A stacking context paints its whole subtree as one unit, so nothing
+        // inside can be lifted past a sibling of the context by its own
+        // `z-index`: a positioned box with a `z-index`, an `opacity` below 1,
+        // or a `transform`.
+        let transformed = tx != 0.0 || ty != 0.0 || tsx != 1.0 || tsy != 1.0;
+        layout.stacking_context = (position != 0 && z_index.is_some())
+            || layout.opacity < 1.0
+            || transformed;
         // Form controls with no text content still need a visible box.
         if layout.rect.height <= 0.0 {
             if matches!(node.tag(), Some("input") | Some("button") | Some("textarea") | Some("select")) {

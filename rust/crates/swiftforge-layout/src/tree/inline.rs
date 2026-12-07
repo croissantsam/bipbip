@@ -68,6 +68,66 @@ impl<'a> Builder<'a> {
         *cursor_y += h;
     }
 
+    /// Apply `text-overflow: ellipsis` to the text flow of a clipped box: keep
+    /// the longest prefix that fits next to a `…`, and paint the ellipsis after
+    /// it. Only a single-line flow is eligible, and the kept run still points at
+    /// the source text — its byte offsets are never invented.
+    pub(crate) fn ellipsize_text_children(&self, layout: &mut LayoutBox) {
+        for child in &mut layout.children {
+            if child.kind != BoxKind::Text || child.hidden || child.lines.len() != 1 {
+                continue;
+            }
+            let avail = child.rect.width;
+            if avail <= 0.0 { continue; }
+            let text = child.text.clone();
+            let base = TextRunSpec {
+                start: 0,
+                end: text.len(),
+                font: child.font.clone(),
+                color: child.color,
+                font_size: child.font_size,
+                letter_spacing: child.letter_spacing,
+                word_spacing: child.word_spacing,
+            };
+            let runs: Vec<TextRunSpec> = if child.runs.is_empty() {
+                vec![base.clone()]
+            } else {
+                child.runs.clone()
+            };
+            let ellipsis_width = self.run_width("…", &base);
+            let line = &mut child.lines[0];
+            if line.width <= avail { continue; }
+            let (start, end) = (line.start, line.end);
+            // The longest prefix whose width plus the ellipsis still fits.
+            let mut keep = start;
+            for (i, c) in text[start..end].char_indices() {
+                let candidate = start + i + c.len_utf8();
+                if self.measure_between(&text, start, candidate, &runs) + ellipsis_width <= avail {
+                    keep = candidate;
+                } else {
+                    break;
+                }
+            }
+            // A space before the ellipsis reads as a gap; drop it.
+            while keep > start {
+                let prev = text[start..keep].chars().last().unwrap();
+                if prev.is_whitespace() { keep -= prev.len_utf8(); } else { break; }
+            }
+            let (prefix_width, ascent, descent, pieces) =
+                self.line_pieces(&text, start, keep, &runs);
+            line.end = keep;
+            line.pieces = pieces;
+            line.width = prefix_width + ellipsis_width;
+            line.ellipsis = true;
+            line.ellipsis_x = prefix_width;
+            line.ellipsis_width = ellipsis_width;
+            line.ascent = ascent.max(line.ascent);
+            if line.height < ascent + descent {
+                line.height = ascent + descent;
+            }
+        }
+    }
+
     /// True when a subtree is only text and simple inline elements, so it can
     /// be folded into the parent's text flow without losing any layout.
     pub(crate) fn inline_only(&self, id: NodeId) -> bool {
@@ -234,6 +294,9 @@ impl<'a> Builder<'a> {
                 end,
                 ascent,
                 pieces,
+                ellipsis: false,
+                ellipsis_x: 0.0,
+                ellipsis_width: 0.0,
             });
             y += height;
         }
@@ -606,5 +669,8 @@ fn empty_line() -> LineBox {
         end: 0,
         ascent: 0.0,
         pieces: Vec::new(),
+        ellipsis: false,
+        ellipsis_x: 0.0,
+        ellipsis_width: 0.0,
     }
 }
