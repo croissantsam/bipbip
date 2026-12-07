@@ -1,4 +1,109 @@
-# Handoff — SwiftForge parallel tracks
+# HANDOFF — agents A (rendu) et B (navigateur)
+
+Append only: each section is written by its own agent. Never edit or delete
+another agent's section.
+
+## Agent B — 2026-12-07
+
+### Lot 1 — modèle d'événements DOM
+
+Changed: `swiftforge-js` (`runtime/dispatch.rs` new, `runtime.rs`, `runtime/eval.rs`),
+`swiftforge-webapi` (`event.rs`, `eventloop.rs`, `context.rs`,
+`context/events.rs`, `context/context_impl.rs`, `context/install.rs`) and
+`docs/standards/js.md`.
+
+- **One dispatcher.** `Interpreter::dispatch_event` (swiftforge-js) runs the
+  three phases for both a host dispatch (`EventLoop::dispatch`/
+  `dispatch_event`) and `node.dispatchEvent(event)` from a script, using host
+  primitives on the `Context` trait: `event_path`, `node_listeners`,
+  `remove_listener`, `make_event`, and the new `ListenerSpec` struct. Anything
+  that implements `Context` elsewhere only needs the defaults.
+- **Registry shape changed (crate-internal).** `WebState::handlers` is now
+  `RefCell<Vec<event::Listener>>` (id, doc_key, node, type, callback, capture,
+  once, passive) instead of a five-tuple. `WebContext::add_handler` now takes
+  `ListenerOptions` and is `pub(crate)`. If `swiftforge-page` ever grows code
+  that reads `state.handlers`, it must switch to the struct; nothing outside
+  `swiftforge-webapi` reads it today.
+- **Public API unchanged** for the page: `EventLoop::dispatch`,
+  `dispatch_with`, `dispatch_event`, `dispatch_dom_event`,
+  `dispatch_dom_event_with` keep their names and arguments (`handlers` is gone
+  from the two free functions, which only `swiftforge-webapi` called).
+- `document` is an EventTarget (`typeof document.addEventListener ===
+  "function"`), and every node exposes `addEventListener` /
+  `removeEventListener` / `dispatchEvent` as properties, not only as call
+  targets.
+- `element.click()` now dispatches a real, trusted, cancelable `click` event
+  (same phases, same listeners) instead of a hand-rolled loop.
+- `window.addEventListener` is still its own simpler list: `once`/`passive` are
+  ignored there because `swiftforge-page` iterates `state.window_handlers`
+  (kept as `(type, callback)` for that reason). Its `dispatchEvent` now sets
+  `target`/`currentTarget`/`eventPhase` 2 and returns `!defaultPrevented`.
+  Changing that list's shape needs `swiftforge-page/src/interactive.rs`
+  (`fire_load_events`), which is A's — hence reported here, not edited.
+
+Tests: `swiftforge-webapi/tests/events.rs`
+(`a_script_can_dispatch_an_event_that_bubbles`,
+`dispatch_event_returns_false_when_default_prevented`,
+`document_has_a_real_listener_api`,
+`a_once_listener_runs_once_even_when_it_throws`,
+`a_passive_listener_cannot_prevent_default`,
+`composed_path_lists_the_target_and_its_ancestors`,
+`a_script_created_event_is_not_trusted`). The documented-limits test
+`webapi.rs::documented_window_limits_match_the_engine` was updated: it asserted
+that `document.addEventListener` was `undefined` and that a window listener sees
+no `eventPhase`; both statements are now false (`true|function`, `2,2`), and the
+remaining window limits are what it documents.
+
+### Lot 2 — signets
+
+- **FFI** (`swiftforge-ffi`, `sf_engine_*`): `sf_engine_add_bookmark` and
+  `sf_engine_bookmark_count` keep their signatures and behaviour (the add still
+  returns the new count). Added
+  `sf_engine_bookmarks_json(sf_engine) -> *const c_char` — `[{"id":1,"title":
+  "…","url":"…"}]` in insertion order, thread-local buffer valid until the next
+  FFI call — and `sf_engine_remove_bookmark(sf_engine, id) -> SFStatus`
+  (`SF_ERR_INVALID_ARG` = 6 for an unknown id, `SF_ERR_INVALID_HANDLE` = 1 for a
+  null engine). Ids are monotonic and never reused after a removal.
+- **Shell store** (`macos/Shell/BookmarksStore.swift`, new): JSON at
+  `~/Library/Application Support/SwiftForge/bookmarks.json`, `Data.write(...,
+  .atomic)`, `Codable`/`JSONEncoder` only. A missing file is an empty list; a
+  corrupt one is an empty list with `loadError` set, so the app still starts. A
+  failed write leaves the in-memory list untouched and throws.
+- **UI** (`macos/Shell/AppMainMenu.swift`, `BrowserViewController.swift`): a
+  `Signets` menu between *View* and *Window* — "Ajouter la page courante" (⌘D),
+  one item per saved page (title, `toolTip` = URL, `tag` = id), "Supprimer le
+  signet de la page courante". All items travel the responder chain;
+  `validateMenuItem` greys the add command out without a page and the remove
+  command out when the page is not bookmarked. The submenu is rebuilt from the
+  store (`refreshBookmarksMenu`) after a change, never during a render, and the
+  store's file write happens only in those menu actions.
+- **Decision — one source of truth.** The persistent list is the shell's store;
+  the engine's list is the C ABI's, kept for compatibility and exposed for
+  callers that hold an `SFEngine`. The menu does **not** write to the engine, so
+  the two cannot disagree silently: the store is what survives a relaunch. If
+  the main agent wants the engine list to mirror the store, that is a new
+  decision (it would need an "add with id" entry point).
+
+Tests: `swiftforge-ffi/tests/bookmarks.rs` (order and ids, removal of the
+middle, unknown id refused, ids never reused, JSON escaping, null engine);
+`macos/SwiftForgeAppTests/BookmarksStoreTests.swift` (JSON round trip, missing
+file, corrupt file, failed write, empty title, empty URL, unknown id) and
+`BookmarkCommandTests` (commands greyed without a page); `AppMainMenuTests` (the
+Signets menu structure, its position, the responder chain).
+
+### Project fix the main agent should know about
+
+`xcodebuild test` could not build at all in this checkout: the test target had no
+dependency on the app, so `@testable import SwiftForge` failed with "Unable to
+resolve module dependency" (reproduced with Agent B's new files removed, so it
+predates this work). `macos/SwiftForge.xcodeproj/project.pbxproj` now declares a
+`PBXTargetDependency` (+ `PBXContainerItemProxy`) from `SwiftForgeAppTests` to
+`SwiftForge`; nothing else changed. `xcodebuild test` then runs the whole suite
+(104 tests, 0 failures). `TEST_HOST` was tried and removed: it made xcodebuild
+refuse the scheme ("could not find test host") without fixing resolution.
+
+Tests added in this pass are named in English as the brief asks; menu strings are
+in French because the brief names the menu `Signets`.
 
 ## Agent A — 2026-12-07
 
@@ -12,9 +117,12 @@ Branche `agent/rendu` (worktree `../swiftforge-rendu`, `CARGO_TARGET_DIR=/tmp/sf
   `false`, `0` pour une boîte neutre).
 - `LineBox` gagne `ellipsis: bool`, `ellipsis_x: f32`, `ellipsis_width: f32`.
 - `swiftforge-layout` expose `layout_document_in_viewport(doc, styles, w, h)` ;
-  `layout_document` reste compatible et délègue avec `h = w`. La page interactive
-  et `pipeline::load_html` utilisent la variante avec la hauteur réelle, ce qui
-  permet à `bottom` de `position: fixed` de se résoudre.
+  `layout_document` reste compatible. Sans hauteur de viewport connue, un
+  `bottom` de `position: fixed` se résout contre la hauteur du document mis en
+  page, jamais contre la largeur
+  (`the_plain_layout_api_anchors_fixed_bottom_to_the_document_height`,
+  `swiftforge-layout/tests/position.rs`). La page interactive et
+  `pipeline::load_html` utilisent la variante avec la hauteur réelle.
 - `DisplayList` expose `has_fixed_paint()` et garde les ops fixes hors de
   `translate_y` et de `content_bottom`. `page::redraw` ne réutilise plus la
   copie de pixels quand une op fixe existe (repaint complet).
@@ -24,7 +132,11 @@ Branche `agent/rendu` (worktree `../swiftforge-rendu`, `CARGO_TARGET_DIR=/tmp/sf
 
 ### Ce dont j'ai besoin de B
 
-Rien pour l'instant. Le collecteur/JS n'est pas touché.
+Rien pour l'instant. Le collecteur/JS n'est pas touché. Point de suivi noté par
+B : `WebState::window_handlers` (forme `(type, callback)`) est lu par
+`fire_load_events` dans `swiftforge-page/src/interactive.rs` ; passer cette
+liste à `Listener` (`once`/`passive`/`eventPhase` pour `window`) demandera une
+coordination A/B, ce n'est pas fait ici.
 
 ### Décisions non triviales
 
@@ -42,13 +154,3 @@ Rien pour l'instant. Le collecteur/JS n'est pas touché.
   les offsets du texte source (aucun index inventé).
 - `position_fixed_boxes` ancre aussi un `fixed` imbriqué dans un autre `fixed`,
   contre le viewport.
-
-### Agent A — 2026-12-07 (correctif)
-
-`layout_document(doc, styles, width)` ne délègue plus avec `h = width` : sans
-hauteur de viewport connue, un `position: fixed` ancré par `bottom` se résout
-contre la hauteur du document mis en page (`root_box.rect.height`), jamais
-contre la largeur. Test : `the_plain_layout_api_anchors_fixed_bottom_to_the_document_height`
-(`swiftforge-layout/tests/position.rs`). Pour une hauteur réelle, utiliser
-`layout_document_in_viewport` (c'est ce que font `InteractivePage` et
-`pipeline::load_html`).
