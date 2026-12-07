@@ -233,4 +233,64 @@ mod tests {
         assert!(!PENDING_ANY.with(|any| any.get()));
         assert!(!TABLES.with(|t| t.borrow().contains_key(&inner_addr)));
     }
+
+    /// A context with no globals: these tests only need the language.
+    struct NoCtx;
+    impl Context for NoCtx {
+        fn get_global(&self, _name: &str) -> Option<Value> {
+            None
+        }
+        fn get_prop(&self, _object: &Value, _key: &str) -> Option<Value> {
+            None
+        }
+        fn set_prop(&self, _object: &Value, _key: &str, _value: Value) -> bool {
+            false
+        }
+        fn call_method(
+            &self,
+            _this: &Value,
+            _method: &str,
+            _args: Vec<Value>,
+        ) -> Option<crate::Result<Value>> {
+            None
+        }
+    }
+
+    fn table_len() -> usize {
+        TABLES.with(|t| t.borrow().len())
+    }
+
+    /// A constructor made and dropped inside a call leaves nothing behind: the
+    /// frame that declares it and the function it holds are garbage together,
+    /// not two live halves of a cycle.
+    #[test]
+    fn ephemeral_constructors_leave_no_table_entries() {
+        let ctx = NoCtx;
+        let mut interp = Interpreter::new(&ctx);
+        let prog = crate::parse(
+            "function make(){ function C(){} C.prototype.marker = 1; } \
+             for (let i = 0; i < 200; i++) make();",
+        )
+        .expect("parse");
+        let before = table_len();
+        interp.run(&prog).expect("run");
+        let growth = table_len() as isize - before as isize;
+        assert_eq!(growth, 0, "200 dead constructors left {growth} table entries");
+    }
+
+    /// A constructor that escaped its frame still closes over it — its own
+    /// name and the helpers the frame binds — so breaking the cycle must not
+    /// strip the frame of a function something outside still needs.
+    #[test]
+    fn a_constructor_that_escaped_its_frame_still_works() {
+        let ctx = NoCtx;
+        let mut interp = Interpreter::new(&ctx);
+        let prog = crate::parse(
+            "function make(){ function helper(n){ return n + 1; } \
+             function C(n){ this.n = helper(n); } return C; } \
+             const K = make(); for (let i = 0; i < 50; i++) make(); new K(41).n;",
+        )
+        .expect("parse");
+        assert_eq!(interp.run(&prog).expect("run").to_number(), 42.0);
+    }
 }

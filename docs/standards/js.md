@@ -178,30 +178,31 @@ Implemented in `swiftforge-webapi`; see `docs/standards/html.md` and the
   thread-local map and are not reclaimed either.
 
   A narrow, **unmerged** attempt lives on `spike/cycle-collector`:
-  `release_self_cycles` in `runtime.rs`, called from `runtime/calls.rs` when a
-  user call returns. It frees exactly one shape, and only when nothing outside
-  holds the frame: every reference to the frame is a function the frame itself
-  binds, and each of those functions is held only by the frame. It then
-  removes those bindings, which drops the functions (and their table entries)
-  and finally the frame. Its guards are counts, so an escaped closure, a live
-  child scope, a table bucket or an object holding one of the functions makes
-  it leave the frame alone. On that branch, 5 000 ephemeral constructors leave
-  0 entries instead of 5 000, and 100 000 of them cost 28 entries and 4.3 MB
-  instead of 100 028 and 150.7 MB. What it still does not collect, measured as
-  entries left by 200 calls each: a declaration in an inner block
-  (`{ function C(){} C.prototype.m = 1; }`, 200 — the cycle is block scope
-  against function, and only call frames are visited), a class
-  (`class C { m(){} }`, 200 — its prototype table bucket holds the method
-  closures, which count as holders outside the frame), and a function the
-  frame also stores in an object literal (`const o = { C: C }`, 200 — the
-  object is part of the cycle). A constructor returned from its frame is
-  deliberately kept (200, and its behaviour is tested): it still needs that
-  frame. Generators, and the global built-ins installed per `Interpreter` (the
-  28 above), are untouched. The scan runs at every user call's return and
-  costs about 0.2 µs per call in the test profile (~4% over 200 000 calls of a
-  function with five locals, debug build). Removing those limits still needs
-  a real cycle collector over environments and functions; nothing ships one
-  today, so the engine in this tree leaks as measured above.
+  `release_self_cycles` in `runtime.rs`, called when a user call returns and
+  when a block, catch or switch scope is done. It frees a cluster only when
+  nothing outside holds it: every reference to the scope is a function the
+  scope itself binds or, for a class, a method or static its table entry holds
+  privately (the entry's prototype object is held only by that entry, and every
+  value the entry holds is a primitive or such a function). It then removes the
+  bindings, which drops the functions, their entries and the scope. Its guards
+  are counts, so an escaped closure, a captured block, a live child scope, an
+  escaped instance, a table bucket or an object holding one of the functions
+  makes it leave the cluster alone; tests pin an escaped constructor, an
+  escaped class instance and an escaped block closure. Measured as entries left
+  by 200 calls, before that extension and after: plain constructor 0 and 0, a
+  declaration in a block 200 and 0, `class C { m(){} }` 200 and 0, a class with
+  only a static method 200 and 0. What it still does not collect: a function
+  the frame also stores in an object literal (`const o = { C: C }`, 200 — the
+  object is part of the cycle), a class whose definition is the last statement
+  of a block (the interpreter's last-value scratch still holds the method when
+  the block ends), generator states (thread-local map), the global built-ins
+  installed per `Interpreter` (the 28 above), and a function bound in a
+  `for..of`/`for..in` iteration scope. The scans run at every user call and
+  every block, catch and switch exit: in release, **+1.8%** over 200 000 calls
+  (130.6 -> 133.0 ms) and **+2.5%** over 200 000 block executions
+  (43.5 -> 44.6 ms). Removing those limits still needs a real cycle collector
+  over environments and functions; the engine in this tree has none, so it
+  leaks as measured above.
 - **No bytecode VM, no JIT**; an inline cache and a profiler exist and are
   tested (`tests/m9.rs::ic_miss_then_hit`, `profiler_counts_work`). The cache
   keys on `Object::uid` and the write `version`, never on the object's address:
