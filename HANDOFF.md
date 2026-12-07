@@ -319,3 +319,29 @@ pour 1 000 023 vivants) ; 300 k : +4,9 MB ; 100 k : +3,5 MB. Débit inchangé
 `tests/gc.rs::the_periodic_prune_keeps_up_with_a_churning_heap` échoue avec
 l'ancien élagage (`891 428` handles pour `100 208` vivants) et passe avec le
 correctif. Suites js / webapi / page / ffi vertes, mode stress vert.
+
+### Cas inverse du churn : tout lâcher d'un coup (2026-12-07)
+
+Scénario `gc_probe drop <live>` : construit `live` conteneurs, les lâche en une
+instruction (`live = null;`), puis alloue sans rien retenir et relève toutes les
+500 000 allocations l'index où les handles d'objets passent sous 1 % du set, le
+RSS à ce moment et après.
+
+1 M de conteneurs lâchés d'un coup :
+- balayage rotatif seul (`SF_GC_THRESHOLD=1000000000`, aucune passe) : handles
+  éliminés à **7,96 M d'allocations** ;
+- politique par défaut : **4,66 M** ;
+- `SF_GC_SLICE=5000` : 6,84 M.
+
+Soit ~4,7 allocations par handle lâché (8,0 sans les passes) : le retard est
+proportionnel au set lâché, 2–3 s d'allocation pour 1 M. C'est le cas que le
+churn ne couvrait pas (coques fraîches vs coques vieilles).
+
+Le RSS ne redescend pas : 805 → 821 MB après le drop → 791 MB stabilisé (les
+contenus libérés), alors que les Rc boxes ne sont rendues qu'au balayage et que
+l'allocateur garde les pages (`gc_stats()` finit à `objects=21`, donc la mémoire
+est bien libérée, mais le tas redevient réutilisable, pas plus petit).
+
+Nouveau test : `tests/gc.rs::the_rotating_sweep_clears_handles_dropped_in_one_go`
+(20 000 handles, 200 000 allocations sans passe, exige < 20 % restants) — fige le
+taux. 12 tests GC verts, suites js/webapi/page/ffi et mode stress verts.

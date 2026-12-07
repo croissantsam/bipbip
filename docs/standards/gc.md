@@ -110,6 +110,42 @@ cargo run --release -p swiftforge-js --example gc_probe -- churn 1000000 12
 cargo run --release -p swiftforge-js --example gc_probe -- churn 100000 8
 ```
 
+### Dropping everything at once
+
+The churn case puts the shells at the tail, where the prune looks first. The
+other case is the opposite: `live = null` on a million retained containers leaves
+**only old handles**, which nothing but the rotating sweep will reach. Measured
+with `gc_probe drop 1000000` (drops the set in one statement, then runs
+allocations that keep nothing and reports the allocation index where the object
+handles fall below 1 % of 1 000 022):
+
+| Configuration | Handles gone at | RSS before → after the drop → settled |
+|---|---|---|
+| Rotating sweep alone (`SF_GC_THRESHOLD=1000000000`, no pass) | **7 960 000 allocations** | 805 → 821 → **791 MB** |
+| Default policy | **4 660 000 allocations** | 806 → 822 → **792 MB** |
+| `SF_GC_SLICE=5000` | 6 840 000 allocations | 805 → 821 → 791 MB |
+
+The sweep clears a dropped handle in about 4.7 allocations under the default
+policy (8.0 alone), so the tail is **proportional to the set that was dropped**:
+1 M containers hold their `Rc` boxes for 2–3 seconds of allocation before the
+registry releases them. That is the documented cost of a prune that keeps up with
+steady churn without walking the heap; a generational scheme (ADR 0042 step 4)
+is what would make a mass drop cheap.
+
+The RSS column is its own finding: it does **not** come back. Dropping the set
+frees its contents (−13 MB: 822 → 791 MB is the 1.5 % a million empty objects
+hold), and pruning the handles frees the `Rc` boxes — `gc_stats()` ends at
+`objects=21`, so the memory really is released — but the allocator keeps the pages
+on this platform. A page that drops a large object graph therefore does not see
+its RSS fall; what it gets back is reusable heap, and only after those 4.7–8 M
+allocations.
+
+```sh
+cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
+SF_GC_THRESHOLD=1000000000 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
+SF_GC_SLICE=5000 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
+```
+
 ## Pause
 
 What one pass costs while `N` containers stay alive and the heap keeps
@@ -218,7 +254,13 @@ Ordered by how much they matter on a real page.
    coverage: a garbage cluster wider than one window waits for an explicit
    `collect_garbage()`, which is O(live) (60 ms at 1 M live containers). ADR 0042
    step 4 (incremental marking with write barriers) is what removes the window.
-6. **`thrown_values`** (`Interpreter`) appends a `(message, Value)` per thrown
+6. **A mass drop pays in allocations, not in RSS.** The periodic prune clears
+   fresh shells at the rate they are created, so a workload that drops a large
+   retained set in one statement waits for the rotating sweep: 1 M handles take
+   4.7 M allocations (8 M with the passes pinned off), and the RSS does not fall
+   afterwards because the allocator keeps the pages. Measured in “Dropping
+   everything at once” above; proportional to the set that was dropped.
+7. **`thrown_values`** (`Interpreter`) appends a `(message, Value)` per thrown
    exception and is only cleared per `run`; a long synchronous task that throws
    repeatedly retains those values.
 
