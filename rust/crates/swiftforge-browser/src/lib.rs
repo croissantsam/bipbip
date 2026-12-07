@@ -1848,22 +1848,19 @@ impl Session {
         }
     }
 
-    /// How much is waiting for a renderer that is not reading it, when that is
-    /// past the budget. Checked on every pump, so an idle tab — where the hang
-    /// timeout does not apply — is still bounded: the outbox cannot grow while
-    /// the tab sits there. Requesting nothing from the shell is the point; the
-    /// kill, the crash page and the reload are the ones it already knows.
-    fn backlog_over_budget(&self) -> Option<usize> {
-        let host = self.host.borrow();
-        let pending = host.transport.pending_bytes();
-        (pending > host.limits.max_backlog_bytes).then_some(pending)
-    }
-
-    /// Kill a renderer whose writes have piled up past the budget.
+    /// Kill a renderer whose writes have piled up past the budget: bytes queued
+    /// behind the frame in hand, which is what grows without limit when the peer
+    /// stops. Checked on every pump, so an idle tab — where the hang timeout
+    /// does not apply — is bounded too, and the kill takes the path the shell
+    /// already knows: crash page, then reload.
     fn check_backlog(&mut self) -> bool {
-        let Some(pending) = self.backlog_over_budget() else {
-            return false;
+        let (pending, budget) = {
+            let host = self.host.borrow();
+            (host.transport.pending_bytes(), host.limits.max_backlog_bytes)
         };
+        if pending <= budget {
+            return false;
+        }
         self.limit_hit(format!(
             "renderer stopped reading ({:.1} MiB of writes waiting for it)",
             pending as f64 / (1024.0 * 1024.0)

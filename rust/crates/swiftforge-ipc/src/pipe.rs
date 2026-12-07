@@ -53,20 +53,12 @@ pub struct PipeTransport {
     /// Frames accepted in order that are not on the pipe yet, oldest first. A
     /// write that runs out of room mid-frame cannot be abandoned — the peer
     /// would resume halfway through a frame nobody could finish — so the rest
-    /// waits here and leaves when the peer reads again.
-    ///
-    /// The transport keeps no budget of its own and never refuses a `send`:
-    /// there is no `Busy` variant, because a peer that is not reading is also
-    /// not asking for anything, so a refusal would have nobody to tell. The
-    /// engine that owns the process owns the patience instead — a backlog past
-    /// its budget is a reader that has stopped, and it takes the same crash path
-    /// as silence (`RendererLimits::max_backlog_bytes` in `swiftforge-browser`).
+    /// waits here and leaves when the peer reads again. Nothing bounds it here;
+    /// the engine that owns the process does, through `pending_bytes` (see
+    /// [`Transport`]).
     outbox: VecDeque<Vec<u8>>,
     /// How many bytes of the oldest frame in `outbox` are already on the wire.
     head_written: usize,
-    /// How many bytes `outbox` holds, headers included: what `pending_bytes`
-    /// reports minus the frame in hand.
-    queued_bytes: usize,
     incoming: Receiver<Result<Message, IpcError>>,
     reader_thread: Option<std::thread::JoinHandle<()>>,
     side: Direction,
@@ -137,7 +129,6 @@ impl PipeTransport {
             writer: Box::new(writer),
             outbox: VecDeque::new(),
             head_written: 0,
-            queued_bytes: 0,
             incoming,
             reader_thread: Some(reader_thread),
             side,
@@ -174,7 +165,6 @@ impl PipeTransport {
         while let Some(len) = self.outbox.front().map(Vec::len) {
             if self.head_written == len {
                 self.outbox.pop_front();
-                self.queued_bytes -= len;
                 self.head_written = 0;
                 continue;
             }
@@ -215,7 +205,6 @@ impl PipeTransport {
         self.closed = true;
         self.outbox.clear();
         self.head_written = 0;
-        self.queued_bytes = 0;
         IpcError::Disconnected
     }
 }
@@ -232,7 +221,6 @@ impl Transport for PipeTransport {
             });
         }
         let frame = encode_frame(&msg)?;
-        self.queued_bytes += frame.len();
         self.outbox.push_back(frame);
         self.flush_outbox()
     }
@@ -244,7 +232,7 @@ impl Transport for PipeTransport {
     fn pending_bytes(&self) -> usize {
         // The frame in hand is on its way out; what queues behind it is the
         // backlog, and it is what grows without limit when the peer stops.
-        self.queued_bytes - self.outbox.front().map_or(0, Vec::len)
+        self.outbox.iter().skip(1).map(Vec::len).sum()
     }
 
     fn try_recv(&mut self) -> Result<Option<Message>, IpcError> {
@@ -280,7 +268,6 @@ impl Transport for PipeTransport {
         // own when the peer closes its side.
         self.outbox.clear();
         self.head_written = 0;
-        self.queued_bytes = 0;
         self.reader_thread.take();
     }
 }

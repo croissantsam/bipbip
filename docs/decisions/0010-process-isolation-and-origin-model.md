@@ -1361,7 +1361,10 @@ Landed, each with tests:
   `the_default_limits_do_not_kill_a_normal_page`,
   `hang_clock::a_deferred_write_does_not_push_the_hang_clock_forward`,
   `write_backlog::writes_piling_up_past_the_budget_take_the_crash_path`,
-  `idle_backlog::an_idle_tab_whose_writes_pile_up_takes_the_crash_path`, plus the
+  `idle_backlog::an_idle_tab_whose_writes_pile_up_takes_the_crash_path`,
+  `write_backlog::the_default_budget_does_not_kill_a_slow_renderer_that_progresses`
+  (a 12 MiB document part-written and a 6 MiB one queued whole behind it, on a
+  `SIGSTOP`ped but progressing renderer, stay under the default 8 MiB), plus the
   `process_usage_matches_a_busy_loop` and `the_crash_page_names_the_reason`
   unit tests. Enforcement runs while the browser pumps the process, which is
   enough because a renderer only works when spoken to; a limit already crossed
