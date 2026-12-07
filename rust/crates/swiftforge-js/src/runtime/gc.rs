@@ -392,6 +392,11 @@ struct Registry {
     /// handle dropped within one tick instead of waiting for a cursor to come
     /// back around a heap of a million entries.
     pushed: [usize; 4],
+    /// Dead fraction of the last rotating window, 0..1. Times the number of
+    /// handles held, it is the backlog the prune is behind on, and it is what
+    /// sets the size of the next window: the sweep spends in proportion to what
+    /// it has to clear (see [`Registry::tick_budget`]).
+    dead_fraction: f64,
     /// How long the last pass took, and the longest one on this thread.
     pass_nanos_last: u64,
     pass_nanos_max: u64,
@@ -449,10 +454,22 @@ const MAX_EDGES_PER_NODE: usize = 16_384;
 /// size of the registry.
 const PRUNE_EVERY: u64 = 4_096;
 
-/// Entries the periodic prune also visits from the rotating cursor, so a container
-/// that dies long after it was allocated is still reached. Small on purpose: the
-/// tail visits are what keep the shells of a churning heap from piling up.
+/// Positions the periodic prune visits from the rotating cursor when it has no
+/// backlog, so a container that dies long after it was allocated is still reached.
+/// Small on purpose: the tail visits are what keep the shells of a churning heap
+/// from piling up.
 const SWEEP_PER_TICK: usize = 1_024;
+
+/// The rotating window grows with `backlog / BACKLOG_DIVISOR`, i.e. it spends in
+/// proportion to what it is behind on. Four, so a backlog is cleared in a few
+/// ticks rather than decaying by an eighth each time.
+const BACKLOG_DIVISOR: usize = 4;
+
+/// Most positions the rotating sweep visits in one tick. This runs inside an
+/// allocation, so the cap is what keeps a mass drop from turning into a pause:
+/// a few tens of microseconds at worst, against the millions of allocations a
+/// fixed rate needed to clear a million dropped handles.
+const MAX_SWEEP_PER_TICK: usize = 16_384;
 
 /// The allocation budget of the next collection.
 ///
@@ -626,15 +643,16 @@ pub(crate) fn promise(p: Promise) -> Rc<RefCell<Promise>> {
 /// instead and wraps around, so the work per call is bounded and the whole
 /// registry is still covered over the following calls. Removal is a `swap_remove`:
 /// registry order is a locality heuristic for the pass window, never a semantic.
-fn prune_window<T>(v: &mut Vec<Weak<T>>, cursor: &mut usize, budget: usize) -> usize {
+fn prune_window<T>(v: &mut Vec<Weak<T>>, cursor: &mut usize, budget: usize) -> (usize, usize) {
     if v.is_empty() {
         *cursor = 0;
-        return 0;
+        return (0, 0);
     }
     if *cursor >= v.len() {
         *cursor = 0;
     }
     let mut visited = 0usize;
+    let mut removed = 0usize;
     let mut i = *cursor;
     // Every position costs one visit, dead or alive: a run of dead handles is
     // not a licence to walk the rest of the vector inside one allocation.
@@ -642,12 +660,13 @@ fn prune_window<T>(v: &mut Vec<Weak<T>>, cursor: &mut usize, budget: usize) -> u
         visited += 1;
         if v[i].strong_count() == 0 {
             v.swap_remove(i);
+            removed += 1;
         } else {
             i += 1;
         }
     }
     *cursor = if i >= v.len() { 0 } else { i };
-    visited
+    (visited, removed)
 }
 
 /// Visit the `budget` newest handles of `v` and drop the dead ones.
@@ -680,17 +699,68 @@ impl Registry {
         self.promises.retain(|w| w.strong_count() > 0);
     }
 
-    /// Drop dead handles from one bounded window of the registry.
-    fn prune_some(&mut self, budget: usize) {
-        let share = (budget / 4).max(1);
-        prune_window(&mut self.objects, &mut self.prune_cursor[0], share);
-        prune_window(&mut self.functions, &mut self.prune_cursor[1], share);
-        prune_window(&mut self.scopes, &mut self.prune_cursor[2], share);
-        prune_window(&mut self.promises, &mut self.prune_cursor[3], share);
+    /// Drop dead handles from one bounded window of the registry, returning
+    /// `(positions visited, handles removed)`.
+    fn prune_some(&mut self, budget: usize) -> (usize, usize) {
+        let lens = self.tracked();
+        let total: usize = lens.iter().sum();
+        if total == 0 {
+            return (0, 0);
+        }
+        // Share the budget by size. An equal quarter each would spend three
+        // quarters of the window on the functions, scopes and promises a program
+        // barely holds, which is exactly the wrong place during a mass drop.
+        let share = |len: usize| -> usize {
+            if len == 0 {
+                0
+            } else {
+                (budget.saturating_mul(len) / total).max(1)
+            }
+        };
+        let (v0, r0) = prune_window(
+            &mut self.objects,
+            &mut self.prune_cursor[0],
+            share(lens[0]),
+        );
+        let (v1, r1) = prune_window(
+            &mut self.functions,
+            &mut self.prune_cursor[1],
+            share(lens[1]),
+        );
+        let (v2, r2) = prune_window(
+            &mut self.scopes,
+            &mut self.prune_cursor[2],
+            share(lens[2]),
+        );
+        let (v3, r3) = prune_window(
+            &mut self.promises,
+            &mut self.prune_cursor[3],
+            share(lens[3]),
+        );
+        (v0 + v1 + v2 + v3, r0 + r1 + r2 + r3)
+    }
+
+    /// Handles the prune is behind on, from the dead fraction its last window saw:
+    /// `tracked × dead_fraction`. Zero on a heap whose shells are already cleared.
+    fn backlog(&self) -> usize {
+        let len: usize = self.tracked().iter().sum();
+        (len as f64 * self.dead_fraction) as usize
+    }
+
+    /// Positions the rotating sweep may visit in one tick.
+    ///
+    /// Proportional to the backlog: on a heap that dropped a million containers
+    /// the sweep clears them at a few handles per allocation instead of one every
+    /// few allocations, and it falls back to [`SWEEP_PER_TICK`] as soon as the
+    /// windows stop finding dead handles. Capped, because this runs inside an
+    /// allocation: [`MAX_SWEEP_PER_TICK`] positions is a fraction of a millisecond,
+    /// which bounds both the tick and the tail of a mass drop.
+    fn tick_budget(&self) -> usize {
+        (self.backlog() / BACKLOG_DIVISOR).clamp(SWEEP_PER_TICK, MAX_SWEEP_PER_TICK)
     }
 
     /// The periodic prune of the allocation path: the entries added since the last
-    /// tick, then a small rotating sweep for containers that died old.
+    /// tick, then a rotating sweep sized by the backlog.
     fn prune_recent(&mut self) {
         let recent = self.pushed;
         self.pushed = [0; 4];
@@ -698,7 +768,11 @@ impl Registry {
         prune_tail(&mut self.functions, recent[1]);
         prune_tail(&mut self.scopes, recent[2]);
         prune_tail(&mut self.promises, recent[3]);
-        self.prune_some(SWEEP_PER_TICK);
+
+        let (visited, removed) = self.prune_some(self.tick_budget());
+        if visited > 0 {
+            self.dead_fraction = removed as f64 / visited as f64;
+        }
     }
 
     /// Handles held, dead or alive: what [`Registry::snapshot`] counts.
@@ -806,7 +880,9 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
         // A full collection may walk the heap (the host asked for it); a bounded
         // pass prunes a window, so its cost follows the window and not the heap.
         match budget {
-            Some(window) => reg.prune_some(window.min(64 * 1024)),
+            Some(window) => {
+                reg.prune_some(window.min(64 * 1024));
+            }
             None => reg.prune(),
         }
         reg.collections += 1;

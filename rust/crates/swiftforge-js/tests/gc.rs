@@ -318,8 +318,10 @@ fn the_rotating_sweep_clears_handles_dropped_in_one_go() {
     assert!(held > 19_000, "the dropped set did not register: {held}");
     run(&mut interp, "gone = null;");
 
-    // 200 000 allocations that keep nothing, and no pass: only the sweep runs.
-    for _ in 0..10 {
+    // 40 000 allocations that keep nothing, and no pass: only the sweep runs.
+    // Sizing the window by the backlog is what makes this enough: a fixed rate
+    // cleared about one handle per eight allocations and left most of them.
+    for _ in 0..2 {
         run(
             &mut interp,
             "for (let j = 0; j < 20000; j++) { let o = { j: j }; }",
@@ -327,8 +329,8 @@ fn the_rotating_sweep_clears_handles_dropped_in_one_go() {
     }
     let left = gc::tracked()[0];
     assert!(
-        left < held / 5,
-        "200 000 allocations left {left} of {held} dropped handles in the registry"
+        left < held / 10,
+        "40 000 allocations left {left} of {held} dropped handles in the registry"
     );
 }
 
