@@ -276,10 +276,8 @@ impl Profile {
 }
 
 thread_local! {
-    static FN_PROPS: std::cell::RefCell<std::collections::HashMap<usize, (std::rc::Weak<Function>, Rc<std::cell::RefCell<std::collections::HashMap<String, Value>>>)>> = std::cell::RefCell::new(std::collections::HashMap::new());
     /// Accessors on a function value (`Object.defineProperty(Fn, 'x', {get})`,
     /// which is how `static get x(){}` is desugared on a class).
-    static FN_GETTERS: std::cell::RefCell<std::collections::HashMap<usize, (std::rc::Weak<Function>, Rc<std::cell::RefCell<std::collections::HashMap<String, Value>>>)>> = std::cell::RefCell::new(std::collections::HashMap::new());
     static MUTATION_OBSERVERS: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
     static PENDING_MUTATION_OBSERVERS: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
     static SYMBOL_COUNTER: std::cell::Cell<u64> = std::cell::Cell::new(0);
@@ -333,9 +331,6 @@ const MAX_DEPTH: usize = 256;
 
 impl<'a> Interpreter<'a> {
     pub fn new(ctx: &'a dyn Context) -> Self {
-        // A new interpreter means the previous ones are gone: drop the function
-        // tables their dead constructors still hold addresses for.
-        sweep_dead_function_tables();
         let mut interp = Interpreter {
             ctx,
             global: Scope::new(None),
@@ -469,7 +464,7 @@ impl<'a> Interpreter<'a> {
     }
 
     /// Set a property on a function value. Function statics live in the
-    /// interpreter's `FN_PROPS` table (not in an object), so host code that
+    /// interpreter's function table (not in an object), so host code that
     /// builds a function with statics (e.g. the `jQuery` stub's `$.fn`) must go
     /// through this instead of `Object::set`.
     pub fn set_function_property(&mut self, f: &Value, key: &str, v: Value) -> Result<()> {

@@ -176,7 +176,7 @@ pub(crate) fn array_ctor() -> Value {
             Ok(Value::array(a))
         })))));
     }
-    // `Array.prototype` is materialised by `get_member` from FN_PROTOS, not
+    // `Array.prototype` is materialised by `get_member` from the function table, not
     // from a plain "prototype" property on the function object. Copy the
     // methods there so `Array.prototype.indexOf.call(...)` works.
     if let Value::Function(fun) = &f {

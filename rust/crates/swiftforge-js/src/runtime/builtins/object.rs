@@ -146,7 +146,7 @@ impl<'a> Interpreter<'a> {
                             }
                         }
                     }
-                    // A function target carries its own properties in FN_PROPS
+                    // A function target carries its own properties in the function table
                     // (e.g. `Object.assign(queryBuilderFn, { handler })`).
                     Value::Function(f) => {
                         for src in a.iter().skip(1) {

@@ -60,9 +60,3 @@ pub(crate) fn resolve_origin(base: &str, spec: &str) -> String {
     format!("{origin}{spec}")
 }
 
-thread_local! {
-    /// Function prototypes: function pointer -> (weak owner, prototype object).
-    /// The weak owner is what keeps the entry honest — see `runtime/proto.rs`.
-    pub(crate) static FN_PROTOS: std::cell::RefCell<std::collections::HashMap<usize, (std::rc::Weak<Function>, Value)>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-}

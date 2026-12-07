@@ -324,6 +324,15 @@ pub enum Function {
 /// A native function pointer.
 pub type NativeFn = Box<dyn Fn(&mut crate::runtime::Interpreter, Value, Vec<Value>) -> Result<Value>>;
 
+impl Drop for Function {
+    /// A function owns its entries in the prototype, static and accessor tables.
+    /// Dropping it takes them with it, so a dead function's entry never waits for
+    /// the table to grow or for the next interpreter (see `runtime/proto.rs`).
+    fn drop(&mut self) {
+        crate::runtime::forget_function(self as *const Function as usize);
+    }
+}
+
 impl std::fmt::Debug for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
