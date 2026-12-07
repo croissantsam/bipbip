@@ -1,0 +1,286 @@
+//! The cycle collector (`docs/decisions/0042-garbage-collection.md`): the shapes
+//! it reclaims, and the live values it must not touch.
+//!
+//! Every test uses its own interpreter; the registry and the collector's policy
+//! are thread-local, so a test sees only its own heap.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use swiftforge_js::runtime::gc;
+use swiftforge_js::{Context, Interpreter, Value};
+
+/// A context with no globals: these tests only need the language.
+struct NoCtx;
+
+impl Context for NoCtx {
+    fn get_global(&self, _name: &str) -> Option<Value> {
+        None
+    }
+    fn get_prop(&self, _object: &Value, _key: &str) -> Option<Value> {
+        None
+    }
+    fn set_prop(&self, _object: &Value, _key: &str, _value: Value) -> bool {
+        false
+    }
+    fn call_method(
+        &self,
+        _this: &Value,
+        _method: &str,
+        _args: Vec<Value>,
+    ) -> Option<swiftforge_js::Result<Value>> {
+        None
+    }
+}
+
+fn interpreter() -> Interpreter<'static> {
+    // The interpreter borrows its context; leaking one per test keeps the
+    // lifetime simple and is what the example probe does too.
+    let ctx: &'static NoCtx = Box::leak(Box::new(NoCtx));
+    Interpreter::new(ctx)
+}
+
+fn run(interp: &mut Interpreter<'_>, src: &str) -> Value {
+    let prog = swiftforge_js::parse(src).expect("parse");
+    interp.run(&prog).expect("run")
+}
+
+/// The shape from `docs/standards/gc.md`: a constructor declared in the frame it
+/// closes over. 100 000 of them are 143 MB of RSS without a collector.
+const LEAK: &str = "function make(){ function C(){} C.prototype.marker = 1; } make();";
+
+/// The same program with the cycle broken by hand: nothing is retained.
+const CONTROL: &str =
+    "function make(){ let C = function(){}; C.prototype.marker = 1; C = null; } make();";
+
+/// The five cycle shapes step 1 must reclaim. The sixth (a suspended generator)
+/// is a documented limit: its suspended continuation is a Rust closure the
+/// collector cannot see into, so its frame stays reachable.
+const SHAPES: &[(&str, &str)] = &[
+    (
+        "block",
+        "function make(){ { function C(){} C.prototype.marker = 1; } }",
+    ),
+    (
+        "class+method",
+        "function make(){ class A { m(){ return 1; } } A.prototype.marker = 1; }",
+    ),
+    (
+        "class+static",
+        "function make(){ class A { static s(){ return 1; } } A.prototype.marker = 1; }",
+    ),
+    (
+        "object-literal-capture",
+        "function make(){ function C(){} const o = { C: C }; C.marker = o; }",
+    ),
+    (
+        "for-of-binding",
+        "function make(){ for (const x of [1, 2, 3]) { function C(){} C.prototype.marker = x; } }",
+    ),
+];
+
+/// The counters follow liveness: a program that retains nothing reclaims
+/// nothing, one that retains a cycle reclaims every pass.
+#[test]
+fn the_counters_follow_the_leaking_program_liveness() {
+    // Pin the threshold out of reach so the run itself does not collect: the
+    // measurement is about what the counters see, not about the policy. The
+    // stress policy collects regardless of the budget, so it is switched off.
+    gc::set_stress(false);
+    gc::set_threshold(1_000_000);
+    let mut leak = interpreter();
+    let baseline = leak.gc_stats().containers();
+    for _ in 0..2_000 {
+        run(&mut leak, LEAK);
+    }
+    let grown = leak.gc_stats().containers();
+    assert!(
+        grown > baseline + 4_000,
+        "2 000 leaking calls grew the heap from {baseline} to {grown} containers; without growth \
+         the test proves nothing"
+    );
+
+    gc::set_threshold(10_000);
+    let after = leak.collect_garbage();
+    assert!(
+        after.reclaimed >= 4_000,
+        "a collection reclaimed only {} of the {} containers the leak added",
+        after.reclaimed,
+        grown - baseline
+    );
+    assert!(
+        after.containers() * 4 < grown,
+        "a collection left {} of {grown} containers",
+        after.containers()
+    );
+}
+
+/// The witness breaks the cycle by hand, so a collection has nothing to reclaim
+/// and the live count does not move: the collector is not guessing.
+#[test]
+fn the_counters_follow_the_witness_liveness() {
+    gc::set_stress(false);
+    gc::set_threshold(1_000_000);
+    let mut witness = interpreter();
+    for _ in 0..2_000 {
+        run(&mut witness, CONTROL);
+    }
+    gc::set_threshold(10_000);
+    let before = witness.gc_stats();
+    let after = witness.collect_garbage();
+    assert_eq!(
+        after.reclaimed, before.reclaimed,
+        "the witness retains nothing, yet a collection reclaimed something"
+    );
+    assert!(
+        after.containers() <= before.containers(),
+        "the live count grew across a collection: {} then {}",
+        before.containers(),
+        after.containers()
+    );
+}
+
+/// Under the default policy the leaking program's container count stops
+/// growing: every new cycle is reclaimed by a later pass.
+#[test]
+fn the_default_policy_keeps_the_leaking_program_bounded() {
+    let mut interp = interpreter();
+    for _ in 0..2_000 {
+        run(&mut interp, LEAK);
+    }
+    let first = interp.gc_stats().containers();
+    for _ in 0..2_000 {
+        run(&mut interp, LEAK);
+    }
+    let second = interp.gc_stats().containers();
+    assert!(
+        second < first + 2_000,
+        "the heap crept from {first} to {second} containers over 2 000 more calls"
+    );
+}
+
+/// Each of the five collectable shapes returns to the interpreter's baseline
+/// after a collection, over a second round: the heap does not creep.
+#[test]
+fn the_five_cycle_shapes_are_reclaimed() {
+    for (name, make) in SHAPES {
+        let mut interp = interpreter();
+        let program = format!("{make} for (let i = 0; i < 500; i++) make();");
+        run(&mut interp, &program);
+        let baseline = interp.collect_garbage().containers();
+
+        for round in 0..2 {
+            for _ in 0..500 {
+                run(&mut interp, make);
+            }
+            let stats = interp.collect_garbage();
+            assert!(
+                stats.containers() <= baseline,
+                "{name}: round {round} left {} containers, baseline {baseline}",
+                stats.containers()
+            );
+        }
+    }
+}
+
+/// A closure that escaped its frame still reads and writes the frame's bindings
+/// after a collection: breaking a cycle must not strip live data.
+#[test]
+fn a_closure_that_escaped_its_frame_keeps_its_bindings() {
+    let mut interp = interpreter();
+    run(
+        &mut interp,
+        "function make(){ let n = 0; function bump(){ n += 1; return n; } return bump; } \
+         var K = make(); K(); K();",
+    );
+    interp.collect_garbage();
+    let value = run(&mut interp, "K() + '/' + K() + '/' + typeof K");
+    assert_eq!(value.to_string(), "3/4/function");
+}
+
+/// Objects, arrays, prototypes and maps that the program still references are
+/// untouched by a collection, and keep their identity.
+#[test]
+fn live_objects_survive_a_collection() {
+    let mut interp = interpreter();
+    run(
+        &mut interp,
+        "var base = { n: 1 }; \
+         var child = Object.create(base); child.m = 2; \
+         var arr = [1, [2, 3], { k: 'v' }]; \
+         var m = new Map([['a', { deep: true }]]); \
+         class P { constructor(x){ this.x = x; } get X(){ return this.x; } } \
+         var p = new P(7); p.self = p;",
+    );
+    for _ in 0..3 {
+        interp.collect_garbage();
+    }
+    let value = run(
+        &mut interp,
+        "child.n === 1 && child.m === 2 && arr[1][1] === 3 && arr[2].k === 'v' \
+         && m.get('a').deep === true && p.X === 7 && p.self === p \
+         && p instanceof P && Object.getPrototypeOf(child) === base",
+    );
+    assert!(value.is_truthy(), "live data was disturbed by a collection");
+}
+
+/// Promises keep their reactions and their chain across a collection, including a
+/// reaction registered before it and run after it.
+#[test]
+fn a_promise_chain_survives_a_collection() {
+    let mut interp = interpreter();
+    run(
+        &mut interp,
+        "var log = []; \
+         var holder = {}; \
+         var p = new Promise(function(resolve){ holder.resolve = resolve; }); \
+         p.then(function(v){ log.push('then:' + v); }).then(function(){ log.push('chained'); });",
+    );
+    interp.collect_garbage();
+    run(&mut interp, "holder.resolve(1);");
+    let value = run(&mut interp, "log.join(',')");
+    assert_eq!(value.to_string(), "then:1,chained");
+}
+
+/// Collecting at every safepoint does not change what a program computes: the
+/// same program run with the stress policy and with the default one answers the
+/// same thing.
+#[test]
+fn a_program_computes_the_same_under_stress_collection() {
+    const PROGRAM: &str = r#"
+        function fib(n){ return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+        class Counter {
+            constructor(n){ this.n = n; }
+            bump(){ return ++this.n; }
+            static of(n){ return new Counter(n); }
+        }
+        const c = Counter.of(1);
+        let total = 0;
+        for (let i = 0; i < 20; i++) { total += fib(i % 7); }
+        const arr = [1, 2, 3].map(function(x){ return x * c.bump(); });
+        function makeAdder(k){ return function(v){ return v + k; }; }
+        const add5 = makeAdder(5);
+        let caught = '';
+        try { throw new Error('boom'); } catch (e) { caught = e.name + ':' + e.message; }
+        let gen = '';
+        for (const v of [1, 2, 3]) { gen += v; }
+        function* two(){ yield 1; yield 2; }
+        const it = two();
+        gen += it.next().value;
+        gen += it.next().value;
+        const o = { a: 1, b: { c: 2 } };
+        total + '|' + arr.join(',') + '|' + add5(1) + '|' + caught + '|' + gen + '|' + o.b.c;
+    "#;
+
+    let mut relaxed = interpreter();
+    let expected = run(&mut relaxed, PROGRAM).to_string();
+
+    let mut stressed = interpreter();
+    gc::set_stress(true);
+    let actual = stressed.run(&swiftforge_js::parse(PROGRAM).expect("parse"));
+    gc::set_stress(false);
+    let actual = actual.expect("run under stress").to_string();
+    stressed.collect_garbage();
+
+    assert_eq!(actual, expected, "the stress policy changed the program's answer");
+}

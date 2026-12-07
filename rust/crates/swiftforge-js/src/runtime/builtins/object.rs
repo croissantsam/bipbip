@@ -19,14 +19,14 @@ impl<'a> Interpreter<'a> {
             .set("prototype", Value::object());
         object.as_object().borrow_mut().set(
             "keys",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let v = a.first().cloned().unwrap_or(Value::Undefined);
                 Ok(Value::array(object_keys(&v)))
             })))),
         );
         object.as_object().borrow_mut().set(
             "freeze",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let v = a.first().cloned().unwrap_or(Value::Undefined);
                 if let Value::Object(o) = &v {
                     o.borrow_mut().frozen = true;
@@ -39,25 +39,25 @@ impl<'a> Interpreter<'a> {
         // enforced through `Object::frozen`, so `isFrozen` reports it.
         object.as_object().borrow_mut().set(
             "isExtensible",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 Ok(Value::Bool(matches!(a.first(), Some(Value::Object(_)))))
             })))),
         );
         object.as_object().borrow_mut().set(
             "preventExtensions",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 Ok(a.first().cloned().unwrap_or(Value::Undefined))
             })))),
         );
         object.as_object().borrow_mut().set(
             "seal",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 Ok(a.first().cloned().unwrap_or(Value::Undefined))
             })))),
         );
         object.as_object().borrow_mut().set(
             "isFrozen",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 // Primitives are frozen, as in JS; an object reports its flag.
                 Ok(Value::Bool(match a.first() {
                     Some(Value::Object(o)) => o.borrow().frozen,
@@ -67,18 +67,18 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "isSealed",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(false)))))),
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Bool(false)))))),
         );
         object.as_object().borrow_mut().set(
             "values",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let v = a.first().cloned().unwrap_or(Value::Undefined);
                 Ok(Value::array(object_values(&v)))
             })))),
         );
         object.as_object().borrow_mut().set(
             "entries",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let v = a.first().cloned().unwrap_or(Value::Undefined);
                 let mut out = Vec::new();
                 if let Value::Object(o) = &v {
@@ -99,7 +99,7 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "fromEntries",
-            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
                 let v = a.first().cloned().unwrap_or(Value::Undefined);
                 let obj = Value::object();
                 if let Value::Object(o) = &v {
@@ -130,7 +130,7 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "assign",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 // Object.assign(target, ...sources)
                 let target = a.first().cloned().unwrap_or_else(Value::object);
                 match &target {
@@ -163,7 +163,7 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "hasOwn",
-            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
                 let target = a.first().cloned().unwrap_or(Value::Undefined);
                 let key = it.arg_key(&a, 1)?;
                 if let Value::Object(o) = &target {
@@ -176,7 +176,7 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "groupBy",
-            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
                 let items = a.first().cloned().unwrap_or(Value::Undefined);
                 let cb = a.get(1).cloned().unwrap_or(Value::Undefined);
                 let mut result = Value::object();
@@ -199,7 +199,7 @@ impl<'a> Interpreter<'a> {
             let m = mode.to_string();
             object.as_object().borrow_mut().set(
                 mode,
-                Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
+                Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it, _t, a| {
                     let src = a.first().cloned().unwrap_or(Value::Undefined);
                     if m == "values" {
                         Ok(Value::array(object_values(&src)))
@@ -220,7 +220,7 @@ impl<'a> Interpreter<'a> {
         }
         object.as_object().borrow_mut().set(
             "__call",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 Ok(match a.first().cloned().unwrap_or(Value::Undefined) {
                     v @ Value::Object(_) | v @ Value::Function(_) | v @ Value::Promise(_) => v,
                     v => {
@@ -235,7 +235,7 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "defineProperty",
-            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
                 let obj = a.first().cloned().unwrap_or_else(Value::object);
                 let key = it.arg_key(&a, 1)?;
                 let desc = a.get(2).cloned().unwrap_or(Value::Undefined);
@@ -257,7 +257,7 @@ impl<'a> Interpreter<'a> {
                             if matches!(s, Value::Function(_)) {
                                 o.set_accessor(
                                     &key,
-                                    Value::Function(Rc::new(Function::Native(Box::new(
+                                    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                                         |_i, _t, _a| Ok(Value::Undefined),
                                     )))),
                                 );
@@ -284,7 +284,7 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "defineProperties",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let obj = a.first().cloned().unwrap_or_else(Value::object);
                 let descs = a.get(1).cloned().unwrap_or(Value::Undefined);
                 if let (Value::Object(o), Value::Object(dmap)) = (&obj, &descs) {
@@ -301,7 +301,7 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "getOwnPropertyDescriptor",
-            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
                 let obj = a.first().cloned().unwrap_or_else(Value::object);
                 let key = it.arg_key(&a, 1)?;
                 if let Value::Object(o) = &obj {
@@ -331,7 +331,7 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "create",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let obj = Value::object();
                 if let Value::Object(o) = &obj {
                     match a.first() {
@@ -349,7 +349,7 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "is",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let x = a.first().cloned().unwrap_or(Value::Undefined);
                 let y = a.get(1).cloned().unwrap_or(Value::Undefined);
                 Ok(Value::Bool(x.strict_eq(&y)))
@@ -357,7 +357,7 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "setPrototypeOf",
-            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
                 let obj = a.first().cloned().unwrap_or(Value::Undefined);
                 let Value::Object(o) = &obj else { return Ok(obj) };
                 // An explicit null must stop the chain, not fall back to the
@@ -387,7 +387,7 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "getPrototypeOf",
-            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
                 // Primitives and functions are not objects here, so they have
                 // no chain to report (no boxing).
                 Ok(match a.first() {
@@ -403,18 +403,18 @@ impl<'a> Interpreter<'a> {
         self.global.borrow_mut().define("Array".to_string(), array_ctor());
         self.global.borrow_mut().define("String".to_string(), wrapper_ctor(Wrapper::String));
         // TextEncoder / TextDecoder (UTF-8, minimal).
-        self.global.borrow_mut().define("TextEncoder".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| {
+        self.global.borrow_mut().define("TextEncoder".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,_a| {
             let enc = Value::object();
-            enc.as_object().borrow_mut().set("encode", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| {
+            enc.as_object().borrow_mut().set("encode", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| {
                 let s = a.first().map(|v| v.to_string()).unwrap_or_default();
                 let bytes: Vec<Value> = s.bytes().map(|b| Value::Number(b as f64)).collect();
                 Ok(Value::array(bytes))
             })))));
             Ok(enc)
         })))));
-        self.global.borrow_mut().define("TextDecoder".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| {
+        self.global.borrow_mut().define("TextDecoder".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,_a| {
             let dec = Value::object();
-            dec.as_object().borrow_mut().set("decode", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| {
+            dec.as_object().borrow_mut().set("decode", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| {
                 let src = a.first().cloned().unwrap_or(Value::Undefined);
                 let bytes: Vec<u8> = if let Value::Object(o) = &src {
                     o.borrow().elements.iter().map(|v| v.to_number() as u8).collect()
@@ -431,15 +431,15 @@ impl<'a> Interpreter<'a> {
         if let Value::Function(nf) = &num_ctor {
             let entry = crate::runtime::fn_props_bucket(nf);
             {
-                entry.borrow_mut().insert("isInteger".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                entry.borrow_mut().insert("isInteger".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                     let v = a.first().cloned().unwrap_or(Value::Undefined);
                     Ok(Value::Bool(if let Value::Number(n) = v { n.is_finite() && n == n.trunc() } else { false }))
                 })))));
-                entry.borrow_mut().insert("isFinite".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                entry.borrow_mut().insert("isFinite".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                     let v = a.first().cloned().unwrap_or(Value::Undefined);
                     Ok(Value::Bool(if let Value::Number(n) = v { n.is_finite() } else { false }))
                 })))));
-                entry.borrow_mut().insert("parseFloat".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                entry.borrow_mut().insert("parseFloat".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                     let raw = a.first().map(|v| v.to_string()).unwrap_or_default();
                     let mut end = 0;
                     for (i, c) in raw.char_indices() {
@@ -448,7 +448,7 @@ impl<'a> Interpreter<'a> {
                     }
                     Ok(Value::Number(raw[..end].parse::<f64>().unwrap_or(f64::NAN)))
                 })))));
-                entry.borrow_mut().insert("parseInt".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                entry.borrow_mut().insert("parseInt".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                     let raw = a.first().map(|v| v.to_string()).unwrap_or_default().trim().to_string();
                     let radix = a.get(1).map(|v| v.to_number() as u32).unwrap_or(10);
                     let (sign, body) = if let Some(rest) = raw.strip_prefix('-') { (-1.0, rest) } else if let Some(rest) = raw.strip_prefix('+') { (1.0, rest) } else { (1.0, raw.as_str()) };
@@ -461,11 +461,11 @@ impl<'a> Interpreter<'a> {
                     }
                     Ok(if any { Value::Number(sign * value) } else { Value::Number(f64::NAN) })
                 })))));
-                entry.borrow_mut().insert("isSafeInteger".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                entry.borrow_mut().insert("isSafeInteger".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                     let v = a.first().cloned().unwrap_or(Value::Undefined);
                     Ok(Value::Bool(if let Value::Number(n) = v { n.is_finite() && n == n.trunc() && n.abs() <= 9007199254740991.0 } else { false }))
                 })))));
-                entry.borrow_mut().insert("isNaN".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                entry.borrow_mut().insert("isNaN".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                     let v = a.first().cloned().unwrap_or(Value::Undefined);
                     Ok(Value::Bool(matches!(v, Value::Number(n) if n.is_nan())))
                 })))));
@@ -492,7 +492,7 @@ impl<'a> Interpreter<'a> {
         let set = |name: &str, f: Value| reflect.as_object().borrow_mut().set(name, f);
 
         // Reflect.get(target, key): inherited and accessor properties included.
-        set("get", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+        set("get", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
             let target = a.first().cloned().unwrap_or(Value::Undefined);
             let key = it.arg_key(&a, 1)?;
             it.get_member(&target, &key)
@@ -500,7 +500,7 @@ impl<'a> Interpreter<'a> {
 
         // Reflect.set(target, key, value): the same write path as `t[k] = v`,
         // which already handles arrays, typed arrays and host objects.
-        set("set", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+        set("set", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
             let target = a.first().cloned().unwrap_or(Value::Undefined);
             let key = it.arg_key(&a, 1)?;
             let value = a.get(2).cloned().unwrap_or(Value::Undefined);
@@ -508,7 +508,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Bool(true))
         })))));
 
-        set("has", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+        set("has", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
             let target = a.first().cloned().unwrap_or(Value::Undefined);
             let key = it.arg_key(&a, 1)?;
             Ok(Value::Bool(it.property_in(&target, &key)?))
@@ -517,12 +517,12 @@ impl<'a> Interpreter<'a> {
         // Reflect.ownKeys: string keys first, then symbol keys, as JS orders
         // them (the two halves `Object.keys` / `Object.getOwnPropertySymbols`
         // already produce).
-        set("ownKeys", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+        set("ownKeys", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
             let target = a.first().cloned().unwrap_or(Value::Undefined);
             Ok(Value::array(it.own_keys(&target)?))
         })))));
 
-        set("deleteProperty", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+        set("deleteProperty", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
             let target = a.first().cloned().unwrap_or(Value::Undefined);
             let key = it.arg_key(&a, 1)?;
             it.delete_property(&target, &key)?;
@@ -530,7 +530,7 @@ impl<'a> Interpreter<'a> {
         })))));
 
         // Reflect.apply(fn, thisArg, argsArray).
-        set("apply", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+        set("apply", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
             let f = a.first().cloned().unwrap_or(Value::Undefined);
             let this_arg = a.get(1).cloned().unwrap_or(Value::Undefined);
             it.invoke(this_arg, f, reflect_args(a.get(2)))
@@ -538,7 +538,7 @@ impl<'a> Interpreter<'a> {
 
         // Reflect.construct(fn, argsArray): the `new` path, so `instanceof`
         // holds and a constructor returning an object still wins.
-        set("construct", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+        set("construct", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
             let f = a.first().cloned().unwrap_or(Value::Undefined);
             it.construct(f, reflect_args(a.get(1)))
         })))));
@@ -550,7 +550,7 @@ impl<'a> Interpreter<'a> {
             _ => None,
         }
         .unwrap_or(Value::Undefined);
-        set("defineProperty", Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
+        set("defineProperty", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it, _t, a| {
             it.invoke(Value::Undefined, define_property.clone(), a)?;
             Ok(Value::Bool(true))
         })))));

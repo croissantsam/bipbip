@@ -126,7 +126,7 @@ pub(crate) fn array_ctor() -> Value {
     let proto = Value::object();
     proto.as_object().borrow_mut().set(
         "indexOf",
-        Value::Function(Rc::new(Function::Native(Box::new(|_i, this, args| {
+        Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, args| {
             let needle = args.first().cloned().unwrap_or(Value::Undefined);
             if let Value::Object(o) = &this {
                 let o = o.borrow();
@@ -138,7 +138,7 @@ pub(crate) fn array_ctor() -> Value {
     );
     proto.as_object().borrow_mut().set(
         "forEach",
-        Value::Function(Rc::new(Function::Native(Box::new(|it, this, args| {
+        Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, this, args| {
             let cb = args.first().cloned().unwrap_or(Value::Undefined);
             if let Value::Object(o) = &this {
                 let items = o.borrow().elements.clone();
@@ -149,14 +149,14 @@ pub(crate) fn array_ctor() -> Value {
             Ok(Value::Undefined)
         })))),
     );
-    let f = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::array(Vec::new()))))));
+    let f = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, _a| Ok(Value::array(Vec::new()))))));
     if let Value::Function(fun) = &f {
         // No ``prototype`` static: `get_member` serves the canonical prototype
         // object, which is the one the methods are copied into below and the one
         // instances inherit from — one identity, so
         // `Object.getPrototypeOf([]) === Array.prototype` holds.
         // Array.from(iterable)
-        set_fn_prop(fun, "from", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        set_fn_prop(fun, "from", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             let src = a.first().cloned().unwrap_or(Value::Undefined);
             if let Value::Object(o) = &src {
                 let o = o.borrow();
@@ -166,13 +166,13 @@ pub(crate) fn array_ctor() -> Value {
             }
             Ok(Value::array(Vec::new()))
         })))));
-        set_fn_prop(fun, "isArray", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        set_fn_prop(fun, "isArray", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             let is_array = matches!(a.first(), Some(Value::Object(o)) if o.borrow().is_array);
             Ok(Value::Bool(is_array))
         })))));
         // Array.of(...items): the arguments themselves become the elements, so
         // `Array.of(7)` is a one-element array while `new Array(7)` is empty.
-        set_fn_prop(fun, "of", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        set_fn_prop(fun, "of", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             Ok(Value::array(a))
         })))));
     }
@@ -211,7 +211,7 @@ fn boxed_primitive(this: &Value, kind: Wrapper) -> Result<Value> {
 /// boxed primitive out, and for `Number` the radix the primitive's own
 /// `toString` honours.
 fn boxed_method(kind: Wrapper, method: &'static str) -> Value {
-    Value::Function(Rc::new(Function::Native(Box::new(move |_it, this, a| {
+    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_it, this, a| {
         let v = boxed_primitive(&this, kind)?;
         Ok(match method {
             "valueOf" => v,
@@ -232,7 +232,7 @@ fn boxed_method(kind: Wrapper, method: &'static str) -> Value {
 /// `[[Construct]]` boxes the primitive this answers (`wrapper_kind` tells it
 /// which object to build), so a plain call leaves any receiver untouched.
 pub(crate) fn wrapper_ctor(kind: Wrapper) -> Value {
-    let f = Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
+    let f = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it, _t, a| {
         let v = a.first().cloned().unwrap_or(Value::Undefined);
         Ok(match kind {
             Wrapper::String => Value::string(it.to_primitive(&v, true)?.to_string()),

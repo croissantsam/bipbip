@@ -17,7 +17,7 @@ impl<'a> Interpreter<'a> {
         let intl = Value::object();
         intl.as_object().borrow_mut().set(
             "Collator",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 Ok(collator_new(
                     a.first().cloned().unwrap_or(Value::Undefined),
                     a.get(1).cloned().unwrap_or(Value::Undefined),
@@ -26,7 +26,7 @@ impl<'a> Interpreter<'a> {
         );
         intl.as_object().borrow_mut().set(
             "NumberFormat",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 Ok(number_format_new(
                     a.first().cloned().unwrap_or(Value::Undefined),
                     a.get(1).cloned().unwrap_or(Value::Undefined),
@@ -35,7 +35,7 @@ impl<'a> Interpreter<'a> {
         );
         intl.as_object().borrow_mut().set(
             "DateTimeFormat",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 date_time_format_new(
                     a.first().cloned().unwrap_or(Value::Undefined),
                     a.get(1).cloned().unwrap_or(Value::Undefined),
@@ -50,7 +50,7 @@ impl<'a> Interpreter<'a> {
                 set_fn_prop(
                     &f,
                     "supportedLocalesOf",
-                    Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                         Ok(Value::array(match a.first() {
                             Some(Value::Object(o)) => o.borrow().elements.clone(),
                             _ => Vec::new(),
@@ -115,7 +115,7 @@ fn collator_new(locales: Value, options: Value) -> Value {
         let sens = sensitivity.clone();
         o.set(
             "compare",
-            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, a| {
                 let x = a.first().map(|v| v.to_string()).unwrap_or_default();
                 let y = a.get(1).map(|v| v.to_string()).unwrap_or_default();
                 Ok(Value::Number(
@@ -126,7 +126,7 @@ fn collator_new(locales: Value, options: Value) -> Value {
         let sens = sensitivity.clone();
         o.set(
             "resolvedOptions",
-            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, _a| {
                 let ro = Value::object();
                 {
                     let mut r = ro.as_object().borrow_mut();
@@ -289,7 +289,7 @@ fn number_format_new(locales: Value, options: Value) -> Value {
         let fmt = spec.clone();
         o.set(
             "format",
-            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, a| {
                 let n = a.first().map(|v| v.to_number()).unwrap_or(f64::NAN);
                 Ok(Value::string(format_number(n, &fmt)))
             })))),
@@ -297,7 +297,7 @@ fn number_format_new(locales: Value, options: Value) -> Value {
         let ro_spec = spec.clone();
         o.set(
             "resolvedOptions",
-            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, _a| {
                 let ro = Value::object();
                 {
                     let mut r = ro.as_object().borrow_mut();
@@ -507,7 +507,7 @@ fn date_time_format_new(locales: Value, options: Value) -> Result<Value, Error> 
         let fmt = spec.clone();
         o.set(
             "format",
-            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, a| {
                 let parts = date_parts(time_value(a.first()), &fmt)?;
                 Ok(Value::string(
                     parts.into_iter().map(|(_, text)| text).collect::<String>(),
@@ -517,7 +517,7 @@ fn date_time_format_new(locales: Value, options: Value) -> Result<Value, Error> 
         let fmt = spec.clone();
         o.set(
             "formatToParts",
-            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, a| {
                 let parts = date_parts(time_value(a.first()), &fmt)?;
                 Ok(Value::array(
                     parts
@@ -538,7 +538,7 @@ fn date_time_format_new(locales: Value, options: Value) -> Result<Value, Error> 
         let ro = spec.clone();
         o.set(
             "resolvedOptions",
-            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, _a| {
                 let out = Value::object();
                 {
                     let mut r = out.as_object().borrow_mut();

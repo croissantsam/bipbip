@@ -4,7 +4,7 @@ impl<'a> Interpreter<'a> {
     pub(crate)     fn install_date(&mut self) {
         // Date constructor: new Date() | new Date(value) | new Date(year, month, day, hours, minutes, seconds, ms)
         // Date() as function returns string representation of current time
-        let date_fn = Rc::new(Function::Native(Box::new(move |_it, _this, args| {
+        let date_fn = crate::runtime::gc::function(Function::Native(Box::new(move |_it, _this, args| {
             // When called as a function (without new), return current date string
             if _this.type_of() != "object" || !matches!(_this, Value::Object(_)) {
                 // Called as Date() - return string
@@ -53,7 +53,7 @@ impl<'a> Interpreter<'a> {
         // Date.now()
         // Static methods on Date constructor: Date.now / Date.parse / Date.UTC.
         if let Value::Function(f) = &date_ctor {
-            set_fn_prop(f, "now", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+            set_fn_prop(f, "now", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, _a| {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -61,12 +61,12 @@ impl<'a> Interpreter<'a> {
                 Ok(Value::Number(now))
             })))));
             // Date.parse(dateString)
-            set_fn_prop(f, "parse", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            set_fn_prop(f, "parse", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let s = a.first().map(|v| v.to_string()).unwrap_or_default();
                 Ok(Value::Number(parse_date_string(&s)))
             })))));
             // Date.UTC(year, month, day, hours, minutes, seconds, ms)
-            set_fn_prop(f, "UTC", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            set_fn_prop(f, "UTC", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let year = a.get(0).map(|v| v.to_number()).unwrap_or(0.0);
                 let month = a.get(1).map(|v| v.to_number()).unwrap_or(0.0);
                 let day = a.get(2).map(|v| v.to_number()).unwrap_or(1.0);
@@ -85,7 +85,7 @@ impl<'a> Interpreter<'a> {
         proto.as_object().borrow_mut().set("constructor", date_ctor.clone());
 
         // getTime() - returns the time value in milliseconds
-        proto.as_object().borrow_mut().set("getTime", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getTime", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     return Ok(Value::Number(t));
@@ -95,7 +95,7 @@ impl<'a> Interpreter<'a> {
         })))));
 
         // setTime(time) - sets the time value
-        proto.as_object().borrow_mut().set("setTime", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setTime", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             let time = a.first().map(|v| v.to_number()).unwrap_or(f64::NAN);
             if let Value::Object(o) = &this {
                 o.borrow_mut().set("__timeValue", Value::Number(time));
@@ -104,7 +104,7 @@ impl<'a> Interpreter<'a> {
         })))));
 
         // toString() - returns date as string
-        proto.as_object().borrow_mut().set("toString", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("toString", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     return Ok(Value::string(date_to_string(t)));
@@ -114,7 +114,7 @@ impl<'a> Interpreter<'a> {
         })))));
 
         // toISOString() - returns ISO 8601 string
-        proto.as_object().borrow_mut().set("toISOString", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("toISOString", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -127,7 +127,7 @@ impl<'a> Interpreter<'a> {
         })))));
 
         // toUTCString() - returns UTC date string
-        proto.as_object().borrow_mut().set("toUTCString", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("toUTCString", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -139,7 +139,7 @@ impl<'a> Interpreter<'a> {
         })))));
 
         // valueOf() - returns primitive value (time in ms)
-        proto.as_object().borrow_mut().set("valueOf", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("valueOf", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     return Ok(Value::Number(t));
@@ -149,7 +149,7 @@ impl<'a> Interpreter<'a> {
         })))));
 
         // Getter methods - local time
-        proto.as_object().borrow_mut().set("getFullYear", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getFullYear", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -160,7 +160,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("getMonth", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getMonth", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -171,7 +171,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("getDate", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getDate", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -182,7 +182,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("getDay", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getDay", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -193,7 +193,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("getHours", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getHours", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -204,7 +204,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("getMinutes", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getMinutes", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -215,7 +215,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("getSeconds", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getSeconds", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -226,7 +226,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("getMilliseconds", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getMilliseconds", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -238,7 +238,7 @@ impl<'a> Interpreter<'a> {
         })))));
 
         // Getter methods - UTC
-        proto.as_object().borrow_mut().set("getUTCFullYear", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getUTCFullYear", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -249,7 +249,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("getUTCMonth", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getUTCMonth", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -260,7 +260,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("getUTCDate", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getUTCDate", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -271,7 +271,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("getUTCDay", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getUTCDay", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -282,7 +282,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("getUTCHours", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getUTCHours", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -293,7 +293,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("getUTCMinutes", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getUTCMinutes", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -304,7 +304,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("getUTCSeconds", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getUTCSeconds", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -315,7 +315,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("getUTCMilliseconds", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getUTCMilliseconds", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -327,7 +327,7 @@ impl<'a> Interpreter<'a> {
         })))));
 
         // Setter methods - local time
-        proto.as_object().borrow_mut().set("setFullYear", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setFullYear", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -343,7 +343,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("setMonth", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setMonth", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -358,7 +358,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("setDate", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setDate", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -372,7 +372,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("setHours", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setHours", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -389,7 +389,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("setMinutes", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setMinutes", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -405,7 +405,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("setSeconds", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setSeconds", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -420,7 +420,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("setMilliseconds", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setMilliseconds", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -435,7 +435,7 @@ impl<'a> Interpreter<'a> {
         })))));
 
         // Setter methods - UTC
-        proto.as_object().borrow_mut().set("setUTCFullYear", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setUTCFullYear", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -451,7 +451,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("setUTCMonth", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setUTCMonth", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -466,7 +466,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("setUTCDate", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setUTCDate", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -480,7 +480,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("setUTCHours", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setUTCHours", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -497,7 +497,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("setUTCMinutes", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setUTCMinutes", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -513,7 +513,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("setUTCSeconds", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setUTCSeconds", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -528,7 +528,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(f64::NAN))
         })))));
 
-        proto.as_object().borrow_mut().set("setUTCMilliseconds", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+        proto.as_object().borrow_mut().set("setUTCMilliseconds", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {
@@ -544,7 +544,7 @@ impl<'a> Interpreter<'a> {
 
         // toLocaleString, toLocaleDateString, toLocaleTimeString - simplified
         for name in ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"] {
-            proto.as_object().borrow_mut().set(name, Value::Function(Rc::new(Function::Native(Box::new(move |_i, this, _a| {
+            proto.as_object().borrow_mut().set(name, Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, this, _a| {
                 if let Value::Object(o) = &this {
                     if let Some(Value::Number(t)) = o.borrow().get("__timeValue") {
                         return Ok(Value::string(date_to_string(*t)));
@@ -555,7 +555,7 @@ impl<'a> Interpreter<'a> {
         }
 
         // getTimezoneOffset - returns difference in minutes between UTC and local time
-        proto.as_object().borrow_mut().set("getTimezoneOffset", Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+        proto.as_object().borrow_mut().set("getTimezoneOffset", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
             if let Value::Object(o) = &this {
                 if let Some(&Value::Number(t)) = o.borrow().get("__timeValue") {
                     if t.is_finite() {

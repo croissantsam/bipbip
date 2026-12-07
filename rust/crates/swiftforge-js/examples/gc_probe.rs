@@ -1,0 +1,288 @@
+//! Memory probe for the JavaScript engine: RSS and the collector's counters for
+//! a leaking program, a witness, the six cycle shapes, a sustained run and a
+//! sampled long run.
+//!
+//! ```sh
+//! cargo run --release -p swiftforge-js --example gc_probe -- leak 100000
+//! cargo run --release -p swiftforge-js --example gc_probe -- control 100000
+//! cargo run --release -p swiftforge-js --example gc_probe -- shapes 100000
+//! cargo run --release -p swiftforge-js --example gc_probe -- sustained 60
+//! cargo run --release -p swiftforge-js --example gc_probe -- watch 3600 /tmp/gc-watch.csv
+//! ```
+//!
+//! `SF_GC_STATS=1` makes the collector print its counters on every pass;
+//! `SF_GC_THRESHOLD=<n>` moves the collection threshold and `SF_GC_STRESS=1`
+//! collects at every safepoint. Every number this prints comes from the process'
+//! own RSS (`ps -o rss=`) and from `Interpreter::gc_stats()`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use swiftforge_js::{Context, GcStats, Interpreter, Value};
+
+struct Ctx {
+    _log: Rc<RefCell<Vec<String>>>,
+}
+
+impl Context for Ctx {
+    fn get_global(&self, _name: &str) -> Option<Value> {
+        None
+    }
+    fn get_prop(&self, _o: &Value, _k: &str) -> Option<Value> {
+        None
+    }
+    fn set_prop(&self, _o: &Value, _k: &str, _v: Value) -> bool {
+        false
+    }
+    fn call_method(&self, _t: &Value, _m: &str, _a: Vec<Value>) -> Option<swiftforge_js::Result<Value>> {
+        None
+    }
+}
+
+fn rss_kb() -> u64 {
+    let pid = std::process::id().to_string();
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid])
+        .output()
+        .expect("ps");
+    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0)
+}
+
+/// The program measured by `docs/standards/gc.md`: a constructor declared in the
+/// frame it closes over, so `frame -> C -> closure -> frame` outlives the call.
+const LEAK: &str = "function make(){ function C(){} C.prototype.marker = 1; } make();";
+/// The witness: the same shape with the cycle broken by hand, so nothing is
+/// retained and the RSS must not move.
+const CONTROL: &str =
+    "function make(){ let C = function(){}; C.prototype.marker = 1; C = null; } make();";
+
+/// The six shapes step 1 of the plan has to reclaim (`docs/standards/gc.md`).
+/// The last one is a documented limit: a generator's suspended state lives in a
+/// host table keyed by the generator object's uid, which the collector cannot
+/// see into, so it stays reachable.
+const SHAPES: &[(&str, &str)] = &[
+    (
+        "block",
+        "function make(){ { function C(){} C.prototype.marker = 1; } } make();",
+    ),
+    (
+        "class+method",
+        "function make(){ class A { m(){ return 1; } } A.prototype.marker = 1; } make();",
+    ),
+    (
+        "class+static",
+        "function make(){ class A { static s(){ return 1; } } A.prototype.marker = 1; } make();",
+    ),
+    (
+        "object-literal-capture",
+        "function make(){ function C(){} const o = { C: C }; C.marker = o; } make();",
+    ),
+    (
+        "for-of-binding",
+        "function make(){ for (const x of [1, 2, 3]) { function C(){} C.prototype.marker = x; } } make();",
+    ),
+    (
+        "suspended-generator",
+        "function make(){ function* g(){ yield 1; } const it = g(); it.next(); } make();",
+    ),
+];
+
+fn interp() -> Interpreter<'static> {
+    let ctx: &'static Ctx = Box::leak(Box::new(Ctx {
+        _log: Rc::new(RefCell::new(Vec::new())),
+    }));
+    Interpreter::new(ctx)
+}
+
+fn print_stats(label: &str, s: &GcStats) {
+    println!("{label}: {s}");
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let scenario = args.get(1).cloned().unwrap_or_else(|| "leak".into());
+    let n: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(100_000);
+
+    match scenario.as_str() {
+        "shapes" => shapes(n),
+        "sustained" => sustained(n as u64),
+        "watch" => watch(n as u64, args.get(3).cloned()),
+        "leak" | "control" => run_program(&scenario, n, if scenario == "control" { CONTROL } else { LEAK }),
+        other => {
+            eprintln!("unknown scenario {other}: use leak | control | shapes | sustained | watch");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// Run `src` `n` times, printing RSS a quarter of the way each time.
+fn run_program(label: &str, n: usize, src: &str) {
+    let mut interp = interp();
+    let prog = swiftforge_js::parse(src).expect("parse");
+    let start = Instant::now();
+    for _ in 0..1_000 {
+        interp.run(&prog).expect("warmup");
+    }
+    let base = rss_kb();
+    println!("scenario={label} base_rss_kb={base}");
+
+    let mut done = 0usize;
+    let step = (n / 4).max(1);
+    while done < n {
+        let this = step.min(n - done);
+        for _ in 0..this {
+            interp.run(&prog).expect("run");
+        }
+        done += this;
+        let rss = rss_kb();
+        println!(
+            "calls={done} rss_kb={rss} delta_kb={} per_call_bytes={:.0}",
+            rss.saturating_sub(base),
+            (rss.saturating_sub(base) as f64 * 1024.0) / done as f64
+        );
+    }
+    let elapsed = start.elapsed();
+    let stats = interp.gc_stats();
+    print_stats("stats", &stats);
+    println!(
+        "FINAL scenario={label} calls={n} elapsed_ms={} allocations_per_s={}",
+        elapsed.as_millis(),
+        (stats.allocations as f64 / elapsed.as_secs_f64()) as u64
+    );
+}
+
+/// Each shape on its own interpreter: live containers after the run, after an
+/// explicit collection, and the RSS the run grew.
+fn shapes(n: usize) {
+    println!("shape,rss_delta_kb,containers_after_run,containers_after_collect,reclaimed,allocations");
+    for (name, src) in SHAPES {
+        let mut interp = interp();
+        let prog = swiftforge_js::parse(src).expect("parse");
+        for _ in 0..100 {
+            interp.run(&prog).expect("warmup");
+        }
+        let base = rss_kb();
+        let before = interp.gc_stats();
+        for _ in 0..n {
+            interp.run(&prog).expect("run");
+        }
+        let after_run = interp.gc_stats();
+        let after_collect = interp.collect_garbage();
+        let rss = rss_kb();
+        println!(
+            "{name},{},{},{},{},{}",
+            rss.saturating_sub(base),
+            after_run.containers(),
+            after_collect.containers(),
+            after_collect.reclaimed - before.reclaimed,
+            after_collect.allocations
+        );
+    }
+}
+
+/// The long run: the leak program as fast as the machine goes, with the compiler
+/// runner stopping the process before it eats the machine.
+fn sustained(seconds: u64) {
+    let mut interp = interp();
+    let prog = swiftforge_js::parse(LEAK).expect("parse");
+    for _ in 0..1_000 {
+        interp.run(&prog).expect("warmup");
+    }
+    let base = rss_kb();
+    println!("scenario=sustained base_rss_kb={base} budget_s={seconds}");
+    let start = Instant::now();
+    let mut calls = 0u64;
+    let mut last = start;
+    while start.elapsed().as_secs() < seconds {
+        interp.run(&prog).expect("run");
+        calls += 1;
+        if calls % 20_000 == 0 && rss_kb() > 700 * 1024 {
+            println!("STOP memory guard at 700 MB");
+            break;
+        }
+        if last.elapsed().as_secs() >= 10 {
+            last = Instant::now();
+            let rss = rss_kb();
+            println!(
+                "t={}s calls={calls} rss_kb={rss} delta_kb={} per_call_bytes={:.0}",
+                start.elapsed().as_secs(),
+                rss.saturating_sub(base),
+                (rss.saturating_sub(base) as f64 * 1024.0) / calls as f64
+            );
+        }
+    }
+    let rss = rss_kb();
+    println!(
+        "FINAL t={}s calls={calls} rss_kb={rss} delta_kb={} per_call_bytes={:.0}",
+        start.elapsed().as_secs(),
+        rss.saturating_sub(base),
+        (rss.saturating_sub(base) as f64 * 1024.0) / calls as f64
+    );
+    print_stats("stats", &interp.gc_stats());
+}
+
+/// The sampled harness: RSS every 10 s into a CSV, with the collector's counters,
+/// and a non-zero exit when the process grows abnormally (more than 64 MB above
+/// the first post-warmup sample, or past the renderer's 1 GiB cap).
+fn watch(seconds: u64, csv: Option<String>) {
+    let mut interp = interp();
+    let prog = swiftforge_js::parse(LEAK).expect("parse");
+    for _ in 0..1_000 {
+        interp.run(&prog).expect("warmup");
+    }
+    let base = rss_kb();
+    let mut lines = vec![
+        "t_s,rss_kb,delta_kb,calls,objects,functions,scopes,promises".to_string(),
+    ];
+    println!("scenario=watch base_rss_kb={base} seconds={seconds}");
+    let start = Instant::now();
+    let mut calls = 0u64;
+    let mut first_delta: Option<u64> = None;
+    let mut last_sample = start;
+    let mut failed = false;
+    while start.elapsed().as_secs() < seconds {
+        interp.run(&prog).expect("run");
+        calls += 1;
+        if last_sample.elapsed().as_secs() < 10 {
+            continue;
+        }
+        last_sample = Instant::now();
+        let rss = rss_kb();
+        let delta = rss.saturating_sub(base);
+        let s = interp.gc_stats();
+        let line = format!(
+            "{},{rss},{delta},{calls},{},{},{},{}",
+            start.elapsed().as_secs(),
+            s.objects,
+            s.functions,
+            s.scopes,
+            s.promises
+        );
+        println!("{line}");
+        lines.push(line);
+        let reference = *first_delta.get_or_insert(delta);
+        if delta > reference + 64 * 1024 || rss > 1024 * 1024 {
+            println!("FAIL growth: delta_kb={delta} reference_kb={reference}");
+            failed = true;
+            break;
+        }
+    }
+    if let Some(path) = csv {
+        if let Err(e) = std::fs::write(&path, lines.join("\n") + "\n") {
+            eprintln!("could not write {path}: {e}");
+        } else {
+            println!("csv={path}");
+        }
+    }
+    let s = interp.gc_stats();
+    print_stats("stats", &s);
+    println!(
+        "FINAL calls={calls} elapsed_s={} result={}",
+        Duration::from_secs(start.elapsed().as_secs()).as_secs(),
+        if failed { "FAILED" } else { "ok" }
+    );
+    if failed {
+        std::process::exit(1);
+    }
+}

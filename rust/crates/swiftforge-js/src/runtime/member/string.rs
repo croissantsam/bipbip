@@ -227,13 +227,13 @@ impl<'a> Interpreter<'a> {
             }
             if key == "toString" || key == "valueOf" {
                 let sv = s.to_string();
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |_i, _t, _a| Ok(Value::string(sv.clone())),
                 )))));
             }
             if key == "indexOf" {
                 let s = s.clone();
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |_it, _t, args| {
                         let needle = args.first().map(|v| v.to_string()).unwrap_or_default();
                         let from: i64 = args.get(1).map(|v| v.to_number() as i64).unwrap_or(0);
@@ -258,7 +258,7 @@ impl<'a> Interpreter<'a> {
             }
             if key == "substring" {
                 let s = s.clone();
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |_it, _t, args| {
                         let len = utf16_len(&s) as i64;
                         let mut a = args.first().map(|v| v.to_number() as i64).unwrap_or(0).max(0).min(len);
@@ -270,7 +270,7 @@ impl<'a> Interpreter<'a> {
             }
             if key == "slice" {
                 let s = s.clone();
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |_it, _t, args| {
                         let len = utf16_len(&s) as i64;
                         let mut a = args.first().map(|v| v.to_number() as i64).unwrap_or(0);
@@ -284,7 +284,7 @@ impl<'a> Interpreter<'a> {
             }
             if key == "substr" {
                 let s = s.clone();
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |_i, _t, args| {
                         let len = utf16_len(&s) as i64;
                         let mut start = args.first().map(|v| v.to_number() as i64).unwrap_or(0);
@@ -295,16 +295,16 @@ impl<'a> Interpreter<'a> {
                     },
                 )))));
             }
-            if key == "trim" { let s = s.trim().to_string(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
+            if key == "trim" { let s = s.trim().to_string(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
             // trimStart/trimEnd/startsWith/endsWith/includes/toUpperCase/toLowerCase/charAt/replace/split
-            if key == "trimStart" { let s = s.trim_start().to_string(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
-            if key == "trimEnd" { let s = s.trim_end().to_string(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
-            if key == "startsWith" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| Ok(Value::Bool(s.starts_with(&a.first().map(|v|v.to_string()).unwrap_or_default())))))))); }
-            if key == "endsWith" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| Ok(Value::Bool(s.ends_with(&a.first().map(|v|v.to_string()).unwrap_or_default())))))))); }
-            if key == "includes" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| Ok(Value::Bool(s.contains(&a.first().map(|v|v.to_string()).unwrap_or_default())))))))); }
-            if key == "toUpperCase" { let s = s.to_uppercase(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
-            if key == "toLowerCase" { let s = s.to_lowercase(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
-            if key == "search" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+            if key == "trimStart" { let s = s.trim_start().to_string(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
+            if key == "trimEnd" { let s = s.trim_end().to_string(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
+            if key == "startsWith" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| Ok(Value::Bool(s.starts_with(&a.first().map(|v|v.to_string()).unwrap_or_default())))))))); }
+            if key == "endsWith" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| Ok(Value::Bool(s.ends_with(&a.first().map(|v|v.to_string()).unwrap_or_default())))))))); }
+            if key == "includes" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| Ok(Value::Bool(s.contains(&a.first().map(|v|v.to_string()).unwrap_or_default())))))))); }
+            if key == "toUpperCase" { let s = s.to_uppercase(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
+            if key == "toLowerCase" { let s = s.to_lowercase(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| Ok(Value::string(s.clone()))))))); }
+            if key == "search" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
                 let pat = a.first().cloned().unwrap_or(Value::Undefined);
                 let (src, flags) = regex_source_and_flags(&pat);
                 let idx = crate::regex::find_matches_with_flags(&src, &flags, &s, false).into_iter().next().map(|(i,_)| utf16_offset(&s, i) as f64).unwrap_or(-1.0);
@@ -312,7 +312,7 @@ impl<'a> Interpreter<'a> {
             }))))); }
             if key == "concat" {
                 let s = s.clone();
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it, _t, a| {
                     let mut out = s.to_string();
                     // `concat` stringifies each argument, so an object answers
                     // with its own `toString` (`'x'.concat(new Date(0))`).
@@ -322,13 +322,13 @@ impl<'a> Interpreter<'a> {
                     Ok(Value::string(out))
                 })))));
             }
-            if key == "charAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(Value::string(utf16_char_at(&s, i).unwrap_or_default())) }))))); }
-            if key == "charCodeAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(Value::Number(utf16_unit_at(&s, i).map(|u| u as f64).unwrap_or(f64::NAN))) }))))); }
-            if key == "codePointAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(utf16_code_point_at(&s, i).map(|u| Value::Number(u as f64)).unwrap_or(Value::Undefined)) }))))); }
-            if key == "at" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let len = utf16_len(&s) as i64; let mut i = a.first().map(|v| v.to_number() as i64).unwrap_or(0); if i < 0 { i += len; } if i < 0 || i >= len { return Ok(Value::Undefined); } Ok(utf16_char_at(&s, i as usize).map(Value::string).unwrap_or(Value::Undefined)) }))))); }
+            if key == "charAt" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(Value::string(utf16_char_at(&s, i).unwrap_or_default())) }))))); }
+            if key == "charCodeAt" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(Value::Number(utf16_unit_at(&s, i).map(|u| u as f64).unwrap_or(f64::NAN))) }))))); }
+            if key == "codePointAt" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(utf16_code_point_at(&s, i).map(|u| Value::Number(u as f64)).unwrap_or(Value::Undefined)) }))))); }
+            if key == "at" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| { let len = utf16_len(&s) as i64; let mut i = a.first().map(|v| v.to_number() as i64).unwrap_or(0); if i < 0 { i += len; } if i < 0 || i >= len { return Ok(Value::Undefined); } Ok(utf16_char_at(&s, i as usize).map(Value::string).unwrap_or(Value::Undefined)) }))))); }
             if key == "replace" {
                 let s = s.clone();
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it, _t, a| {
                     let pattern = a.first().cloned().unwrap_or(Value::Undefined);
                     let to = a.get(1).cloned().unwrap_or(Value::Undefined);
                     // Only a regex object takes the stateful path; a string
@@ -355,7 +355,7 @@ impl<'a> Interpreter<'a> {
             }
             if key == "replaceAll" {
                 let s = s.clone();
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it, _t, a| {
                     let pattern = a.first().cloned().unwrap_or(Value::Undefined);
                     let to = a.get(1).cloned().unwrap_or(Value::Undefined);
                     // A string pattern is not a regex: every occurrence is
@@ -393,7 +393,7 @@ impl<'a> Interpreter<'a> {
             }
             if key == "split" {
                 let s = s.clone();
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, a| {
                     let sep_val = a.first().cloned().unwrap_or(Value::Undefined);
                     if matches!(sep_val, Value::Undefined) {
                         return Ok(Value::array(vec![Value::string(s.to_string())]));
@@ -429,7 +429,7 @@ impl<'a> Interpreter<'a> {
             }
             if key == "match" {
                 let s = s.clone();
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
                     let pattern = a.first().cloned().unwrap_or(Value::Undefined);
                     let (src, flags) = regex_source_and_flags(&pattern);
                     // A non-global `match` is `exec`: the same array (match, its
@@ -466,7 +466,7 @@ impl<'a> Interpreter<'a> {
                     Ok(Value::array(out))
                 })))));
             }
-            if key == "padStart" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+            if key == "padStart" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
                 let target = a.first().map(|v| v.to_number() as usize).unwrap_or(0);
                 let pad = a.get(1).map(|v| v.to_string()).unwrap_or_else(|| " ".to_string());
                 let len = utf16_len(&s);
@@ -481,7 +481,7 @@ impl<'a> Interpreter<'a> {
                     s
                 )))
             }))))); }
-            if key == "padEnd" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+            if key == "padEnd" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
                 let target = a.first().map(|v| v.to_number() as usize).unwrap_or(0);
                 let pad = a.get(1).map(|v| v.to_string()).unwrap_or_else(|| " ".to_string());
                 let len = utf16_len(&s);
@@ -496,13 +496,13 @@ impl<'a> Interpreter<'a> {
                     utf16_slice(&filler, 0, target - len)
                 )))
             }))))); }
-            if key == "repeat" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+            if key == "repeat" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
                 let count = a.first().map(|v| v.to_number() as usize).unwrap_or(0);
                 let mut result = String::new();
                 for _ in 0..count { result.push_str(&s); }
                 Ok(Value::string(result))
             }))))); }
-            if key == "matchAll" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_it,_t,a| {
+            if key == "matchAll" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_it,_t,a| {
                 let pattern = a.first().cloned().unwrap_or(Value::Undefined);
                 let (src, flags) = regex_source_and_flags(&pattern);
                 // `matchAll` refuses anything but a global regex (a string

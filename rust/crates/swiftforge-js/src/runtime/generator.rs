@@ -106,7 +106,7 @@ pub(crate) fn create_generator(
         running: false,
         resume: None,
     };
-    let obj = Value::Object(Rc::new(RefCell::new(Object::new("Generator"))));
+    let obj = Value::Object(crate::runtime::gc::object(Object::new("Generator")));
     let uid = obj.as_object().borrow().uid;
     obj.as_object().borrow_mut().proto = Some(generator_prototype());
     STATES.with(|s| s.borrow_mut().insert(uid, Rc::new(RefCell::new(state))));
@@ -116,7 +116,7 @@ pub(crate) fn create_generator(
 fn native(
     f: impl Fn(&mut Interpreter, Value, Vec<Value>) -> Result<Value> + 'static,
 ) -> Value {
-    Value::Function(Rc::new(Function::Native(Box::new(f))))
+    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(f))))
 }
 
 fn generator_prototype() -> Value {
@@ -506,7 +506,7 @@ fn exec_stmt(interp: &mut Interpreter, stmt: &Stmt, env: &Env, k: GenSK, h: GenH
             async_,
             generator,
         } => {
-            let f = Value::Function(Rc::new(Function::User {
+            let f = Value::Function(crate::runtime::gc::function(Function::User {
                 name: Some(Rc::from(name.as_str())),
                 params: params.clone(),
                 body: body.clone(),

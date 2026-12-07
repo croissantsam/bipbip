@@ -50,7 +50,7 @@ impl<'a> Interpreter<'a> {
             if key == "forEach" && obj_ref.get(key).is_none() && obj_ref.get("__nodeId").is_none() {
                 let src = obj.clone();
                 drop(obj_ref);
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |it, _t, a| {
                         let cb = a.first().cloned().unwrap_or(Value::Undefined);
                         // An array keeps its items in `elements`; an array-like
@@ -80,14 +80,14 @@ impl<'a> Interpreter<'a> {
                 if obj_ref.is_array {
                     let src = obj.clone();
                     drop(obj_ref);
-                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                    return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                         move |it, _t, _a| it.array_join(&src, &Value::string(",")),
                     )))));
                 }
                 if matches!(obj_ref.get("__isRegExp"), Some(Value::Bool(true))) {
                     let src = obj.clone();
                     drop(obj_ref);
-                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                    return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                         move |_i, _t, _a| {
                             let o = src.borrow();
                             let source = o.get("source").map(|v| v.to_string()).unwrap_or_default();
@@ -100,7 +100,7 @@ impl<'a> Interpreter<'a> {
                 // `[object Class]` answer must not shadow it.
                 if !self.chain_defines(obj, "toString") {
                     drop(obj_ref);
-                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                    return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                         |_i, this, _a| Ok(Value::string(object_tag(&this))),
                     )))));
                 }
@@ -108,7 +108,7 @@ impl<'a> Interpreter<'a> {
             if key == "hasOwnProperty" && obj_ref.get(key).is_none() && obj_ref.get_accessor(key).is_none() {
                 let src = obj.clone();
                 drop(obj_ref);
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |it, this, a| {
                         let first = a.first().cloned().unwrap_or(Value::Undefined);
                         let k = it.property_key(&first)?;
@@ -129,7 +129,7 @@ impl<'a> Interpreter<'a> {
             if key == "propertyIsEnumerable" && obj_ref.get(key).is_none() && obj_ref.get_accessor(key).is_none() {
                 let src = obj.clone();
                 drop(obj_ref);
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |it, this, a| {
                         let first = a.first().cloned().unwrap_or(Value::Undefined);
                         let k = it.property_key(&first)?;
@@ -154,7 +154,7 @@ impl<'a> Interpreter<'a> {
             if is_regexp && key == "test" {
                 let src = obj_ref.get("source").map(|v| v.to_string()).unwrap_or_default();
                 drop(obj_ref);
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |_i, _t, a| {
                         let text = a.first().map(|v| v.to_string()).unwrap_or_default();
                         Ok(Value::Bool(crate::regex::test(&src, &text)))
@@ -171,7 +171,7 @@ impl<'a> Interpreter<'a> {
                 let arr = obj.clone();
                 match key {
                     "push" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, args| {
                                 let mut a = arr.borrow_mut();
                                 for v in args {
@@ -182,7 +182,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "join" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let sep = args.first().cloned().unwrap_or(Value::string(","));
                                 it.array_join(&arr, &sep)
@@ -190,7 +190,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "pop" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, _args| {
                                 let mut a = arr.borrow_mut();
                                 Ok(a.elements.pop().unwrap_or(Value::Undefined))
@@ -198,7 +198,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "shift" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, _args| {
                                 let mut a = arr.borrow_mut();
                                 if a.elements.is_empty() {
@@ -210,7 +210,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "indexOf" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, args| {
                                 let needle = args.first().cloned().unwrap_or(Value::Undefined);
                                 let a = arr.borrow();
@@ -220,7 +220,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "forEach" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                 let items = arr.borrow().elements.clone();
@@ -232,7 +232,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "map" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                 let items = arr.borrow().elements.clone();
@@ -245,7 +245,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "fill" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, args| {
                                 let mut a = arr.borrow_mut();
                                 let v = args.first().cloned().unwrap_or(Value::Undefined);
@@ -262,7 +262,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "filter" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                 let items = arr.borrow().elements.clone();
@@ -276,7 +276,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "slice" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, args| {
                                 let a = arr.borrow();
                                 let len = a.elements.len() as i64;
@@ -289,7 +289,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "unshift" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, args| {
                                 let mut a = arr.borrow_mut();
                                 let mut new = args.clone();
@@ -300,7 +300,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "reverse" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, _args| {
                                 let mut a = arr.borrow_mut();
                                 a.elements.reverse();
@@ -309,7 +309,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "sort" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let cmp = args.first().cloned().unwrap_or(Value::Undefined);
                                 let mut items = { arr.borrow().elements.clone() };
@@ -334,7 +334,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "splice" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, args| {
                                 let mut a = arr.borrow_mut();
                                 let len = a.elements.len() as i64;
@@ -350,7 +350,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "flat" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let depth = args.first().map(|v| v.to_number() as usize).unwrap_or(1);
                                 let items = arr.borrow().elements.clone();
@@ -361,7 +361,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "flatMap" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                 let items = arr.borrow().elements.clone();
@@ -376,7 +376,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "find" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                 let items = arr.borrow().elements.clone();
@@ -388,7 +388,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "findIndex" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                 let items = arr.borrow().elements.clone();
@@ -400,7 +400,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "at" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, args| {
                                 let idx = args.first().map(|v| v.to_number() as i64).unwrap_or(0);
                                 let items = arr.borrow().elements.clone();
@@ -414,7 +414,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "findLast" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                 let items = arr.borrow().elements.clone();
@@ -426,7 +426,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "findLastIndex" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                 let items = arr.borrow().elements.clone();
@@ -438,7 +438,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "toReversed" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, _args| {
                                 let mut out = arr.borrow().elements.clone();
                                 out.reverse();
@@ -447,7 +447,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "with" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, args| {
                                 let idx = args.first().map(|v| v.to_number() as i64).unwrap_or(0);
                                 let value = args.get(1).cloned().unwrap_or(Value::Undefined);
@@ -463,7 +463,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "toSorted" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let mut out = arr.borrow().elements.clone();
                                 let cmp = args.first().cloned();
@@ -492,7 +492,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "some" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                 let items = arr.borrow().elements.clone();
@@ -504,7 +504,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "every" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                 let items = arr.borrow().elements.clone();
@@ -516,7 +516,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "sort" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, _args| {
                                 let mut items = arr.borrow().elements.clone();
                                 items.sort_by(|a, b| {
@@ -530,7 +530,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "reduce" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |it, _t, args| {
                                 let cb = args.first().cloned().unwrap_or(Value::Undefined);
                                 let items = arr.borrow().elements.clone();
@@ -545,7 +545,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "concat" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, args| {
                                 let mut out = arr.borrow().elements.clone();
                                 for a in &args {
@@ -557,7 +557,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "includes" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_it, _t, args| {
                                 let needle = args.first().cloned().unwrap_or(Value::Undefined);
                                 let a = arr.borrow();

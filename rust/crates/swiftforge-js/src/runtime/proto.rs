@@ -153,6 +153,36 @@ pub(crate) fn fn_getter(f: &Rc<Function>, key: &str) -> Option<Value> {
     })
 }
 
+/// The values a function's table entry holds strongly: its prototype object, its
+/// statics and its accessors. The collector treats them as edges of the function
+/// — they live and die with it, because `Drop for Function` removes the entry —
+/// so a class whose prototype holds its methods is collectable as one cluster.
+/// Cloning them here is safe: the collector reads every strong count before it
+/// enumerates any edge.
+pub(crate) fn fn_entry_values(f: &Rc<Function>) -> Vec<Value> {
+    drain_pending();
+    let ptr = Rc::as_ptr(f) as usize;
+    let mut out = Vec::new();
+    TABLES.with(|t| {
+        let Ok(t) = t.try_borrow() else { return };
+        let Some((owner, entry)) = t.get(&ptr) else { return };
+        if owner.strong_count() == 0 {
+            return;
+        }
+        if let Some(proto) = &entry.proto {
+            out.push(proto.clone());
+        }
+        for bucket in [&entry.props, &entry.getters].into_iter().flatten() {
+            if let Ok(bucket) = bucket.try_borrow() {
+                for v in bucket.values() {
+                    out.push(v.clone());
+                }
+            }
+        }
+    });
+    out
+}
+
 pub(crate) fn module_get(exports: &Value, name: &str) -> Value {
     if let Value::Object(o) = exports {
         if let Some(v) = o.borrow().get(name) {
@@ -171,7 +201,7 @@ mod tests {
     use super::*;
 
     fn native() -> Rc<Function> {
-        Rc::new(Function::Native(Box::new(|_, _, _| Ok(Value::Undefined))))
+        crate::runtime::gc::function(Function::Native(Box::new(|_, _, _| Ok(Value::Undefined))))
     }
 
     /// A function's prototype, statics and accessors go when the function goes:
@@ -274,6 +304,11 @@ mod tests {
         .expect("parse");
         let before = table_len();
         interp.run(&prog).expect("run");
+        // The table entry goes when the function goes, and a function bound in
+        // the frame that closes over it is reclaimed by the cycle collector, not
+        // by `Drop` at the end of the call: 200 constructors are 200 containers,
+        // far below the collection threshold this interpreter runs with.
+        interp.collect_garbage();
         let growth = table_len() as isize - before as isize;
         assert_eq!(growth, 0, "200 dead constructors left {growth} table entries");
     }

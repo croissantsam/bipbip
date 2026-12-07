@@ -10,7 +10,7 @@ impl<'a> Interpreter<'a> {
             }
             Value::Function(_) if key == "from" => {
                 // Array.from(iterable)
-                Ok(Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                     let src = a.first().cloned().unwrap_or(Value::Undefined);
                     if let Value::Object(o) = &src {
                         let o = o.borrow();
@@ -22,12 +22,12 @@ impl<'a> Interpreter<'a> {
             }
             Value::Function(f) if key == "bind" => {
                 let f = f.clone();
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |_it, _t, args| {
                         let bound_this = args.first().cloned().unwrap_or(Value::Undefined);
                         let bound_args: Vec<Value> = args.iter().skip(1).cloned().collect();
                         let f = f.clone();
-                        Ok(Value::Function(Rc::new(Function::Native(Box::new(move |it2, _t2, rest| {
+                        Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it2, _t2, rest| {
                             let mut all = bound_args.clone();
                             all.extend(rest.iter().cloned());
                             it2.invoke(bound_this.clone(), Value::Function(f.clone()), all)
@@ -37,7 +37,7 @@ impl<'a> Interpreter<'a> {
             }
             Value::Function(_) if key == "fromCharCode" || key == "fromCodePoint" => {
                 let point = key == "fromCodePoint";
-                Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+                Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, a| {
                     let s: String = a.iter().map(|v| {
                         let n = v.to_number() as u32;
                         char::from_u32(n).unwrap_or('\u{fffd}')
@@ -47,13 +47,13 @@ impl<'a> Interpreter<'a> {
                 })))))
             }
             Value::Function(f) if SYMBOL_CTOR.with(|c| c.get() == Rc::as_ptr(f) as usize) && key == "for" => {
-                Ok(Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                     let desc = a.first().map(|v| v.to_string()).unwrap_or_else(|| "undefined".to_string());
                     Ok(symbol_for(&desc))
                 })))))
             }
             Value::Function(f) if SYMBOL_CTOR.with(|c| c.get() == Rc::as_ptr(f) as usize) && key == "keyFor" => {
-                Ok(Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                     let v = a.first().cloned().unwrap_or(Value::Undefined);
                     Ok(symbol_key_for(&v))
                 })))))
@@ -67,7 +67,7 @@ impl<'a> Interpreter<'a> {
             Value::Function(f) if key == "call" || key == "apply" => {
                 let f = f.clone();
                 let is_apply = key == "apply";
-                Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |it, _t, args| {
                         let this = args.first().cloned().unwrap_or(Value::Undefined);
                         let rest: Vec<Value> = if is_apply {
@@ -85,7 +85,7 @@ impl<'a> Interpreter<'a> {
             Value::Function(_) if key == "resolve" || key == "reject" => {
                 // Promise.resolve / Promise.reject statics.
                 let reject = key == "reject";
-                Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |it, _t, args| {
                         let p = it.new_promise();
                         let v = args.first().cloned().unwrap_or(Value::Undefined);
@@ -100,7 +100,7 @@ impl<'a> Interpreter<'a> {
             }
             Value::Function(_) if key == "getOwnPropertyNames" || key == "keys" || key == "values" || key == "getOwnPropertySymbols" => {
                 let mode = key.to_string();
-                Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |_it, _t, args| {
                         let src = args.first().cloned().unwrap_or(Value::Undefined);
                         if mode == "values" {
@@ -118,7 +118,7 @@ impl<'a> Interpreter<'a> {
                 let is_all = key == "all";
                 let is_all_settled = key == "allSettled";
                 let is_any = key == "any";
-                Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |it, _t, args| {
                         let p = it.new_promise();
                         let items: Vec<Value> = match args.first() {
@@ -136,7 +136,7 @@ impl<'a> Interpreter<'a> {
                                     let p_ok = p.clone();
                                     let r_ok = results.clone();
                                     let rem_ok = remaining.clone();
-                                    let on_ok = Value::Function(Rc::new(Function::Native(Box::new(
+                                    let on_ok = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                                         move |it2, _t2, a2| {
                                             let v = a2.first().cloned().unwrap_or(Value::Undefined);
                                             r_ok.borrow_mut()[i] = v;
@@ -149,7 +149,7 @@ impl<'a> Interpreter<'a> {
                                         },
                                     ))));
                                     let p_err = p.clone();
-                                    let on_err = Value::Function(Rc::new(Function::Native(Box::new(
+                                    let on_err = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                                         move |it2, _t2, a2| {
                                             let v = a2.first().cloned().unwrap_or(Value::Undefined);
                                             it2.reject_promise(p_err.clone(), v).map(|_| Value::Undefined)
@@ -177,7 +177,7 @@ impl<'a> Interpreter<'a> {
                                     let p_ok = p.clone();
                                     let r_ok = results.clone();
                                     let rem_ok = remaining.clone();
-                                    let on_ok = Value::Function(Rc::new(Function::Native(Box::new(
+                                    let on_ok = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                                         move |it2, _t2, a2| {
                                             let val = a2.first().cloned().unwrap_or(Value::Undefined);
                                             let obj = Value::object();
@@ -198,7 +198,7 @@ impl<'a> Interpreter<'a> {
                                     let r_ok_err = results.clone();
                                     let rem_ok_err = remaining.clone();
                                     let p_ok_err = p.clone();
-                                    let on_err = Value::Function(Rc::new(Function::Native(Box::new(
+                                    let on_err = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                                         move |it2, _t2, a2| {
                                             let val = a2.first().cloned().unwrap_or(Value::Undefined);
                                             let obj = Value::object();
@@ -243,7 +243,7 @@ impl<'a> Interpreter<'a> {
                                     let rem_ok = remaining.clone();
                                     let set_ok = settled.clone();
                                     let first_rej = first_rejection.clone();
-                                    let on_ok = Value::Function(Rc::new(Function::Native(Box::new(
+                                    let on_ok = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                                         move |it2, _t2, a2| {
                                             let mut s = set_ok.borrow_mut();
                                 if !*s {
@@ -258,7 +258,7 @@ impl<'a> Interpreter<'a> {
                                     let rem_err = remaining.clone();
                                     let set_err = settled.clone();
                                     let first_rej2 = first_rejection.clone();
-                                    let on_err = Value::Function(Rc::new(Function::Native(Box::new(
+                                    let on_err = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                                         move |it2, _t2, a2| {
                                             let val = a2.first().cloned().unwrap_or(Value::Undefined);
                                             let mut s = set_err.borrow_mut();
@@ -289,14 +289,14 @@ impl<'a> Interpreter<'a> {
                             for v in items {
                                 if let Value::Promise(inner) = v {
                                     let p_ok = p.clone();
-                                    let on_ok = Value::Function(Rc::new(Function::Native(Box::new(
+                                    let on_ok = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                                         move |it2, _t2, a2| {
                                             let v = a2.first().cloned().unwrap_or(Value::Undefined);
                                             it2.resolve_promise(p_ok.clone(), v).map(|_| Value::Undefined)
                                         },
                                     ))));
                                     let p_err = p.clone();
-                                    let on_err = Value::Function(Rc::new(Function::Native(Box::new(
+                                    let on_err = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                                         move |it2, _t2, a2| {
                                             let v = a2.first().cloned().unwrap_or(Value::Undefined);
                                             it2.reject_promise(p_err.clone(), v).map(|_| Value::Undefined)

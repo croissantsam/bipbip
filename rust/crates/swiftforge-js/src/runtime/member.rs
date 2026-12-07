@@ -28,7 +28,7 @@ impl<'a> Interpreter<'a> {
         // Lenient: undefined/null .call/.apply -> no-op (framework bundles call
         // .call on a temporarily-undefined superclass during circular init).
         if matches!(o, Value::Undefined | Value::Null) && (key == "call" || key == "apply" || key == "remove") {
-            return Ok(Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
+            return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, _a| Ok(Value::Undefined))))));
         }
         // Host objects first: `None` means "not found, keep looking" (e.g. on
         // the prototype chain), and an explicit null is a value — a cross-origin
@@ -51,7 +51,7 @@ impl<'a> Interpreter<'a> {
                     };
                     let is_test = key == "test";
                     let obj = obj.clone();
-                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                    return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                         move |_it, _this, args| {
                             let s = args.first().map(|v| v.to_string()).unwrap_or_default();
                             Ok(crate::runtime::strings::regex_exec(
@@ -72,7 +72,7 @@ impl<'a> Interpreter<'a> {
             if let Some(v) = fn_prop(f, key) { return Ok(v); }
             // Function.prototype.toString (native functions have no source text).
             if key == "toString" {
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |_i, _t, _a| Ok(Value::string("function () { [native code] }")),
                 )))));
             }
@@ -81,12 +81,12 @@ impl<'a> Interpreter<'a> {
             Value::Bool(b) => {
                 let bv = *b;
                 if key == "toString" {
-                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                    return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                         move |_i, _t, _a| Ok(Value::string(if bv { "true" } else { "false" })),
                     )))));
                 }
                 if key == "valueOf" {
-                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                    return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                         move |_i, _t, _a| Ok(Value::Bool(bv)),
                     )))));
                 }
@@ -96,7 +96,7 @@ impl<'a> Interpreter<'a> {
                 let num = *n;
                 match key {
                     "toString" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_i, _t, a| {
                                 let radix = a.first().map(|v| v.to_number() as u32).unwrap_or(10);
                                 if radix == 10 {
@@ -108,7 +108,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "toFixed" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_i, _t, a| {
                                 let digits = a.first().map(|v| v.to_number() as usize).unwrap_or(0).min(10);
                                 Ok(Value::string(format!("{:.1$}", num, digits)))
@@ -116,7 +116,7 @@ impl<'a> Interpreter<'a> {
                         )))));
                     }
                     "toPrecision" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_i, _t, a| {
                                 let digits = a.first().map(|v| v.to_number() as usize).unwrap_or(6).max(1);
                                 Ok(Value::string(format!("{:.1$}", num, digits.saturating_sub(1))))
@@ -133,10 +133,10 @@ impl<'a> Interpreter<'a> {
                 let desc = desc.clone();
                 match key {
                     "description" => Ok(desc.map(Value::String).unwrap_or(Value::Undefined)),
-                    "toString" => Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                    "toString" => Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, _a| {
                         Ok(Value::string(format!("Symbol({})", desc.as_deref().unwrap_or(""))))
                     }))))),
-                    "valueOf" => Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                    "valueOf" => Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, _a| {
                         Ok(Value::Symbol(id, desc.clone()))
                     }))))),
                     _ => Ok(Value::Undefined),

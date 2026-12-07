@@ -5,20 +5,20 @@ impl<'a> Interpreter<'a> {
     pub(crate)     fn install_builtins(&mut self) {
         // Promise constructor: new Promise(executor); executor(resolve, reject)
         // is invoked synchronously.
-        let promise_ctor = Value::Function(Rc::new(Function::Native(Box::new(
+        let promise_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
             |it, _this, args| {
                 let executor = args.first().cloned().unwrap_or(Value::Undefined);
                 let promise = it.new_promise();
                 let resolve = {
                     let p = promise.clone();
-                    Value::Function(Rc::new(Function::Native(Box::new(move |it2, _t, a| {
+                    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it2, _t, a| {
                         let v = a.first().cloned().unwrap_or(Value::Undefined);
                         it2.resolve_promise(p.clone(), v).map(|_| Value::Undefined)
                     }))))
                 };
                 let reject = {
                     let p = promise.clone();
-                    Value::Function(Rc::new(Function::Native(Box::new(move |it2, _t, a| {
+                    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it2, _t, a| {
                         let v = a.first().cloned().unwrap_or(Value::Undefined);
                         it2.reject_promise(p.clone(), v).map(|_| Value::Undefined)
                     }))))
@@ -54,7 +54,7 @@ impl<'a> Interpreter<'a> {
             p.set("name", Value::string("Error"));
             p.set(
                 "toString",
-                Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+                Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
                     let Value::Object(o) = &this else {
                         return Ok(Value::string("Error"));
                     };
@@ -95,7 +95,7 @@ impl<'a> Interpreter<'a> {
         }
         // Symbol: first-class JS symbols (`typeof s === "symbol"`, unique identity,
         // `Symbol.for` global registry, well-known symbols).
-        let symbol_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        let symbol_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             let desc = match a.first() {
                 None | Some(Value::Undefined) => None,
                 Some(v) => Some(v.to_string()),
@@ -112,7 +112,7 @@ impl<'a> Interpreter<'a> {
         // `RegExp(re, flags)` keeps `re`'s source, as the spec says.
         self.global.borrow_mut().define(
             "RegExp".to_string(),
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let first = a.first().cloned().unwrap_or(Value::Undefined);
                 let flags = a.get(1).map(|v| v.to_string()).unwrap_or_default();
                 if let Value::Object(o) = &first {
@@ -140,13 +140,13 @@ impl<'a> Interpreter<'a> {
         // `eval.rs`); reached any other way it runs in the global scope. The
         // function is kept on the interpreter so the call site can tell it
         // apart from a binding that shadows the name.
-        let eval_fn = Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+        let eval_fn = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
             let env = it.global.clone();
             it.eval_source_value(a.first().cloned(), &env)
         }))));
         self.builtin_eval = Some(eval_fn.clone());
         self.global.borrow_mut().define("eval".to_string(), eval_fn);
-        self.global.borrow_mut().define("parseInt".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        self.global.borrow_mut().define("parseInt".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             let raw = a.first().map(|v| v.to_string()).unwrap_or_default().trim().to_string();
             let radix = a.get(1).map(|v| v.to_number() as u32).unwrap_or(10);
             let (sign, body) = if let Some(rest) = raw.strip_prefix('-') { (-1.0, rest) } else if let Some(rest) = raw.strip_prefix('+') { (1.0, rest) } else { (1.0, raw.as_str()) };
@@ -159,7 +159,7 @@ impl<'a> Interpreter<'a> {
             }
             Ok(if any { Value::Number(sign * value) } else { Value::Number(f64::NAN) })
         })))));
-        self.global.borrow_mut().define("parseFloat".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        self.global.borrow_mut().define("parseFloat".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             let raw = a.first().map(|v| v.to_string()).unwrap_or_default();
             let mut end = 0;
             for (i, c) in raw.char_indices() {
@@ -169,7 +169,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Number(raw[..end].parse::<f64>().unwrap_or(f64::NAN)))
         })))));
         // escape/unescape: legacy percent-encoding globals (still used by some bundles).
-        self.global.borrow_mut().define("escape".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        self.global.borrow_mut().define("escape".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             let s = a.first().map(|v| v.to_string()).unwrap_or_default();
             let mut out = String::new();
             for b in s.bytes() {
@@ -183,7 +183,7 @@ impl<'a> Interpreter<'a> {
             }
             Ok(Value::string(out))
         })))));
-        self.global.borrow_mut().define("unescape".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        self.global.borrow_mut().define("unescape".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             let s = a.first().map(|v| v.to_string()).unwrap_or_default();
             let bytes = s.as_bytes();
             let mut out: Vec<u8> = Vec::new();
@@ -201,36 +201,36 @@ impl<'a> Interpreter<'a> {
             }
             Ok(Value::string(String::from_utf8_lossy(&out).into_owned()))
         })))));
-        self.global.borrow_mut().define("isNaN".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        self.global.borrow_mut().define("isNaN".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             Ok(Value::Bool(a.first().map(|v| v.to_number().is_nan()).unwrap_or(true)))
         })))));
         self.global.borrow_mut().define("NaN".to_string(), Value::Number(f64::NAN));
         self.global.borrow_mut().define("Infinity".to_string(), Value::Number(f64::INFINITY));
         self.global.borrow_mut().define("undefined".to_string(), Value::Undefined);
-        self.global.borrow_mut().define("isNaN".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| Ok(Value::Bool(a.first().map(|v| v.to_number().is_nan()).unwrap_or(true))))))));
-        self.global.borrow_mut().define("isFinite".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| Ok(Value::Bool(a.first().map(|v| v.to_number().is_finite()).unwrap_or(false))))))));
+        self.global.borrow_mut().define("isNaN".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| Ok(Value::Bool(a.first().map(|v| v.to_number().is_nan()).unwrap_or(true))))))));
+        self.global.borrow_mut().define("isFinite".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| Ok(Value::Bool(a.first().map(|v| v.to_number().is_finite()).unwrap_or(false))))))));
         // URI encoding/decoding globals.
-        self.global.borrow_mut().define("encodeURIComponent".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        self.global.borrow_mut().define("encodeURIComponent".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             Ok(Value::string(uri_encode(&a.first().map(|v| v.to_string()).unwrap_or_default(), true)))
         })))));
-        self.global.borrow_mut().define("decodeURIComponent".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        self.global.borrow_mut().define("decodeURIComponent".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             Ok(Value::string(uri_decode(&a.first().map(|v| v.to_string()).unwrap_or_default(), true)))
         })))));
-        self.global.borrow_mut().define("encodeURI".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        self.global.borrow_mut().define("encodeURI".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             Ok(Value::string(uri_encode(&a.first().map(|v| v.to_string()).unwrap_or_default(), false)))
         })))));
-        self.global.borrow_mut().define("decodeURI".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        self.global.borrow_mut().define("decodeURI".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             Ok(Value::string(uri_decode(&a.first().map(|v| v.to_string()).unwrap_or_default(), false)))
         })))));
-        self.global.borrow_mut().define("btoa".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        self.global.borrow_mut().define("btoa".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             Ok(Value::string(b64_encode(&a.first().map(|v| v.to_string()).unwrap_or_default().into_bytes())))
         })))));
-        self.global.borrow_mut().define("atob".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+        self.global.borrow_mut().define("atob".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             let s = a.first().map(|v| v.to_string()).unwrap_or_default();
             Ok(Value::string(String::from_utf8_lossy(&b64_decode(&s)).into_owned()))
         })))));
         // queueMicrotask: queues a microtask to run after the current script.
-        self.global.borrow_mut().define("queueMicrotask".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+        self.global.borrow_mut().define("queueMicrotask".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
             let cb = a.first().cloned().unwrap_or(Value::Undefined);
             it.enqueue(Box::new(move |i| {
                 i.invoke(Value::Undefined, cb.clone(), Vec::new())?;
@@ -239,7 +239,7 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Undefined)
         })))));
         // requestIdleCallback: stub that runs the callback immediately.
-        self.global.borrow_mut().define("requestIdleCallback".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+        self.global.borrow_mut().define("requestIdleCallback".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
             let cb = a.first().cloned().unwrap_or(Value::Undefined);
             let _ = it.invoke(Value::Undefined, cb.clone(), Vec::new());
             Ok(Value::Undefined)
@@ -250,7 +250,7 @@ impl<'a> Interpreter<'a> {
         // Streams queuing strategies (react-dom pulls these in transitively).
         for name in ["ByteLengthQueuingStrategy", "CountQueuingStrategy"] {
             let is_byte = name == "ByteLengthQueuingStrategy";
-            let ctor = Value::Function(Rc::new(Function::Native(Box::new(
+            let ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                 move |_i, _t, a| {
                     let init = a.first().cloned().unwrap_or_else(Value::object);
                     let hwm = if let Value::Object(o) = &init {
@@ -266,7 +266,7 @@ impl<'a> Interpreter<'a> {
                     // `size`: byte-length uses byteLength, count uses 1.
                     inst.as_object().borrow_mut().set(
                         "size",
-                        Value::Function(Rc::new(Function::Native(Box::new(
+                        Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_i2, _t2, b| {
                                 if is_byte {
                                     let v = b.first().cloned().unwrap_or(Value::Undefined);
@@ -289,7 +289,7 @@ impl<'a> Interpreter<'a> {
         }
         crate::url::install(self);
         // MutationObserver — DOM "Mutation observers" module.
-        let mo_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, a| {
+        let mo_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_it, _t, a| {
             let Some(cb) = a.first().cloned() else {
                 return Err(Error::new("TypeError: MutationObserver requires a callback"));
             };
@@ -303,7 +303,7 @@ impl<'a> Interpreter<'a> {
 
             let inst_cb = inst.clone();
             let inst_reg = inst.clone();
-            inst.as_object().borrow_mut().set("observe", Value::Function(Rc::new(Function::Native(Box::new(
+            inst.as_object().borrow_mut().set("observe", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                 move |_i, _t, a| {
                     let Some(target) = a.first().cloned() else {
                         return Err(Error::new("TypeError: MutationObserver.observe requires a target"));
@@ -363,7 +363,7 @@ impl<'a> Interpreter<'a> {
             let inst_disc = inst.clone();
             inst.as_object().borrow_mut().set(
                 "disconnect",
-                Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, _a| {
                     // Stop observing and drop any queued (not yet delivered) records.
                     if let Some(Value::Object(observed)) = inst_disc.as_object().borrow().get("_observed").cloned() {
                         observed.borrow_mut().elements.clear();
@@ -390,7 +390,7 @@ impl<'a> Interpreter<'a> {
 
             inst.as_object().borrow_mut().set(
                 "takeRecords",
-                Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+                Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
                     if let Value::Object(o) = this {
                         if let Some(Value::Object(r)) = o.borrow().get("_records").cloned() {
                             let out = r.borrow_mut().elements.drain(..).collect::<Vec<_>>();
@@ -406,13 +406,13 @@ impl<'a> Interpreter<'a> {
         self.global.borrow_mut().define("MutationObserver".to_string(), mo_ctor);
 
         // structuredClone: minimal structured clone (deep copy for plain objects/arrays).
-        self.global.borrow_mut().define("structuredClone".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+        self.global.borrow_mut().define("structuredClone".to_string(), Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
             let v = a.first().cloned().unwrap_or(Value::Undefined);
             Ok(structured_clone_value(it, &v))
         })))));
         // crypto.randomUUID
         let crypto = Value::object();
-        crypto.as_object().borrow_mut().set("randomUUID", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+        crypto.as_object().borrow_mut().set("randomUUID", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, _a| {
             let n = uuid_random_u64();
             Ok(Value::string(format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", n >> 32, (n >> 16) as u32 as u16 as u64, (n >> 8) as u32 as u16 as u64, n as u16 as u64, n & 0xFFFFFFFFFFFF)))
         })))));
@@ -424,7 +424,7 @@ impl<'a> Interpreter<'a> {
         // `Function` constructor: Function(body) or Function(param, ..., body).
         // The last argument is the function body; preceding arguments are param names.
         // `Function()` (no args) yields an empty body.
-        let function_ctor = Value::Function(Rc::new(Function::Native(Box::new(move |it, _this, args| {
+        let function_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it, _this, args| {
             let src_args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             let (params, body) = if src_args.is_empty() {
                 (Vec::new(), String::new())
@@ -440,7 +440,7 @@ impl<'a> Interpreter<'a> {
                 Some(Stmt::FunctionDecl { params, body, .. }) => (params, body),
                 _ => return Err(Error::new("Function: failed to parse body")),
             };
-            let f = Value::Function(Rc::new(Function::User {
+            let f = Value::Function(crate::runtime::gc::function(Function::User {
                 name: None,
                 params,
                 body,
@@ -461,7 +461,7 @@ impl<'a> Interpreter<'a> {
 /// for `Error`, a subclass prototype that inherits from it otherwise).
 fn error_ctor_value(kind: &str, proto: Value) -> Value {
     let kind = kind.to_string();
-    Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
+    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it, _t, a| {
         let message = a.first().map(|v| v.to_string()).unwrap_or_default();
         let errstack = crate::debug_str!("SF_DEBUG_ERRSTACK");
         let dump = errstack.is_some()

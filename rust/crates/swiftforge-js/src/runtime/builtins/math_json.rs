@@ -4,7 +4,7 @@ impl<'a> Interpreter<'a> {
     pub(crate)     fn install_math(&mut self) {
         let math = Value::object();
         let num1 = |f: fn(f64) -> f64| {
-            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, a| {
                 Ok(Value::Number(f(a.first().map(|v| v.to_number()).unwrap_or(0.0))))
             }))))
         };
@@ -13,38 +13,38 @@ impl<'a> Interpreter<'a> {
         math.as_object().borrow_mut().set("round", num1(f64::round));
         math.as_object().borrow_mut().set(
             "max",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let m = a.iter().map(|v| v.to_number()).fold(f64::NEG_INFINITY, f64::max);
                 Ok(Value::Number(m))
             })))),
         );
         math.as_object().borrow_mut().set(
             "min",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let m = a.iter().map(|v| v.to_number()).fold(f64::INFINITY, f64::min);
                 Ok(Value::Number(m))
             })))),
         );
-        math.as_object().borrow_mut().set("pow", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| { let base = a.first().map(|v| v.to_number()).unwrap_or(0.0); let exp = a.get(1).map(|v| v.to_number()).unwrap_or(1.0); Ok(Value::Number(base.powf(exp))) })))));
-        math.as_object().borrow_mut().set("imul", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| { let x=(a.first().map(|v|v.to_number()).unwrap_or(0.0) as i32); let y=(a.get(1).map(|v|v.to_number()).unwrap_or(0.0) as i32); Ok(Value::Number(x.wrapping_mul(y) as f64)) })))));
-        math.as_object().borrow_mut().set("log", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).ln())))))));
-        math.as_object().borrow_mut().set("sqrt", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).sqrt())))))));
-        math.as_object().borrow_mut().set("abs", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).abs())))))));
-        math.as_object().borrow_mut().set("trunc", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).trunc())))))));
-        math.as_object().borrow_mut().set("random", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| Ok(Value::Number(0.5)))))));
-        math.as_object().borrow_mut().set("sign", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| { let x=a.first().map(|v|v.to_number()).unwrap_or(0.0); Ok(Value::Number(if x>0.0{1.0}else if x<0.0{-1.0}else{0.0})) })))));
-        math.as_object().borrow_mut().set("sin", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).sin())))))));
-        math.as_object().borrow_mut().set("cos", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).cos())))))));
-        math.as_object().borrow_mut().set("tan", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).tan())))))));
-        math.as_object().borrow_mut().set("exp", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).exp())))))));
-        math.as_object().borrow_mut().set("log2", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).log2())))))));
-        math.as_object().borrow_mut().set("log10", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).log10())))))));
-        math.as_object().borrow_mut().set("cbrt", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).cbrt())))))));
-        math.as_object().borrow_mut().set("hypot", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| {
+        math.as_object().borrow_mut().set("pow", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| { let base = a.first().map(|v| v.to_number()).unwrap_or(0.0); let exp = a.get(1).map(|v| v.to_number()).unwrap_or(1.0); Ok(Value::Number(base.powf(exp))) })))));
+        math.as_object().borrow_mut().set("imul", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| { let x=(a.first().map(|v|v.to_number()).unwrap_or(0.0) as i32); let y=(a.get(1).map(|v|v.to_number()).unwrap_or(0.0) as i32); Ok(Value::Number(x.wrapping_mul(y) as f64)) })))));
+        math.as_object().borrow_mut().set("log", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).ln())))))));
+        math.as_object().borrow_mut().set("sqrt", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).sqrt())))))));
+        math.as_object().borrow_mut().set("abs", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).abs())))))));
+        math.as_object().borrow_mut().set("trunc", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).trunc())))))));
+        math.as_object().borrow_mut().set("random", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,_a| Ok(Value::Number(0.5)))))));
+        math.as_object().borrow_mut().set("sign", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| { let x=a.first().map(|v|v.to_number()).unwrap_or(0.0); Ok(Value::Number(if x>0.0{1.0}else if x<0.0{-1.0}else{0.0})) })))));
+        math.as_object().borrow_mut().set("sin", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).sin())))))));
+        math.as_object().borrow_mut().set("cos", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).cos())))))));
+        math.as_object().borrow_mut().set("tan", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).tan())))))));
+        math.as_object().borrow_mut().set("exp", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).exp())))))));
+        math.as_object().borrow_mut().set("log2", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).log2())))))));
+        math.as_object().borrow_mut().set("log10", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).log10())))))));
+        math.as_object().borrow_mut().set("cbrt", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| Ok(Value::Number(a.first().map(|v|v.to_number()).unwrap_or(0.0).cbrt())))))));
+        math.as_object().borrow_mut().set("hypot", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| {
             let m = a.iter().map(|v| v.to_number()).fold(0.0, |acc, x| acc + x*x).sqrt();
             Ok(Value::Number(m))
         })))));
-        math.as_object().borrow_mut().set("clamp", Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,a| {
+        math.as_object().borrow_mut().set("clamp", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i,_t,a| {
             let v = a.first().map(|v| v.to_number()).unwrap_or(0.0);
             let min = a.get(1).map(|v| v.to_number()).unwrap_or(f64::NEG_INFINITY);
             let max = a.get(2).map(|v| v.to_number()).unwrap_or(f64::INFINITY);
@@ -63,7 +63,7 @@ impl<'a> Interpreter<'a> {
         // missing/incorrect implementation makes its loops spin forever.
         math.as_object().borrow_mut().set(
             "clz32",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let x = a.first().map(|v| v.to_number()).unwrap_or(0.0);
                 // ToUint32: wrap modulo 2^32 (and map NaN to 0).
                 let u = if x.is_finite() {
@@ -81,14 +81,14 @@ impl<'a> Interpreter<'a> {
         let json = Value::object();
         json.as_object().borrow_mut().set(
             "stringify",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let v = a.first().cloned().unwrap_or(Value::Undefined);
                 Ok(Value::string(json_stringify(&v)))
             })))),
         );
         json.as_object().borrow_mut().set(
             "parse",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let s = a.first().map(|v| v.to_string()).unwrap_or_default();
                 Ok(json_parse(&s))
             })))),

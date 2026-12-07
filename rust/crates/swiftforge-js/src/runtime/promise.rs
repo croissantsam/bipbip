@@ -29,6 +29,9 @@ impl<'a> Interpreter<'a> {
             let task = self.microtasks.pop_front().expect("non-empty");
             task(self)?;
         }
+        // A drained queue is a safepoint: the reactions and their values are
+        // gone, so whatever they were the last reference to can be collected.
+        self.gc_safepoint();
         Ok(())
     }
 
@@ -37,7 +40,7 @@ impl<'a> Interpreter<'a> {
     }
 
     pub fn new_promise(&self) -> Rc<RefCell<Promise>> {
-        Rc::new(RefCell::new(Promise::pending()))
+        crate::runtime::gc::promise(Promise::pending())
     }
 
     pub fn resolve_promise(&mut self, promise: Rc<RefCell<Promise>>, value: Value) -> Result<()> {
@@ -69,14 +72,14 @@ impl<'a> Interpreter<'a> {
                 }
                 PromiseState::Pending => {
                     let p_ok = promise.clone();
-                    let on_fulfilled = Value::Function(Rc::new(Function::Native(Box::new(
+                    let on_fulfilled = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                         move |it, _t, a| {
                             let v = a.first().cloned().unwrap_or(Value::Undefined);
                             it.resolve_promise(p_ok.clone(), v).map(|_| Value::Undefined)
                         },
                     ))));
                     let p_err = promise.clone();
-                    let on_rejected = Value::Function(Rc::new(Function::Native(Box::new(
+                    let on_rejected = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                         move |it, _t, a| {
                             let v = a.first().cloned().unwrap_or(Value::Undefined);
                             it.reject_promise(p_err.clone(), v).map(|_| Value::Undefined)
@@ -195,7 +198,7 @@ impl<'a> Interpreter<'a> {
         }
         let p = p.clone();
         match key {
-            "then" => Ok(Value::Function(Rc::new(Function::Native(Box::new(
+            "then" => Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                 move |it, _this, args| {
                     let on_f = args.first().cloned().unwrap_or(Value::Undefined);
                     let on_r = args.get(1).cloned().unwrap_or(Value::Undefined);
@@ -204,7 +207,7 @@ impl<'a> Interpreter<'a> {
                     Ok(Value::Promise(chained))
                 },
             ))))),
-            "catch" => Ok(Value::Function(Rc::new(Function::Native(Box::new(
+            "catch" => Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                 move |it, _this, args| {
                     let on_r = args.first().cloned().unwrap_or(Value::Undefined);
                     let chained = it.new_promise();
@@ -215,7 +218,7 @@ impl<'a> Interpreter<'a> {
             // Promise.prototype.finally: call onFinally when the promise settles,
             // then settle the chained promise with the original outcome (unless
             // onFinally throws).
-            "finally" => Ok(Value::Function(Rc::new(Function::Native(Box::new(
+            "finally" => Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                 move |it, _this, args| {
                     let on_finally = args.first().cloned().unwrap_or(Value::Undefined);
                     let chained = it.new_promise();
@@ -224,7 +227,7 @@ impl<'a> Interpreter<'a> {
                     let chained_clone_r = chained.clone();
                     let on_finally_f = on_finally.clone();
                     let on_finally_r = on_finally;
-                    let on_f = Value::Function(Rc::new(Function::Native(Box::new(
+                    let on_f = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                         move |it2, _t, args| {
                             let v = args.first().cloned().unwrap_or(Value::Undefined);
                             let result = it2.invoke(Value::Undefined, on_finally_f.clone(), Vec::new());
@@ -238,7 +241,7 @@ impl<'a> Interpreter<'a> {
                             Ok(Value::Undefined)
                         },
                     ))));
-                    let on_r = Value::Function(Rc::new(Function::Native(Box::new(
+                    let on_r = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                         move |it2, _t, args| {
                             let v = args.first().cloned().unwrap_or(Value::Undefined);
                             let result = it2.invoke(Value::Undefined, on_finally_r.clone(), Vec::new());

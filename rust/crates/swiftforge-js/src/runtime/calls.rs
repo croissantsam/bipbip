@@ -154,6 +154,11 @@ impl<'a> Interpreter<'a> {
                     self.call_stack.pop();
                     self.this = prev_this;
                     self.depth -= 1;
+                    // A call that returns drops its frame; if the frame was only
+                    // kept alive by a function it binds (the classic cycle),
+                    // reclaim it here instead of leaking it until the next
+                    // script ends. Cheap when nothing is due.
+                    self.gc_safepoint();
                     let value = match result? {
                         Completion::Return(v) => v,
                         Completion::Throw(v) => {

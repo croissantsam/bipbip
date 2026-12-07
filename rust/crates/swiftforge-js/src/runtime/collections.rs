@@ -29,7 +29,7 @@ pub(crate) fn store_set_size(store: &Value) -> usize {
 /// `size` follows later `set`/`add`/`delete` calls instead of being a snapshot
 /// taken by the constructor.
 pub(crate) fn live_size(len: impl Fn() -> usize + 'static) -> Value {
-    Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, _a| {
         Ok(Value::Number(len() as f64))
     }))))
 }

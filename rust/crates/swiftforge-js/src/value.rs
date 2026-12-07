@@ -355,11 +355,11 @@ impl Value {
     }
 
     pub fn object() -> Value {
-        Value::Object(Rc::new(RefCell::new(Object::new("Object"))))
+        Value::Object(crate::runtime::gc::object(Object::new("Object")))
     }
 
     pub fn array(elements: Vec<Value>) -> Value {
-        Value::Object(Rc::new(RefCell::new(Object {
+        Value::Object(crate::runtime::gc::object(Object {
             props: PropMap::default(),
             getters: PropMap::default(),
             order: Vec::new(),
@@ -373,7 +373,7 @@ impl Value {
             assign_hook: None,
             boxed: None,
             proxy: None,
-        })))
+        }))
     }
 
     pub fn is_truthy(&self) -> bool {

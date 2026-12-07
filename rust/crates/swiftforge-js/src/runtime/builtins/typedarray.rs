@@ -124,7 +124,7 @@ fn make_typed(kind: &str, elems: Vec<Value>) -> Value {
     let kind_for_set = kind.to_string();
     me.borrow_mut().set(
         "set",
-        Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+        Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, a| {
             let vals: Vec<Value> = match a.first() {
                 Some(Value::Object(o)) => o.borrow().elements.clone(),
                 _ => Vec::new(),
@@ -146,7 +146,7 @@ fn make_typed(kind: &str, elems: Vec<Value>) -> Value {
     let kind_for_sub = kind.to_string();
     me.borrow_mut().set(
         "subarray",
-        Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+        Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, a| {
             let Some(src) = weak.upgrade() else {
                 return Ok(Value::array(Vec::new()));
             };
@@ -204,7 +204,7 @@ impl<'a> Interpreter<'a> {
             "Float64Array",
         ] {
             let kind_name = kind.to_string();
-            let ctor = Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+            let ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, args| {
                 let width = bytes_per_element(&kind_name).unwrap_or(1);
                 let elems: Vec<Value> = match args.first() {
                     Some(Value::Number(n)) => {
@@ -239,7 +239,7 @@ impl<'a> Interpreter<'a> {
             self.global.borrow_mut().define(kind.to_string(), ctor);
         }
 
-        let buffer_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, args| {
+        let buffer_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, args| {
             let n = args.first().map(|v| v.to_number()).unwrap_or(0.0).max(0.0) as usize;
             let buf = Value::array((0..n).map(|_| Value::Number(0.0)).collect());
             let mut o = buf.as_object().borrow_mut();
@@ -251,7 +251,7 @@ impl<'a> Interpreter<'a> {
             // `slice(start, end)` copies a byte range into a new buffer.
             o.set(
                 "slice",
-                Value::Function(Rc::new(Function::Native(Box::new(|_i, this, a| {
+                Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, a| {
                     let Value::Object(src) = &this else {
                         return Ok(Value::array(Vec::new()));
                     };
@@ -283,7 +283,7 @@ impl<'a> Interpreter<'a> {
             set_fn_prop(
                 f,
                 "isView",
-                Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                     Ok(Value::Bool(match a.first() {
                         Some(Value::Object(o)) => {
                             let class = o.borrow().class.clone();
@@ -296,7 +296,7 @@ impl<'a> Interpreter<'a> {
         }
         self.global.borrow_mut().define("ArrayBuffer".to_string(), buffer_ctor);
 
-        let data_view_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, args| {
+        let data_view_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, args| {
             let buffer = args.first().cloned().unwrap_or(Value::Undefined);
             let total = match &buffer {
                 Value::Object(o) if is_array_buffer(&buffer) => o.borrow().elements.len(),
@@ -327,7 +327,7 @@ impl<'a> Interpreter<'a> {
                 let width = bytes_per_element(&class).unwrap_or(1);
                 o.set(
                     name,
-                    Value::Function(Rc::new(Function::Native(Box::new(move |_i, this, a| {
+                    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, this, a| {
                         let at = a.first().cloned().unwrap_or(Value::Number(0.0));
                         let le = a.get(1).map(|v| v.is_truthy()).unwrap_or(false);
                         let (buffer, pos) =
@@ -352,7 +352,7 @@ impl<'a> Interpreter<'a> {
                 let width = bytes_per_element(&class).unwrap_or(1);
                 o.set(
                     name,
-                    Value::Function(Rc::new(Function::Native(Box::new(move |_i, this, a| {
+                    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, this, a| {
                         let at = a.first().cloned().unwrap_or(Value::Number(0.0));
                         let value = a.get(1).cloned().unwrap_or(Value::Undefined);
                         let le = a.get(2).map(|v| v.is_truthy()).unwrap_or(false);

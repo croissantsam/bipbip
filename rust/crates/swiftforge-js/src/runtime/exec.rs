@@ -28,7 +28,11 @@ impl<'a> Interpreter<'a> {
     pub fn run(&mut self, program: &Program) -> Result<Value> {
         self.thrown_values.clear();
         let env = self.global.clone();
-        self.run_in(program, &env)
+        let value = self.run_in(program, &env)?;
+        // The end of a program is a safepoint: the script has returned, and the
+        // value it returned is still an external reference, so it survives.
+        self.gc_safepoint();
+        Ok(value)
     }
 
     /// Run a script in `env`.
@@ -476,7 +480,7 @@ impl<'a> Interpreter<'a> {
                 async_,
                 generator,
             } => {
-                let f = Value::Function(Rc::new(Function::User {
+                let f = Value::Function(crate::runtime::gc::function(Function::User {
                     name: Some(Rc::from(name.as_str())),
                     params: params.clone(),
                     body: body.clone(),
@@ -622,7 +626,7 @@ impl<'a> Interpreter<'a> {
         }
         match stmt {
             Stmt::FunctionDecl { name, params, body, async_, generator } => {
-                let f = Value::Function(Rc::new(Function::User {
+                let f = Value::Function(crate::runtime::gc::function(Function::User {
                     name: Some(Rc::from(name.as_str())),
                     params: params.clone(),
                     body: body.clone(),

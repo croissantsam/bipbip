@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::cell::RefCell;
 
 pub fn install(interp: &mut Interpreter) {
-    let url_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, args| {
+    let url_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_it, _t, args| {
         let input = args.first().map(|v| v.to_string()).unwrap_or_default();
         let base = args.get(1).map(|v| v.to_string());
 
@@ -131,14 +131,14 @@ pub fn install(interp: &mut Interpreter) {
         let href_c = href.clone();
         inst.as_object().borrow_mut().set(
             "toString",
-            Value::Function(Rc::new(Function::Native(Box::new(
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                 move |_i, _t, _a| Ok(Value::string(href_c.clone())),
             )))),
         );
         let href_c = href.clone();
         inst.as_object().borrow_mut().set(
             "toJSON",
-            Value::Function(Rc::new(Function::Native(Box::new(
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                 move |_i, _t, _a| Ok(Value::string(href_c.clone())),
             )))),
         );
@@ -147,7 +147,7 @@ pub fn install(interp: &mut Interpreter) {
     interp.global().borrow_mut().define("URL".to_string(), url_ctor);
 
     // URLSearchParams
-    let usp_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, args| {
+    let usp_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_it, _t, args| {
         let mut pairs: Vec<(String, String)> = Vec::new();
         match args.first() {
             // A query string: "?a=1&b=2".
@@ -197,7 +197,7 @@ pub fn install(interp: &mut Interpreter) {
         // get
         inst.as_object().borrow_mut().set(
             "get",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, this, args| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, args| {
                 let name = args.first().map(|v| v.to_string()).unwrap_or_default();
                 if let Value::Object(o) = this {
                     if let Some(Value::Object(a)) = o.borrow().get("__p").cloned() {
@@ -220,7 +220,7 @@ pub fn install(interp: &mut Interpreter) {
         // has
         inst.as_object().borrow_mut().set(
             "has",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, this, args| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, args| {
                 let name = args.first().map(|v| v.to_string()).unwrap_or_default();
                 if let Value::Object(o) = this {
                     if let Some(Value::Object(a)) = o.borrow().get("__p").cloned() {
@@ -243,7 +243,7 @@ pub fn install(interp: &mut Interpreter) {
         // append
         inst.as_object().borrow_mut().set(
             "append",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, this, args| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, args| {
                 let name = args.first().map(|v| v.to_string()).unwrap_or_default();
                 let value = args.get(1).map(|v| v.to_string()).unwrap_or_default();
                 if let Value::Object(o) = this {
@@ -261,7 +261,7 @@ pub fn install(interp: &mut Interpreter) {
         // set
         inst.as_object().borrow_mut().set(
             "set",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, this, args| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, args| {
                 let name = args.first().map(|v| v.to_string()).unwrap_or_default();
                 let value = args.get(1).map(|v| v.to_string()).unwrap_or_default();
                 if let Value::Object(o) = this {
@@ -315,7 +315,7 @@ pub fn install(interp: &mut Interpreter) {
         // delete
         inst.as_object().borrow_mut().set(
             "delete",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, this, args| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, args| {
                 let name = args.first().map(|v| v.to_string()).unwrap_or_default();
                 if let Value::Object(o) = this {
                     if let Some(Value::Object(a)) = o.borrow().get("__p").cloned() {
@@ -337,7 +337,7 @@ pub fn install(interp: &mut Interpreter) {
         // toString
         inst.as_object().borrow_mut().set(
             "toString",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
                 let mut out = Vec::new();
                 if let Value::Object(o) = this {
                     if let Some(Value::Object(a)) = o.borrow().get("__p").cloned() {
@@ -358,7 +358,7 @@ pub fn install(interp: &mut Interpreter) {
         // entries() -> [[key, value], ...]
         inst.as_object().borrow_mut().set(
             "entries",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
                 let out = pairs_of(&this)
                     .into_iter()
                     .map(|(k, v)| Value::array(vec![k, v]))
@@ -370,7 +370,7 @@ pub fn install(interp: &mut Interpreter) {
         // keys() -> [key, ...]
         inst.as_object().borrow_mut().set(
             "keys",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
                 let out = pairs_of(&this).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
                 Ok(Value::array(out))
             })))),
@@ -379,7 +379,7 @@ pub fn install(interp: &mut Interpreter) {
         // values() -> [value, ...]
         inst.as_object().borrow_mut().set(
             "values",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
                 let out = pairs_of(&this).into_iter().map(|(_, v)| v).collect::<Vec<_>>();
                 Ok(Value::array(out))
             })))),
@@ -388,7 +388,7 @@ pub fn install(interp: &mut Interpreter) {
         // forEach(callback, thisArg?)
         inst.as_object().borrow_mut().set(
             "forEach",
-            Value::Function(Rc::new(Function::Native(Box::new(|it, this, args| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, this, args| {
                 let cb = args.first().cloned().unwrap_or(Value::Undefined);
                 let this_arg = args.get(1).cloned().unwrap_or(Value::Undefined);
                 for (k, v) in pairs_of(&this) {
@@ -401,7 +401,7 @@ pub fn install(interp: &mut Interpreter) {
         // sort() — sort pairs by key name (stable).
         inst.as_object().borrow_mut().set(
             "sort",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, _a| {
                 if let Value::Object(o) = &this {
                     if let Some(Value::Object(a)) = o.borrow().get("__p").cloned() {
                         a.borrow_mut().elements.sort_by(|x, y| {

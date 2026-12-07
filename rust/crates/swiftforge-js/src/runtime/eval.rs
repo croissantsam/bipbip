@@ -99,7 +99,7 @@ impl<'a> Interpreter<'a> {
                 body,
                 async_,
                 generator,
-            } => Ok(Value::Function(Rc::new(Function::User {
+            } => Ok(Value::Function(crate::runtime::gc::function(Function::User {
                 name: name.as_ref().map(|n| std::rc::Rc::from(n.as_str())),
                 params: std::rc::Rc::new(params.clone()),
                 body: Rc::new(body.clone()),
@@ -120,7 +120,7 @@ impl<'a> Interpreter<'a> {
                     ArrowBody::Expr(e) => vec![Stmt::Return(Some(e.clone()))],
                     ArrowBody::Block(b) => b.clone(),
                 };
-                Ok(Value::Function(Rc::new(Function::User {
+                Ok(Value::Function(crate::runtime::gc::function(Function::User {
                     name: None,
                     params: std::rc::Rc::new(params.clone()),
                     body: Rc::new(body_stmts),

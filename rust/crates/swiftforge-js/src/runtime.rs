@@ -14,6 +14,10 @@ use crate::value::{
 
 mod promise; mod modules; mod exec; mod eval; mod member; mod calls; mod proxy; mod generator; mod dispatch;
 
+/// Allocation accounting and the reference-count cycle collector. See
+/// `docs/decisions/0042-garbage-collection.md` and `docs/standards/gc.md`.
+pub mod gc;
+
 mod builtins;
 
 /// A lexical environment: a scope with a parent.
@@ -39,12 +43,12 @@ impl Scope {
         // The root scope is the global frame; anything created inside one is a
         // block until it says otherwise (see `frame`).
         let var_scope = parent.is_none();
-        Rc::new(RefCell::new(Scope {
+        gc::scope(Scope {
             vars: crate::value::PropMap::default(),
             parent,
             args: None,
             var_scope,
-        }))
+        })
     }
 
     /// A scope that owns its `var` bindings: a function frame or a module body.
@@ -57,7 +61,7 @@ impl Scope {
     /// A scope pre-sized for `n` bindings (function parameters and locals), so
     /// the map does not have to grow while the call is being set up.
     pub fn with_capacity(n: usize, parent: Option<Env>) -> Env {
-        Rc::new(RefCell::new(Scope {
+        gc::scope(Scope {
             vars: crate::value::PropMap::with_capacity_and_hasher(
                 n,
                 std::hash::BuildHasherDefault::default(),
@@ -65,7 +69,7 @@ impl Scope {
             parent,
             args: None,
             var_scope: true,
-        }))
+        })
     }
 
     /// Record this frame's argument list; the `arguments` array is built from
@@ -500,6 +504,26 @@ impl<'a> Interpreter<'a> {
     /// through this instead of `Object::set`.
     pub fn set_function_property(&mut self, f: &Value, key: &str, v: Value) -> Result<()> {
         self.set_member(f, key, v)
+    }
+
+    /// Collect if the allocation policy says so. Called at the interpreter's
+    /// safepoints: between top-level statements, at a user call's return and at
+    /// the end of a run or a microtask drain.
+    pub(crate) fn gc_safepoint(&mut self) {
+        if gc::collection_due() {
+            gc::collect();
+        }
+    }
+
+    /// Run one collection pass now, whatever the allocation policy says.
+    pub fn collect_garbage(&mut self) -> gc::GcStats {
+        gc::collect()
+    }
+
+    /// The container accounting: live counts by kind, allocations, collections
+    /// and the reclaimed total.
+    pub fn gc_stats(&self) -> gc::GcStats {
+        gc::stats()
     }
 
     /// Mark a constructor as a registered custom element class.

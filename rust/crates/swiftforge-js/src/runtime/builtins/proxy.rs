@@ -6,7 +6,7 @@ impl<'a> Interpreter<'a> {
     pub(crate) fn install_proxy(&mut self) {
         self.global.borrow_mut().define(
             "Proxy".to_string(),
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let target = a.first().cloned().unwrap_or(Value::Undefined);
                 let handler = a.get(1).cloned().unwrap_or(Value::Undefined);
                 if !matches!(target, Value::Object(_) | Value::Function(_)) {

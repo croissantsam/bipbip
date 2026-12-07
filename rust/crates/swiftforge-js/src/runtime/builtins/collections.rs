@@ -3,7 +3,7 @@ use super::*;
 impl<'a> Interpreter<'a> {
     pub(crate)     fn install_set_map(&mut self) {
         // Minimal Set
-        let set_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, args| {
+        let set_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_it, _t, args| {
             let seed = match args.first() {
                 Some(Value::Object(o)) if o.borrow().is_array => o.borrow().elements.clone(),
                 _ => Vec::new(),
@@ -13,7 +13,7 @@ impl<'a> Interpreter<'a> {
         self.global.borrow_mut().define("Set".to_string(), set_ctor);
 
         // Minimal Map
-        let map_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, args| {
+        let map_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_it, _t, args| {
             let obj = Value::object();
             // Its methods stay per instance (they close over this map's keys and
             // values), while the class gives it the constructor's prototype for
@@ -32,44 +32,44 @@ impl<'a> Interpreter<'a> {
             let k = keys.clone(); let v = vals.clone();
             // `set` returns the map, so `m.set(a, 1).set(b, 2)` chains.
             let ret = obj.clone();
-            obj.as_object().borrow_mut().set("set", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+            obj.as_object().borrow_mut().set("set", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
                 let key=a.first().cloned().unwrap_or(Value::Undefined); let val=a.get(1).cloned().unwrap_or(Value::Undefined);
                 map_set(&k,&v,key,val); Ok(ret.clone())
             })))));
             let k = keys.clone(); let v = vals.clone();
-            obj.as_object().borrow_mut().set("get", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+            obj.as_object().borrow_mut().set("get", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
                 let key=a.first().cloned().unwrap_or(Value::Undefined);
                 Ok(map_get(&k,&v,&key).unwrap_or(Value::Undefined))
             })))));
             let k = keys.clone();
-            obj.as_object().borrow_mut().set("has", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+            obj.as_object().borrow_mut().set("has", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
                 let key=a.first().cloned().unwrap_or(Value::Undefined);
                 Ok(Value::Bool(map_pos(&k,&key).is_some()))
             })))));
             let k = keys.clone(); let v = vals.clone();
-            obj.as_object().borrow_mut().set("delete", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+            obj.as_object().borrow_mut().set("delete", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
                 let key=a.first().cloned().unwrap_or(Value::Undefined);
                 let pos = map_pos(&k,&key);
                 if let Some(i)=pos { k.as_object().borrow_mut().elements.remove(i); v.as_object().borrow_mut().elements.remove(i); }
                 Ok(Value::Bool(pos.is_some()))
             })))));
             let k = keys.clone(); let v = vals.clone();
-            obj.as_object().borrow_mut().set("keys", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+            obj.as_object().borrow_mut().set("keys", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
                 Ok(Value::array(k.as_object().borrow().elements.clone()))
             })))));
             let k = keys.clone(); let v = vals.clone();
-            obj.as_object().borrow_mut().set("values", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+            obj.as_object().borrow_mut().set("values", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
                 Ok(Value::array(v.as_object().borrow().elements.clone()))
             })))));
             let k = keys.clone(); let v = vals.clone();
-            obj.as_object().borrow_mut().set("entries", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+            obj.as_object().borrow_mut().set("entries", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
                 let kb = k.as_object().borrow(); let vb = v.as_object().borrow();
                 let out: Vec<Value> = kb.elements.iter().cloned().zip(vb.elements.iter().cloned()).map(|(kk,vv)| Value::array(vec![kk,vv])).collect();
                 Ok(Value::array(out))
             })))));
             let k = keys.clone(); let v = vals.clone();
             let obj_fe = obj.clone();
-            obj.as_object().borrow_mut().set("forEach", Value::Function(Rc::new(Function::Native(Box::new(move |it,_t,a| {
+            obj.as_object().borrow_mut().set("forEach", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it,_t,a| {
                 let cb = a.first().cloned().unwrap_or(Value::Undefined);
                 let this_arg = a.get(1).cloned().unwrap_or(Value::Undefined);
                 let kb = k.as_object().borrow().elements.clone(); let vb = v.as_object().borrow().elements.clone();
@@ -88,7 +88,7 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate)     fn install_url_search_params(&mut self) {
-        let ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, args| {
+        let ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_it, _t, args| {
             let obj = Value::object();
             // Build a query-pair map.
             let pairs = Value::object();
@@ -114,31 +114,31 @@ impl<'a> Interpreter<'a> {
             obj.as_object().borrow_mut().set("__pairs", pairs.clone());
             // methods
             let pairs_get = pairs.clone();
-            obj.as_object().borrow_mut().set("get", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+            obj.as_object().borrow_mut().set("get", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
                 let k = a.first().map(|v| v.to_string()).unwrap_or_default();
                 let got = pairs_get.as_object().borrow().get(&k).cloned().unwrap_or(Value::Null);
                 Ok(got)
             })))));
             let pairs_has = pairs.clone();
-            obj.as_object().borrow_mut().set("has", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+            obj.as_object().borrow_mut().set("has", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
                 let k = a.first().map(|v| v.to_string()).unwrap_or_default();
                 Ok(Value::Bool(pairs_has.as_object().borrow().get(&k).is_some()))
             })))));
             let pairs_del = pairs.clone();
-            obj.as_object().borrow_mut().set("delete", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+            obj.as_object().borrow_mut().set("delete", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
                 let k = a.first().map(|v| v.to_string()).unwrap_or_default();
                 let mut p = pairs_del.as_object().borrow_mut();
                 p.delete(&k);
                 Ok(Value::Undefined)
             })))));
             let pairs_keys = pairs.clone();
-            obj.as_object().borrow_mut().set("keys", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+            obj.as_object().borrow_mut().set("keys", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
                 let p = pairs_keys.as_object().borrow();
                 let ks: Vec<Value> = p.keys().into_iter().map(Value::string).collect();
                 Ok(Value::array(ks))
             })))));
             let pairs_tos = pairs.clone();
-            obj.as_object().borrow_mut().set("toString", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+            obj.as_object().borrow_mut().set("toString", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
                 let p = pairs_tos.as_object().borrow();
                 let mut parts: Vec<String> = Vec::new();
                 for (k, v) in p.ordered() { parts.push(format!("{}={}", k, v.to_string())); }
@@ -153,7 +153,7 @@ impl<'a> Interpreter<'a> {
         // URL and fetched on demand (modulepreload / http). This is what lets
         // code-split chunks (e.g. TanStack route chunks) load at runtime, which
         // streaming hydration depends on to resolve the router promise.
-        let import_fn = Value::Function(Rc::new(Function::Native(Box::new(
+        let import_fn = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
             |it, _this, args| {
                 let spec = args.first().map(|v| v.to_string()).unwrap_or_default();
                 let resolved = it.resolve_specifier(&spec);
@@ -189,7 +189,7 @@ impl<'a> Interpreter<'a> {
         // the per-module object comes from a native getter that sees which
         // module is being evaluated.
         if let Value::Function(f) = &import_fn {
-            set_fn_getter(f, "meta", Value::Function(Rc::new(Function::Native(Box::new(
+            set_fn_getter(f, "meta", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                 |it, _t, _a| {
                     let meta = Value::object();
                     meta.as_object().borrow_mut().set(
@@ -216,7 +216,7 @@ impl<'a> Interpreter<'a> {
         // ---- Headers ----
         // Storage: `__headersPairs` = Array of [name, value] pairs. Lookups are
         // case-insensitive; `set` replaces, `append` adds.
-        let headers_ctor = Value::Function(Rc::new(Function::Native(Box::new(
+        let headers_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
             |_it, _t, args| {
                 let obj = Value::object();
                 let pairs: Vec<(String, String)> = match args.first() {
@@ -247,7 +247,7 @@ impl<'a> Interpreter<'a> {
         self.global.borrow_mut().define("Headers".to_string(), headers_ctor);
 
         // ---- Response ----
-        let response_ctor = Value::Function(Rc::new(Function::Native(Box::new(
+        let response_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
             |_it, _t, args| {
                 let obj = Value::object();
                 let init = args.get(1).cloned().unwrap_or(Value::Undefined);
@@ -279,12 +279,12 @@ impl<'a> Interpreter<'a> {
                 // text()/json() resolve to the body (stringified) asynchronously.
                 let body_str = args.first().map(|v| v.to_string()).unwrap_or_default();
                 let b1 = body_str.clone();
-                obj.as_object().borrow_mut().set("text", Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, _a| {
+                obj.as_object().borrow_mut().set("text", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it, _t, _a| {
                     let p = it.new_promise();
                     it.resolve_promise(p.clone(), Value::string(b1.clone()))?;
                     Ok(Value::Promise(p))
                 })))));
-                obj.as_object().borrow_mut().set("json", Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, _a| {
+                obj.as_object().borrow_mut().set("json", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it, _t, _a| {
                     let p = it.new_promise();
                     let v = crate::runtime::json_parse(&body_str);
                     it.resolve_promise(p.clone(), v)?;

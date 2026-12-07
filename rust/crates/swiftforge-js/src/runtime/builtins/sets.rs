@@ -27,36 +27,36 @@ pub(crate) fn set_new(elements: Vec<Value>) -> Value {
     let s = store.clone();
     // `add` returns the set, so `s.add(1).add(2)` chains.
     let ret = obj.clone();
-    obj.as_object().borrow_mut().set("add", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+    obj.as_object().borrow_mut().set("add", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
         if let Some(v)=a.first().cloned() { store_set_add(&s, v); }
         Ok(ret.clone())
     })))));
     let s = store.clone();
-    obj.as_object().borrow_mut().set("has", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+    obj.as_object().borrow_mut().set("has", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
         let v = a.first().cloned().unwrap_or(Value::Undefined);
         Ok(Value::Bool(store_set_has(&s, &v)))
     })))));
     let s = store.clone();
-    obj.as_object().borrow_mut().set("delete", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+    obj.as_object().borrow_mut().set("delete", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
         let v = a.first().cloned().unwrap_or(Value::Undefined);
         Ok(Value::Bool(store_set_delete(&s, &v)))
     })))));
     let s = store.clone();
-    obj.as_object().borrow_mut().set("values", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+    obj.as_object().borrow_mut().set("values", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
         Ok(Value::array(s.as_object().borrow().elements.clone()))
     })))));
     let s = store.clone();
-    obj.as_object().borrow_mut().set("keys", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+    obj.as_object().borrow_mut().set("keys", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
         Ok(Value::array(s.as_object().borrow().elements.clone()))
     })))));
     let s = store.clone();
-    obj.as_object().borrow_mut().set("entries", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,_a| {
+    obj.as_object().borrow_mut().set("entries", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
         let out: Vec<Value> = s.as_object().borrow().elements.iter().map(|v| Value::array(vec![v.clone(), v.clone()])).collect();
         Ok(Value::array(out))
     })))));
     let s = store.clone();
     let obj_fe = obj.clone();
-    obj.as_object().borrow_mut().set("forEach", Value::Function(Rc::new(Function::Native(Box::new(move |it,_t,a| {
+    obj.as_object().borrow_mut().set("forEach", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it,_t,a| {
         let cb = a.first().cloned().unwrap_or(Value::Undefined);
         let this_arg = a.get(1).cloned().unwrap_or(Value::Undefined);
         for v in s.as_object().borrow().elements.clone() {
@@ -66,25 +66,25 @@ pub(crate) fn set_new(elements: Vec<Value>) -> Value {
     })))));
     // ES2024 set methods.
     let s = store.clone();
-    obj.as_object().borrow_mut().set("union", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+    obj.as_object().borrow_mut().set("union", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
         let mut out = s.as_object().borrow().elements.clone();
         out.extend(Self::set_elements(a.first().unwrap_or(&Value::Undefined)));
         Ok(Self::set_new(out))
     })))));
     let s = store.clone();
-    obj.as_object().borrow_mut().set("intersection", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+    obj.as_object().borrow_mut().set("intersection", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
         let other = Self::set_elements(a.first().unwrap_or(&Value::Undefined));
         let out: Vec<Value> = s.as_object().borrow().elements.iter().filter(|v| other.iter().any(|x| crate::runtime::value_eq(x, v))).cloned().collect();
         Ok(Self::set_new(out))
     })))));
     let s = store.clone();
-    obj.as_object().borrow_mut().set("difference", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+    obj.as_object().borrow_mut().set("difference", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
         let other = Self::set_elements(a.first().unwrap_or(&Value::Undefined));
         let out: Vec<Value> = s.as_object().borrow().elements.iter().filter(|v| !other.iter().any(|x| crate::runtime::value_eq(x, v))).cloned().collect();
         Ok(Self::set_new(out))
     })))));
     let s = store.clone();
-    obj.as_object().borrow_mut().set("symmetricDifference", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+    obj.as_object().borrow_mut().set("symmetricDifference", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
         let other = Self::set_elements(a.first().unwrap_or(&Value::Undefined));
         let this = s.as_object().borrow().elements.clone();
         let mut out: Vec<Value> = this.iter().filter(|v| !other.iter().any(|x| crate::runtime::value_eq(x, v))).cloned().collect();
@@ -92,18 +92,18 @@ pub(crate) fn set_new(elements: Vec<Value>) -> Value {
         Ok(Self::set_new(out))
     })))));
     let s = store.clone();
-    obj.as_object().borrow_mut().set("isSubsetOf", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+    obj.as_object().borrow_mut().set("isSubsetOf", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
         let other = Self::set_elements(a.first().unwrap_or(&Value::Undefined));
         Ok(Value::Bool(s.as_object().borrow().elements.iter().all(|v| other.iter().any(|x| crate::runtime::value_eq(x, v)))))
     })))));
     let s = store.clone();
-    obj.as_object().borrow_mut().set("isSupersetOf", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+    obj.as_object().borrow_mut().set("isSupersetOf", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
         let other = Self::set_elements(a.first().unwrap_or(&Value::Undefined));
         let this = s.as_object().borrow().elements.clone();
         Ok(Value::Bool(other.iter().all(|v| this.iter().any(|x| crate::runtime::value_eq(x, v)))))
     })))));
     let s = store.clone();
-    obj.as_object().borrow_mut().set("isDisjointFrom", Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| {
+    obj.as_object().borrow_mut().set("isDisjointFrom", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
         let other = Self::set_elements(a.first().unwrap_or(&Value::Undefined));
         Ok(Value::Bool(!s.as_object().borrow().elements.iter().any(|v| other.iter().any(|x| crate::runtime::value_eq(x, v)))))
     })))));
@@ -132,7 +132,7 @@ pub(crate) fn weak_map_new(entries: Vec<Value>) -> Value {
     let k = keys.clone();
     let v = vals.clone();
     // `set` returns its receiver, so `set(a, 1).set(b, 2)` chains.
-    map_obj.set("set", Value::Function(Rc::new(Function::Native(Box::new(
+    map_obj.set("set", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
         move |_i, this, a| {
             let key = a.first().cloned().unwrap_or(Value::Undefined);
             let val = a.get(1).cloned().unwrap_or(Value::Undefined);
@@ -142,20 +142,20 @@ pub(crate) fn weak_map_new(entries: Vec<Value>) -> Value {
     )))));
     let k = keys.clone();
     let v = vals.clone();
-    map_obj.set("get", Value::Function(Rc::new(Function::Native(Box::new(
+    map_obj.set("get", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
         move |_i, _t, a| {
             let key = a.first().cloned().unwrap_or(Value::Undefined);
             Ok(map_get(&k, &v, &key).unwrap_or(Value::Undefined))
         },
     )))));
     let k = keys.clone();
-    map_obj.set("has", Value::Function(Rc::new(Function::Native(Box::new(
+    map_obj.set("has", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
         move |_i, _t, a| {
             let key = a.first().cloned().unwrap_or(Value::Undefined);
             Ok(Value::Bool(map_pos(&k, &key).is_some()))
         },
     )))));
-    map_obj.set("delete", Value::Function(Rc::new(Function::Native(Box::new(
+    map_obj.set("delete", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
         move |_i, _t, a| {
             let key = a.first().cloned().unwrap_or(Value::Undefined);
             let Some(i) = map_pos(&keys, &key) else {
@@ -185,7 +185,7 @@ pub(crate) fn weak_set_new(values: Vec<Value>) -> Value {
     set_obj.set("__store", store.clone());
     let s = store.clone();
     // `add` returns its receiver, so `add(a).add(b)` chains.
-    set_obj.set("add", Value::Function(Rc::new(Function::Native(Box::new(
+    set_obj.set("add", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
         move |_i, this, a| {
             if let Some(v) = a.first().cloned() {
                 store_set_add(&s, v);
@@ -194,13 +194,13 @@ pub(crate) fn weak_set_new(values: Vec<Value>) -> Value {
         },
     )))));
     let s = store.clone();
-    set_obj.set("has", Value::Function(Rc::new(Function::Native(Box::new(
+    set_obj.set("has", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
         move |_i, _t, a| {
             let v = a.first().cloned().unwrap_or(Value::Undefined);
             Ok(Value::Bool(store_set_has(&s, &v)))
         },
     )))));
-    set_obj.set("delete", Value::Function(Rc::new(Function::Native(Box::new(
+    set_obj.set("delete", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
         move |_i, _t, a| {
             let v = a.first().cloned().unwrap_or(Value::Undefined);
             Ok(Value::Bool(store_set_delete(&store, &v)))
@@ -213,7 +213,7 @@ pub(crate) fn weak_set_new(values: Vec<Value>) -> Value {
 /// The `WeakMap`/`WeakSet` constructors: a fresh collection per call, seeded
 /// from an array of entries (`[[k, v]]`) or of values.
 fn weak_ctor(build: fn(Vec<Value>) -> Value) -> Value {
-    Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, a| {
         let seed = match a.first() {
             Some(Value::Object(o)) => o.borrow().elements.clone(),
             _ => Vec::new(),
