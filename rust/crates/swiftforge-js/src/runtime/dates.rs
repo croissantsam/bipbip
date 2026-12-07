@@ -229,7 +229,11 @@ pub(crate) fn ms_to_utc_string(ms: f64) -> String {
 
 /// Convert ms to local date string (simplified - same as UTC)
 pub(crate) fn date_to_string(ms: f64) -> String {
-    ms_to_utc_string(ms)
+    if ms.is_finite() {
+        ms_to_utc_string(ms)
+    } else {
+        "Invalid Date".to_string()
+    }
 }
 
 // UTC getters

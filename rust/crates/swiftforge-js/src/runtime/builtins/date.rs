@@ -547,10 +547,7 @@ impl<'a> Interpreter<'a> {
             proto.as_object().borrow_mut().set(name, Value::Function(Rc::new(Function::Native(Box::new(move |_i, this, _a| {
                 if let Value::Object(o) = &this {
                     if let Some(Value::Number(t)) = o.borrow().get("__timeValue") {
-                        let t = *t;
-                        if t.is_finite() {
-                            return Ok(Value::string(date_to_string(t)));
-                        }
+                        return Ok(Value::string(date_to_string(*t)));
                     }
                 }
                 Ok(Value::string("Invalid Date"))

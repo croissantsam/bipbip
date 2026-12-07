@@ -1,4 +1,5 @@
 use super::*;
+use crate::value::Wrapper;
 
 /// The argument list of `Reflect.apply` / `Reflect.construct`: an array's
 /// elements, or an empty list for anything else.
@@ -98,24 +99,30 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "fromEntries",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
                 let v = a.first().cloned().unwrap_or(Value::Undefined);
                 let obj = Value::object();
                 if let Value::Object(o) = &v {
-                    let o = o.borrow();
-                    if let Value::Object(dst) = &obj {
-                        let mut dst = dst.borrow_mut();
+                    // Copy the pairs out first: key conversion runs user code
+                    // (`toString`), which must not run under a borrow.
+                    let mut pairs: Vec<(Value, Value)> = Vec::new();
+                    {
+                        let o = o.borrow();
                         for entry in o.elements.iter() {
                             if let Value::Object(pair) = entry {
                                 let p = pair.borrow();
                                 if p.elements.len() >= 2 {
-                                    dst.set(
-                                        &to_property_key(&p.elements[0]),
+                                    pairs.push((
+                                        p.elements[0].clone(),
                                         p.elements.get(1).cloned().unwrap_or(Value::Undefined),
-                                    );
+                                    ));
                                 }
                             }
                         }
+                    }
+                    for (k, val) in pairs {
+                        let key = it.property_key(&k)?;
+                        obj.as_object().borrow_mut().set(&key, val);
                     }
                 }
                 Ok(obj)
@@ -156,9 +163,9 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "hasOwn",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
                 let target = a.first().cloned().unwrap_or(Value::Undefined);
-                let key = a.get(1).map(to_property_key).unwrap_or_default();
+                let key = it.arg_key(&a, 1)?;
                 if let Value::Object(o) = &target {
                     let ob = o.borrow();
                     Ok(Value::Bool(ob.get(&key).is_some() || ob.get_accessor(&key).is_some()))
@@ -228,9 +235,9 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "defineProperty",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
                 let obj = a.first().cloned().unwrap_or_else(Value::object);
-                let key = a.get(1).map(to_property_key).unwrap_or_default();
+                let key = it.arg_key(&a, 1)?;
                 let desc = a.get(2).cloned().unwrap_or(Value::Undefined);
                 if let Value::Object(o) = &obj {
                     let mut o = o.borrow_mut();
@@ -294,9 +301,9 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "getOwnPropertyDescriptor",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
                 let obj = a.first().cloned().unwrap_or_else(Value::object);
-                let key = a.get(1).map(to_property_key).unwrap_or_default();
+                let key = it.arg_key(&a, 1)?;
                 if let Value::Object(o) = &obj {
                     let ob = o.borrow();
                     if let Some(g) = ob.get_accessor(&key).cloned() {
@@ -394,7 +401,7 @@ impl<'a> Interpreter<'a> {
         // Constructor globals with a prototype object and common statics, so
         // sloppy-mode scripts using Array.prototype.slice.call etc. work.
         self.global.borrow_mut().define("Array".to_string(), array_ctor());
-        self.global.borrow_mut().define("String".to_string(), primitive_ctor("String"));
+        self.global.borrow_mut().define("String".to_string(), wrapper_ctor(Wrapper::String));
         // TextEncoder / TextDecoder (UTF-8, minimal).
         self.global.borrow_mut().define("TextEncoder".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| {
             let enc = Value::object();
@@ -417,8 +424,8 @@ impl<'a> Interpreter<'a> {
             Ok(dec)
         })))));
 
-        self.global.borrow_mut().define("Number".to_string(), primitive_ctor("Number"));
-        self.global.borrow_mut().define("Boolean".to_string(), primitive_ctor("Boolean"));
+        self.global.borrow_mut().define("Number".to_string(), wrapper_ctor(Wrapper::Number));
+        self.global.borrow_mut().define("Boolean".to_string(), wrapper_ctor(Wrapper::Boolean));
         // Number static methods.
         let num_ctor = self.global.borrow().get("Number").unwrap_or(Value::Undefined);
         if let Value::Function(nf) = &num_ctor {
@@ -489,7 +496,7 @@ impl<'a> Interpreter<'a> {
         // Reflect.get(target, key): inherited and accessor properties included.
         set("get", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
             let target = a.first().cloned().unwrap_or(Value::Undefined);
-            let key = a.get(1).map(to_property_key).unwrap_or_default();
+            let key = it.arg_key(&a, 1)?;
             it.get_member(&target, &key)
         })))));
 
@@ -497,7 +504,7 @@ impl<'a> Interpreter<'a> {
         // which already handles arrays, typed arrays and host objects.
         set("set", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
             let target = a.first().cloned().unwrap_or(Value::Undefined);
-            let key = a.get(1).map(to_property_key).unwrap_or_default();
+            let key = it.arg_key(&a, 1)?;
             let value = a.get(2).cloned().unwrap_or(Value::Undefined);
             it.set_member(&target, &key, value)?;
             Ok(Value::Bool(true))
@@ -505,7 +512,7 @@ impl<'a> Interpreter<'a> {
 
         set("has", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
             let target = a.first().cloned().unwrap_or(Value::Undefined);
-            let key = a.get(1).map(to_property_key).unwrap_or_default();
+            let key = it.arg_key(&a, 1)?;
             Ok(Value::Bool(it.property_in(&target, &key)?))
         })))));
 
@@ -519,7 +526,7 @@ impl<'a> Interpreter<'a> {
 
         set("deleteProperty", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
             let target = a.first().cloned().unwrap_or(Value::Undefined);
-            let key = a.get(1).map(to_property_key).unwrap_or_default();
+            let key = it.arg_key(&a, 1)?;
             it.delete_property(&target, &key)?;
             Ok(Value::Bool(true))
         })))));

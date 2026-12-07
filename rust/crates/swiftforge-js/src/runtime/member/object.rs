@@ -1,6 +1,47 @@
 use super::*;
 
+/// `Object.prototype.toString`'s tag, read from the receiver rather than from
+/// the object the method was looked up on: `Object.prototype.toString.call(x)`
+/// is `[object Number]` for a wrapper, `[object Array]`, `[object Date]`, or
+/// the primitive's kind when `this` was not boxed.
+fn object_tag(this: &Value) -> String {
+    let class = match this {
+        Value::Object(o) => o.borrow().class.clone(),
+        Value::Undefined => "Undefined".to_string(),
+        Value::Null => "Null".to_string(),
+        Value::Bool(_) => "Boolean".to_string(),
+        Value::Number(_) => "Number".to_string(),
+        Value::String(_) => "String".to_string(),
+        Value::Symbol(..) => "Symbol".to_string(),
+        Value::Function(_) => "Function".to_string(),
+        Value::Promise(_) => "Promise".to_string(),
+    };
+    format!("[object {class}]")
+}
+
 impl<'a> Interpreter<'a> {
+    /// `Array.prototype.join` (and `toString`, which the spec defines as
+    /// `join()`): every element goes through `ToString`, so an element object
+    /// answers with its own `toString` (`[new Date(0)].join()` is the date
+    /// string, not `[object Object]`). The elements are copied out first: user
+    /// code in a `toString` may mutate the array.
+    fn array_join(&mut self, arr: &Rc<RefCell<Object>>, sep: &Value) -> Result<Value> {
+        // JS defaults a missing *or* `undefined` separator to a comma.
+        let sep = match sep {
+            Value::Undefined => ",".to_string(),
+            other => self.to_primitive(other, true)?.to_string(),
+        };
+        let elems = arr.borrow().elements.clone();
+        let mut parts = Vec::with_capacity(elems.len());
+        for v in elems {
+            match v {
+                Value::Undefined | Value::Null => parts.push(String::new()),
+                other => parts.push(self.to_primitive(&other, true)?.to_string()),
+            }
+        }
+        Ok(Value::string(parts.join(&sep)))
+    }
+
     /// `Object` member access: arrays, DOM wrappers, promise/map/set helpers,
     /// own and inherited properties, accessors and the inline cache.
     pub(crate) fn member_object(&mut self, o: &Value, key: &str) -> Result<Value> {
@@ -34,18 +75,43 @@ impl<'a> Interpreter<'a> {
                 )))));
             }
             if key == "toString" && obj_ref.get(key).is_none() {
-                let class = obj_ref.class.clone();
-                drop(obj_ref);
-                return Ok(Value::Function(Rc::new(Function::Native(Box::new(
-                    move |_i, _t, _a| Ok(Value::string(format!("[object {class}]"))),
-                )))));
+                // Arrays and regex literals carry no own method: serve the
+                // JS `Array.prototype.toString` / `RegExp.prototype.toString`.
+                if obj_ref.is_array {
+                    let src = obj.clone();
+                    drop(obj_ref);
+                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        move |it, _t, _a| it.array_join(&src, &Value::string(",")),
+                    )))));
+                }
+                if matches!(obj_ref.get("__isRegExp"), Some(Value::Bool(true))) {
+                    let src = obj.clone();
+                    drop(obj_ref);
+                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        move |_i, _t, _a| {
+                            let o = src.borrow();
+                            let source = o.get("source").map(|v| v.to_string()).unwrap_or_default();
+                            let flags = o.get("flags").map(|v| v.to_string()).unwrap_or_default();
+                            Ok(Value::string(format!("/{source}/{flags}")))
+                        },
+                    )))));
+                }
+                // `Date.prototype` defines a real `toString`; the generic
+                // `[object Class]` answer must not shadow it.
+                if !self.chain_defines(obj, "toString") {
+                    drop(obj_ref);
+                    return Ok(Value::Function(Rc::new(Function::Native(Box::new(
+                        |_i, this, _a| Ok(Value::string(object_tag(&this))),
+                    )))));
+                }
             }
             if key == "hasOwnProperty" && obj_ref.get(key).is_none() && obj_ref.get_accessor(key).is_none() {
                 let src = obj.clone();
                 drop(obj_ref);
                 return Ok(Value::Function(Rc::new(Function::Native(Box::new(
-                    move |_i, this, a| {
-                        let k = a.first().map(to_property_key).unwrap_or_default();
+                    move |it, this, a| {
+                        let first = a.first().cloned().unwrap_or(Value::Undefined);
+                        let k = it.property_key(&first)?;
                         // hasOwnProperty uses its `this` (so
                         // Object.prototype.hasOwnProperty.call(o, k) checks o,
                         // not Object.prototype); fall back to the receiver it
@@ -64,8 +130,9 @@ impl<'a> Interpreter<'a> {
                 let src = obj.clone();
                 drop(obj_ref);
                 return Ok(Value::Function(Rc::new(Function::Native(Box::new(
-                    move |_i, this, a| {
-                        let k = a.first().map(to_property_key).unwrap_or_default();
+                    move |it, this, a| {
+                        let first = a.first().cloned().unwrap_or(Value::Undefined);
+                        let k = it.property_key(&first)?;
                         let target = if matches!(this, Value::Object(_)) { this } else { Value::Object(src.clone()) };
                         if let Value::Object(o) = &target {
                             let b = o.borrow();
@@ -116,21 +183,9 @@ impl<'a> Interpreter<'a> {
                     }
                     "join" => {
                         return Ok(Value::Function(Rc::new(Function::Native(Box::new(
-                            move |_it, _t, args| {
-                                let sep = args
-                                    .first()
-                                    .map(|v| v.to_string())
-                                    .unwrap_or_else(|| ",".to_string());
-                                let a = arr.borrow();
-                                let parts: Vec<String> = a
-                                    .elements
-                                    .iter()
-                                    .map(|v| match v {
-                                        Value::Undefined | Value::Null => String::new(),
-                                        other => other.to_string(),
-                                    })
-                                    .collect();
-                                Ok(Value::string(parts.join(&sep)))
+                            move |it, _t, args| {
+                                let sep = args.first().cloned().unwrap_or(Value::string(","));
+                                it.array_join(&arr, &sep)
                             },
                         )))));
                     }
@@ -261,7 +316,11 @@ impl<'a> Interpreter<'a> {
                                 for i in 0..items.len() {
                                     for j in (i + 1)..items.len() {
                                         let ord = if matches!(cmp, Value::Undefined) {
-                                            items[i].to_string().cmp(&items[j].to_string()) as i8
+                                            // The default comparator compares `ToString` of
+                                            // the elements, not the engine's generic string.
+                                            let a = it.to_primitive(&items[i], true)?.to_string();
+                                            let b = it.to_primitive(&items[j], true)?.to_string();
+                                            a.cmp(&b) as i8
                                         } else {
                                             let r = it.invoke(Value::Undefined, cmp.clone(), vec![items[i].clone(), items[j].clone()])?;
                                             if r.to_number() > 0.0 { 1 } else if r.to_number() < 0.0 { -1 } else { 0 }
@@ -271,18 +330,6 @@ impl<'a> Interpreter<'a> {
                                 }
                                 arr.borrow_mut().elements = items;
                                 Ok(Value::Object(arr.clone()))
-                            },
-                        )))));
-                    }
-                    "join" => {
-                        return Ok(Value::Function(Rc::new(Function::Native(Box::new(
-                            move |_it, _t, args| {
-                                let sep = args.first().map(|v| v.to_string()).unwrap_or(",".to_string());
-                                let parts: Vec<String> = arr.borrow().elements.iter().map(|v| match v {
-                                    Value::Undefined | Value::Null => String::new(),
-                                    other => other.to_string(),
-                                }).collect();
-                                Ok(Value::string(parts.join(&sep)))
                             },
                         )))));
                     }

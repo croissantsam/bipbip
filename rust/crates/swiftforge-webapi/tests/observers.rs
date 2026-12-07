@@ -314,3 +314,130 @@ fn event_loop_flushes_observers_after_a_script() {
         "a pump must deliver the queued observer entries from the host layout"
     );
 }
+
+#[test]
+fn documented_observer_limits_match_the_engine() {
+    let (ctx, mut interp) = setup(HTML);
+    // An element `root` is ignored: the root is always the snapshot's viewport.
+    assert_eq!(
+        run(
+            &mut interp,
+            "var io = new IntersectionObserver(function () {}, \
+                 { root: document.getElementById('top'), rootMargin: '10px 20px' }); \
+             String(io.root) + '|' + io.rootMargin"
+        ),
+        "null|10px 20px 10px 20px"
+    );
+    // `rootMargin` takes px values only: a percentage throws the documented
+    // error, while a unitless value is accepted (JS rejects it).
+    assert_eq!(
+        run(
+            &mut interp,
+            "try { new IntersectionObserver(function () {}, { rootMargin: '10%' }); \
+                 'accepted' } catch (e) { e.name + ': ' + e.message }"
+        ),
+        "TypeError: rootMargin must be one to four px values"
+    );
+    assert_eq!(
+        run(
+            &mut interp,
+            "var loose = new IntersectionObserver(function () {}, { rootMargin: '5' }); \
+             loose.rootMargin"
+        ),
+        "5px 5px 5px 5px"
+    );
+    // The margin grows the root by those amounts: a box just below the viewport
+    // is outside a plain root and inside a root grown by 30 px.
+    publish(&ctx, 1, &[("below", 0.0, 790.0, 100.0, 10.0)]);
+    run(
+        &mut interp,
+        "window.marks = []; \
+         var plain = new IntersectionObserver(function (es) { \
+             window.marks.push('plain:' + es[0].isIntersecting); \
+         }); \
+         var grown = new IntersectionObserver(function (es) { \
+             window.marks.push('grown:' + es[0].isIntersecting); \
+         }, { rootMargin: '30px' }); \
+         plain.observe(document.getElementById('below')); \
+         grown.observe(document.getElementById('below'));",
+    );
+    ctx.flush_observers(&mut interp).unwrap();
+    assert_eq!(
+        run(&mut interp, "window.marks.join(',')"),
+        "plain:false,grown:true"
+    );
+    // `contentRect` is the box the host published, and `takeRecords()` is empty
+    // because the flush delivered synchronously (`ResizeObserver` has none).
+    publish(&ctx, 2, &[("top", 0.0, 0.0, 120.0, 60.0)]);
+    run(
+        &mut interp,
+        "window.log = []; \
+         var ro = new ResizeObserver(function (entries) { \
+             window.log.push(Math.round(entries[0].contentRect.width) + 'x' \
+                 + Math.round(entries[0].contentRect.height)); \
+         }); \
+         ro.observe(document.getElementById('top'));",
+    );
+    ctx.flush_observers(&mut interp).unwrap();
+    assert_eq!(run(&mut interp, "window.log.join(',')"), "120x60");
+    assert_eq!(
+        run(
+            &mut interp,
+            "typeof ro.takeRecords + '/' + String(io.takeRecords().length)"
+        ),
+        "undefined/0"
+    );
+}
+
+/// A node inside an `<iframe>` lives in a nested document (`docKey` > 0) whose
+/// boxes the host never publishes, so an observer on it gets the zero rectangle
+/// the flush substitutes for a missing box (docs/standards/js.md).
+#[test]
+fn an_observer_on_a_node_in_an_iframe_gets_a_zero_rectangle() {
+    let dir = std::env::temp_dir().join(format!(
+        "swiftforge-frame-observer-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("inner.html"), "<div id='inner'>x</div>").unwrap();
+
+    let (ctx, mut interp) = setup("<iframe id='f'></iframe><div id='top'>top</div>");
+    *ctx.state.mirror_root.borrow_mut() = dir.to_string_lossy().into_owned();
+    // The `src` setter schedules the frame load as a 0 timer; running a script
+    // through the event loop pumps it, so this is the real `load_frame` path.
+    let prog = swiftforge_js::parse("document.getElementById('f').src = 'inner.html';").unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    let doc_key = {
+        let frames = ctx.state.frames.borrow();
+        assert_eq!(frames.len(), 1, "the frame should have loaded");
+        frames.values().next().unwrap().doc_key
+    };
+    assert!(doc_key > 0, "a nested document gets its own docKey");
+    {
+        let documents = ctx.state.documents.borrow();
+        let nested = documents[doc_key].borrow();
+        assert!(
+            nested.get_element_by_id(nested.root(), "inner").is_some(),
+            "the frame document should hold #inner"
+        );
+    }
+
+    run(
+        &mut interp,
+        "window.log = []; \
+         var io = new IntersectionObserver(function (entries) { \
+             var e = entries[0]; \
+             window.log.push(Math.round(e.boundingClientRect.width) + 'x' \
+                 + Math.round(e.boundingClientRect.height) + '|' \
+                 + Math.round(e.rootBounds.height) + '|' + e.isIntersecting + '|' \
+                 + Math.round(e.intersectionRatio * 100)); \
+         }); \
+         io.observe(document.getElementById('f').contentDocument.getElementById('inner'));",
+    );
+    // The host published a frame for the main document only.
+    publish(&ctx, 1, &[("top", 0.0, 0.0, 1024.0, 100.0)]);
+    ctx.flush_observers(&mut interp).unwrap();
+    assert_eq!(run(&mut interp, "window.log.join(',')"), "0x0|768|false|0");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

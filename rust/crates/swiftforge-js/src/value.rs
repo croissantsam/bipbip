@@ -122,11 +122,48 @@ pub struct Object {
     /// host objects such as `CSSStyleDeclaration` to mirror writes into the
     /// real DOM (e.g. `el.style.width = "10px"`).
     pub assign_hook: Option<Rc<dyn Fn(&str, &Value)>>,
+    /// `[[PrimitiveValue]]` of a `new Number`/`String`/`Boolean` wrapper: the
+    /// primitive it boxes, read by the `valueOf`/`toString` its prototype
+    /// carries. `None` for every other object.
+    pub boxed: Option<Value>,
     /// `Some((target, handler))` when this object is a `Proxy` wrapper. The
     /// pair belongs to the object, so a member access on an ordinary object
     /// pays one `None` check and no state is keyed by an address the allocator
     /// can hand to the next object.
     pub proxy: Option<(Value, Value)>,
+}
+
+/// The primitive a `new Number`/`String`/`Boolean` wrapper boxes.
+#[derive(Clone, Copy)]
+pub enum Wrapper {
+    Number,
+    String,
+    Boolean,
+}
+
+impl Wrapper {
+    pub fn name(self) -> &'static str {
+        match self {
+            Wrapper::Number => "Number",
+            Wrapper::String => "String",
+            Wrapper::Boolean => "Boolean",
+        }
+    }
+
+    pub fn all() -> [Wrapper; 3] {
+        [Wrapper::Number, Wrapper::String, Wrapper::Boolean]
+    }
+
+    /// Whether `v` is the primitive this kind wraps (the receiver check its
+    /// `valueOf`/`toString` must make).
+    pub fn holds(self, v: &Value) -> bool {
+        matches!(
+            (self, v),
+            (Wrapper::Number, Value::Number(_))
+                | (Wrapper::String, Value::String(_))
+                | (Wrapper::Boolean, Value::Bool(_))
+        )
+    }
 }
 
 fn next_uid() -> u64 {
@@ -148,6 +185,7 @@ impl Object {
             version: 0,
             uid: next_uid(),
             assign_hook: None,
+            boxed: None,
             proxy: None,
         }
     }
@@ -178,6 +216,7 @@ impl Object {
             version: 0,
             uid: next_uid(),
             assign_hook: None,
+            boxed: None,
             proxy: None,
         }
     }
@@ -323,6 +362,7 @@ impl Value {
             version: 0,
             uid: next_uid(),
             assign_hook: None,
+            boxed: None,
             proxy: None,
         })))
     }

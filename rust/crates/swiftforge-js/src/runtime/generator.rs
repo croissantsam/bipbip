@@ -18,6 +18,7 @@ use std::rc::Rc;
 use crate::ast::*;
 use crate::error::{Error, Result};
 use crate::runtime::*;
+use crate::runtime::objects::{mark_regexp_literal, operator_operands, unboxed};
 use crate::value::*;
 
 /// What the caller hands back to a suspended generator.
@@ -1300,14 +1301,17 @@ fn eval_yieldable(
                 let k_right: GenK = Rc::new(move |it: &mut Interpreter, r| {
                     let v = match op {
                         BinaryOp::InstanceOf => Value::Bool(it.instanceof_value(&l, &r)),
-                        BinaryOp::In => match it.property_in(&r, &to_property_key(&l)) {
+                        BinaryOp::In => match it.property_key(&l).and_then(|k| it.property_in(&r, &k)) {
                             Ok(b) => Value::Bool(b),
                             Err(e) => {
                                 let v = it.take_error_value(&e);
                                 return h_right(it, GenFlow::Throw(v));
                             }
                         },
-                        _ => apply_binary(op, &l, &r),
+                        _ => {
+                            let (l, r) = operator_operands(op, &l, &r);
+                            apply_binary(op, &l, &r)
+                        }
                     };
                     k3(it, v)
                 });
@@ -1525,7 +1529,10 @@ fn eval_yieldable(
                 interp,
                 expr,
                 env,
-                Rc::new(move |it: &mut Interpreter, v| match apply_unary(op, &v) {
+                Rc::new(move |it: &mut Interpreter, v| match apply_unary(op, &match op {
+                    UnaryOp::Neg | UnaryOp::Plus | UnaryOp::BitNot => unboxed(&v),
+                    _ => v.clone(),
+                }) {
                     Ok(v) => k(it, v),
                     Err(e) => {
                         let v = it.take_error_value(&e);
@@ -1580,11 +1587,18 @@ fn eval_member_key(
             }
         };
     }
+    let h_key = h.clone();
     eval_yieldable(
         interp,
         property,
         env,
-        Rc::new(move |it: &mut Interpreter, v| k(it, to_property_key(&v))),
+        Rc::new(move |it: &mut Interpreter, v| match it.property_key(&v) {
+            Ok(key) => k(it, key),
+            Err(e) => {
+                let thrown = it.take_error_value(&e);
+                h_key(it, GenFlow::Throw(thrown))
+            }
+        }),
         h,
     )
 }
@@ -1814,6 +1828,7 @@ fn eval_object(
     h: GenH,
 ) -> GenFlow {
     if idx >= props.len() {
+        mark_regexp_literal(&obj);
         return k(interp, obj);
     }
     let (key, expr) = props[idx].clone();
@@ -1823,7 +1838,10 @@ fn eval_object(
     let k2 = k.clone();
     let h2 = h.clone();
     let k_prop: GenK = Rc::new(move |it: &mut Interpreter, val| {
-        set_object_literal_prop(&obj2, &key, val);
+        if let Err(e) = set_object_literal_prop(it, &obj2, &key, val) {
+            let thrown = it.take_error_value(&e);
+            return h2(it, GenFlow::Throw(thrown));
+        }
         eval_object(
             it,
             obj2.clone(),
@@ -1837,7 +1855,30 @@ fn eval_object(
     eval_yieldable(interp, &expr, env, k_prop, h)
 }
 
-fn set_object_literal_prop(obj: &Value, key: &str, val: Value) {
+fn set_object_literal_prop(
+    it: &mut Interpreter,
+    obj: &Value,
+    key: &str,
+    val: Value,
+) -> Result<()> {
+    // A computed or accessor key is the pair `[key, value]`. The key goes
+    // through `ToPropertyKey` *before* the target is borrowed: that call runs
+    // user code (`toString`), which may touch the object being built.
+    if key == "\u{0}computed" || key == "\u{0}getter" {
+        let Value::Object(pair) = &val else { return Ok(()) };
+        let elems = pair.borrow().elements.clone();
+        if elems.len() != 2 {
+            return Ok(());
+        }
+        let k = it.property_key(&elems[0])?;
+        let mut o = obj.as_object().borrow_mut();
+        if key == "\u{0}computed" {
+            o.set(&k, elems[1].clone());
+        } else {
+            o.set_accessor(&k, elems[1].clone());
+        }
+        return Ok(());
+    }
     let mut o = obj.as_object().borrow_mut();
     match key {
         "\u{0}spread" => {
@@ -1853,15 +1894,6 @@ fn set_object_literal_prop(obj: &Value, key: &str, val: Value) {
                 }
             }
         }
-        "\u{0}computed" => {
-            if let Value::Object(pair) = &val {
-                let elems = pair.borrow().elements.clone();
-                if elems.len() == 2 {
-                    let k = to_property_key(&elems[0]);
-                    o.set(&k, elems[1].clone());
-                }
-            }
-        }
         "__proto__" => {
             o.proto = if matches!(val, Value::Null | Value::Undefined) {
                 None
@@ -1869,18 +1901,10 @@ fn set_object_literal_prop(obj: &Value, key: &str, val: Value) {
                 Some(val)
             };
         }
-        "\u{0}getter" => {
-            if let Value::Object(pair) = &val {
-                let elems = pair.borrow().elements.clone();
-                if elems.len() == 2 {
-                    let k = to_property_key(&elems[0]);
-                    o.set_accessor(&k, elems[1].clone());
-                }
-            }
-        }
         "\u{0}setter" => {}
         _ => o.set(key, val),
     }
+    Ok(())
 }
 
 fn eval_template(
@@ -2081,7 +2105,19 @@ fn exec_assign_yieldable(
                 value,
                 env,
                 Rc::new(move |it: &mut Interpreter, rhs| {
-                    let v = apply_binary(bop, &cur, &rhs);
+                    let computed = if bop == BinaryOp::Add {
+                        it.add_values(&cur, &rhs)
+                    } else {
+                        let (cur, rhs) = operator_operands(bop, &cur, &rhs);
+                        Ok(apply_binary(bop, &cur, &rhs))
+                    };
+                    let v = match computed {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let v = it.take_error_value(&e);
+                            return h2(it, GenFlow::Throw(v));
+                        }
+                    };
                     match write_gtarget(it, &t, v.clone(), &env2) {
                         Ok(()) => k2(it, v),
                         Err(e) => h2(it, GenFlow::Throw(e)),

@@ -15,6 +15,139 @@ fn setup(html: &str) -> (WebContext, Interpreter<'static>) {
 }
 
 #[test]
+fn documented_window_limits_match_the_engine() {
+    // `document.defaultView` is the window, and `document` itself has no
+    // listener API (only `window` does).
+    let (ctx, mut interp) = setup("<div id='out'></div>");
+    let prog = swiftforge_js::parse(
+        "document.getElementById('out').textContent = \
+         String(document.defaultView === window) + '|' + String(typeof document.addEventListener);",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    let d = ctx.state.dom.borrow();
+    let root = d.root();
+    let out = d.get_element_by_id(root, "out").unwrap();
+    assert_eq!(d.text_content(out), "true|undefined");
+
+    // Assigning `outerHTML` on the document element replaces it instead of
+    // being a no-op: the new element becomes `document.documentElement` and the
+    // old subtree is gone.
+    let (ctx, mut interp) = setup("<div id='out'>keep</div>");
+    let prog = swiftforge_js::parse(
+        "document.documentElement.outerHTML = '<p>x</p>'; \
+         var e = document.createElement('div'); e.id = 'after'; \
+         e.textContent = document.documentElement.tagName + '|' \
+             + String(document.getElementById('out') === null) + '|' \
+             + String(document.body === null); \
+         document.documentElement.appendChild(e);",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    let d = ctx.state.dom.borrow();
+    let root = d.root();
+    let after = d.get_element_by_id(root, "after").unwrap();
+    assert_eq!(d.text_content(after), "P|true|true");
+
+    // `once`/`passive` are accepted and ignored: the listener runs on both
+    // dispatches, and a window listener sees no `eventPhase`.
+    let (ctx, mut interp) = setup("<div id='out'></div>");
+    let prog = swiftforge_js::parse(
+        "window.log = []; \
+         window.addEventListener('t', function (e) { window.log.push(String(e.eventPhase)); }, \
+             { once: true, passive: true }); \
+         window.dispatchEvent(new Event('t')); \
+         window.dispatchEvent(new Event('t')); \
+         document.getElementById('out').textContent = window.log.join(',');",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    let d = ctx.state.dom.borrow();
+    let root = d.root();
+    let out = d.get_element_by_id(root, "out").unwrap();
+    assert_eq!(d.text_content(out), "undefined,undefined");
+}
+
+/// The `customElements` limits in `docs/standards/js.md`: no upgrade of the
+/// main document's parsed markup, no `get`/`whenDefined` answer, no `:defined`
+/// reaction, no attribute/disconnect callbacks.
+#[test]
+fn documented_custom_element_limits_match_the_engine() {
+    let (ctx, mut interp) = setup("<x-a id='a'></x-a><div id='out'></div>");
+    let prog = swiftforge_js::parse(
+        "customElements.define('x-a', function () { this.upgraded = 1 }); \
+         var out = []; \
+         out.push('markup=' + String(document.getElementById('a').upgraded)); \
+         out.push('get=' + typeof customElements.get + ':' \
+             + String(customElements.get('x-a'))); \
+         out.push('whenDefined=' + typeof customElements.whenDefined); \
+         function C() {} \
+         customElements.define('x-b', C); \
+         var el = document.createElement('x-b'); \
+         out.push('defined=' + String(el instanceof C) + '/' \
+             + String(el.constructor === C)); \
+         window.calls = []; \
+         function D() {} \
+         D.observedAttributes = ['a']; \
+         D.prototype.attributeChangedCallback = function () { window.calls.push('attr') }; \
+         D.prototype.connectedCallback = function () { window.calls.push('conn') }; \
+         D.prototype.disconnectedCallback = function () { window.calls.push('disc') }; \
+         customElements.define('x-c', D); \
+         var d = new D(); \
+         document.body.appendChild(d); \
+         d.setAttribute('a', '1'); \
+         d.parentNode.removeChild(d); \
+         out.push('lifecycle=' + window.calls.join(',')); \
+         document.getElementById('out').textContent = out.join('|');",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    let d = ctx.state.dom.borrow();
+    let root = d.root();
+    let out = d.get_element_by_id(root, "out").unwrap();
+    assert_eq!(
+        d.text_content(out),
+        "markup=undefined|get=function:undefined|whenDefined=undefined|\
+         defined=false/false|lifecycle="
+    );
+}
+
+/// The other half of the same limit: an iframe document's parsed markup *is*
+/// upgraded, through `load_frame` -> `upgrade_custom_elements`.
+#[test]
+fn custom_elements_upgrade_markup_only_in_an_iframe() {
+    let dir = std::env::temp_dir().join(format!(
+        "swiftforge-custom-elements-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("frame.html"), "<x-a id='a'>x</x-a>").unwrap();
+
+    let (ctx, mut interp) = setup("<iframe id='f'></iframe><div id='out'></div>");
+    *ctx.state.mirror_root.borrow_mut() = dir.to_string_lossy().into_owned();
+    let prog = swiftforge_js::parse(
+        "customElements.define('x-a', function () { this.upgraded = 'ctor' }); \
+         document.getElementById('f').src = 'frame.html';",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    let prog = swiftforge_js::parse(
+        "var doc = document.getElementById('f').contentDocument; \
+         document.getElementById('out').textContent = \
+             String(doc.getElementById('a').upgraded) + '|' \
+             + doc.getElementById('a').tagName;",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    let d = ctx.state.dom.borrow();
+    let root = d.root();
+    let out = d.get_element_by_id(root, "out").unwrap();
+    assert_eq!(d.text_content(out), "ctor|X-A");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn mutate_text_content_from_js() {
     let (ctx, mut interp) = setup("<div id='a'>old</div>");
     let prog = swiftforge_js::parse(

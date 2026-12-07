@@ -310,7 +310,18 @@ impl<'a> Interpreter<'a> {
                 let idx = crate::regex::find_matches_with_flags(&src, &flags, &s, false).into_iter().next().map(|(i,_)| utf16_offset(&s, i) as f64).unwrap_or(-1.0);
                 Ok(Value::Number(idx))
             }))))); }
-            if key == "concat" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let mut out = s.to_string(); for x in a { out.push_str(&x.to_string()); } Ok(Value::string(out)) }))))); }
+            if key == "concat" {
+                let s = s.clone();
+                return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
+                    let mut out = s.to_string();
+                    // `concat` stringifies each argument, so an object answers
+                    // with its own `toString` (`'x'.concat(new Date(0))`).
+                    for x in a {
+                        out.push_str(&it.to_primitive(&x, true)?.to_string());
+                    }
+                    Ok(Value::string(out))
+                })))));
+            }
             if key == "charAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(Value::string(utf16_char_at(&s, i).unwrap_or_default())) }))))); }
             if key == "charCodeAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(Value::Number(utf16_unit_at(&s, i).map(|u| u as f64).unwrap_or(f64::NAN))) }))))); }
             if key == "codePointAt" { let s = s.clone(); return Ok(Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(utf16_code_point_at(&s, i).map(|u| Value::Number(u as f64)).unwrap_or(Value::Undefined)) }))))); }

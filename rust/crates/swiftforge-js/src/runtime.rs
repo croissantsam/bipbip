@@ -9,7 +9,7 @@ use crate::ast::*;
 use crate::error::{Error, Result};
 use crate::value::{
     apply_binary, apply_unary, has_in, symbol_key_id, to_property_key, Function, Object, Promise,
-    PromiseState, Value, SYMBOL_KEY_PREFIX,
+    PromiseState, Value, Wrapper, SYMBOL_KEY_PREFIX,
 };
 
 mod promise; mod modules; mod exec; mod eval; mod member; mod calls; mod proxy; mod generator;

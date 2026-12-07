@@ -10,6 +10,7 @@ use crate::ast::*;
 use crate::error::*;
 use crate::value::*;
 use crate::runtime::*;
+use crate::runtime::objects::{mark_regexp_literal, operator_operands, unboxed};
 
 impl<'a> Interpreter<'a> {
 
@@ -67,7 +68,7 @@ impl<'a> Interpreter<'a> {
                         if let Value::Object(pair) = &val {
                             let elems = pair.borrow().elements.clone();
                             if elems.len() == 2 {
-                                let key = crate::value::to_property_key(&elems[0]);
+                                let key = self.property_key(&elems[0])?;
                                 obj.as_object().borrow_mut().set(&key, elems[1].clone());
                             }
                         }
@@ -78,7 +79,7 @@ impl<'a> Interpreter<'a> {
                         if let Value::Object(pair) = &val {
                             let elems = pair.borrow().elements.clone();
                             if elems.len() == 2 {
-                                let key = crate::value::to_property_key(&elems[0]);
+                                let key = self.property_key(&elems[0])?;
                                 if k == "\u{0}getter" {
                                     obj.as_object().borrow_mut().set_accessor(&key, elems[1].clone());
                                 }
@@ -89,6 +90,7 @@ impl<'a> Interpreter<'a> {
                         obj.as_object().borrow_mut().set(k, val);
                     }
                 }
+                mark_regexp_literal(&obj);
                 Ok(obj)
             }
             Expr::Function {
@@ -143,7 +145,7 @@ impl<'a> Interpreter<'a> {
                         TemplatePart::Literal(t) => s.push_str(t),
                         TemplatePart::Expr(e) => {
                             let v = self.eval(e, env)?;
-                            s.push_str(&v.to_string());
+                            s.push_str(&self.to_primitive(&v, true)?.to_string());
                         }
                     }
                 }
@@ -175,7 +177,13 @@ impl<'a> Interpreter<'a> {
                     return Ok(Value::Bool(true));
                 }
                 let v = self.eval(expr, env)?;
-                apply_unary(*op, &v)
+                // `-new Number(2)` is `-2`: numeric unary operators unbox a
+                // wrapper, while `!`/`typeof` must still see the object.
+                if matches!(op, UnaryOp::Neg | UnaryOp::Plus | UnaryOp::BitNot) {
+                    apply_unary(*op, &unboxed(&v))
+                } else {
+                    apply_unary(*op, &v)
+                }
             }
             Expr::Update { op, prefix, expr } => self.eval_update(*op, *prefix, expr, env),
             Expr::Binary { op, left, right } => {
@@ -185,9 +193,13 @@ impl<'a> Interpreter<'a> {
                     return Ok(Value::Bool(self.instanceof_value(&l, &r)));
                 }
                 if *op == BinaryOp::In {
-                    let key = crate::value::to_property_key(&l);
+                    let key = self.property_key(&l)?;
                     return Ok(Value::Bool(self.property_in(&r, &key)?));
                 }
+                if *op == BinaryOp::Add {
+                    return self.add_values(&l, &r);
+                }
+                let (l, r) = operator_operands(*op, &l, &r);
                 Ok(apply_binary(*op, &l, &r))
             }
             Expr::Comma(left, right) => {
@@ -460,7 +472,7 @@ impl<'a> Interpreter<'a> {
     ) -> Result<std::borrow::Cow<'k, str>> {
         if computed {
             let p = self.eval(property, env)?;
-            Ok(std::borrow::Cow::Owned(to_property_key(&p)))
+            Ok(std::borrow::Cow::Owned(self.property_key(&p)?))
         } else {
             match property {
                 // Borrow the AST's own property name: member access must not
@@ -473,7 +485,9 @@ impl<'a> Interpreter<'a> {
 
     pub(crate)     fn eval_update(&mut self, op: UpdateOp, prefix: bool, target: &Expr, env: &Env) -> Result<Value> {
         let t = self.resolve_target(target, env)?;
-        let n = self.read_target(&t, env)?.to_number();
+        // `n++` on a wrapper is `ToNumber(ToPrimitive(n))`, as in JS.
+        let cur = self.read_target(&t, env)?;
+        let n = unboxed(&cur).to_number();
         let new = match op {
             UpdateOp::Inc => n + 1.0,
             UpdateOp::Dec => n - 1.0,
@@ -569,7 +583,12 @@ impl<'a> Interpreter<'a> {
                     AssignOp::UShr => BinaryOp::UShr,
                     _ => BinaryOp::Pow,
                 };
-                apply_binary(bop, &cur, &rhs)
+                if bop == BinaryOp::Add {
+                    self.add_values(&cur, &rhs)?
+                } else {
+                    let (cur, rhs) = operator_operands(bop, &cur, &rhs);
+                    apply_binary(bop, &cur, &rhs)
+                }
             }
         };
         self.write_target(&t, new.clone(), env)?;

@@ -281,10 +281,26 @@ impl<'a> Interpreter<'a> {
         // result follows the [[Construct]] rule (use the returned object, else
         // the freshly created one).
         let obj = Value::object();
+        let wrapper = self.wrapper_kind(&f);
         let r = self.call_with_this(obj.clone(), f, args)?;
         Ok(match r {
             Value::Object(_) | Value::Promise(_) => r,
-            _ => obj,
+            // `new Number(2)` / `new String('x')` / `new Boolean(true)`: a
+            // wrapper constructor answered a primitive, so the object it was
+            // handed becomes the wrapper, with that primitive boxed in it and
+            // its class giving it the constructor's prototype. A plain call
+            // passes no receiver, so `Number.call(o, 2)` leaves `o` alone.
+            prim => match wrapper {
+                Some(kind) => {
+                    if let Value::Object(o) = &obj {
+                        let mut o = o.borrow_mut();
+                        o.class = kind.name().to_string();
+                        o.boxed = Some(prim);
+                    }
+                    obj
+                }
+                None => obj,
+            },
         })
     }
 }

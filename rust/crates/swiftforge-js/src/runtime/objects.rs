@@ -42,6 +42,82 @@ impl<'a> Interpreter<'a> {
             proto => Some(proto),
         }
     }
+
+    /// Which wrapper constructor `f` is, by identity with the global
+    /// `Number`/`String`/`Boolean` (so `new N(2)` boxes too, with `N` an alias
+    /// of `Number`, and nothing depends on a function address).
+    pub(crate) fn wrapper_kind(&self, f: &Value) -> Option<Wrapper> {
+        let global = self.global.borrow();
+        Wrapper::all()
+            .into_iter()
+            .find(|kind| global.get(kind.name()).is_some_and(|g| g.strict_eq(f)))
+    }
+
+    /// `ToPrimitive`: an object answers through its `toString`/`valueOf`
+    /// members, never the engine's generic string. `String(x)` asks with the
+    /// string hint (`toString` first, a `Date` included) and `+` with the
+    /// default hint (`valueOf` first, a `Date` still `toString` first, as in
+    /// JS).
+    pub(crate) fn to_primitive(&mut self, v: &Value, prefer_string: bool) -> Result<Value> {
+        let Value::Object(o) = v else { return Ok(v.clone()) };
+        let is_date = o.borrow().get("__timeValue").is_some();
+        let order: [&str; 2] = if prefer_string || is_date {
+            ["toString", "valueOf"]
+        } else {
+            ["valueOf", "toString"]
+        };
+        for name in order {
+            let m = self.get_member(v, name)?;
+            if !matches!(m, Value::Function(_)) {
+                continue;
+            }
+            let r = self.invoke(v.clone(), m, Vec::new())?;
+            // Only an object-like answer is rejected: any other value is a
+            // primitive, which ends the conversion.
+            if !matches!(r, Value::Object(_) | Value::Function(_) | Value::Promise(_)) {
+                return Ok(r);
+            }
+        }
+        Err(Error::new("TypeError: cannot convert object to a primitive value"))
+    }
+
+    /// `ToPropertyKey`: `ToPrimitive` with the string hint, then the string
+    /// form (a Symbol keeps its identity). `o[date]` keys on the date string,
+    /// as in JS, instead of on `[object Object]`.
+    pub(crate) fn property_key(&mut self, v: &Value) -> Result<String> {
+        Ok(to_property_key(&self.to_primitive(v, true)?))
+    }
+
+    /// The property key of argument `idx`; a missing argument is `undefined`,
+    /// which JS turns into the key `'undefined'`.
+    pub(crate) fn arg_key(&mut self, args: &[Value], idx: usize) -> Result<String> {
+        let v = args.get(idx).cloned().unwrap_or(Value::Undefined);
+        self.property_key(&v)
+    }
+
+/// `l + r`, with the `ToPrimitive` step JS requires (`'' + date` is the
+    /// date string, not `[object Object]`).
+    pub(crate) fn add_values(&mut self, l: &Value, r: &Value) -> Result<Value> {
+        let l = self.to_primitive(l, false)?;
+        let r = self.to_primitive(r, false)?;
+        Ok(apply_binary(BinaryOp::Add, &l, &r))
+    }
+
+    /// Whether a prototype in `o`'s chain defines `key` (a data member or an
+    /// accessor). Object member access uses it so a class's generic fallback
+    /// (`toString` answering `[object Class]`) never shadows a real method.
+    pub(crate) fn chain_defines(&self, o: &Rc<RefCell<Object>>, key: &str) -> bool {
+        let mut cur = self.chain_start(o);
+        while let Some(proto) = cur {
+            let Value::Object(p) = proto else { return false };
+            let p = p.borrow();
+            if p.get(key).is_some() || p.get_accessor(key).is_some() {
+                return true;
+            }
+            cur = p.proto.clone();
+        }
+        false
+    }
 }
 
 /// Array constructor with a prototype carrying generic methods that operate on
@@ -113,20 +189,65 @@ pub(crate) fn array_ctor() -> Value {
     f
 }
 
-/// `String(x)` / `Number(x)` / `Boolean(x)` global constructors. Called as
-/// functions they must return the primitive conversion (the old stub returned
-/// `undefined`, which broke string coercion in real suite code).
-pub(crate) fn primitive_ctor(kind: &str) -> Value {
-    let kind = kind.to_string();
-    Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
-        let v = a.first().cloned().unwrap_or(Value::Undefined);
-        Ok(match kind.as_str() {
-            "String" => Value::string(v.to_string()),
-            "Number" => Value::Number(v.to_number()),
-            "Boolean" => Value::Bool(v.is_truthy()),
-            _ => Value::Undefined,
+/// `[[PrimitiveValue]]` of a wrapper: the boxed primitive, or a primitive
+/// `this` so `Number.prototype.valueOf.call(7)` answers `7`. A `TypeError`
+/// when the receiver is neither, as the spec requires.
+fn boxed_primitive(this: &Value, kind: Wrapper) -> Result<Value> {
+    let v = match this {
+        Value::Object(o) => o.borrow().boxed.clone(),
+        Value::Number(_) | Value::String(_) | Value::Bool(_) => Some(this.clone()),
+        _ => None,
+    };
+    match v {
+        Some(v) if kind.holds(&v) => Ok(v),
+        _ => Err(crate::value::type_error(format!(
+            "{}.prototype method called on an incompatible receiver",
+            kind.name()
+        ))),
+    }
+}
+
+/// `Number.prototype.valueOf`/`toString` and its `String`/`Boolean` twins: the
+/// boxed primitive out, and for `Number` the radix the primitive's own
+/// `toString` honours.
+fn boxed_method(kind: Wrapper, method: &'static str) -> Value {
+    Value::Function(Rc::new(Function::Native(Box::new(move |_it, this, a| {
+        let v = boxed_primitive(&this, kind)?;
+        Ok(match method {
+            "valueOf" => v,
+            _ => match &v {
+                Value::Number(n) => {
+                    let radix = a.first().map(|v| v.to_number() as u32).unwrap_or(10);
+                    Value::string(if radix == 10 { fmt_number_pub(*n) } else { format_radix(*n, radix) })
+                }
+                other => Value::string(other.to_string()),
+            },
         })
     }))))
+}
+
+/// `String(x)` / `Number(x)` / `Boolean(x)`: called as functions they return
+/// the primitive conversion (`Number` through `ToPrimitive`, so
+/// `Number(new Number(2))` is `2`). They never look at their receiver:
+/// `[[Construct]]` boxes the primitive this answers (`wrapper_kind` tells it
+/// which object to build), so a plain call leaves any receiver untouched.
+pub(crate) fn wrapper_ctor(kind: Wrapper) -> Value {
+    let f = Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
+        let v = a.first().cloned().unwrap_or(Value::Undefined);
+        Ok(match kind {
+            Wrapper::String => Value::string(it.to_primitive(&v, true)?.to_string()),
+            Wrapper::Number => Value::Number(it.to_primitive(&v, false)?.to_number()),
+            Wrapper::Boolean => Value::Bool(v.is_truthy()),
+        })
+    }))));
+    if let Value::Function(fun) = &f {
+        if let Value::Object(proto) = fn_proto_get_or_create(fun) {
+            for method in ["valueOf", "toString"] {
+                proto.borrow_mut().set(method, boxed_method(kind, method));
+            }
+        }
+    }
+    f
 }
 
 pub(crate) fn make_symbol(desc: Option<String>) -> Value {
@@ -247,5 +368,40 @@ pub(crate) fn object_values(v: &Value) -> Vec<Value> {
             }
         }
         _ => Vec::new(),
+    }
+}
+
+/// The operands an operator sees: a boxed wrapper answers its primitive, but
+/// two objects stay two objects to `==`/`!=` (the spec compares them by
+/// identity), and `===`/`!==` never convert at all.
+pub(crate) fn operator_operands(op: BinaryOp, l: &Value, r: &Value) -> (Value, Value) {
+    let two_objects = matches!((l, r), (Value::Object(_), Value::Object(_)));
+    match op {
+        BinaryOp::EqEqEq | BinaryOp::NotEqEq => (l.clone(), r.clone()),
+        BinaryOp::EqEq | BinaryOp::NotEq if two_objects => (l.clone(), r.clone()),
+        _ => (unboxed(l), unboxed(r)),
+    }
+}
+
+/// The parser desugars `/x/g` into an object literal carrying `__isRegExp`;
+/// stamping the class where literals are built gives a regex literal the same
+/// tag, prototype chain and `instanceof` as `new RegExp('x', 'g')`.
+pub(crate) fn mark_regexp_literal(obj: &Value) {
+    if let Value::Object(o) = obj {
+        let mut o = o.borrow_mut();
+        if matches!(o.get("__isRegExp"), Some(Value::Bool(true))) {
+            o.class = "RegExp".to_string();
+        }
+    }
+}
+
+/// A boxed `Number`/`String`/`Boolean` answers the primitive it wraps before a
+/// binary or unary operator consumes it, so `new Number(2) * 3` is `6`,
+/// `new Number(2) == 2` holds and `-new Number(2)` is `-2`. `===`/`!==` never
+/// reach here (identity), and any other object is left to the operator.
+pub(crate) fn unboxed(v: &Value) -> Value {
+    match v {
+        Value::Object(o) => o.borrow().boxed.clone().unwrap_or_else(|| v.clone()),
+        _ => v.clone(),
     }
 }

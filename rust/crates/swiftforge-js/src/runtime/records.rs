@@ -184,6 +184,8 @@ pub(crate) fn error_as_value(e: &Error) -> Value {
     o.as_object().borrow_mut().set("name", Value::string(name.clone()));
     o.as_object().borrow_mut().set("message", Value::string(message.clone()));
     o.as_object().borrow_mut().set("stack", Value::string(format!("{}: {}", name, message)));
-    o.as_object().borrow_mut().set("class", Value::string("Error"));
+    // The class `Object.prototype.toString` reads and `Error.prototype.toString`
+    // hangs off; no separate `class` property (JS errors have none).
+    o.as_object().borrow_mut().class = "Error".to_string();
     o
 }

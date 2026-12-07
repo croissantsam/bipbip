@@ -31,6 +31,16 @@ pub(crate) fn fn_getter(f: &Rc<Function>, key: &str) -> Option<Value> {
     FN_GETTERS.with(|m| m.borrow().get(&ptr).and_then(|g| g.borrow().get(key).cloned()))
 }
 
+/// Install `v` as `f`'s prototype object, replacing the empty one
+/// `fn_proto_get_or_create` would create, so `f.prototype` is `v` and an instance
+/// built with `v` as its prototype reports that same object.
+pub(crate) fn fn_proto_set(f: &Rc<Function>, v: Value) {
+    let ptr = Rc::as_ptr(f) as usize;
+    FN_PROTOS.with(|m| {
+        m.borrow_mut().insert(ptr, v);
+    });
+}
+
 pub(crate) fn fn_proto_get_or_create(f: &Rc<Function>) -> Value {
     let ptr = Rc::as_ptr(f) as usize;
     FN_PROTOS.with(|m| {

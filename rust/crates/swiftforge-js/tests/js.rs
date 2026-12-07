@@ -828,6 +828,87 @@ fn replacement_functions_receive_the_named_groups_last() {
 }
 
 #[test]
+fn documented_import_limits_match_the_engine() {
+    // `docs/standards/js.md`: the promise settles synchronously and microtasks
+    // are drained at the end of `run`, so an `Ident`/`Member` trailing
+    // expression reads the post-drain value while a computed one does not.
+    let modules = [("dyn", "export const n = 7;")];
+    assert_eq!(
+        eval_with_modules(
+            "var t = 0; import('dyn').then(function () { t = 1 }); t",
+            &modules
+        )
+        .to_string(),
+        "1"
+    );
+    assert_eq!(
+        eval_with_modules(
+            "var o = { v: 0 }; import('dyn').then(function () { o.v = 1 }); o.v",
+            &modules
+        )
+        .to_string(),
+        "1"
+    );
+    assert_eq!(
+        eval_with_modules(
+            "var t = 0; import('dyn').then(function () { t = 1 }); String(t)",
+            &modules
+        )
+        .to_string(),
+        "0"
+    );
+}
+
+#[test]
+fn documented_limits_match_the_engine() {
+    // The limits `docs/standards/js.md` states, pinned so a stale sentence
+    // cannot stand in the document for long.
+    // Generators: `yield*` is one yield of the iterable's string form, a
+    // delegated generator is yielded as an object, `yield` as an assignment
+    // target parses and as an update target is a syntax error.
+    assert_eq!(
+        eval("function* g() { yield* [1, 2] } var it = g(); var a = it.next(); \
+              var b = it.next(); a.value + '/' + String(a.done) + '|' + String(b.done)")
+            .to_string(),
+        "1,2/false|true"
+    );
+    assert_eq!(
+        eval("function* inner() { yield 1 } function* outer() { yield* inner() } \
+              typeof outer().next().value")
+            .to_string(),
+        "object"
+    );
+    assert_eq!(
+        eval("try { eval('function* g() { yield 1 = 2; }'); 'parsed' } catch (e) { e.name }")
+            .to_string(),
+        "parsed"
+    );
+    assert_eq!(
+        eval("try { eval('function* g() { yield++; }'); 'parsed' } catch (e) { e.name }")
+            .to_string(),
+        "SyntaxError"
+    );
+    // Destructuring: a computed key runs three times (once for the binding,
+    // twice more for the `...rest` exclusion set).
+    assert_eq!(
+        eval("var n = 0; var { [(n++, 'a')]: v, ...rest } = { a: 1, b: 2 }; String(n)")
+            .to_string(),
+        "3"
+    );
+    // Strings: a *string* pattern calls its replacement function, with
+    // `(match, offset, string)` and no groups.
+    assert_eq!(
+        eval("'a'.replace('a', function (m, off, s) { return m + '|' + off + '|' + s; })")
+            .to_string(),
+        "a|0|a"
+    );
+    assert_eq!(
+        eval("'aa'.replaceAll('a', function (m, off, s) { return off; })").to_string(),
+        "01"
+    );
+}
+
+#[test]
 fn typed_arrays_buffers_and_views_inherit_their_constructor_prototype() {
     // Each kind of typed array, and both buffer classes, reports the prototype
     // of its constructor and passes `instanceof` — the class name resolves to
@@ -1977,4 +2058,486 @@ fn eval_in_a_module_top_level_stays_in_the_module() {
         )],
     );
     assert_eq!(v.to_string(), "number:3/undefined");
+}
+
+#[test]
+fn documented_regex_limits_match_the_engine() {
+    assert_eq!(eval("/(a)\\1/.test('aa')").to_string(), "false");
+    assert_eq!(eval("/\\p{L}/u.test('a')").to_string(), "false");
+    assert_eq!(eval("'<a><b>'.match(/<.+?>/)[0]").to_string(), "<a><b>");
+    assert_eq!(eval("String(/(?=(a))/.exec('a')[1])").to_string(), "undefined");
+    assert_eq!(
+        eval("var re = /a.b/s; String(re.test('a' + String.fromCharCode(10) + 'b'))").to_string(),
+        "false"
+    );
+    assert_eq!(
+        eval("var r = /./g; r.lastIndex = 2; var m = r.exec('a\u{1F600}b'); String(m.index) + '/' + String(r.lastIndex)")
+            .to_string(),
+        "1/3"
+    );
+    assert_eq!(
+        eval("typeof 'a1b'.match(/\\d/g)[0] + '|' + 'a1b'.split(/(\\d)/).length").to_string(),
+        "string|2"
+    );
+    // A literal and a constructed regex both print `/source/flags`.
+    assert_eq!(
+        eval("String(/a<b>/g.toString()) + '|' + String(/a/g) + '|' + String(new RegExp('x', 'i'))")
+            .to_string(),
+        "/a<b>/g|/a/g|/x/i"
+    );
+}
+
+#[test]
+fn documented_date_limits_match_the_engine() {
+    assert_eq!(eval("String(new Date(0).getTimezoneOffset())").to_string(), "0");
+    assert_eq!(
+        eval("String(new Date(0).getHours() === new Date(0).getUTCHours())").to_string(),
+        "true"
+    );
+    assert_eq!(
+        eval("var d = new Date(0); d.toString()").to_string(),
+        "Thu, 01 Jan 1970 00:00:00 GMT"
+    );
+    assert_eq!(
+        eval("var d = new Date(0); String(d.toLocaleString())").to_string(),
+        "Thu, 01 Jan 1970 00:00:00 GMT"
+    );
+    // Every implicit conversion asks the object: `String`, `+`, a template
+    // and `join` all give the same UTC string (JS `ToPrimitive`).
+    assert_eq!(
+        eval(
+            "let d = new Date(0); \
+             String(d) + '|' + ('' + d) + '|' + `${d}` + '|' + [d].join()"
+        )
+        .to_string(),
+        "Thu, 01 Jan 1970 00:00:00 GMT|Thu, 01 Jan 1970 00:00:00 GMT|Thu, 01 Jan 1970 00:00:00 GMT|Thu, 01 Jan 1970 00:00:00 GMT"
+    );
+    assert_eq!(
+        eval("var d = new Date('nope'); d.toISOString() + '|' + d.toUTCString() + '|' + d.toString() + '|' + d.toLocaleString()")
+            .to_string(),
+        "Invalid Date|Invalid Date|Invalid Date|Invalid Date"
+    );
+}
+
+#[test]
+fn documented_reflect_and_proxy_limits_match_the_engine() {
+    assert_eq!(eval("Reflect.get({ a: 1 }, 'a', { a: 2 })").to_string(), "1");
+    assert_eq!(
+        eval("var o = Object.freeze({ a: 1 }); Reflect.set(o, 'a', 9) + '|' + o.a").to_string(),
+        "true|1"
+    );
+    assert_eq!(
+        eval("var o2 = {}; Object.defineProperty(o2, 'a', { value: 1, configurable: false }); String(Reflect.deleteProperty(o2, 'a')) + '|' + String('a' in o2)")
+            .to_string(),
+        "true|false"
+    );
+    assert_eq!(
+        eval("Reflect.defineProperty(Object.freeze({}), 'b', { value: 2 })").to_string(),
+        "true"
+    );
+    assert_eq!(eval("Reflect.ownKeys([1]).join(',')").to_string(), "0");
+    assert_eq!(eval("typeof Proxy.revocable").to_string(), "undefined");
+    assert_eq!(
+        eval("var log = []; var p = new Proxy({}, { defineProperty: function () { log.push('trap') } }); Object.defineProperty(p, 'a', { value: 1 }); String(log.length) + '|' + String(p.a)")
+            .to_string(),
+        "0|undefined"
+    );
+    assert_eq!(eval("typeof new Proxy(function () {}, {})").to_string(), "object");
+    assert_eq!(
+        eval("var q = new Proxy({}, { ownKeys: function () { return ['a', 'b'] } }); Object.keys(q).join(',')")
+            .to_string(),
+        "a,b"
+    );
+    assert_eq!(
+        eval("var t = { x: 1 }; var r = new Proxy(t, { getOwnPropertyDescriptor: function () { return { value: 9, configurable: true } } }); var d = Object.getOwnPropertyDescriptor(r, 'x'); String(d && d.value) + '|' + String(r.x)")
+            .to_string(),
+        "undefined|1"
+    );
+}
+
+#[test]
+fn documented_typed_array_limits_match_the_engine() {
+    assert_eq!(
+        eval("var b = new ArrayBuffer(2); var u = new Uint8Array(b); u[0] = 7; String(new Uint8Array(b)[0])")
+            .to_string(),
+        "0"
+    );
+    assert_eq!(
+        eval("var b2 = new ArrayBuffer(2); var u2 = new Uint8Array(b2); String(u2.buffer)").to_string(),
+        "undefined"
+    );
+    assert_eq!(
+        eval("var b3 = new ArrayBuffer(4); String(new Uint8Array(b3, 1, 2).length)").to_string(),
+        "4"
+    );
+    assert_eq!(
+        eval("var dv = new DataView(new ArrayBuffer(2)); try { dv.getUint8(2); 'no-throw' } catch (e) { e.name }")
+            .to_string(),
+        "RangeError"
+    );
+    assert_eq!(
+        eval("Array.isArray(new Uint8Array([1, 2, 3]).slice(1)) + '|' + new Uint8Array([1, 2, 3]).slice(1).join(',')")
+            .to_string(),
+        "true|2,3"
+    );
+    assert_eq!(
+        eval("var b4 = new ArrayBuffer(4); new DataView(b4).setFloat32(0, 1.5, true); String(new Float32Array(b4)[0])")
+            .to_string(),
+        "1.5"
+    );
+}
+
+#[test]
+fn documented_intl_limits_match_the_engine() {
+    assert_eq!(
+        eval("['B', 'a', 'b'].sort(new Intl.Collator('de').compare).join(',')").to_string(),
+        "B,a,b"
+    );
+    assert_eq!(
+        eval("String(new Intl.Collator('en', { sensitivity: 'base' }).compare('é', 'e'))").to_string(),
+        "0"
+    );
+    assert_eq!(
+        eval("String(new Intl.Collator('en', { sensitivity: 'base' }).compare('ø', 'o'))").to_string(),
+        "0"
+    );
+    assert_eq!(eval("String(new Intl.Collator('en').compare('é', 'e'))").to_string(), "1");
+    assert_eq!(
+        eval("String(new Intl.Collator('en', { ignorePunctuation: true }).compare('a-b', 'ab')) + '|' + String(new Intl.Collator('en', { ignorePunctuation: true }).compare('a—b', 'ab'))")
+            .to_string(),
+        "0|1"
+    );
+    assert_eq!(
+        eval("String(new Intl.Collator('en', { caseFirst: 'upper' }).compare('a', 'B')) + '|' + String(new Intl.Collator('en').compare('a', 'B'))")
+            .to_string(),
+        "1|1"
+    );
+    assert_eq!(eval("new Intl.NumberFormat('de-DE').format(1234.5)").to_string(), "1,234.5");
+    assert_eq!(
+        eval("new Intl.NumberFormat('en', { style: 'currency', currency: 'CHF' }).format(1)").to_string(),
+        "CHF 1.00"
+    );
+    assert_eq!(
+        eval("new Intl.NumberFormat('en', { style: 'currency', currency: 'JPY' }).format(1234.5)").to_string(),
+        "¥1,234"
+    );
+    assert_eq!(eval("typeof new Intl.NumberFormat('en').formatToParts").to_string(), "undefined");
+    assert_eq!(
+        eval("var f = new Intl.NumberFormat('en', { maximumFractionDigits: 0 }); f.format(2.5) + '|' + f.format(3.5)")
+            .to_string(),
+        "2|4"
+    );
+    assert_eq!(
+        eval("new Intl.DateTimeFormat('en', { timeZone: 'America/New_York' }).resolvedOptions().timeZone")
+            .to_string(),
+        "UTC"
+    );
+    assert_eq!(
+        eval("new Intl.DateTimeFormat('en', { hour: 'numeric', minute: 'numeric', timeZone: 'America/New_York' }).format(new Date(Date.UTC(2020, 0, 1, 9, 30)))")
+            .to_string(),
+        "9:30 AM"
+    );
+    assert_eq!(
+        eval("var x = new Intl.DateTimeFormat('en', { year: 'numeric', dateStyle: 'short' }).format(new Date(0)); var y = new Intl.DateTimeFormat('en', { dateStyle: 'short' }).format(new Date(0)); String(x === y)")
+            .to_string(),
+        "true"
+    );
+    assert_eq!(
+        eval("new Intl.DateTimeFormat('en', { month: 'narrow' }).format(new Date(Date.UTC(2020, 0, 1)))")
+            .to_string(),
+        "J"
+    );
+    assert_eq!(
+        eval("new Intl.DateTimeFormat('fr', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(0))")
+            .to_string(),
+        "01/01/1970 00:00"
+    );
+    assert_eq!(eval("new Intl.DateTimeFormat('de-DE').resolvedOptions().locale").to_string(), "de-DE");
+}
+
+#[test]
+fn documented_eval_limits_match_the_engine() {
+    assert_eq!(
+        eval("(function () { 'use strict'; try { undeclared_probe = 1; return 'no-throw'; } catch (e) { return e.name; } })() + '|' + (function () { try { undeclared_probe2 = 1; return 'no-throw'; } catch (e) { return e.name; } })()")
+            .to_string(),
+        "no-throw|no-throw"
+    );
+    assert_eq!(
+        eval("(function () { 'use strict'; function f() { return this === undefined; } return String(f()); })()")
+            .to_string(),
+        "true"
+    );
+}
+
+/// The generic `[object Class]` answer only stands in when no prototype in the
+/// chain defines `toString` (the `member_object` fallback).
+#[test]
+fn a_prototype_to_string_wins_over_the_generic_fallback() {
+    assert_eq!(eval("({}).toString()").to_string(), "[object Object]");
+    assert_eq!(eval("[1, 2].toString()").to_string(), "1,2");
+    assert_eq!(
+        eval("[1, 2].join(undefined) + '|' + [1, 2].join(null) + '|' + [1, 2].join('')").to_string(),
+        "1,2|1null2|12"
+    );
+    assert_eq!(eval("new Map().toString()").to_string(), "[object Map]");
+    assert_eq!(
+        eval("function C() {} C.prototype.toString = function () { return 'custom' }; new C().toString()")
+            .to_string(),
+        "custom"
+    );
+}
+
+/// `ToPrimitive` has two hints: `+` asks with the default one (`valueOf`
+/// first) and `String(x)` with the string one (`toString` first). An object
+/// that defines both pins which one each path consults, and a `valueOf` that
+/// answers an object does not end the conversion.
+#[test]
+fn to_primitive_asks_value_of_for_the_default_hint_and_to_string_for_the_string_hint() {
+    assert_eq!(eval("'' + { valueOf() { return 7; } }").to_string(), "7");
+    assert_eq!(
+        eval("String({ toString() { return 'custom'; } })").to_string(),
+        "custom"
+    );
+    assert_eq!(
+        eval(
+            "let o = { toString() { return 'T'; }, valueOf() { return 7; } }; \
+             String(o) + '|' + ('' + o)"
+        )
+        .to_string(),
+        "T|7"
+    );
+    assert_eq!(
+        eval("String({ valueOf() { return {}; }, toString() { return 'S'; } })").to_string(),
+        "S"
+    );
+}
+
+/// The three string sinks that used to bypass `ToPrimitive` now ask the object:
+/// a computed property key (`o[date]`, `in`, `delete`, `Object.hasOwn`,
+/// `Reflect.has`), `String.prototype.concat` and the default `sort`
+/// comparator. `[10, 9, 1].sort()` stays lexicographic, so the comparator
+/// stringifies rather than numeralises.
+#[test]
+fn property_keys_concat_and_sort_ask_the_object_for_its_string() {
+    assert_eq!(
+        eval("let d = new Date(0); let o = {}; o[d] = 5; Object.keys(o)[0] + '|' + String(o[new Date(0)])")
+        .to_string(),
+        "Thu, 01 Jan 1970 00:00:00 GMT|5"
+    );
+    assert_eq!(
+        eval("let d = new Date(0); let o = { [d]: 1 }; String(d in { 'Thu, 01 Jan 1970 00:00:00 GMT': 1 }) + '|' + String(Object.hasOwn(o, d)) + '|' + String(Reflect.has(o, new Date(0))) + '|' + String(o.hasOwnProperty(d))")
+        .to_string(),
+        "true|true|true|true"
+    );
+    assert_eq!(
+        eval("let o = {}; let d = new Date(0); o[d] = 1; delete o[d]; Object.keys(o).length").to_string(),
+        "0"
+    );
+    assert_eq!(
+        eval("'x'.concat(new Date(0))").to_string(),
+        "xThu, 01 Jan 1970 00:00:00 GMT"
+    );
+    assert_eq!(
+        eval("[{ toString() { return 'b'; } }, { toString() { return 'a'; } }].sort().map(function (x) { return x.toString(); }).join(',')")
+        .to_string(),
+        "a,b"
+    );
+    assert_eq!(eval("[10, 9, 1].sort().join(',')").to_string(), "1,10,9");
+    assert_eq!(
+        eval("Object.keys(Object.fromEntries([[new Date(0), 1]]))[0]").to_string(),
+        "Thu, 01 Jan 1970 00:00:00 GMT"
+    );
+    assert_eq!(
+        eval("Object.keys(Object.defineProperty({}, new Date(0), { value: 1 }))[0]").to_string(),
+        "Thu, 01 Jan 1970 00:00:00 GMT"
+    );
+    // The conversion runs user code, which may touch the very object being
+    // keyed, joined or sorted: nothing may be borrowed across that call.
+    assert_eq!(
+        eval("let o = { toString() { o.x = 1; return 'k'; } }; let t = {}; t[o] = 1; Object.keys(t)[0] + '|' + o.x").to_string(),
+        "k|1"
+    );
+    assert_eq!(
+        eval("let o = { toString() { o.x = 1; return 'v'; } }; ''.concat(o) + '|' + o.x").to_string(),
+        "v|1"
+    );
+    assert_eq!(
+        eval("let a = [{ toString() { a.push('z'); return 'b'; } }, { toString() { return 'a'; } }]; a.sort().map(function (x) { return x.toString(); }).join(',')").to_string(),
+        "a,b"
+    );
+    // A generator body builds its object literal through its own helper.
+    assert_eq!(
+        eval("function* g() { let o = { [new Date(0)]: 1 }; return Object.keys(o)[0]; } g().next().value")
+            .to_string(),
+        "Thu, 01 Jan 1970 00:00:00 GMT"
+    );
+}
+
+#[test]
+fn boxed_primitives_answer_their_value_of() {
+    // `new` fills the object with the primitive it boxes; the prototype's
+    // valueOf/toString hand it back, so a wrapper converts like its primitive.
+    assert_eq!(eval("new Number(2) + 1").to_string(), "3");
+    assert_eq!(eval("new Number(2) * 3").to_string(), "6");
+    assert_eq!(eval("'' + new Number(2)").to_string(), "2");
+    assert_eq!(
+        eval("Number(new Number(2)) + Number(new String('3')) + Number(new Boolean(true))").to_string(),
+        "6"
+    );
+    assert_eq!(
+        eval("String(new Boolean(true)) + '|' + String(new Number(5)) + '|' + String(new String('x'))").to_string(),
+        "true|5|x"
+    );
+    assert_eq!(
+        eval("new Number(255).toString(16) + '|' + (new Number(2).valueOf() + 1)").to_string(),
+        "ff|3"
+    );
+    // Operators unbox before reading a number; `===` and two objects compared
+    // with `==` stay identity.
+    assert_eq!(
+        eval("typeof new Number(2) + '|' + String(-new Number(3)) + '|' + String(~new Number(2)) + '|' + String(new Number(2) == 2) + '|' + String(new Number(2) < 3) + '|' + String(new Number(2) === 2) + '|' + String(new Number(2) == new Number(2))").to_string(),
+        "object|-3|-3|true|true|false|false"
+    );
+    assert_eq!(eval("let n = new Number(2); n *= 3; n + 0").to_string(), "6");
+    // The generator interpreter has its own operator continuations.
+    assert_eq!(
+        eval("function* g() { yield -new Number(2); return new Number(2) * 3; } let i = g(); i.next().value + '|' + i.next().value").to_string(),
+        "-2|6"
+    );
+    // A wrapper is still an object where the language asks for one.
+    assert_eq!(
+        eval("String(new Number(2) instanceof Number) + '|' + String(Object.getPrototypeOf(new Number(2)) === Number.prototype)").to_string(),
+        "true|true"
+    );
+    assert_eq!(
+        eval("let t = {}; t[new String('k')] = 1; t.k + '|' + String(new Number(0) ? 'truthy' : 'falsy')").to_string(),
+        "1|truthy"
+    );
+    // `++`/`--` go through `ToNumber(ToPrimitive(x))` too.
+    assert_eq!(
+        eval("let n = new Number(2); String(n++) + '|' + String(n) + '|' + String(++n)").to_string(),
+        "2|3|4"
+    );
+    // An alias and `Reflect.construct` see the same constructor, and a plain
+    // call leaves its receiver alone.
+    assert_eq!(eval("let N = Number; new N(2) + 1").to_string(), "3");
+    assert_eq!(eval("Reflect.construct(Number, [2]) + 1").to_string(), "3");
+    assert_eq!(
+        eval("let o = {}; let r = Number.call(o, 2); r + '|' + String(o * 3) + '|' + String(o instanceof Number)").to_string(),
+        "2|NaN|false"
+    );
+    // The methods also read a primitive receiver, and refuse a mismatched one.
+    assert_eq!(
+        eval("Number.prototype.valueOf.call(7) + '|' + String.prototype.toString.call('ab') + '|' + Boolean.prototype.valueOf.call(false)").to_string(),
+        "7|ab|false"
+    );
+    assert_eq!(
+        eval("try { Number.prototype.valueOf.call('x') } catch (e) { e.message }").to_string(),
+        "Number.prototype method called on an incompatible receiver"
+    );
+}
+
+/// The wrapper is unboxed by `+`, `Number()`, `String()` and the other
+/// operators, not by every operation that could read it.
+/// Unboxing is keyed on the wrapper slot, so an operator sees every other
+/// object exactly as it did before wrappers existed.
+#[test]
+fn unboxing_only_touches_wrapper_objects() {
+    assert_eq!(eval("({}) + 1").to_string(), "[object Object]1");
+    assert_eq!(
+        eval("String(({}) * 2) + '|' + String(({}) < 2) + '|' + String(({}) == 1)").to_string(),
+        "NaN|false|false"
+    );
+    assert_eq!(eval("String([5] * 2) + '|' + ([5] + 1)").to_string(), "NaN|51");
+    assert_eq!(eval("String(new Date(0) - 0)").to_string(), "NaN");
+    // A plain object's own `valueOf` is not consulted by the operators either.
+    assert_eq!(
+        eval("class A { valueOf() { return 2; } } String(new A() * 3)").to_string(),
+        "NaN"
+    );
+    // A proxy of a wrapper copies the class but not the box.
+    assert_eq!(eval("String(new Proxy(new Number(2), {}) * 3)").to_string(), "NaN");
+}
+
+#[test]
+fn documented_boxed_primitive_limits_match_the_engine() {
+    assert_eq!(eval("JSON.stringify(new Number(2))").to_string(), "{}");
+    assert_eq!(eval("JSON.stringify(new String('x'))").to_string(), "{}");
+    assert_eq!(eval("typeof new String('ab').length").to_string(), "undefined");
+    assert_eq!(eval("typeof new Number(1.5).toFixed").to_string(), "undefined");
+
+}
+
+/// `Object.prototype.toString` names its receiver, whether or not it is an
+/// object — the tag used to be captured from the object the lookup started on,
+/// which made `.call(x)` answer `[object Object]` for every `x`.
+#[test]
+fn object_prototype_to_string_reports_the_receiver_class() {
+    assert_eq!(
+        eval("let t = Object.prototype.toString; t.call(new Number(2)) + '|' + t.call(new String('x')) + '|' + t.call(new Boolean(true)) + '|' + t.call(new Date(0)) + '|' + t.call([1, 2]) + '|' + t.call({}) + '|' + t.call(function () {})").to_string(),
+        "[object Number]|[object String]|[object Boolean]|[object Date]|[object Array]|[object Object]|[object Function]"
+    );
+    assert_eq!(
+        eval("let t = Object.prototype.toString; t.call(2) + '|' + t.call('s') + '|' + t.call(true) + '|' + t.call(null) + '|' + t.call(undefined) + '|' + t.call(Symbol('s'))").to_string(),
+        "[object Number]|[object String]|[object Boolean]|[object Null]|[object Undefined]|[object Symbol]"
+    );
+    assert_eq!(
+        eval("let t = Object.prototype.toString; t.call(new Map()) + '|' + t.call(new Set()) + '|' + t.call(new Uint8Array(2)) + '|' + t.call(new Proxy({}, {})) + '|' + t.call(Object.create(null)) + '|' + String(t())").to_string(),
+        "[object Map]|[object Set]|[object Uint8Array]|[object Object]|[object Object]|[object Undefined]"
+    );
+    // A method reached without `.call` still tags the receiver it ran on.
+    assert_eq!(
+        eval("({}).toString() + '|' + [1].toString() + '|' + new Date(0).toString()").to_string(),
+        "[object Object]|1|Thu, 01 Jan 1970 00:00:00 GMT"
+    );
+    // Limits: `Symbol.toStringTag` is not consulted.
+    assert_eq!(
+        eval("Object.prototype.toString.call({ [Symbol.toStringTag]: 'X' })").to_string(),
+        "[object Object]"
+    );
+}
+
+/// A regex literal and a constructed regex are the same kind of object, and
+/// every error kind is an `Error`: one class each, so the tag agrees with the
+/// prototype chain and `instanceof`.
+#[test]
+fn regexp_and_error_objects_carry_their_class() {
+    assert_eq!(
+        eval("let t = Object.prototype.toString; t.call(/x/g) + '|' + t.call(new RegExp('a')) + '|' + t.call(new Error('boom')) + '|' + t.call(new TypeError('t'))").to_string(),
+        "[object RegExp]|[object RegExp]|[object Error]|[object Error]"
+    );
+    assert_eq!(
+        eval("let re = /x/; String(re instanceof RegExp) + '|' + String(Object.getPrototypeOf(re) === RegExp.prototype) + '|' + String(new RegExp('a') instanceof RegExp) + '|' + String(/a/i.test('A')) + '|' + /x/g.toString()").to_string(),
+        "true|true|true|true|/x/g"
+    );
+    // `Error.prototype.toString` is `Name: message`, one method for every kind.
+    assert_eq!(
+        eval("String(new Error('boom')) + '|' + new Error('boom').toString() + '|' + String(new Error()) + '|' + String(new TypeError('t')) + '|' + String(new RangeError('r'))").to_string(),
+        "Error: boom|Error: boom|Error|TypeError: t|RangeError: r"
+    );
+    assert_eq!(
+        eval("let e = new Error('a'); e.name = 'Custom'; let f = new Error('b'); f.message = ''; String(e) + '|' + String(f)").to_string(),
+        "Custom: a|Error"
+    );
+    // Every subclass has its own prototype, inheriting from `Error.prototype`.
+    assert_eq!(
+        eval("String(new TypeError('t') instanceof TypeError) + '|' + String(new TypeError('t') instanceof Error) + '|' + String(new Error('e') instanceof TypeError) + '|' + String(new TypeError('t') instanceof RangeError)").to_string(),
+        "true|true|false|false"
+    );
+    assert_eq!(
+        eval("String(Object.getPrototypeOf(new TypeError('t')) === TypeError.prototype) + '|' + String(Object.getPrototypeOf(TypeError.prototype) === Error.prototype) + '|' + String(TypeError.prototype instanceof Error) + '|' + String(Object.getPrototypeOf(new Error('e')) === Error.prototype) + '|' + TypeError.prototype.name + '|' + Error.prototype.name").to_string(),
+        "true|true|true|true|TypeError|Error"
+    );
+    // The class is stamped where regexes are built, not on every write: the
+    // marker alone no longer renames an object.
+    assert_eq!(
+        eval("let t = Object.prototype.toString; let o = {}; o.__isRegExp = true; t.call(o) + '|' + String(o instanceof RegExp)").to_string(),
+        "[object Object]|false"
+    );
+    // An error thrown by the engine has the class and the name but no per-kind
+    // prototype: it is built without an interpreter (documented limit).
+    assert_eq!(
+        eval("let t = Object.prototype.toString; try { let f = {}; f() } catch (e) { t.call(e) + '|' + e.name + '|' + String(e instanceof Error) + '|' + String(e instanceof TypeError) }").to_string(),
+        "[object Error]|TypeError|true|false"
+    );
 }

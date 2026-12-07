@@ -44,41 +44,54 @@ impl<'a> Interpreter<'a> {
         self.install_set_map();
         self.install_weak_collections();
         self.install_fetch_primitives();
-        // Error constructors: used by real suite code for validation errors.
-        // Each subclass produces an object with the matching `name`.
+        // Errors: `Error.prototype` is the base, and every subclass owns a
+        // prototype inheriting from it, so `new TypeError('t') instanceof
+        // TypeError` and `... instanceof Error` both hold while the class stays
+        // `Error` (`[object Error]`).
+        let error_proto = Value::object();
+        if let Value::Object(p) = &error_proto {
+            let mut p = p.borrow_mut();
+            p.set("name", Value::string("Error"));
+            p.set(
+                "toString",
+                Value::Function(Rc::new(Function::Native(Box::new(|_i, this, _a| {
+                    let Value::Object(o) = &this else {
+                        return Ok(Value::string("Error"));
+                    };
+                    let (name, message) = {
+                        let o = o.borrow();
+                        (
+                            o.get("name").map(|v| v.to_string()).unwrap_or_else(|| "Error".into()),
+                            o.get("message").map(|v| v.to_string()).unwrap_or_default(),
+                        )
+                    };
+                    Ok(Value::string(if message.is_empty() {
+                        name
+                    } else {
+                        format!("{name}: {message}")
+                    }))
+                })))),
+            );
+        }
+        let error_ctor = error_ctor_value("Error", error_proto.clone());
+        if let Value::Function(f) = &error_ctor {
+            fn_proto_set(f, error_proto.clone());
+        }
+        self.global.borrow_mut().define("Error".to_string(), error_ctor);
         for name in [
-            "Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError",
-            "EvalError", "URIError",
+            "TypeError", "ReferenceError", "RangeError", "SyntaxError", "EvalError", "URIError",
         ] {
-            let error_name = name.to_string();
-            let error_ctor = Value::Function(Rc::new(Function::Native(Box::new(
-                move |it, _t, a| {
-                    let message = a.first().map(|v| v.to_string()).unwrap_or_default();
-                    let errstack = crate::debug_str!("SF_DEBUG_ERRSTACK");
-                    let dump = errstack.is_some()
-                        && (errstack == Some("all")
-                            || message.contains("#438")
-                            || message.contains("#423")
-                            || message.contains("#418"));
-                    if dump {
-                        let stack = it.stack_frames(20).join("\n    ");
-                        eprintln!("ERRSTACK [{}] msg={:?}\n    {}", error_name, message, stack);
-                    }
-                    let obj = Value::object();
-                    if let Value::Object(o) = &obj {
-                        o.borrow_mut().set("name", Value::string(error_name.clone()));
-                        o.borrow_mut().set("message", Value::string(message.clone()));
-                        // V8-style `stack` string (React's error formatter reads
-                        // `error.stack.trim()`); a name+message line suffices.
-                        o.borrow_mut().set(
-                            "stack",
-                            Value::string(format!("{}: {}", error_name, message)),
-                        );
-                    }
-                    Ok(obj)
-                },
-            ))));
-            self.global.borrow_mut().define(name.to_string(), error_ctor);
+            let proto = Value::object();
+            if let Value::Object(p) = &proto {
+                let mut p = p.borrow_mut();
+                p.proto = Some(error_proto.clone());
+                p.set("name", Value::string(name));
+            }
+            let ctor = error_ctor_value(name, proto.clone());
+            if let Value::Function(f) = &ctor {
+                fn_proto_set(f, proto);
+            }
+            self.global.borrow_mut().define(name.to_string(), ctor);
         }
         // Symbol: first-class JS symbols (`typeof s === "symbol"`, unique identity,
         // `Symbol.for` global registry, well-known symbols).
@@ -442,23 +455,51 @@ impl<'a> Interpreter<'a> {
     }
 }
 
+/// An `Error`-family constructor. The object it builds carries the `Error`
+/// class (so `Object.prototype.toString` answers `[object Error]` for every
+/// kind), the `name` of its kind, and the prototype of that kind (`Error.prototype`
+/// for `Error`, a subclass prototype that inherits from it otherwise).
+fn error_ctor_value(kind: &str, proto: Value) -> Value {
+    let kind = kind.to_string();
+    Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
+        let message = a.first().map(|v| v.to_string()).unwrap_or_default();
+        let errstack = crate::debug_str!("SF_DEBUG_ERRSTACK");
+        let dump = errstack.is_some()
+            && (errstack == Some("all")
+                || message.contains("#438")
+                || message.contains("#423")
+                || message.contains("#418"));
+        if dump {
+            let stack = it.stack_frames(20).join("\n    ");
+            eprintln!("ERRSTACK [{}] msg={:?}\n    {}", kind, message, stack);
+        }
+        let obj = Value::object();
+        if let Value::Object(o) = &obj {
+            let mut o = o.borrow_mut();
+            o.class = "Error".to_string();
+            o.proto = Some(proto.clone());
+            o.set("name", Value::string(kind.clone()));
+            o.set("message", Value::string(message.clone()));
+            // V8-style `stack` string (React's error formatter reads
+            // `error.stack.trim()`); a name+message line suffices.
+            o.set("stack", Value::string(format!("{}: {}", kind, message)));
+        }
+        Ok(obj)
+    }))))
+}
+
 /// A regex object: the marker every regex-aware method looks for, plus the
-/// properties JS exposes. `exec`/`test` come from `member.rs`.
+/// properties JS exposes. `exec`/`test`/`toString` come from `member.rs`, so a
+/// literal built by the parser and a constructed one answer identically.
 fn regexp_object(source: String, flags: String) -> Value {
     let obj = Value::object();
     if let Value::Object(o) = &obj {
         let mut b = o.borrow_mut();
+        b.class = "RegExp".to_string();
         b.set("__isRegExp", Value::Bool(true));
-        b.set("source", Value::string(source.clone()));
-        b.set("flags", Value::string(flags.clone()));
+        b.set("source", Value::string(source));
+        b.set("flags", Value::string(flags));
         b.set("lastIndex", Value::Number(0.0));
-        // `/re/flags`, as `RegExp.prototype.toString` prints it.
-        b.set(
-            "toString",
-            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
-                Ok(Value::string(format!("/{}/{}", source, flags)))
-            })))),
-        );
     }
     obj
 }
