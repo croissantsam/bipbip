@@ -400,6 +400,16 @@ struct Registry {
     /// How long the last pass took, and the longest one on this thread.
     pass_nanos_last: u64,
     pass_nanos_max: u64,
+    /// Prune ticks run since the last reset, what the last one visited (and the
+    /// most any one visited), and how long it took. A tick runs inside the
+    /// allocation that triggers it, so `prune_nanos_max` is the worst an
+    /// allocation paid for the registry prune.
+    prune_ticks: u64,
+    prune_visited_last: usize,
+    prune_visited_max: usize,
+    prune_nanos_last: u64,
+    prune_nanos_max: u64,
+    prune_nanos_total: u64,
 }
 
 thread_local! {
@@ -465,11 +475,34 @@ const SWEEP_PER_TICK: usize = 1_024;
 /// ticks rather than decaying by an eighth each time.
 const BACKLOG_DIVISOR: usize = 4;
 
-/// Most positions the rotating sweep visits in one tick. This runs inside an
-/// allocation, so the cap is what keeps a mass drop from turning into a pause:
-/// a few tens of microseconds at worst, against the millions of allocations a
-/// fixed rate needed to clear a million dropped handles.
-const MAX_SWEEP_PER_TICK: usize = 16_384;
+/// Most positions the rotating sweep visits in one tick, on top of the tail's
+/// [`PRUNE_EVERY`]. This runs inside an allocation, so the cap is what keeps a
+/// mass drop from turning into a pause. Measured with `gc_probe drop 1000000`
+/// (`SF_GC_THRESHOLD=1000000000`, no passes): the tick visits 4 096 sweep
+/// positions plus 4 096 tail ones and costs ~0.1 ms, and a million dropped
+/// handles clear in ~520 000 allocations. At 16 384 the tick cost ~250 µs; at
+/// 2 048 the window still cost ~80 µs because the tail dominates it, and
+/// clearing took twice the allocations. `SF_GC_SWEEP` overrides it.
+const MAX_SWEEP_PER_TICK: usize = 4_096;
+
+thread_local! {
+    /// The sweep's ceiling for this thread. `usize::MAX` means "not read yet".
+    static SWEEP_CAP: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+fn sweep_cap() -> usize {
+    let cached = SWEEP_CAP.with(|c| c.get());
+    if cached != usize::MAX {
+        return cached;
+    }
+    let value = std::env::var("SF_GC_SWEEP")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(MAX_SWEEP_PER_TICK)
+        .clamp(SWEEP_PER_TICK, 1 << 20);
+    SWEEP_CAP.with(|c| c.set(value));
+    value
+}
 
 /// The allocation budget of the next collection.
 ///
@@ -553,6 +586,62 @@ pub fn set_threshold(n: usize) {
 /// reports live containers; this is what tells whether the prune is keeping up.
 pub fn tracked() -> [usize; 4] {
     REGISTRY.with(|cell| cell.borrow().tracked())
+}
+
+/// Containers allocated on this thread since the interpreter started; the
+/// denominator for what the prune costs per allocation.
+pub fn allocated() -> u64 {
+    REGISTRY.with(|cell| cell.borrow().allocated)
+}
+
+/// What the periodic registry prune costs on this thread since the last
+/// [`reset_prune_stats`]. The tick runs inside an allocation, so `nanos_max` is
+/// the worst that one allocation paid; `visited_max` shows how far the
+/// backlog-sized window went (the tail visits are counted too).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PruneStats {
+    pub ticks: u64,
+    pub visited_last: usize,
+    pub visited_max: usize,
+    pub nanos_last: u64,
+    pub nanos_max: u64,
+    /// Time the prune spent in total since the reset: divided by the containers
+    /// allocated over the same span, it is what the window costs per allocation.
+    pub nanos_total: u64,
+}
+
+impl PruneStats {
+    pub fn max_us(&self) -> f64 {
+        self.nanos_max as f64 / 1e3
+    }
+}
+
+/// The prune's cost so far on this thread.
+pub fn prune_stats() -> PruneStats {
+    REGISTRY.with(|cell| {
+        let reg = cell.borrow();
+        PruneStats {
+            ticks: reg.prune_ticks,
+            visited_last: reg.prune_visited_last,
+            visited_max: reg.prune_visited_max,
+            nanos_last: reg.prune_nanos_last,
+            nanos_max: reg.prune_nanos_max,
+            nanos_total: reg.prune_nanos_total,
+        }
+    })
+}
+
+/// Zero the prune's counters, so a probe can time one phase at a time.
+pub fn reset_prune_stats() {
+    REGISTRY.with(|cell| {
+        let mut reg = cell.borrow_mut();
+        reg.prune_ticks = 0;
+        reg.prune_visited_last = 0;
+        reg.prune_visited_max = 0;
+        reg.prune_nanos_last = 0;
+        reg.prune_nanos_max = 0;
+        reg.prune_nanos_total = 0;
+    });
 }
 
 /// Collect at every safepoint instead of on the allocation threshold.
@@ -753,26 +842,38 @@ impl Registry {
     /// the sweep clears them at a few handles per allocation instead of one every
     /// few allocations, and it falls back to [`SWEEP_PER_TICK`] as soon as the
     /// windows stop finding dead handles. Capped, because this runs inside an
-    /// allocation: [`MAX_SWEEP_PER_TICK`] positions is a fraction of a millisecond,
-    /// which bounds both the tick and the tail of a mass drop.
+    /// allocation: [`MAX_SWEEP_PER_TICK`] positions is about a tenth of a
+    /// millisecond, which bounds both the tick and the tail of a mass drop.
     fn tick_budget(&self) -> usize {
-        (self.backlog() / BACKLOG_DIVISOR).clamp(SWEEP_PER_TICK, MAX_SWEEP_PER_TICK)
+        (self.backlog() / BACKLOG_DIVISOR).clamp(SWEEP_PER_TICK, sweep_cap())
     }
 
     /// The periodic prune of the allocation path: the entries added since the last
     /// tick, then a rotating sweep sized by the backlog.
+    ///
+    /// Timed because it runs inside an allocation: the numbers are what says
+    /// whether the window is small enough to live under the p99 budget.
     fn prune_recent(&mut self) {
+        let started = std::time::Instant::now();
         let recent = self.pushed;
         self.pushed = [0; 4];
-        prune_tail(&mut self.objects, recent[0]);
-        prune_tail(&mut self.functions, recent[1]);
-        prune_tail(&mut self.scopes, recent[2]);
-        prune_tail(&mut self.promises, recent[3]);
+        let mut visited = prune_tail(&mut self.objects, recent[0])
+            + prune_tail(&mut self.functions, recent[1])
+            + prune_tail(&mut self.scopes, recent[2])
+            + prune_tail(&mut self.promises, recent[3]);
 
-        let (visited, removed) = self.prune_some(self.tick_budget());
-        if visited > 0 {
-            self.dead_fraction = removed as f64 / visited as f64;
+        let (swept, removed) = self.prune_some(self.tick_budget());
+        visited += swept;
+        if swept > 0 {
+            self.dead_fraction = removed as f64 / swept as f64;
         }
+
+        self.prune_ticks += 1;
+        self.prune_visited_last = visited;
+        self.prune_visited_max = self.prune_visited_max.max(visited);
+        self.prune_nanos_last = started.elapsed().as_nanos() as u64;
+        self.prune_nanos_max = self.prune_nanos_max.max(self.prune_nanos_last);
+        self.prune_nanos_total += self.prune_nanos_last;
     }
 
     /// Handles held, dead or alive: what [`Registry::snapshot`] counts.

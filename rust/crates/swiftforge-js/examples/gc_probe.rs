@@ -250,8 +250,23 @@ fn churn(live: usize, seconds: f64) {
 /// released), then the RSS, every 500 000 allocations. `SF_GC_THRESHOLD` pins the
 /// collection budget: pinned high, no pass runs and the number is the rotating
 /// sweep alone; at the default the bounded passes prune windows too.
+///
+/// Each 20 000-allocation batch is timed, and the prune's own counters are read
+/// between batches, so the run also answers what the growing window costs: the
+/// mean nanoseconds per allocation of the sweep phase versus the stable phase
+/// after it, and the longest single prune tick — the worst one allocation paid.
 fn drop_all(live: usize) {
     use swiftforge_js::runtime::gc;
+
+    #[derive(Default)]
+    struct Phase {
+        allocs: u64,
+        nanos: u64,
+        prune_nanos_total: u64,
+        prune_nanos_max: u64,
+        visited_max: usize,
+        ticks: u64,
+    }
 
     let mut interp = interp();
     let build = format!("var live = []; for (let i = 0; i < {live}; i++) live.push({{ tag: i }});");
@@ -271,7 +286,7 @@ fn drop_all(live: usize) {
     println!(
         "scenario=drop live={live} handles={held} base_rss_kb={base} rss_after_drop_kb={after_drop}"
     );
-    println!("allocations,rss_kb,object_handles");
+    println!("allocations,rss_kb,object_handles,ns_per_alloc,prune_max_us,prune_visited_max");
 
     // Allocation pressure that keeps nothing: only the collector's own schedule
     // decides when the shells go.
@@ -282,10 +297,38 @@ fn drop_all(live: usize) {
     let mut allocations = 0u64;
     let mut next_report = 0u64;
     let mut cleared_at: Option<u64> = None;
+    let mut sweep = Phase::default();
+    let mut stable = Phase::default();
     while allocations < 40_000_000 {
+        gc::reset_prune_stats();
+        let allocated_before = gc::allocated();
+        let started = Instant::now();
         interp.run(&churn).expect("run");
+        let batch_nanos = started.elapsed().as_nanos() as u64;
+        let allocated = gc::allocated() - allocated_before;
+        let prune = gc::prune_stats();
         allocations += 20_000;
+        let phase = if cleared_at.is_some() { &mut stable } else { &mut sweep };
+        phase.allocs += allocated;
+        phase.nanos += batch_nanos;
+        phase.prune_nanos_total += prune.nanos_total;
+        phase.prune_nanos_max = phase.prune_nanos_max.max(prune.nanos_max);
+        phase.visited_max = phase.visited_max.max(prune.visited_max);
+        phase.ticks += prune.ticks;
         let handles = gc::tracked()[0];
+        if cleared_at.is_none() {
+            // Only the sweep phase: every batch, so an outlier tick is visible.
+            println!(
+                "sweep_batch nominal={allocations} allocs={allocated} \
+                 ns_per_alloc={:.0} ticks={} prune_us_total={:.1} prune_us_max={:.1} \
+                 visited_max={}",
+                batch_nanos as f64 / allocated as f64,
+                prune.ticks,
+                prune.nanos_total as f64 / 1e3,
+                prune.max_us(),
+                prune.visited_max
+            );
+        }
         if cleared_at.is_none() && handles * 100 < held {
             cleared_at = Some(allocations);
             println!(
@@ -294,7 +337,13 @@ fn drop_all(live: usize) {
             );
         }
         if allocations >= next_report {
-            println!("{allocations},{},{handles}", rss_kb());
+            println!(
+                "{allocations},{},{handles},{:.0},{:.1},{}",
+                rss_kb(),
+                batch_nanos as f64 / allocated as f64,
+                prune.max_us(),
+                prune.visited_max
+            );
             next_report = allocations + 500_000;
         }
         if let Some(at) = cleared_at {
@@ -309,6 +358,34 @@ fn drop_all(live: usize) {
         rss_kb(),
         gc::tracked()[0]
     );
+    let report_phase = |name: &str, p: &Phase| {
+        let per_alloc = if p.allocs == 0 {
+            0.0
+        } else {
+            p.nanos as f64 / p.allocs as f64
+        };
+        let prune_per_alloc = if p.allocs == 0 {
+            0.0
+        } else {
+            p.prune_nanos_total as f64 / p.allocs as f64
+        };
+        let prune_share = if p.nanos == 0 {
+            0.0
+        } else {
+            p.prune_nanos_total as f64 * 100.0 / p.nanos as f64
+        };
+        println!(
+            "PHASE {name} allocs={} ns_per_alloc={per_alloc:.0} \
+             prune_ns_per_alloc={prune_per_alloc:.1} prune_share={prune_share:.1}% \
+             prune_ticks={} prune_visited_max={} prune_us_max={:.1}",
+            p.allocs,
+            p.ticks,
+            p.visited_max,
+            p.prune_nanos_max as f64 / 1e3
+        );
+    };
+    report_phase("sweep", &sweep);
+    report_phase("stable", &stable);
     print_stats("stats", &interp.gc_stats());
 }
 
