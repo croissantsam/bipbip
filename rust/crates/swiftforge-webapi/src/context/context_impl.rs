@@ -1041,34 +1041,6 @@ impl Context for WebContext {
         Some(wrap_node_keyed(&dom, key, nid))
     }
 
-    fn node_event_handlers(&self, node: &Value, event_type: &str) -> Vec<swiftforge_js::Value> {
-        let nid = match unwrap_node(node) {
-            Some(n) => n,
-            None => return Vec::new(),
-        };
-        let doc_key = unwrap_doc_key(node);
-        let mut ids = vec![nid];
-        {
-            let dom = self.dom_handle.doc(doc_key);
-            let d = dom.borrow();
-            let mut cur = d.node(nid).parent();
-            while let Some(p) = cur {
-                ids.push(p);
-                cur = d.node(p).parent();
-            }
-        }
-        let handlers = self.state.handlers.borrow();
-        let mut out = Vec::new();
-        for id in ids {
-            for h in handlers.iter() {
-                if h.doc_key == doc_key && h.node == id && h.event_type == event_type {
-                    out.push(h.callback.clone());
-                }
-            }
-        }
-        out
-    }
-
     fn pump_event_loop(&self) -> Option<swiftforge_js::Value> {
         let cb = {
             let mut timers = self.state.timers.borrow_mut();

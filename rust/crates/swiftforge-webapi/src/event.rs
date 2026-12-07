@@ -50,16 +50,6 @@ pub fn next_listener_id() -> u64 {
     })
 }
 
-/// Dispatch a host event of `event_type` to `target`, bubbling to ancestors.
-pub fn dispatch_dom_event(
-    interp: &mut Interpreter,
-    dom: &Rc<std::cell::RefCell<Document>>,
-    target: NodeId,
-    event_type: &str,
-) {
-    dispatch_dom_event_with(interp, dom, target, event_type, &[]);
-}
-
 /// Dispatch, with extra string fields on the event object (`key` for keys, so a
 /// handler can read `event.key` the way it would in a browser).
 pub fn dispatch_dom_event_with(
@@ -101,6 +91,3 @@ pub fn dispatch_event_value(
     let target_val = wrap_node(dom, target);
     let _ = interp.dispatch_event(target_val, event);
 }
-
-#[allow(unused_imports)]
-use swiftforge_js::Context as _Context;

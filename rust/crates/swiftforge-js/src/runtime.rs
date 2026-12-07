@@ -163,13 +163,8 @@ pub trait Context {
     fn pump_event_loop(&self) -> Option<Value> {
         None
     }
-    /// Return the handlers registered for (node, event_type) for dispatchEvent.
     /// Host factory used by `new` on a registered custom element class.
     fn create_element(&self, _tag: &str) -> Option<Value> { None }
-    fn node_event_handlers(&self, node: &Value, event_type: &str) -> Vec<Value> {
-        let _ = (node, event_type);
-        Vec::new()
-    }
     /// The propagation path of a host node: the node first, then each ancestor
     /// in its own tree, ending at that tree's root (a document or a shadow
     /// root). The default is a node with no ancestors.
