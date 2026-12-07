@@ -307,6 +307,933 @@ fn string_code_point_at() {
 }
 
 #[test]
+fn string_length_counts_utf16_units() {
+    // `length` counts UTF-16 code units as in JS: a character outside the BMP
+    // (a surrogate pair) is two of them, an accented Latin one is one.
+    assert_eq!(eval_num("'abc'.length"), 3.0);
+    assert_eq!(eval_num("''.length"), 0.0);
+    assert_eq!(eval_num("'é'.length"), 1.0);
+    assert_eq!(eval_num("'😀'.length"), 2.0);
+    assert_eq!(eval_num("'a😀b'.length"), 4.0);
+}
+
+#[test]
+fn the_engine_provides_the_regexp_global() {
+    // It used to exist only in the host (webapi installed its own, whose
+    // `test` ignored flags); the engine now owns it, so a bare interpreter has
+    // a working constructor just like it has `/literal/`.
+    assert_eq!(eval("typeof RegExp").to_string(), "function");
+    assert_eq!(eval("new RegExp('b').test('abc')").to_string(), "true");
+    assert_eq!(eval("new RegExp('b').test('xyz')").to_string(), "false");
+    assert_eq!(eval("new RegExp('b', 'i').test('ABC')").to_string(), "true");
+    assert_eq!(eval("new RegExp('b').source").to_string(), "b");
+    assert_eq!(eval("new RegExp('a', 'gi').flags").to_string(), "gi");
+    assert_eq!(eval("new RegExp('a', 'gi').toString()").to_string(), "/a/gi");
+    assert_eq!(eval("new RegExp().source").to_string(), "");
+    assert_eq!(eval("new RegExp(undefined).source").to_string(), "");
+    // `RegExp(re)` hands the same object back; `RegExp(re, flags)` keeps its
+    // source and takes the new flags.
+    assert_eq!(eval("var r = /x/g; RegExp(r) === r").to_string(), "true");
+    assert_eq!(eval("new RegExp(/x/, 'i').toString()").to_string(), "/x/i");
+    // And it is interchangeable with a literal everywhere.
+    assert_eq!(
+        eval("'a😀b'.replace(new RegExp('b'), 'X')").to_string(),
+        "a😀X"
+    );
+    assert_eq!(eval_num("new RegExp('b').exec('a😀b').index"), 3.0);
+    // (`'\d'` in a JS string literal is just `d`, so a group is spelled plainly.)
+    assert_eq!(
+        eval("'a1b'.match(new RegExp('(1)'))[1]").to_string(),
+        "1"
+    );
+}
+
+#[test]
+fn the_m_and_y_flags_anchor_lines_and_last_index() {
+    // `m`: `^` and `$` also assert at line ends, and only there with the flag.
+    assert_eq!(eval("String('a\nb'.match(/^b/))").to_string(), "null");
+    assert_eq!(eval_num("'a\nb'.match(/^b/m).index"), 2.0);
+    assert_eq!(eval_num("'a\nb'.match(/a$/m).index"), 0.0);
+    assert_eq!(eval("'a\nb'.replace(/^/gm, '>')").to_string(), ">a\n>b");
+    assert_eq!(eval("'a\nb'.replace(/$/gm, '<')").to_string(), "a<\nb<");
+    assert_eq!(eval("'a\nb'.replace(/^b/m, 'X')").to_string(), "a\nX");
+    assert_eq!(eval_num("'a\nb'.match(/^a$/m).index"), 0.0);
+    // `y`: stateful like `g`, but the match must start exactly at `lastIndex`,
+    // and a miss leaves the scan where it was instead of moving forward.
+    assert_eq!(eval_num("var r = /a/y; r.exec('aa').index"), 0.0);
+    assert_eq!(eval_num("var r = /a/y; r.exec('aa'); r.lastIndex"), 1.0);
+    assert_eq!(eval_num("var r = /a/y; r.exec('aa'); r.exec('aa').index"), 1.0);
+    assert_eq!(
+        eval("var r = /a/y; r.exec('aa'); r.exec('aa'); r.exec('aa') + ',' + r.lastIndex")
+            .to_string(),
+        "null,0"
+    );
+    assert_eq!(
+        eval("var r = /a/y; r.exec('ba') + ',' + r.lastIndex").to_string(),
+        "null,0"
+    );
+    // (a `g` regex scans forward to the same text and finds it at 1)
+    assert_eq!(eval_num("var r = /a/g; r.exec('ba').index"), 1.0);
+    assert_eq!(eval_num("var r = /a/y; r.lastIndex = 1; r.exec('ba').index"), 1.0);
+    assert_eq!(
+        eval("var t = /a/y; [t.test('ba'), t.lastIndex].join()").to_string(),
+        "false,0"
+    );
+    assert_eq!(
+        eval("var t = /a/y; t.lastIndex = 1; [t.test('ba'), t.lastIndex].join()").to_string(),
+        "true,2"
+    );
+    // `^` is still the string start without `m`, even when `lastIndex` moves on.
+    assert_eq!(
+        eval("var r = /^a/y; r.lastIndex = 1; r.exec('aa') + ''").to_string(),
+        "null"
+    );
+    // `m` and `y` compose, in UTF-16 units too.
+    assert_eq!(eval_num("var r = /^b/my; r.lastIndex = 2; r.exec('a\nb').index"), 2.0);
+    assert_eq!(eval_num("var r = /b/y; r.lastIndex = 3; r.exec('a😀b').index"), 3.0);
+    assert_eq!(eval_num("var r = /b/y; r.lastIndex = 3; r.exec('a😀b'); r.lastIndex"), 4.0);
+    // `replace` honors the anchor as well.
+    assert_eq!(eval("'ba'.replace(/a/y, 'X')").to_string(), "ba");
+    assert_eq!(eval("'ab'.replace(/a/y, 'X')").to_string(), "Xb");
+}
+
+#[test]
+fn match_all_starts_at_last_index_without_touching_it() {
+    // With `g` the iteration starts where `lastIndex` points...
+    assert_eq!(
+        eval_num("var r = /a/g; r.lastIndex = 1; 'aa'.matchAll(r).length"),
+        1.0
+    );
+    assert_eq!(
+        eval_num("var r = /a/g; r.lastIndex = 1; 'aa'.matchAll(r)[0].index"),
+        1.0
+    );
+    // ...and the original's state is left alone: the spec matches on a copy.
+    assert_eq!(
+        eval_num("var r = /a/g; r.lastIndex = 1; 'aa'.matchAll(r); r.lastIndex"),
+        1.0
+    );
+    // A sticky copy keeps its anchor, so only contiguous matches come through.
+    assert_eq!(
+        eval_num("var r = /a/gy; r.lastIndex = 1; 'aab'.matchAll(r).length"),
+        1.0
+    );
+    assert_eq!(
+        eval_num("var r = /a/gy; r.lastIndex = 1; 'aba'.matchAll(r).length"),
+        0.0
+    );
+    // Past the end there is nothing to find, and the state is still untouched.
+    assert_eq!(
+        eval("var r = /a/g; r.lastIndex = 9; 'aa'.matchAll(r).length + ',' + r.lastIndex")
+            .to_string(),
+        "0,9"
+    );
+    // A zero-width pattern shows the past-end miss for what it is: `$` would
+    // otherwise match at the end of the string.
+    assert_eq!(eval_num("var r = /$/g; 'aa'.matchAll(r).length"), 1.0);
+    assert_eq!(eval_num("var r = /$/g; r.lastIndex = 9; 'aa'.matchAll(r).length"), 0.0);
+    // Entry offsets stay in UTF-16 units counted from the string start.
+    assert_eq!(
+        eval_num("var r = /b/g; r.lastIndex = 2; 'a😀b'.matchAll(r)[0].index"),
+        3.0
+    );
+    // Without `g` it still throws, whatever `lastIndex` says.
+    assert_eq!(
+        eval("var n = null; try { 'ab'.matchAll(/b/) } catch (e) { n = e.name } n").to_string(),
+        "TypeError"
+    );
+}
+
+#[test]
+fn replace_honors_last_index_like_exec() {
+    // A sticky regex starts where `exec` would, replaces that one match and
+    // moves the state to its end.
+    assert_eq!(
+        eval("var r = /a/y; r.lastIndex = 1; 'ba'.replace(r, 'X') + ',' + r.lastIndex")
+            .to_string(),
+        "bX,2"
+    );
+    // Without a match there is nothing to replace and the state resets to 0.
+    assert_eq!(
+        eval("var r = /a/y; 'ba'.replace(r, 'X') + ',' + r.lastIndex").to_string(),
+        "ba,0"
+    );
+    assert_eq!(
+        eval("var r = /a/y; r.lastIndex = 9; 'ba'.replace(r, 'X') + ',' + r.lastIndex")
+            .to_string(),
+        "ba,0"
+    );
+    // A zero-width sticky match replaces in place and leaves `lastIndex` there.
+    assert_eq!(
+        eval("var r = /$/y; r.lastIndex = 2; 'ab'.replace(r, '!') + ',' + r.lastIndex")
+            .to_string(),
+        "ab!,2"
+    );
+    // A plain regex has no state: it finds the first match from the start and
+    // leaves `lastIndex` alone (`lastIndex = 1` changes nothing here).
+    assert_eq!(
+        eval("var r = /a/; r.lastIndex = 1; 'ba'.replace(r, 'X') + ',' + r.lastIndex")
+            .to_string(),
+        "bX,1"
+    );
+    assert_eq!(
+        eval("var r = /a/; 'ba'.replace(r, 'X') + ',' + r.lastIndex").to_string(),
+        "bX,0"
+    );
+    // A global scan restarts at 0 and leaves the state at 0.
+    assert_eq!(
+        eval("var r = /a/g; r.lastIndex = 1; 'aa'.replace(r, 'X') + ',' + r.lastIndex")
+            .to_string(),
+        "XX,0"
+    );
+    assert_eq!(
+        eval("var r = /a/gy; r.lastIndex = 1; 'aa'.replace(r, 'X') + ',' + r.lastIndex")
+            .to_string(),
+        "XX,0"
+    );
+    // The replacer sees the offset in UTF-16 units, and the state follows it.
+    assert_eq!(
+        eval("var r = /b/y; r.lastIndex = 3; 'a😀b'.replace(r, function(m, off) { return off; }) + ',' + r.lastIndex")
+            .to_string(),
+        "a😀3,4"
+    );
+    // A string pattern is still a plain one-off replacement.
+    assert_eq!(eval("'a-a'.replace('a', 'X')").to_string(), "X-a");
+
+    // Edges. A throwing replacer still propagates, and the state stays at the
+    // match `exec` had already accepted.
+    assert_eq!(
+        eval("var r = /a/y; r.lastIndex = 1; var m = null; \
+              try { 'ba'.replace(r, function() { throw new Error('boom') }) } catch (e) { m = e.message } \
+              m + ',' + r.lastIndex")
+            .to_string(),
+        "boom,2"
+    );
+    // A miss never calls the replacer.
+    assert_eq!(
+        eval_num("var r = /a/y; var n = 0; 'ba'.replace(r, function() { n++ }); n"),
+        0.0
+    );
+    // A `lastIndex` inside a surrogate pair rounds down, so the sticky match
+    // starts at the pair and misses (as it would from the low surrogate).
+    assert_eq!(
+        eval("var r = /b/y; r.lastIndex = 2; 'a😀b'.replace(r, 'X') + ',' + r.lastIndex")
+            .to_string(),
+        "a😀b,0"
+    );
+    // A zero-width global pattern replaces at every position, then ends at 0.
+    assert_eq!(
+        eval("var r = /(?:)/g; 'ab'.replace(r, '-') + ',' + r.lastIndex").to_string(),
+        "-a-b-,0"
+    );
+    // `m` and `y` compose here too.
+    assert_eq!(
+        eval("var r = /^b/my; r.lastIndex = 2; 'a\nb'.replace(r, 'X')").to_string(),
+        "a\nX"
+    );
+}
+
+#[test]
+fn replace_all_needs_a_global_regex_and_expands_like_replace() {
+    // A regex without `g` is refused: the call throws instead of quietly
+    // replacing only the first match, and `y` alone is not enough.
+    assert_eq!(
+        eval("try { 'aba'.replaceAll(/a/, 'X'); 'no' } catch (e) { e.name }").to_string(),
+        "TypeError"
+    );
+    assert_eq!(
+        eval("try { 'aba'.replaceAll(/a/y, 'X'); 'no' } catch (e) { e.name }").to_string(),
+        "TypeError"
+    );
+    // A string pattern is not a regex: it replaces every occurrence.
+    assert_eq!(eval("'aba'.replaceAll('a', 'X')").to_string(), "XbX");
+
+    // Every match, not one, from the start: `lastIndex` is never read — a
+    // value past the end is no miss here — and the state ends at 0, `gy`
+    // included.
+    assert_eq!(
+        eval("var r = /a/g; r.lastIndex = 9; 'aaa'.replaceAll(r, 'x') + ',' + r.lastIndex")
+            .to_string(),
+        "xxx,0"
+    );
+    assert_eq!(
+        eval("var r = /a/g; r.lastIndex = 2; 'aaa'.replaceAll(r, 'x') + ',' + r.lastIndex")
+            .to_string(),
+        "xxx,0"
+    );
+    assert_eq!(
+        eval("var r = /a/gy; r.lastIndex = 1; 'aaa'.replaceAll(r, 'x') + ',' + r.lastIndex")
+            .to_string(),
+        "xxx,0"
+    );
+    assert_eq!(
+        eval("var r = /b/g; r.lastIndex = 1; 'abcb'.replaceAll(r, 'X') + ',' + r.lastIndex")
+            .to_string(),
+        "aXcX,0"
+    );
+
+    // Groups, `$&`, `$<name>` and `$$` come from the same expansion as
+    // `replace`; an unmatched group expands to nothing.
+    assert_eq!(
+        eval("'a1 b2'.replaceAll(/([a-z])(\\d)/g, '$2$1')").to_string(),
+        "1a 2b"
+    );
+    assert_eq!(eval("'abc'.replaceAll(/b/g, '[$&]')").to_string(), "a[b]c");
+    assert_eq!(eval("'ab'.replaceAll(/(?<l>a)/g, '$<l>!')").to_string(), "a!b");
+    assert_eq!(eval("'a.b'.replaceAll(/\\./g, '$$')").to_string(), "a$b");
+    assert_eq!(eval("'x'.replaceAll(/(z)?x/g, '[$1]')").to_string(), "[]");
+
+    // Edges: a miss changes nothing, a zero-width pattern inserts at every
+    // position (ends included, like an empty string pattern), the flags are the
+    // object's own, matches live in the engine's character space, and a missing
+    // replacement is the string `undefined`.
+    assert_eq!(
+        eval("var r = /z/g; r.lastIndex = 1; 'abc'.replaceAll(r, 'X') + ',' + r.lastIndex")
+            .to_string(),
+        "abc,0"
+    );
+    assert_eq!(eval("'ab'.replaceAll(/(?:)/g, '-')").to_string(), "-a-b-");
+    assert_eq!(eval("'ab'.replaceAll('', '-')").to_string(), "-a-b-");
+    assert_eq!(
+        eval("'aA'.replaceAll(new RegExp('a', 'gi'), 'X')").to_string(),
+        "XX"
+    );
+    assert_eq!(eval("'a😀a'.replaceAll(/a/g, 'X')").to_string(), "X😀X");
+    assert_eq!(eval("'aba'.replaceAll(/a/g)").to_string(), "undefinedbundefined");
+
+    // A function replacement is called for every match, with the same
+    // arguments `replace` passes: (match, p1…, offset, string).
+    assert_eq!(
+        eval(
+            "'a1 b2'.replaceAll(/([a-z])(\\d)/g, function(m, c, d, off, str) { \
+             return d + c + off + (str === 'a1 b2') })"
+        )
+        .to_string(),
+        "1a0true 2b3true"
+    );
+    // Its result is stringified, and the state still ends at 0.
+    assert_eq!(
+        eval("var r = /a/g; r.lastIndex = 5; \
+              'aba'.replaceAll(r, function() { return 7 }) + ',' + r.lastIndex")
+            .to_string(),
+        "7b7,0"
+    );
+    // A throwing callback propagates (as in `replace`), it does not become "".
+    assert_eq!(
+        eval("try { 'aba'.replaceAll(/a/g, function() { throw new Error('boom') }) } \
+              catch (e) { e.message }")
+            .to_string(),
+        "boom"
+    );
+    // A string pattern reaches the callback as well (its own test covers the
+    // arguments); it simply expands no `$`.
+    assert_eq!(
+        eval("'aba'.replaceAll('a', function() { return 'X' })").to_string(),
+        "XbX"
+    );
+}
+
+#[test]
+fn a_string_pattern_calls_its_replacement_function() {
+    // A string pattern has no capture groups: the callback gets
+    // `(match, offset, string)` — three arguments, not four.
+    assert_eq!(
+        eval("'aba'.replace('a', function(m, off, s) { return off + m + (s === 'aba') })")
+            .to_string(),
+        "0atrueba"
+    );
+    assert_eq!(
+        eval("'ab'.replaceAll('b', function() { return arguments.length })").to_string(),
+        "a3"
+    );
+    // A regex with one group gets four (match, p1, offset, string).
+    assert_eq!(
+        eval("'ab'.replaceAll(/(b)/g, function() { return arguments.length })").to_string(),
+        "a4"
+    );
+    // `replace` stops after the first occurrence, `replaceAll` calls once per
+    // occurrence, and the offsets are UTF-16 units.
+    assert_eq!(eval("'a-a'.replace('a', function(m, off) { return off })").to_string(), "0-a");
+    assert_eq!(
+        eval("'aaa'.replaceAll('a', function(m, off) { return off })").to_string(),
+        "012"
+    );
+    assert_eq!(
+        eval("'a😀b'.replaceAll('b', function(m, off) { return off })").to_string(),
+        "a😀3"
+    );
+    // An empty pattern calls at the positions a plain replacement inserts at.
+    assert_eq!(eval("'ab'.replace('', function() { return '-' })").to_string(), "-ab");
+    assert_eq!(
+        eval("'ab'.replaceAll('', function() { return '-' })").to_string(),
+        "-a-b-"
+    );
+    // A string pattern expands no `$`, with or without a callback.
+    assert_eq!(eval("'aba'.replaceAll('a', '$&')").to_string(), "$&b$&");
+    assert_eq!(
+        eval("'aba'.replaceAll('a', function(m) { return '$&' + m })").to_string(),
+        "$&ab$&a"
+    );
+    // No occurrence: the callback is never called and the text is untouched.
+    assert_eq!(
+        eval("var n = 0; 'ab'.replaceAll('zz', function() { n++; return 'X' }) + ',' + n")
+            .to_string(),
+        "ab,0"
+    );
+    // `replace` calls once even when the pattern matches twice.
+    assert_eq!(
+        eval("var n = 0; 'aa'.replace('a', function() { n++; return 'X' }) + ',' + n")
+            .to_string(),
+        "Xa,1"
+    );
+    // A callback result is stringified, `undefined` included, and a missing
+    // replacement is the string `undefined` on this path too.
+    assert_eq!(
+        eval("'ab'.replace('a', function() { return undefined })").to_string(),
+        "undefinedb"
+    );
+    assert_eq!(eval("'aba'.replaceAll('a')").to_string(), "undefinedbundefined");
+    // Offsets count UTF-16 units, an astral character included, and an empty
+    // pattern on an empty string inserts once.
+    assert_eq!(
+        eval("'😀😀'.replaceAll('😀', function(m, off) { return off })").to_string(),
+        "02"
+    );
+    assert_eq!(eval("''.replaceAll('', '-')").to_string(), "-");
+    // A throwing callback propagates through both methods.
+    assert_eq!(
+        eval("try { 'aba'.replace('a', function() { throw new Error('boom') }) } \
+              catch (e) { e.message }")
+            .to_string(),
+        "boom"
+    );
+    assert_eq!(
+        eval("try { 'aba'.replaceAll('a', function() { throw new Error('boom') }) } \
+              catch (e) { e.message }")
+            .to_string(),
+        "boom"
+    );
+}
+
+#[test]
+fn replacement_expands_prefix_suffix_and_two_digit_groups() {
+    // `$` followed by a backtick is the text before the match, `$'` the text
+    // after it (in UTF-16 units, like every other offset here).
+    assert_eq!(eval("'abc'.replace(/b/, \"[$`]\")").to_string(), "a[a]c");
+    assert_eq!(eval("'abc'.replace(/b/, \"[$']\")").to_string(), "a[c]c");
+    assert_eq!(
+        eval("'abc'.replace(/(b)/, \"<$`|$&|$'>\")").to_string(),
+        "a<a|b|c>c"
+    );
+    assert_eq!(eval("'aba'.replaceAll(/b/g, \"[$`]\")").to_string(), "a[a]a");
+    // A two-digit reference wins when that many groups exist…
+    assert_eq!(
+        eval("'abcdefghij'.replace(/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/, '$10')").to_string(),
+        "j"
+    );
+    assert_eq!(
+        eval("'abcdefghijkl'.replace(/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)/, '[$12]')")
+            .to_string(),
+        "[l]"
+    );
+    // …and falls back to group 1 plus the literal digit when it does not; a
+    // reference to no group at all stays literal.
+    assert_eq!(eval("'ab'.replace(/(a)(b)/, '$12')").to_string(), "a2");
+    assert_eq!(eval("'ab'.replace(/(a)/, '$99')").to_string(), "$99b");
+    // `$01`…`$09` are groups 1…9 — a leading zero is not group 0 — and a
+    // leading-zero reference with no such group stays literal, `$0`/`$00` too.
+    assert_eq!(eval("'ab'.replace(/(a)/, '[$01]')").to_string(), "[a]b");
+    assert_eq!(
+        eval("'abcdefghi'.replace(/(a)(b)(c)(d)(e)(f)(g)(h)(i)/, '$09')").to_string(),
+        "i"
+    );
+    assert_eq!(eval("'ab'.replace(/(a)/, '[$010]')").to_string(), "[a0]b");
+    assert_eq!(eval("'ab'.replace(/a/, '$01')").to_string(), "$01b");
+    assert_eq!(eval("'ab'.replace(/(a)/, '[$0]')").to_string(), "[$0]b");
+    assert_eq!(eval("'ab'.replace(/(a)/, '$00')").to_string(), "$00b");
+    // Remaining edges, each checked against the same expression in node:
+    // an unknown named capture is empty when the pattern has named captures,
+    // literal when it has none, `$<` with no `>` is literal, and a trailing `$`
+    // is literal too.
+    assert_eq!(eval("'a'.replace(/(?<n>a)/, '[$<zzz>]')").to_string(), "[]");
+    assert_eq!(eval("'a'.replace(/a/, '[$<zzz>]')").to_string(), "[$<zzz>]");
+    assert_eq!(eval("'a'.replace(/(?<n>a)/, '$<n')").to_string(), "$<n");
+    assert_eq!(eval("'a'.replace(/(?<n>a)/, '$<n>x')").to_string(), "ax");
+    assert_eq!(eval("'ab'.replace(/a/, 'x$')").to_string(), "x$b");
+    assert_eq!(eval("'ab'.replace(/(a)/, '[$1x]')").to_string(), "[ax]b");
+    // Zero-width matches take their prefix and suffix from the match position.
+    assert_eq!(
+        eval("'ab'.replace(/(?:)/, \"<$`|$'>\")").to_string(),
+        "<|ab>ab"
+    );
+    assert_eq!(eval("'ab'.replace(/$/, \"<$`|$'>\")").to_string(), "ab<ab|>");
+    // The one-digit and escaping forms are untouched by that.
+    assert_eq!(eval("'ab'.replace(/(a)/, '$1$1')").to_string(), "aab");
+    assert_eq!(eval("'a'.replace(/a/, '$$1')").to_string(), "$1");
+}
+
+#[test]
+fn replacement_functions_receive_the_named_groups_last() {
+    // A pattern with named captures adds the `groups` object as the last
+    // argument: six for `(match, p1, p2, offset, string, groups)`.
+    assert_eq!(
+        eval("'a1'.replace(/(?<l>[a-z])(\\d)/, function() { return arguments.length })")
+            .to_string(),
+        "6"
+    );
+    // Without named captures there is no such argument (five), and a string
+    // pattern has the three-argument form its own test covers.
+    assert_eq!(
+        eval("'a1'.replace(/([a-z])(\\d)/, function() { return arguments.length })").to_string(),
+        "5"
+    );
+    // It really is last, and it carries the named captures.
+    assert_eq!(
+        eval("'a1'.replace(/(?<l>[a-z])(\\d)/, function(m, p1, p2, off, str, g) { \
+              return g.l + '|' + p1 + '|' + (g === undefined) })")
+            .to_string(),
+        "a|a|false"
+    );
+    // A name that did not participate is present but `undefined`.
+    assert_eq!(
+        eval("'x'.replace(/(?<l>z)?x/, function(m, p1, off, str, g) { \
+              return String(g.l) + '|' + ('l' in g) + '|' + Object.keys(g).length })")
+            .to_string(),
+        "undefined|true|1"
+    );
+    // `replaceAll` passes it for every match, and `exec` still reports the same
+    // object on its result.
+    assert_eq!(
+        eval("'a1 b2'.replaceAll(/(?<l>[a-z])(?<d>\\d)/g, function(m, l, d, off, str, g) { \
+              return g.d + g.l })")
+            .to_string(),
+        "1a 2b"
+    );
+    assert_eq!(eval("'a1'.match(/(?<l>[a-z])(\\d)/).groups.l").to_string(), "a");
+    // A fresh object per match, not one shared between them (node gives the
+    // same `2:false`).
+    assert_eq!(
+        eval("var ids = []; 'aa'.replaceAll(/(?<l>a)/g, function(m, p, off, str, g) { \
+              ids.push(g); return 'a' }); ids.length + ':' + (ids[0] === ids[1])")
+            .to_string(),
+        "2:false"
+    );
+    // The argument is an object of its own, not the match or the string.
+    assert_eq!(
+        eval("'x'.replace(/(?<l>x)/, function(m, p1, off, str, g) { \
+              return typeof g + '|' + (g === this) })")
+            .to_string(),
+        "object|false"
+    );
+}
+
+#[test]
+fn typed_arrays_buffers_and_views_inherit_their_constructor_prototype() {
+    // Each kind of typed array, and both buffer classes, reports the prototype
+    // of its constructor and passes `instanceof` — the class name resolves to
+    // the constructor's canonical prototype object, and the chain goes on to
+    // `Object.prototype`. Their methods stay per instance (see the docs), so
+    // this test pins the identity, not a copied method.
+    for kind in [
+        "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array",
+        "Int32Array", "Uint32Array", "Float32Array", "Float64Array",
+    ] {
+        assert_eq!(
+            eval(&format!(
+                "var t = new {kind}(2); Object.getPrototypeOf(t) === {kind}.prototype \
+                 && (t instanceof {kind}) \
+                 && Object.getPrototypeOf(Object.getPrototypeOf(t)) === Object.prototype \
+                 && typeof t.slice === 'function'"
+            ))
+            .to_string(),
+            "true",
+            "{kind}"
+        );
+    }
+    assert_eq!(
+        eval("var b = new ArrayBuffer(3); Object.getPrototypeOf(b) === ArrayBuffer.prototype \
+              && (b instanceof ArrayBuffer) && b.slice(1).byteLength")
+            .to_string(),
+        "2"
+    );
+    assert_eq!(
+        eval("var v = new DataView(new ArrayBuffer(2)); \
+              Object.getPrototypeOf(v) === DataView.prototype && (v instanceof DataView) \
+              && ('getUint8' in v)")
+            .to_string(),
+        "true"
+    );
+}
+
+#[test]
+fn object_get_prototype_of_reflects_a_real_chain() {
+    // Every value in an expression below was checked against node 24.
+    // A plain object and an array answer their class prototype, which differ;
+    // the object prototype is where that chain ends.
+    assert_eq!(
+        eval("Object.getPrototypeOf({}) === Object.prototype").to_string(),
+        "true"
+    );
+    assert_eq!(
+        eval("Object.getPrototypeOf(Object.prototype) === null").to_string(),
+        "true"
+    );
+    assert_eq!(
+        eval("Object.getPrototypeOf([]) === Array.prototype").to_string(),
+        "true"
+    );
+    assert_eq!(
+        eval("Object.getPrototypeOf([]) === Object.getPrototypeOf({})").to_string(),
+        "false"
+    );
+    // A plain object is not itself null-prototyped: the question is testable.
+    assert_eq!(eval("Object.getPrototypeOf({}) === null").to_string(), "false");
+    // An explicit null stops the chain instead of falling back to the class,
+    // and a prototype that was set is the one reported (and inherited from).
+    assert_eq!(
+        eval("var x = {}; Object.setPrototypeOf(x, null); \
+              Object.getPrototypeOf(x) === null && (x instanceof Object) === false")
+            .to_string(),
+        "true"
+    );
+    assert_eq!(
+        eval("var p = {a: 1}; var x = Object.setPrototypeOf({}, p); \
+              Object.getPrototypeOf(x) === p && x.a")
+            .to_string(),
+        "1"
+    );
+    // `instanceof` walks the same chain.
+    assert_eq!(eval("({}) instanceof Object").to_string(), "true");
+    assert_eq!(eval("[] instanceof Object").to_string(), "true");
+    // The `groups` object the spec gives a null prototype has one, both from a
+    // replacement callback and from `exec`'s result.
+    assert_eq!(
+        eval("'x'.replace(/(?<l>x)/, function(m, p, off, str, g) { \
+              return Object.getPrototypeOf(g) === null })")
+            .to_string(),
+        "true"
+    );
+    assert_eq!(
+        eval("Object.getPrototypeOf('a1'.match(/(?<l>[a-z])(\\d)/).groups) === null")
+            .to_string(),
+        "true"
+    );
+    // `Object.create(null)` builds an object with no prototype at all: nothing
+    // to report and nothing to be an instance of. (Its own properties still
+    // work; the engine's synthesized `toString` is not an inherited member.)
+    assert_eq!(
+        eval("var n = Object.create(null); n.a = 1; \
+              Object.getPrototypeOf(n) === null && (n instanceof Object) === false && n.a")
+            .to_string(),
+        "1"
+    );
+    // A prototype has to be an object or null, and a cycle is refused instead of
+    // hanging every later lookup; a refused call leaves the object as it was.
+    assert_eq!(
+        eval("function thrown(f) { try { f(); return 'no' } catch (e) { return e.name } } \
+              thrown(function() { Object.setPrototypeOf({}, 5) }) + '|' + \
+              thrown(function() { var a = {}; Object.setPrototypeOf(a, a) }) + '|' + \
+              thrown(function() { var a = {}, b = {}; Object.setPrototypeOf(a, b); \
+                                  Object.setPrototypeOf(b, a) })")
+            .to_string(),
+        "TypeError|TypeError|TypeError"
+    );
+    assert_eq!(
+        eval("var x = {}; try { Object.setPrototypeOf(x, 5) } catch (e) {} \
+              Object.getPrototypeOf(x) === Object.prototype")
+            .to_string(),
+        "true"
+    );
+    // Instances of Date, Map and Set inherit from their constructor's prototype:
+    // the reported prototype is `X.prototype` itself and `instanceof` holds,
+    // while their methods still work.
+    assert_eq!(
+        eval("var d = new Date(0); Object.getPrototypeOf(d) === Date.prototype \
+              && (d instanceof Date) && d.getTime()")
+            .to_string(),
+        "0"
+    );
+    assert_eq!(
+        eval("var m = new Map(); m.set('a', 1); \
+              Object.getPrototypeOf(m) === Map.prototype && (m instanceof Map) && m.get('a')")
+            .to_string(),
+        "1"
+    );
+    assert_eq!(
+        eval("var s = new Set([1, 2]); Object.getPrototypeOf(s) === Set.prototype \
+              && (s instanceof Set) && s.has(2)")
+            .to_string(),
+        "true"
+    );
+    // `in` walks the same chain as member lookup, so an inherited method is
+    // found — as the property itself, not a copy — and a missing name is not.
+    assert_eq!(
+        eval("var d = new Date(0); ('getTime' in d) && (d.getTime === Date.prototype.getTime) \
+              && ('get' in new Map()) && ('add' in new Set()) \
+              && !('nope' in d) && !('toString' in Object.create(null))")
+            .to_string(),
+        "true"
+    );
+    // Arrays are the other class whose prototype carries members: they are
+    // reported by `in` too.
+    assert_eq!(
+        eval("('indexOf' in [1]) && ('forEach' in [])").to_string(),
+        "true"
+    );
+    // The walk continues beyond the class prototype itself: what lies over
+    // `Date.prototype` is inherited too (and the prototype is put back).
+    assert_eq!(
+        eval("var d = new Date(0); var saved = Object.getPrototypeOf(Date.prototype); \
+              Object.setPrototypeOf(Date.prototype, {extra: 1}); \
+              var found = 'extra' in d; \
+              Object.setPrototypeOf(Date.prototype, saved); found")
+            .to_string(),
+        "true"
+    );
+}
+
+#[test]
+fn split_and_match_agree_with_the_m_and_y_flags() {
+    // `split` is never restricted by stickiness (the spec splits with a sticky
+    // copy retried at every index) and ignores `lastIndex`.
+    assert_eq!(eval("'a-b'.split(/-/y).join('|')").to_string(), "a|b");
+    assert_eq!(eval("'a-b'.split(/-/my).join('|')").to_string(), "a|b");
+    assert_eq!(
+        eval("var r = /-/gy; r.lastIndex = 1; 'a-b'.split(r).join('|')").to_string(),
+        "a|b"
+    );
+    // A multiline separator works as a plain scan; the zero-width match does
+    // not eat the newline, so it stays in the piece before it (as in JS).
+    assert_eq!(eval("'a\nb'.split(/^/m).join('|')").to_string(), "|a\n|b");
+    assert_eq!(eval("'a😀b'.split(/😀/y).join('|')").to_string(), "a|b");
+    // A non-global sticky `match` is `exec`: it starts at `lastIndex` and leaves
+    // the state where exec would.
+    assert_eq!(
+        eval_num("var r = /a/y; r.lastIndex = 1; 'ba'.match(r).index"),
+        1.0
+    );
+    assert_eq!(
+        eval("var r = /a/y; r.lastIndex = 1; 'ba'.match(r); r.lastIndex").to_string(),
+        "2"
+    );
+    assert_eq!(
+        eval("var r = /a/y; r.lastIndex = 2; 'ba'.match(r) + ',' + r.lastIndex").to_string(),
+        "null,0"
+    );
+    // A global `match` keeps its own scan from the start and resets `lastIndex`.
+    assert_eq!(
+        eval("var r = /a/gy; r.lastIndex = 2; 'aa'.match(r).length + ',' + r.lastIndex")
+            .to_string(),
+        "2,0"
+    );
+    assert_eq!(
+        eval("var r = /a/g; r.lastIndex = 2; 'aa'.match(r).length + ',' + r.lastIndex")
+            .to_string(),
+        "2,0"
+    );
+    // A string pattern still behaves as a fresh regex.
+    assert_eq!(eval_num("'abc'.match('b').index"), 1.0);
+}
+
+#[test]
+fn a_trailing_member_read_does_not_run_the_call_twice() {
+    // `run_body` re-reads a trailing member expression after draining
+    // microtasks. That is only safe for a pure chain: `r.exec(s).index` as the
+    // last statement of a program used to run `exec` twice, which `lastIndex`
+    // makes visible (index 1 instead of 0, a skipped match).
+    assert_eq!(
+        eval_num("var n = 0; function f(){ n++; return { get a(){ return n } } }; f().a"),
+        1.0
+    );
+    assert_eq!(eval_num("var r = /a/g; r.exec('aaa').index"), 0.0);
+    assert_eq!(eval_num("var r = /a/g; r.exec('aaa').index; r.lastIndex"), 1.0);
+    // Pure trailing reads still get the re-read (post-microtask state).
+    assert_eq!(eval_num("var o = {a: 3}; o.a"), 3.0);
+    assert_eq!(eval_num("var o = {a: 4}; o['a']"), 4.0);
+    // A computed key that is a call is not pure either.
+    assert_eq!(
+        eval_num("var n = 0; function k(){ n++; return 'a' }; var o = {a: 5}; o[k()] + n"),
+        6.0
+    );
+}
+
+#[test]
+fn exec_and_test_honor_last_index_with_the_g_flag() {
+    // `g` makes matching stateful: exec resumes at `lastIndex`, writes the end
+    // of the match back into it, and resets it on a miss. Values are UTF-16
+    // units, so the second `a` of `a😀a` is at 3 and its end at 4.
+    assert_eq!(eval_num("var r = /a/g; r.exec('a😀a').index"), 0.0);
+    assert_eq!(eval_num("var r = /a/g; r.exec('a😀a'); r.lastIndex"), 1.0);
+    assert_eq!(eval_num("var r = /a/g; r.exec('a😀a'); r.exec('a😀a').index"), 3.0);
+    assert_eq!(eval_num("var r = /a/g; r.exec('a😀a'); r.exec('a😀a'); r.lastIndex"), 4.0);
+    assert_eq!(
+        eval("var r = /a/g; r.exec('a😀a'); r.exec('a😀a'); r.exec('a😀a') + ''").to_string(),
+        "null"
+    );
+    assert_eq!(
+        eval_num("var r = /a/g; r.exec('a😀a'); r.exec('a😀a'); r.exec('a😀a'); r.lastIndex"),
+        0.0
+    );
+    // `test` shares that state: the second call starts after the first match.
+    assert_eq!(
+        eval("var t = /b/g; [t.test('ab'), t.lastIndex, t.test('ab'), t.lastIndex].join()")
+            .to_string(),
+        "true,2,false,0"
+    );
+    // A hand-set `lastIndex` is where the scan starts...
+    assert_eq!(eval_num("var p = /a/g; p.lastIndex = 2; p.exec('a😀a').index"), 3.0);
+    // ...including exactly at the end, where `$` still matches zero-width.
+    assert_eq!(eval_num("var z = /$/g; z.lastIndex = 3; z.exec('abc').index"), 3.0);
+    // Past the end is a miss (and a reset), never a scan backwards.
+    assert_eq!(
+        eval("var q = /a/g; q.lastIndex = 99; q.exec('abc') + ',' + q.lastIndex").to_string(),
+        "null,0"
+    );
+    // `lastIndex` is coerced the way JS does: truncated, clamped at 0, NaN is 0,
+    // a string is a number.
+    assert_eq!(eval_num("var r = /a/g; r.lastIndex = 1.9; r.exec('aaa').index"), 1.0);
+    assert_eq!(eval_num("var r = /a/g; r.lastIndex = -5; r.exec('aaa').index"), 0.0);
+    assert_eq!(eval_num("var r = /a/g; r.lastIndex = '2'; r.exec('aaa').index"), 2.0);
+    assert_eq!(eval_num("var r = /a/g; r.lastIndex = NaN; r.exec('aaa').index"), 0.0);
+    // A zero-width global match does not advance, so it repeats (as in JS).
+    assert_eq!(
+        eval("var z = /$/g; var a = z.exec('ab').index; var b = z.exec('ab').index; [a, b, z.lastIndex].join()")
+            .to_string(),
+        "2,2,2"
+    );
+    // The state belongs to the regex object, so it carries across strings.
+    assert_eq!(
+        eval("var r = /a/g; r.exec('aa'); r.exec('a') + ',' + r.lastIndex").to_string(),
+        "null,0"
+    );
+    // Without `g` nothing is read or written: the match always starts at the
+    // beginning and `lastIndex` stays where it was.
+    assert_eq!(eval_num("var n = /a/; n.lastIndex = 2; n.exec('aa').index"), 0.0);
+    assert_eq!(eval_num("var n = /a/; n.test('aa'); n.lastIndex"), 0.0);
+    assert_eq!(
+        eval("var m = /a/; m.lastIndex = 2; m.lastIndex").to_string(),
+        "2"
+    );
+    // A global `match` runs its own scan from the start and resets `lastIndex`,
+    // as JS does (see `split_and_match_agree_with_the_m_and_y_flags` for the
+    // sticky and non-global cases).
+    assert_eq!(
+        eval("var g = /b/g; g.lastIndex = 2; 'ab'.match(g).join() + ',' + g.lastIndex")
+            .to_string(),
+        "b,0"
+    );
+}
+
+#[test]
+fn match_all_entries_carry_groups_and_utf16_indices() {
+    // Each entry is the `exec` shape: match, one slot per group, `index` and
+    // `input`, with the offset in UTF-16 units like every other index.
+    assert_eq!(eval_num("'a😀b'.matchAll(/(b)/g).length"), 1.0);
+    assert_eq!(eval_num("'a😀b'.matchAll(/(b)/g)[0].length"), 2.0);
+    assert_eq!(eval("'a😀b'.matchAll(/(b)/g)[0][1]").to_string(), "b");
+    assert_eq!(eval_num("'a😀b'.matchAll(/(b)/g)[0].index"), 3.0);
+    assert_eq!(eval("'a😀b'.matchAll(/(b)/g)[0].input").to_string(), "a😀b");
+    assert_eq!(
+        eval("'a😀b'.matchAll(/(?<x>b)/g)[0].groups.x").to_string(),
+        "b"
+    );
+    // A second match, past a pair, reports the unit offset too.
+    assert_eq!(eval_num("'a😀ba😀b'.matchAll(/b/g)[1].index"), 7.0);
+    // A group that does not participate is `undefined`, as in `exec`.
+    assert_eq!(
+        eval("'ab'.matchAll(/a(x)?b/g)[0][1]").to_string(),
+        "undefined"
+    );
+    assert_eq!(eval_num("'xyz'.matchAll(/b/g).length"), 0.0);
+    // Without `g` the spec throws, and a string argument has no `g` either.
+    assert_eq!(
+        eval("var n = null; try { 'ab'.matchAll(/b/) } catch (e) { n = e.name } n").to_string(),
+        "TypeError"
+    );
+    assert_eq!(
+        eval("var n = null; try { 'ab'.matchAll('b') } catch (e) { n = e.name } n").to_string(),
+        "TypeError"
+    );
+}
+
+#[test]
+fn string_offsets_are_utf16_units() {
+    // Same index space as `.length`: `a😀b` is 4 units, so `b` starts at unit 3.
+    // `[1]` is the pair's first unit (the whole character here, since a lone
+    // surrogate is not representable), `[2]` its second unit, `[3]` is `b`.
+    assert_eq!(eval("'a😀b'[1]").to_string(), "😀");
+    assert_eq!(eval("'a😀b'[2]").to_string(), "");
+    assert_eq!(eval("'a😀b'[3]").to_string(), "b");
+    assert_eq!(eval("'a😀b'[4]").to_string(), "undefined");
+    assert_eq!(eval("'a😀b'.charAt(0)").to_string(), "a");
+    assert_eq!(eval("'a😀b'.charAt(2)").to_string(), "");
+    assert_eq!(eval("'a😀b'.charAt(3)").to_string(), "b");
+    assert_eq!(eval_num("'a😀b'.charCodeAt(1)"), 0xD83D as f64);
+    assert_eq!(eval_num("'a😀b'.charCodeAt(2)"), 0xDE00 as f64);
+    assert_eq!(eval_num("'a😀b'.charCodeAt(3)"), 98.0);
+    assert_eq!(eval_num("'a😀b'.codePointAt(1)"), 128_512.0);
+    assert_eq!(eval("'a😀b'.slice(1, 3)").to_string(), "😀");
+    assert_eq!(eval("'a😀b'.slice(1)").to_string(), "😀b");
+    assert_eq!(eval("'a😀b'.slice(-1)").to_string(), "b");
+    assert_eq!(eval("'a😀b'.substring(1, 3)").to_string(), "😀");
+    assert_eq!(eval("'a😀b'.substring(3, 1)").to_string(), "😀");
+    assert_eq!(eval("'a😀b'.substr(1, 2)").to_string(), "😀");
+    assert_eq!(eval("'a😀b'.at(1)").to_string(), "😀");
+    assert_eq!(eval_num("'a😀b'.indexOf('b')"), 3.0);
+    assert_eq!(eval_num("'a😀b'.indexOf('b', 2)"), 3.0);
+    assert_eq!(eval_num("'a😀b'.indexOf('😀')"), 1.0);
+    assert_eq!(eval_num("'a😀b'.indexOf('a', 1)"), -1.0);
+    // Edge cases of the same index space.
+    assert_eq!(eval_num("'a😀b'.indexOf('a', -1)"), 0.0);
+    assert_eq!(eval_num("'a😀b'.indexOf('', 99)"), 4.0);
+    assert_eq!(eval("isNaN('😀'.charCodeAt(2))").to_string(), "true");
+    assert_eq!(eval("'a😀b'.codePointAt(4)").to_string(), "undefined");
+    assert_eq!(eval_num("''.split('').length"), 0.0);
+    assert_eq!(eval("'a😀b'.substring(0, 99)").to_string(), "a😀b");
+    assert_eq!(eval("'a😀b'.slice(3)").to_string(), "b");
+}
+
+#[test]
+fn regex_indices_and_padding_count_utf16_units() {
+    // A match reports its offset in the same units as `indexOf`.
+    assert_eq!(
+        eval_num("'a😀b'.match(/b/).index"),
+        eval_num("'a😀b'.indexOf('b')")
+    );
+    assert_eq!(eval_num("'a😀b'.match(/b/).index"), 3.0);
+    assert_eq!(eval_num("/b/.exec('a😀b').index"), 3.0);
+    assert_eq!(eval_num("'a😀b'.search('b')"), 3.0);
+    assert_eq!(eval("'a😀b'.matchAll(/b/g)[0].index").to_string(), "3");
+    // The replacer's offset argument is in units too.
+    assert_eq!(
+        eval("'a😀b'.replace(/b/, function(m, off) { return off; })").to_string(),
+        "a😀3"
+    );
+    // Padding targets and `split('')` count units, not characters.
+    assert_eq!(eval("'a😀b'.padStart(6, '.')").to_string(), "..a😀b");
+    assert_eq!(eval("'a😀b'.padEnd(6, '.')").to_string(), "a😀b..");
+    assert_eq!(eval("'a😀b'.padStart(4)").to_string(), "a😀b");
+    assert_eq!(eval_num("'a😀b'.padStart(6, '.').length"), 6.0);
+    assert_eq!(eval_num("'a😀b'.split('').length"), 4.0);
+    assert_eq!(eval("'a😀b'.split('').join('|')").to_string(), "a|😀||b");
+
+    // Edges: a group's offset, a zero-width match at each end, and a pad that
+    // cannot fill exactly (a cut inside a surrogate pair leaves the result one
+    // unit short rather than inventing half a character).
+    assert_eq!(
+        eval("'a😀b'.replace(/(b)/, function(m, g, off) { return g + off; })").to_string(),
+        "a😀b3"
+    );
+    assert_eq!(
+        eval("'a😀b'.replace(/^/, function(m, off) { return off; })").to_string(),
+        "0a😀b"
+    );
+    assert_eq!(eval_num("'a😀b'.match(/$/).index"), 4.0);
+    assert_eq!(eval("'a'.padStart(2, '😀')").to_string(), "a");
+    assert_eq!(eval("'a'.padEnd(2, '😀')").to_string(), "a");
+}
+
+#[test]
 fn atob_btoa_and_uri_codecs() {
     assert_eq!(eval("btoa('hi')").to_string(), "aGk=");
     assert_eq!(eval("atob('aGk=')").to_string(), "hi");
@@ -602,6 +1529,269 @@ fn eval_with_modules(src: &str, modules: &[(&str, &str)]) -> Value {
 }
 
 #[test]
+fn proxy_traps_get_set_has_delete_ownkeys_apply_construct() {
+    let v = eval(
+        "var log = ''; \
+         var target = { a: 1 }; \
+         var p = new Proxy(target, { \
+           get: function (t, k, r) { log = log + 'get:' + k + ';'; return k === 'virtual' ? 42 : t[k]; }, \
+           set: function (t, k, v) { log = log + 'set:' + k + ';'; t[k] = v * 2; return true; }, \
+           has: function (t, k) { return k === 'hidden' ? true : k in t; }, \
+           deleteProperty: function (t, k) { log = log + 'del:' + k + ';'; return delete t[k]; }, \
+           ownKeys: function (t) { return ['a', 'virtual']; } \
+         }); \
+         var got = p.a; \
+         var virt = p.virtual; \
+         p.b = 5; \
+         var doubled = target.b; \
+         var hasHidden = 'hidden' in p; \
+         var hasA = 'a' in p; \
+         var own = Reflect.ownKeys(p).join(','); \
+         var delOk = delete p.a; \
+         var delGone = !('a' in target); \
+         var keys = Object.keys(p).join(','); \
+         var fn = new Proxy(function (x) { return x + 1; }, { apply: function (t, thisArg, args) { return t.apply(thisArg, args) * 10; } }); \
+         var applied = fn(2); \
+         function C(n) { this.n = n; } \
+         var PC = new Proxy(C, { construct: function (t, args) { return new t(args[0] + 1); } }); \
+         var made = new PC(4); \
+         var ea = new Proxy([], {}); \
+         var ta = new Proxy([1, 2], {}); \
+         [typeof p, log, got, virt, doubled, hasHidden, hasA, own, delOk, delGone, keys, \
+          applied, made.n, made instanceof C, Array.isArray(ea), ta.length].join('|')",
+    );
+    assert_eq!(
+        v.to_string(),
+        "object|get:a;get:virtual;set:b;del:a;|1|42|10|true|true|a,virtual|true|true|a,virtual|30|5|true|true|2"
+    );
+}
+
+#[test]
+fn proxy_built_inline_in_an_array_literal() {
+    // The proxy wrapper of an array literal keeps the target's `length`.
+    let v = eval(
+        "var p = new Proxy({ a: 1 }, {}); \
+         [typeof p, Array.isArray(new Proxy([], {})), new Proxy([1, 2], {}).length].join('|')",
+    );
+    assert_eq!(v.to_string(), "object|true|2");
+}
+
+#[test]
+fn proxy_state_is_not_shared_with_a_recycled_object() {
+    // A proxy's target/handler must belong to it alone: a freed object's
+    // address can be reused by the next allocation (here a fresh array
+    // literal), which must not inherit anyone's traps.
+    let v = eval(
+        "var trapped = 0; var leaked = 0; \
+         for (var i = 0; i < 200; i = i + 1) { \
+           var t = {}; t.a = i; \
+           var p = new Proxy(t, { get: function (x, k) { return 'T'; } }); \
+           if (p.a === 'T') { trapped = trapped + 1; } \
+           p = null; \
+           var fresh = [1, 2, 3]; \
+           if (fresh.length !== 3 || fresh.join(',') !== '1,2,3' || fresh.a !== undefined) { \
+             leaked = leaked + 1; \
+           } \
+         } \
+         trapped + '-' + leaked",
+    );
+    assert_eq!(v.to_string(), "200-0");
+}
+
+#[test]
+fn intl_collator_and_number_format() {
+    let v = eval(
+        "var nf = new Intl.NumberFormat('en-US'); \
+         var fixed = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); \
+         var money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }); \
+         var jpy = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'JPY' }); \
+         var pct0 = new Intl.NumberFormat('en-US', { style: 'percent' }); \
+         var pct1 = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1 }); \
+         var plain = new Intl.NumberFormat('en-US', { useGrouping: false }); \
+         var ro = nf.resolvedOptions(); \
+         var c = new Intl.Collator(); \
+         var b = new Intl.Collator('en', { sensitivity: 'base' }); \
+         var ac = new Intl.Collator('fr', { sensitivity: 'accent' }); \
+         var nu = new Intl.Collator(undefined, { numeric: true }); \
+         var ip = new Intl.Collator(undefined, { ignorePunctuation: true }); \
+         var co = b.resolvedOptions(); \
+         [typeof Intl.Collator, \
+          typeof Intl.NumberFormat, \
+          c.compare('a', 'b') < 0, \
+          c.compare('x', 'x') === 0, \
+          c.compare('a', 'A') === 0 ? 'x' : 'y', \
+          b.compare('a', 'A') === 0, \
+          b.compare('e', 'é') === 0, \
+          ac.compare('e', 'é') < 0, \
+          ac.compare('a', 'A') === 0, \
+          nu.compare('file2', 'file10') < 0, \
+          nu.compare('a1', 'a01') === 0, \
+          ip.compare('a-b', 'ab') === 0, \
+          c.compare('a-b', 'ab') === 0, \
+          co.sensitivity, co.numeric, typeof co.locale, \
+          Intl.Collator.supportedLocalesOf(['fr', 'en']).length, \
+          nf.format(1234567.891), nf.format(-1234.5), \
+          fixed.format(5), money.format(1234.4), jpy.format(1234), \
+          pct0.format(0.256), pct1.format(0.256), plain.format(1234.5), \
+          ro.style + '/' + ro.useGrouping + '/' + ro.maximumFractionDigits, \
+          typeof nf.format].join('|')",
+    );
+    assert_eq!(
+        v.to_string(),
+        "function|function|true|true|y|true|true|true|true|true|true|true|false|base|false|string|2|1,234,567.891|-1,234.5|5.00|$1,234.40|¥1,234|26%|25.6%|1234.5|decimal/true/3|function"
+    );
+}
+
+#[test]
+fn reflect_get_set_has_ownkeys_delete_apply_construct_define() {
+    let v = eval(
+        "var src = { a: 1 }; \
+         var child = Object.create(src); \
+         var g = Reflect.get(child, 'a'); \
+         var target = { x: 1 }; \
+         var setOk = Reflect.set(target, 'y', 2); \
+         var readY = target.y; \
+         var arr = [10, 20]; \
+         Reflect.set(arr, 0, 11); \
+         var hasOwn = Reflect.has(target, 'y'); \
+         var hasInherited = Reflect.has(child, 'a'); \
+         var hasMissing = Reflect.has(child, 'zz'); \
+         var arrHasLength = Reflect.has(arr, 'length'); \
+         var arrHasIndex = Reflect.has(arr, '1'); \
+         var keys = Reflect.ownKeys({ k: 1 }).join(','); \
+         var sym = Symbol('s'); \
+         var holder = { shown: 1 }; \
+         holder[sym] = 2; \
+         var own = Reflect.ownKeys(holder); \
+         var delTarget = { d: 1 }; \
+         var delOk = Reflect.deleteProperty(delTarget, 'd'); \
+         var delGone = !('d' in delTarget); \
+         var sum = Reflect.apply(function (x, y) { return this.base + x + y; }, { base: 10 }, [1, 2]); \
+         function Point(n) { this.n = n * 2; } \
+         var pt = Reflect.construct(Point, [5]); \
+         var dpTarget = {}; \
+         var dpOk = Reflect.defineProperty(dpTarget, 'g', { get: function () { return 42; } }); \
+         var dpData = Reflect.defineProperty(dpTarget, 'v', { value: 7 }); \
+         typeof Reflect.get + '|' + g + '|' + setOk + '|' + readY + '|' + arr[0] \
+           + '|' + hasOwn + '|' + hasInherited + '|' + hasMissing \
+           + '|' + arrHasLength + '|' + arrHasIndex + '|' + keys \
+           + '|' + own.length + '|' + (own[1] === sym) \
+           + '|' + delOk + '|' + delGone + '|' + sum \
+           + '|' + pt.n + '|' + (pt instanceof Point) \
+           + '|' + dpOk + '|' + dpTarget.g + '|' + dpData + '|' + dpTarget.v \
+           + '|' + Object.keys(Reflect).length",
+    );
+    assert_eq!(
+        v.to_string(),
+        "function|1|true|2|11|true|true|false|true|true|k|2|true|true|true|13|10|true|true|42|true|7|8"
+    );
+}
+
+#[test]
+fn a_member_read_does_not_hit_a_recycled_object_address() {
+    // The inline cache used to key on the object's *address* and its write
+    // version. A short-lived object's address is handed to the next allocation,
+    // whose version is also 0, so the cache served the dead object's property —
+    // two consecutive `e.name` reads in an observer callback returned the first
+    // error's name. Found from `swiftforge-webapi/tests/observers.rs`; the fix is
+    // `Object::uid`, a creation counter the cache keys on instead.
+    let v = eval(
+        "var bad = 0; \
+         for (var i = 0; i < 400; i++) { \
+             var o = { name: 'v' + i }; \
+             if (o.name !== 'v' + i) bad = bad + 1; \
+         } \
+         bad",
+    );
+    assert_eq!(v.to_string(), "0");
+}
+
+#[test]
+fn array_of_builds_from_its_arguments() {
+    let v = eval(
+        "var a = Array.of(1, 2, 3); \
+         var one = Array.of(7); \
+         var none = Array.of(); \
+         var nested = Array.of('a', [1, 2], undefined); \
+         typeof Array.of + '|' + a.join(',') + '|' + (a.length === 3) \
+           + '|' + one.length + '|' + one[0] + '|' + none.length \
+           + '|' + (one.length !== new Array(7).length) \
+           + '|' + nested.length + '|' + nested[1].length \
+           + '|' + (nested[2] === undefined) + '|' + Array.isArray(none)",
+    );
+    assert_eq!(
+        v.to_string(),
+        "function|1,2,3|true|1|7|0|true|3|2|true|true"
+    );
+}
+
+#[test]
+fn weak_map_and_set_store_by_identity() {
+    let v = eval(
+        "var a = {n: 1}, b = {n: 1}; \
+         var wm = new WeakMap(); \
+         var r = wm.set(a, 'va').set(b, 'vb'); \
+         var s1 = wm.get(a) + '|' + wm.get(b) + '|' + wm.has({n: 1}) + '|' + (r === wm); \
+         wm.set(a, 'wa'); \
+         var s2 = wm.get(a) + '|' + wm.delete(a) + '|' + wm.delete(a) + '|' \
+                  + wm.has(a) + '|' + wm.get(b); \
+         var ws = new WeakSet(); \
+         var r2 = ws.add(a).add(a); \
+         var s3 = ws.has(a) + '|' + ws.has({n: 1}) + '|' + (r2 === ws) + '|' \
+                  + ws.delete(a) + '|' + ws.has(a); \
+         var wm2 = new WeakMap([[a, 1], [b, 2]]); \
+         var ws2 = new WeakSet([a, b]); \
+         var s4 = wm2.get(a) + '/' + wm2.get(b) + '|' + ws2.has(a) + '|' \
+                  + ws2.has(b) + '|' + ws2.has({n: 1}) + '|' \
+                  + (new WeakMap() === new WeakMap()); \
+         var summary = s1 + ' ' + s2 + ' ' + s3 + ' ' + s4; \
+         summary",
+    );
+    assert_eq!(
+        v.to_string(),
+        "va|vb|false|true wa|true|false|false|vb true|false|true|true|false \
+         1/2|true|true|false|false"
+    );
+}
+
+#[test]
+fn typed_arrays_buffers_and_data_view() {
+    let v = eval(
+        "var u = new Uint8Array([300, -1, 1.7]); \
+         var s1 = u.join(',') + '|' + u.length + '|' + u.byteLength \
+                  + '|' + Uint8Array.BYTES_PER_ELEMENT; \
+         u[0] = 256; \
+         var i8 = new Int8Array([200]); \
+         var f32 = new Float32Array([0.1]); \
+         var cl = new Uint8ClampedArray([300, -5, 1.5, 2.5]); \
+         var s2 = u[0] + '|' + i8[0] + '|' + (f32[0] === 0.10000000149011612) \
+                  + '|' + cl.join(','); \
+         var u16 = new Uint16Array(3); \
+         u16.set([7, 8], 1); \
+         var s3 = u16.join(',') + '|' + u16.subarray(1, 3).join(',') \
+                  + '|' + u16.subarray(1).byteLength; \
+         var buf = new ArrayBuffer(8); \
+         var dv = new DataView(buf); \
+         dv.setUint16(0, 4660); \
+         var s4 = dv.getUint8(0) + '|' + dv.getUint16(0) + '|' + dv.getUint16(0, true) \
+                  + '|' + dv.byteLength + '|' + buf.byteLength; \
+         dv.setInt32(0, -2); \
+         var s5 = dv.getInt32(0) + '|' + ArrayBuffer.isView(dv) + '|' \
+                  + ArrayBuffer.isView(buf); \
+         dv.setFloat64(0, 1.5); \
+         var s6 = dv.getFloat64(0) + '|' + buf.slice(1, 3).byteLength; \
+         var s7 = new Uint8Array(buf).join(','); \
+         var summary = [s1, s2, s3, s4, s5, s6, s7].join(' '); \
+         summary",
+    );
+    assert_eq!(
+        v.to_string(),
+        "44,255,1|3|3|1 0|-56|true|255,0,2,2 0,7,8|7,8|4 18|4660|13330|8|8 \
+         -2|true|false 1.5|2 63,248,0,0,0,0,0,0"
+    );
+}
+
+#[test]
 fn regexp_groups_lookaround_and_replace_callback() {
     let v = eval(
         "var m = /(\\d{4})-(\\d{2})/.exec('on 2023-12!'); \
@@ -673,3 +1863,118 @@ fn dynamic_import_resolves_the_module_namespace() {
     assert_eq!(v.to_string(), "14|function|dyn|TypeError: module not found: nope");
 }
 
+
+#[test]
+fn intl_date_time_format() {
+    let v = eval(
+        "var d = new Date(Date.UTC(2023, 11, 25, 9, 30, 0)); \
+         var en = new Intl.DateTimeFormat('en-US'); \
+         var enFull = new Intl.DateTimeFormat('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }); \
+         var fr = new Intl.DateTimeFormat('fr-FR'); \
+         var frFull = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }); \
+         var time = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit' }); \
+         var dt = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: '2-digit', day: '2-digit', hour: 'numeric', minute: '2-digit' }); \
+         var h24 = new Intl.DateTimeFormat('fr-FR', { hour: 'numeric', minute: '2-digit' }); \
+         var short = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'short', day: 'numeric' }); \
+         var ps = short.formatToParts(d); \
+         var ro = new Intl.DateTimeFormat('fr-FR', { month: 'long' }).resolvedOptions(); \
+         var err = 'none'; \
+         try { en.format(new Date(NaN)); } catch (e) { err = 'threw'; } \
+         [typeof Intl.DateTimeFormat, en.format(d), enFull.format(d), fr.format(d), frFull.format(d), \
+          time.format(d), dt.format(d), h24.format(d), ps.length, ps[0].type + ':' + ps[0].value, \
+          ps[2].value, ro.locale + '/' + ro.month + '/' + ro.timeZone + '/' + ro.hour12, err].join('|')",
+    );
+    assert_eq!(
+        v.to_string(),
+        "function|12/25/2023|Monday, December 25, 2023|25/12/2023|lundi 25 décembre 2023|9:30:00 AM|12/25/2023, 9:30 AM|9:30|5|month:Dec|25|fr-FR/long/UTC/undefined|threw"
+    );
+}
+
+#[test]
+fn intl_date_time_format_supported_locales_and_current_time() {
+    // Two paths the formatting test above does not touch: the shared
+    // `supportedLocalesOf`, and `format()` reading the clock when no argument
+    // is given (`format(undefined)` takes the same branch).
+    let v = eval(
+        "var en = new Intl.DateTimeFormat('en-US'); \
+         var shape = /^\\d{1,2}\\/\\d{1,2}\\/\\d{4}$/; \
+         [Intl.DateTimeFormat.supportedLocalesOf(['fr-FR', 'en-GB']).join(','), \
+          Intl.DateTimeFormat.supportedLocalesOf().length, \
+          typeof Intl.DateTimeFormat.supportedLocalesOf, \
+          shape.test(en.format()), shape.test(en.format(undefined)), \
+          en.format() === en.format(new Date())].join('|')",
+    );
+    assert_eq!(v.to_string(), "fr-FR,en-GB|0|function|true|true|true");
+}
+
+#[test]
+fn intl_date_time_styles() {
+    let v = eval(
+        "var d = new Date(Date.UTC(2023, 11, 25, 9, 30, 0)); \
+         var f = function (locale, opts) { return new Intl.DateTimeFormat(locale, opts).format(d); }; \
+         var ro = new Intl.DateTimeFormat('en-US', { timeStyle: 'long' }).resolvedOptions(); \
+         var err = 'none'; \
+         try { new Intl.DateTimeFormat('en-US', { dateStyle: 'tiny' }); } catch (e) { err = 'threw'; } \
+         [f('en-US', { dateStyle: 'full' }), f('en-US', { dateStyle: 'long' }), \
+          f('en-US', { dateStyle: 'medium' }), f('en-US', { dateStyle: 'short' }), \
+          f('fr-FR', { dateStyle: 'full' }), f('fr-FR', { dateStyle: 'long' }), \
+          f('fr-FR', { dateStyle: 'short' }), \
+          f('en-US', { timeStyle: 'short' }), f('en-US', { timeStyle: 'medium' }), \
+          f('en-US', { timeStyle: 'full' }), f('fr-FR', { timeStyle: 'short' }), \
+          f('fr-FR', { timeStyle: 'long' }), \
+          f('en-US', { dateStyle: 'medium', timeStyle: 'short' }), \
+          f('fr-FR', { dateStyle: 'long', timeStyle: 'short' }), \
+          ro.dateStyle + '/' + ro.timeStyle + '/' + ro.year + '/' + ro.hour12, err].join('|')",
+    );
+    assert_eq!(
+        v.to_string(),
+        "Monday, December 25, 2023|December 25, 2023|Dec 25, 2023|12/25/23|lundi 25 décembre 2023|25 décembre 2023|25/12/2023|9:30 AM|9:30:00 AM|9:30:00 AM UTC|09:30|09:30:00 UTC|Dec 25, 2023, 9:30 AM|25 décembre 2023 09:30|undefined/long/undefined/true|threw"
+    );
+}
+
+#[test]
+fn eval_runs_source_in_the_caller_scope() {
+    let v = eval(
+        "var x = 1; \
+         var direct = eval('x + 2'); \
+         eval('var y = 40'); \
+         eval('let z = 1'); \
+         var shadowed = 'outer'; \
+         eval('let shadowed = \"inner\";'); \
+         var helper = function () { var local = 5; return eval('local * 2'); }; \
+         function fromBlock() { { let inner = 1; eval('var blockVar = 7'); } return typeof blockVar + ':' + blockVar; } \
+         function nested() { function inner() { { let inner2 = 1; eval('var innerVar = 2'); } } inner(); return typeof innerVar; } \
+         function fromArrow() { var f = () => { { let t = 1; eval('var arrowVar = 5'); } return typeof arrowVar + ':' + arrowVar; }; var seen = f(); return seen + '/' + typeof arrowVar; } \
+         var indirect = (function () { var hidden = 7; var e = eval; return e('typeof hidden'); })(); \
+         var seq = eval('1; 2; 3'); \
+         var passthrough = eval(42); \
+         var err = 'none'; \
+         try { eval('var ='); } catch (e) { err = 'threw'; } \
+         [direct, y, helper(), indirect, seq, passthrough, typeof eval(), typeof eval('var q = 1'), \
+          typeof z, shadowed, eval('let w = 3; w * 2'), fromBlock(), nested(), typeof blockVar, \
+          fromArrow(), err, typeof eval].join('|')",
+    );
+    assert_eq!(
+        v.to_string(),
+        "3|40|10|undefined|3|42|undefined|undefined|undefined|outer|6|number:7|undefined|undefined|number:5/undefined|threw|function"
+    );
+}
+
+
+#[test]
+fn eval_in_a_module_top_level_stays_in_the_module() {
+    // A module body is a `var` frame of its own: an `eval` at its top level
+    // must not hoist into the global scope. The module reads its own binding
+    // (`number:3`) while the entry, which runs in the global scope, does not
+    // see it (`undefined`).
+    let v = eval_with_modules(
+        "var summary = 'pending'; \
+         import('m').then(function (m) { summary = m.seen + '/' + typeof moduleVar; }); \
+         summary",
+        &[(
+            "m",
+            "eval('var moduleVar = 3'); export const seen = typeof moduleVar + ':' + moduleVar;",
+        )],
+    );
+    assert_eq!(v.to_string(), "number:3/undefined");
+}

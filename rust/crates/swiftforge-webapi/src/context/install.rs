@@ -69,6 +69,9 @@ impl WebContext {
             history_obj: RefCell::new(None),
             history_state: RefCell::new(Value::Null),
             window: RefCell::new(None),
+            observers: RefCell::new(crate::observers::ObserverRegistry::default()),
+            layout: RefCell::new(None),
+            selection: RefCell::new(std::collections::HashMap::new()),
         });
         let ctx = WebContext {
             state: state.clone(),
@@ -135,6 +138,10 @@ impl WebContext {
             );
         }
         global.borrow_mut().define("console".to_string(), console);
+
+        // IntersectionObserver / ResizeObserver, flushed by the event loop
+        // after every pump (geometry from a real style + layout pass).
+        crate::observers::install(interp, &state);
 
         // window
         let window = Value::object();
@@ -322,6 +329,22 @@ impl WebContext {
             Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
                 |_i, _t, _a| Ok(Value::Undefined),
             )))),
+        );
+        // `Range`/`Selection`: ranges read the DOM the page already has (no
+        // layout, no rects), and the Selection is built on first use and kept by
+        // the state, so `document.getSelection()` and `window.getSelection()`
+        // return the same object, as a browser does.
+        let selection_state = self.state.clone();
+        let selection_handle = self.dom_handle.clone();
+        window.as_object().borrow_mut().set(
+            "getSelection",
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                Ok(crate::selection::current_selection(
+                    &selection_handle,
+                    &selection_state,
+                    0,
+                ))
+            })))),
         );
         *self.state.window.borrow_mut() = Some(window.clone());
         global
@@ -1231,44 +1254,8 @@ impl WebContext {
                 .borrow_mut()
                 .set(scroll_prop, Value::Number(0.0));
         }
-        // WeakMap and WeakSet are distinct: WeakMap has get/set/has/delete,
-        // WeakSet has add/has/delete. They must NOT share one object, or
-        // core-js feature detection (`new WeakSet().add`) throws. Mutators
-        // return the instance so chaining (`set.add(x).add(y)`) works.
-        for name in ["WeakMap", "WeakSet"] {
-            let obj = Value::object();
-            let is_set = name == "WeakSet";
-            let noop = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
-                Ok(Value::Undefined)
-            }))));
-            let has = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
-                Ok(Value::Bool(false))
-            }))));
-            let del = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
-                Ok(Value::Bool(false))
-            }))));
-            let ret = obj.clone();
-            let chain = Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
-                Ok(ret.clone())
-            }))));
-            if let Value::Object(o) = &obj {
-                o.borrow_mut().set("has", has);
-                o.borrow_mut().set("delete", del);
-                if is_set {
-                    o.borrow_mut().set("add", chain);
-                } else {
-                    o.borrow_mut().set("get", noop);
-                    o.borrow_mut().set("set", chain);
-                }
-            }
-            let ctor_obj = obj.clone();
-            global.borrow_mut().define(
-                name.to_string(),
-                Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
-                    Ok(ctor_obj.clone())
-                })))),
-            );
-        }
+        // WeakMap and WeakSet are real collections from the JS crate
+        // (`runtime/builtins/sets.rs`), installed with the other builtins.
         let sheet = Value::object();
         if let Value::Object(o) = &sheet {
             o.borrow_mut().set(
@@ -1336,45 +1323,6 @@ impl WebContext {
                 .define(name.to_string(), event_ctor(name));
         }
 
-        // RegExp (small self-built matcher: classes, escapes, quantifiers,
-        // anchors, alternation). Real suite code uses `.source`, `.test()`
-        // and regex replacement.
-        global.borrow_mut().define(
-            "RegExp".to_string(),
-            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
-                |_i, _t, a| {
-                    let pattern = a.first().map(|v| v.to_string()).unwrap_or_default();
-                    let flags = a.get(1).map(|v| v.to_string()).unwrap_or_default();
-                    let obj = Value::object();
-                    if let Value::Object(o) = &obj {
-                        o.borrow_mut().set("__isRegExp", Value::Bool(true));
-                        o.borrow_mut().set("source", Value::string(pattern.clone()));
-                        o.borrow_mut().set("flags", Value::string(flags));
-                        o.borrow_mut().set("lastIndex", Value::Number(0.0));
-                        o.borrow_mut().set(
-                            "test",
-                            Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
-                                move |_i2, t2, a2| {
-                                    let src = match &t2 {
-                                        Value::Object(o) => o
-                                            .borrow()
-                                            .get("source")
-                                            .map(|v| v.to_string())
-                                            .unwrap_or_default(),
-                                        _ => String::new(),
-                                    };
-                                    let text =
-                                        a2.first().map(|v| v.to_string()).unwrap_or_default();
-                                    Ok(Value::Bool(swiftforge_js::regex::test(&src, &text)))
-                                },
-                            )))),
-                        );
-                    }
-                    Ok(obj)
-                },
-            )))),
-        );
-
         // setTimeout / setInterval / clearTimeout / clearInterval / queueMicrotask
         let state = self.state.clone();
         global.borrow_mut().define(
@@ -1438,19 +1386,12 @@ impl WebContext {
                 Ok(a.first().cloned().unwrap_or(Value::Undefined))
             })))),
         );
-        // Proxy: passthrough (returns the target). TanStack Query uses it to
-        // track property access; a passthrough is functionally correct (it just
-        // skips the re-render tracking optimization).
-        global.borrow_mut().define(
-            "Proxy".to_string(),
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, args| {
-                Ok(args.first().cloned().unwrap_or(Value::Undefined))
-            })))),
-        );
-        // Reflect: minimal implementation over the interpreter's member access.
-        global
-            .borrow_mut()
-            .define("Reflect".to_string(), Value::object());
+        // Proxy comes from the JS crate
+        // (`runtime/builtins/proxy.rs::install_proxy`), with real traps;
+        // defining a passthrough here would shadow it.
+        // Reflect is installed by the JS crate
+        // (`runtime/builtins/object.rs::install_reflect`); defining a bare
+        // object here would shadow the real one.
 
         // jQuery: minimal stub so jQuery/Backbone bundles load. Full jQuery is
         // not implemented; this provides a callable `jQuery`/`$` that returns a

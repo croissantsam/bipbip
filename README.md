@@ -58,18 +58,28 @@ The engine build writes `rust/target/swiftforge/libswiftforge_ffi.a` and
 generated header via a bridging header.
 
 `build-app.sh` also copies `swiftforge-renderer` into
-`SwiftForge.app/Contents/Resources`, the binary the shell runs when the
-out-of-process engine is selected (ADR 0010):
+`SwiftForge.app/Contents/Resources`, the binary the shell runs for every page
+(ADR 0010):
 
 ```sh
-# render out of process: the page's engine runs in its own process
+# build, then run the bundle's binary with this shell's environment
 SF_RENDERER=1 ./scripts/build-app.sh --run
 ```
 
-Without `SF_RENDERER=1` the shell uses the in-process engine. `open` does not
-forward environment variables, so `build-app.sh --run` executes the bundle's
-binary directly when the flag is set. `SF_RENDERER_BIN=/path/to/swiftforge-renderer`
-overrides where the renderer is found.
+`open` does not forward environment variables, so `build-app.sh --run`
+executes the bundle's binary directly when a variable below is set.
+
+## Environment overrides
+
+The shell reads these at launch; without them nothing changes.
+
+| Variable | Effect |
+| --- | --- |
+| `SF_RENDERER=in-process` | Debug/test builds only: render in the shell process instead of spawning a renderer. A Release binary ignores it, and loads fail when no renderer starts. |
+| `SF_RENDERER_BIN=/path/to/swiftforge-renderer` | Where the renderer binary is found, before the bundle and the executable's directory. |
+| `SF_HOME=<url>` | The document a new tab opens instead of the built-in home page. |
+| `SF_DUMP=1` | After each frame, write `viewport`, `display_items`, `nodes`, `title` and the text runs to `/tmp/sf_dump.txt`. |
+| `SF_SMOKE=<path>` | Write what the surface shows after the first load (`overlay`, `nodes`, `message`) to that path, then quit. Used by `scripts/smoke-release.sh`. |
 
 ## Test
 
@@ -81,6 +91,15 @@ This is green by default. The Speedometer tests
 (`swiftforge-bench/tests/speedometer_es5.rs`, `speedometer_full.rs`) print a
 `SKIP` notice and pass when the official suite mirror is not present; mirror
 Speedometer 3.1 into `/tmp/speedo` to run them.
+
+The macOS unit tests run with `xcodebuild test` (scheme `SwiftForge`). The
+Release binary's fail-closed promise has its own smoke check:
+
+```sh
+# Release binary, SF_RENDERER=in-process, no renderer: must show the error
+# overlay and parse nothing in the shell process
+./scripts/smoke-release.sh
+```
 
 ## Layout
 

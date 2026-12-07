@@ -22,8 +22,8 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use swiftforge_ipc::{
-    Credentials, Direction, IpcError, Message, PipeTransport, QueryKind, QueryValue, Rect,
-    ResourceKind, TextRun, Transport,
+    Credentials, Direction, IpcError, LinkInfo, Message, PipeTransport, QueryKind, QueryValue,
+    Rect, ResourceKind, TextRun, Transport,
 };
 use swiftforge_origin::Site;
 
@@ -555,6 +555,19 @@ pub struct Session {
     frame_depth: usize,
     /// The documents embedding this one, outermost first (empty for a tab).
     ancestors: Vec<String>,
+}
+
+/// Whether a link target opens a tab in the embedder: `_blank` or a name (the
+/// shell keeps no named browsing contexts), while `_self`, `_parent` and
+/// `_top` stay in the document that was clicked.
+fn opens_in_new_tab(target: Option<&str>) -> bool {
+    let Some(target) = target.filter(|target| !target.is_empty()) else {
+        return false;
+    };
+    !matches!(
+        target.to_ascii_lowercase().as_str(),
+        "_self" | "_parent" | "_top"
+    )
 }
 
 impl Session {
@@ -1386,30 +1399,33 @@ impl Session {
     }
 
     /// Deliver a click to an isolated frame, at frame-local coordinates, and
-    /// keep that frame's process: a link it follows is loaded into it.
+    /// keep that frame's process. A link the frame may navigate is loaded into
+    /// it; a link that targets a new tab (see [`opens_in_new_tab`]) is returned
+    /// so the embedder opens it and the frame keeps its document.
     fn click_child(
         &mut self,
         node: u32,
         x: f32,
         y: f32,
         timeout: Duration,
-    ) -> Result<(), SessionError> {
+    ) -> Result<Option<LinkInfo>, SessionError> {
         self.focused_child = Some(node);
         let Some(child) = self.children.get_mut(&node) else {
-            return Ok(());
+            return Ok(None);
         };
         let local = QueryKind::Click {
             x: x - child.x as f32,
             y: y - child.y as f32,
         };
-        let followed = match child.session.query(local, timeout)? {
-            QueryValue::Text(url) => url,
-            _ => String::new(),
+        let link = match child.session.query(local, timeout)? {
+            QueryValue::Click(link) => link,
+            _ => return Ok(None),
         };
-        if !followed.is_empty() {
-            self.navigate_child(node, FrameRequest::get(followed));
+        if opens_in_new_tab(link.target.as_deref()) {
+            return Ok(Some(link));
         }
-        Ok(())
+        self.navigate_child(node, FrameRequest::get(link.url));
+        Ok(None)
     }
 
     /// Load a navigation the document asked for (`location.assign`) into this
@@ -1500,33 +1516,56 @@ impl Session {
         kind: QueryKind,
         timeout: Duration,
     ) -> Result<QueryValue, SessionError> {
-        // An isolated frame owns the input over its box: the click is delivered
-        // in the frame's own coordinates and, if it follows a link, the frame
-        // navigates — never the tab. There is no answer for the shell because
-        // nothing about the top document changed.
-        // The link a click in a frame followed lives in the frame's document,
-        // so its own policy is asked of the frame that answered the click.
-        if matches!(kind, QueryKind::TakeLinkNoreferrer) {
-            if let Some(node) = self.focused_child {
+        // An isolated frame owns the input over its box. A followed click is
+        // delivered in the frame's own coordinates: a link it may navigate is
+        // loaded there, while a link that names a tab (`_blank` or a name)
+        // comes back for the embedder to open. A new-tab click returns the
+        // frame's link without loading it.
+        // The pointer over an isolated frame belongs to the frame's document,
+        // so that document's `:hover` rules are the ones that apply. Its answer
+        // is kept for the repaint only: the top document previews links from its
+        // own layout, as the in-process engine does.
+        if let QueryKind::Pointer { x, y } = &kind {
+            if let Some(node) = self.child_at(*x, *y) {
                 if let Some(child) = self.children.get_mut(&node) {
-                    return child.session.query(kind.clone(), timeout);
+                    // The frame's document lays out from its own origin, so the
+                    // point is translated like a click's.
+                    let local = QueryKind::Pointer {
+                        x: *x - child.x as f32,
+                        y: *y - child.y as f32,
+                    };
+                    let changed = match child.session.query(local, timeout)? {
+                        QueryValue::Pointer { changed, .. } => changed,
+                        _ => false,
+                    };
+                    return Ok(QueryValue::Pointer {
+                        changed,
+                        link: None,
+                    });
                 }
             }
         }
-        // The pointer over an isolated frame belongs to the frame's document,
-        // so that document's `:hover` rules are the ones that apply.
-        if let QueryKind::Hover { x, y } = &kind {
+        // A new-tab click belongs to the frame under the point, but it opens a
+        // tab in the embedder: the frame answers with its link and keeps its
+        // document, unlike a followed click.
+        if let QueryKind::ClickInNewTab { x, y } = &kind {
             if let Some(node) = self.child_at(*x, *y) {
                 if let Some(child) = self.children.get_mut(&node) {
-                    return child.session.query(kind.clone(), timeout);
+                    let local = QueryKind::ClickInNewTab {
+                        x: *x - child.x as f32,
+                        y: *y - child.y as f32,
+                    };
+                    return child.session.query(local, timeout);
                 }
             }
         }
         if let QueryKind::Click { x, y } = &kind {
             match self.child_at(*x, *y) {
                 Some(node) => {
-                    self.click_child(node, *x, *y, timeout)?;
-                    return Ok(QueryValue::Null);
+                    return Ok(match self.click_child(node, *x, *y, timeout)? {
+                        Some(link) => QueryValue::Click(link),
+                        None => QueryValue::Null,
+                    });
                 }
                 // A click outside every frame takes the keyboard back.
                 None => self.focused_child = None,
@@ -1729,7 +1768,19 @@ pub fn full_damage(width: u32, height: u32) -> Rect {
 
 #[cfg(test)]
 mod tests {
-    use super::buffer_owner;
+    use super::{buffer_owner, opens_in_new_tab};
+
+    #[test]
+    fn only_targets_that_open_a_tab_do() {
+        assert!(!opens_in_new_tab(None));
+        assert!(!opens_in_new_tab(Some("")));
+        assert!(!opens_in_new_tab(Some("_self")));
+        assert!(!opens_in_new_tab(Some("_PARENT")));
+        assert!(!opens_in_new_tab(Some("_top")));
+        assert!(opens_in_new_tab(Some("_blank")));
+        assert!(opens_in_new_tab(Some("_BLANK")));
+        assert!(opens_in_new_tab(Some("results")));
+    }
 
     #[test]
     fn only_this_sessions_buffers_are_accepted() {

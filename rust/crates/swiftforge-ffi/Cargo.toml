@@ -8,6 +8,10 @@ repository.workspace = true
 [lib]
 name = "swiftforge_ffi"
 crate-type = ["staticlib", "rlib"]
+# This crate has no doc examples, so the doctest harness only recompiles it;
+# that no-op has hit stale dependency rlib paths (E0463) while another cargo
+# rebuilt the shared target dir. The integration tests cover this ABI.
+doctest = false
 
 [lints]
 workspace = true

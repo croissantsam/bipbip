@@ -153,4 +153,70 @@ impl Document {
             self.collect_text(child, out);
         }
     }
+
+    /// The text of the document's first `<title>` element.
+    ///
+    /// This is the document's title as a browser reports it: the element's text
+    /// content. An *element's* `title` is its `title` attribute, which is the
+    /// DOM binding's business, not this one.
+    ///
+    /// Contract: always a `String`, and `""` when the document has no
+    /// `<title>` element — an absent title is an empty title, not a missing
+    /// value. That is what the web platform reports (the binding surfaces this
+    /// as `document.title === ''`, never `undefined`), so callers compare the
+    /// string directly instead of unwrapping an `Option`.
+    pub fn title(&self) -> String {
+        self.find_element("title")
+            .map(|id| self.text_content(id))
+            .unwrap_or_default()
+    }
+
+    /// Set the document's title, creating the `<title>` element — and the
+    /// `<head>` and `<html>` it needs — when the document has none, as the
+    /// HTML spec's `title` setter does.
+    pub fn set_title(&mut self, title: &str) {
+        let target = match self.find_element("title") {
+            Some(id) => id,
+            None => {
+                let head = self.head_or_create();
+                let id = self.create_element("title");
+                self.append(head, id);
+                id
+            }
+        };
+        let children: Vec<NodeId> = self.node(target).children().to_vec();
+        for child in children {
+            self.remove(child);
+        }
+        let text = self.create_text(title);
+        self.append(target, text);
+    }
+
+    /// The first element with `tag` in the document, in tree order.
+    fn find_element(&self, tag: &str) -> Option<NodeId> {
+        self.descendants(self.root()).into_iter().find(|&id| {
+            let node = self.node(id);
+            node.kind() == crate::node::NodeKind::Element && node.tag() == Some(tag)
+        })
+    }
+
+    /// The document's `<head>`, created under an `<html>` element that is
+    /// created too when the document has neither.
+    fn head_or_create(&mut self) -> NodeId {
+        if let Some(head) = self.find_element("head") {
+            return head;
+        }
+        let html = match self.find_element("html") {
+            Some(html) => html,
+            None => {
+                let html = self.create_element("html");
+                let root = self.root();
+                self.append(root, html);
+                html
+            }
+        };
+        let head = self.create_element("head");
+        self.append(html, head);
+        head
+    }
 }

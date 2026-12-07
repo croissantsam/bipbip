@@ -17,6 +17,75 @@ use swiftforge_page::{InteractivePage, Viewport};
 
 const GOOGLE_HTML: &str = include_str!("google_home.html");
 
+/// What an observer flush costs on a real page: nothing while the host has not
+/// republished a frame, and the delivery path itself when it has. Geometry comes
+/// from the page's own layout (the boxes it painted), so the numbers include a
+/// full page's box list (~2 000 nodes for this fixture).
+#[test]
+fn observer_flush_cost_on_the_google_home() {
+    use std::time::Instant;
+
+    let mut page = InteractivePage::new(
+        GOOGLE_HTML,
+        Viewport {
+            width: 1024.0,
+            height: 768.0,
+        },
+    );
+    page.set_max_nodes(200_000);
+    page.render();
+    page.run_script(
+        "window.__obs = 0;\
+         var io = new IntersectionObserver(function(entries) { window.__obs += entries.length; });\
+         io.observe(document.body);",
+    )
+    .expect("observer script");
+    page.flush_observers();
+    let delivered = page
+        .run_script("window.__obs")
+        .expect("read counter")
+        .to_string();
+    assert_eq!(delivered, "1", "the first flush must report the observed body");
+
+    // Unchanged frame: one revision comparison, no work.
+    const IDLE: u32 = 200;
+    let t = Instant::now();
+    for _ in 0..IDLE {
+        page.flush_observers();
+    }
+    let idle = t.elapsed();
+    let after_idle = page
+        .run_script("window.__obs")
+        .expect("read counter")
+        .to_string();
+    assert_eq!(after_idle, "1", "an unchanged frame must not report again");
+
+    // Republished frames (render + flush) against the same renders with no
+    // observer, so the delta is the observer path and not the render.
+    const FRAMES: u32 = 10;
+    let t = Instant::now();
+    for _ in 0..FRAMES {
+        page.render();
+        page.flush_observers();
+    }
+    let with_observers = t.elapsed();
+
+    page.run_script("io.disconnect();").ok();
+    let t = Instant::now();
+    for _ in 0..FRAMES {
+        page.render();
+    }
+    let without = t.elapsed();
+
+    println!(
+        "observer flush on google: idle={:.0}ns/flush, render+flush={:.2}ms/frame, render={:.2}ms/frame, observer delta={:.3}ms/frame",
+        idle.as_nanos() as f64 / f64::from(IDLE),
+        with_observers.as_secs_f64() * 1000.0 / f64::from(FRAMES),
+        without.as_secs_f64() * 1000.0 / f64::from(FRAMES),
+        (with_observers.as_secs_f64() - without.as_secs_f64()) * 1000.0 / f64::from(FRAMES),
+    );
+}
+
 #[test]
 fn google_home_loads_and_renders() {
     let vp = Viewport {

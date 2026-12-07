@@ -12,6 +12,12 @@ fn cstr(s: &str) -> CString {
     CString::new(s).unwrap()
 }
 
+/// These tests exercise the in-process engine; production requires a renderer.
+fn in_process() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| std::env::set_var("SF_RENDERER", "in-process"));
+}
+
 #[test]
 fn engine_create_destroy() {
     let ua = cstr("test-agent");
@@ -33,6 +39,7 @@ fn null_engine_create_returns_null() {
 
 #[test]
 fn page_lifecycle() {
+    in_process();
     let ua = cstr("test-agent");
     let cfg = SFEngineConfig {
         user_agent: ua.as_ptr(),
@@ -40,6 +47,7 @@ fn page_lifecycle() {
     };
     let engine = sf_engine_create(&cfg);
     assert!(!engine.is_null());
+    sf_engine_set_in_process_allowed(engine, true);
 
     let page = sf_page_create(engine);
     assert!(!page.is_null());
@@ -69,12 +77,14 @@ fn page_lifecycle() {
 
 #[test]
 fn double_destroy_page_is_error() {
+    in_process();
     let ua = cstr("x");
     let cfg = SFEngineConfig {
         user_agent: ua.as_ptr(),
         diagnostics: false,
     };
     let engine = sf_engine_create(&cfg);
+    sf_engine_set_in_process_allowed(engine, true);
     let page = sf_page_create(engine);
     let st1 = sf_page_destroy(engine, page);
     assert_eq!(st1.code, 0);
@@ -89,12 +99,14 @@ fn double_destroy_page_is_error() {
 
 #[test]
 fn invalid_utf8_url_reports_error() {
+    in_process();
     let ua = cstr("x");
     let cfg = SFEngineConfig {
         user_agent: ua.as_ptr(),
         diagnostics: false,
     };
     let engine = sf_engine_create(&cfg);
+    sf_engine_set_in_process_allowed(engine, true);
     let page = sf_page_create(engine);
     // 0xFF is invalid UTF-8.
     let bad = [b'/', 0xFF, 0x00];

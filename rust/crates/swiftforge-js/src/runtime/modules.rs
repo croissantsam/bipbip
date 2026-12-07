@@ -98,7 +98,7 @@ impl<'a> Interpreter<'a> {
         let program = crate::parser::parse(source)?;
         let exports = Value::object();
         let prev = self.module_exports.replace(exports.clone());
-        let env = Scope::new(Some(self.global.clone()));
+        let env = Scope::frame(Some(self.global.clone()));
         self.hoist(&program.body, &env);
         for stmt in &program.body {
             self.exec_stmt(stmt, &env)?;
@@ -120,7 +120,7 @@ impl<'a> Interpreter<'a> {
         let exports = Value::object();
         MODULE_CACHE.with(|c| c.borrow_mut().insert(url.to_string(), exports.clone()));
         let prev = self.module_exports.replace(exports.clone());
-        let env = Scope::new(Some(self.global.clone()));
+        let env = Scope::frame(Some(self.global.clone()));
         let program = crate::parser::parse(source)?;
         self.hoist(&program.body, &env);
         let mut err = None;

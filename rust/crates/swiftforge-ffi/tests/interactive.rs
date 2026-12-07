@@ -9,13 +9,21 @@ fn cstr(s: &str) -> CString {
     CString::new(s).unwrap()
 }
 
+/// These tests exercise the in-process engine; production requires a renderer.
+fn in_process() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| std::env::set_var("SF_RENDERER", "in-process"));
+}
+
 fn make_page() -> (*mut SFEngine, *mut SFPage) {
+    in_process();
     let ua = cstr("test");
     let cfg = SFEngineConfig {
         user_agent: ua.as_ptr(),
         diagnostics: false,
     };
     let engine = sf_engine_create(&cfg);
+    sf_engine_set_in_process_allowed(engine, true);
     let page = sf_page_create(engine);
     (engine, page)
 }
@@ -110,6 +118,7 @@ fn a_link_with_rel_noreferrer_reports_its_policy() {
     let mut navigation = SFNavigation {
         url: std::ptr::null(),
         referrer_policy: std::ptr::null(),
+        target: std::ptr::null(),
     };
     assert!(sf_page_click_navigation(page, 10.0, 10.0, &mut navigation));
     let target = unsafe { CStr::from_ptr(navigation.url) }
@@ -143,6 +152,7 @@ fn a_link_without_rel_noreferrer_names_no_policy() {
     let mut navigation = SFNavigation {
         url: std::ptr::null(),
         referrer_policy: std::ptr::null(),
+        target: std::ptr::null(),
     };
     assert!(sf_page_click_navigation(page, 10.0, 150.0, &mut navigation));
     let target = unsafe { CStr::from_ptr(navigation.url) }
@@ -153,6 +163,57 @@ fn a_link_without_rel_noreferrer_names_no_policy() {
     assert!(
         navigation.referrer_policy.is_null(),
         "a link without rel named a policy"
+    );
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}
+
+#[test]
+fn a_blank_link_reports_its_target_without_a_click() {
+    let (engine, page) = make_page();
+    let url = cstr(&format!(
+        "file://{}/../../../fixtures/link-target.html",
+        env!("CARGO_MANIFEST_DIR")
+    ));
+    assert_eq!(
+        sf_page_load_url(engine, page, url.as_ptr()).code,
+        0,
+        "{:?}",
+        last_err()
+    );
+
+    let mut link = SFNavigation {
+        url: std::ptr::null(),
+        referrer_policy: std::ptr::null(),
+        target: std::ptr::null(),
+    };
+    assert!(sf_page_pointer(page, 10.0, 10.0, &mut link));
+    let href = unsafe { CStr::from_ptr(link.url) }.to_str().unwrap();
+    assert!(href.ends_with("/next.html"), "unexpected link: {href}");
+    assert_eq!(
+        unsafe { CStr::from_ptr(link.target) }.to_str().unwrap(),
+        "_blank"
+    );
+
+    let mut plain = SFNavigation {
+        url: std::ptr::null(),
+        referrer_policy: std::ptr::null(),
+        target: std::ptr::null(),
+    };
+    assert!(sf_page_pointer(page, 10.0, 150.0, &mut plain));
+    assert!(plain.target.is_null(), "a link without target named one");
+
+    // Following the blank link carries the same target to the embedder.
+    let mut clicked = SFNavigation {
+        url: std::ptr::null(),
+        referrer_policy: std::ptr::null(),
+        target: std::ptr::null(),
+    };
+    assert!(sf_page_click_navigation(page, 10.0, 10.0, &mut clicked));
+    assert_eq!(
+        unsafe { CStr::from_ptr(clicked.target) }.to_str().unwrap(),
+        "_blank"
     );
 
     sf_page_destroy(engine, page);

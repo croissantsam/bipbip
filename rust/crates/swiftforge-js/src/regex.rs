@@ -3,7 +3,6 @@
 //! `.`, `*`, `+`, `?`, `{n,m}`, alternation, capturing/named groups and
 //! lookaround). No external regex dependency.
 
-#[derive(Clone, Debug)]
 enum ClassItem {
     Ch(char),
     Range(char, char),
@@ -15,7 +14,6 @@ enum ClassItem {
     NotSpace,
 }
 
-#[derive(Clone, Debug)]
 enum Atom {
     Lit(char),
     Any,
@@ -31,7 +29,6 @@ enum Atom {
     Look { ahead: bool, positive: bool, alts: Vec<Vec<Piece>> },
 }
 
-#[derive(Clone, Debug)]
 struct Piece {
     atom: Atom,
     min: usize,
@@ -42,7 +39,6 @@ struct Piece {
 type Caps = Vec<Option<(usize, usize)>>;
 
 /// One match: character spans, plus one span per capturing group.
-#[derive(Clone, Debug)]
 pub struct Match {
     pub start: usize,
     pub end: usize,
@@ -231,12 +227,8 @@ impl Parser {
     }
 
     fn escape(&mut self) -> Atom {
-        let c = if self.pos < self.chars.len() {
-            self.pos += 1;
-            self.chars[self.pos - 1]
-        } else {
-            '\\'
-        };
+        let c = self.peek().unwrap_or('\\');
+        self.pos += 1;
         match c {
             'd' | 'w' | 's' | 'D' | 'W' | 'S' => {
                 Atom::Class { neg: false, items: vec![escaped(c)] }
@@ -261,15 +253,14 @@ impl Parser {
             let first = if c == '\\' {
                 self.pos += 1;
                 let e = escaped(self.peek().unwrap_or('\\'));
-                if e_is_set(&e) {
-                    self.pos += 1;
-                    items.push(e);
-                    continue;
-                }
                 self.pos += 1;
+                // `\d`/`\w`/… is a set, not a range endpoint: keep it whole.
                 match e {
                     ClassItem::Ch(ch) => ch,
-                    _ => unreachable!(),
+                    set => {
+                        items.push(set);
+                        continue;
+                    }
                 }
             } else {
                 self.pos += 1;
@@ -343,10 +334,6 @@ impl Parser {
     }
 }
 
-fn e_is_set(e: &ClassItem) -> bool {
-    !matches!(e, ClassItem::Ch(_))
-}
-
 fn compile(pattern: &str) -> (Vec<Vec<Piece>>, Vec<Option<String>>) {
     let mut p = Parser::new(pattern);
     let alts = p.alts();
@@ -359,10 +346,10 @@ fn is_word_char(c: char) -> bool {
 
 /// Match a single atom at `pos`, recording captures for a capturing group.
 /// Anchors and lookarounds are handled by `rec` and never reach here.
-fn atom_once(atom: &Atom, text: &[char], pos: usize, ic: bool, caps: &mut Caps) -> Option<usize> {
+fn atom_once(atom: &Atom, text: &[char], pos: usize, ctx: Flags, caps: &mut Caps) -> Option<usize> {
     match atom {
         Atom::Lit(x) => {
-            if pos < text.len() && eq_char(text[pos], *x, ic) {
+            if pos < text.len() && eq_char(text[pos], *x, ctx.ic) {
                 Some(pos + 1)
             } else {
                 None
@@ -376,14 +363,14 @@ fn atom_once(atom: &Atom, text: &[char], pos: usize, ic: bool, caps: &mut Caps) 
             }
         }
         Atom::Class { neg, items } => {
-            if pos < text.len() && (class_matches(items, text[pos], ic) != *neg) {
+            if pos < text.len() && (class_matches(items, text[pos], ctx.ic) != *neg) {
                 Some(pos + 1)
             } else {
                 None
             }
         }
         Atom::Group { idx, alts } => {
-            let end = match_alts(alts, text, pos, ic, caps)?;
+            let end = match_alts(alts, text, pos, ctx, caps)?;
             if let Some(i) = idx {
                 if *i < caps.len() {
                     caps[*i] = Some((pos, end));
@@ -399,12 +386,12 @@ fn match_alts(
     alts: &[Vec<Piece>],
     text: &[char],
     pos: usize,
-    ic: bool,
+    ctx: Flags,
     caps: &mut Caps,
 ) -> Option<usize> {
     for alt in alts {
         let saved = caps.clone();
-        if let Some(end) = match_pieces(alt, text, pos, ic, caps) {
+        if let Some(end) = match_pieces(alt, text, pos, ctx, caps) {
             return Some(end);
         }
         *caps = saved;
@@ -412,33 +399,46 @@ fn match_alts(
     None
 }
 
+/// The flags the matcher itself reads; the rest (how the scan starts, whether
+/// it is stateful) are decided where the scan begins.
+#[derive(Clone, Copy)]
+pub(crate) struct Flags {
+    pub(crate) ic: bool,
+    /// `m`: `^`/`$` assert at line ends as well as at the string ends.
+    pub(crate) multiline: bool,
+}
+
 /// Try to match `pieces` starting at character index `pos`. Returns the end
 /// index on success and leaves the captures of that path in `caps`.
-fn match_pieces(pieces: &[Piece], text: &[char], pos: usize, ic: bool, caps: &mut Caps) -> Option<usize> {
+fn match_pieces(pieces: &[Piece], text: &[char], pos: usize, ctx: Flags, caps: &mut Caps) -> Option<usize> {
     if pieces.is_empty() {
         return Some(pos);
     }
     let piece = &pieces[0];
     match &piece.atom {
         Atom::Look { ahead, positive, alts } => {
-            let hit = look_ok(*ahead, alts, text, pos, ic, caps.len());
+            let hit = look_ok(*ahead, alts, text, pos, ctx);
             return if hit == *positive {
-                match_pieces(&pieces[1..], text, pos, ic, caps)
+                match_pieces(&pieces[1..], text, pos, ctx, caps)
             } else {
                 None
             };
         }
         Atom::Start => {
-            if pos != 0 {
+            // `m` makes `^` a line start: the string start, or just after `\n`.
+            let at_start = pos == 0 || (ctx.multiline && pos > 0 && text[pos - 1] == '\n');
+            if !at_start {
                 return None;
             }
-            return match_pieces(&pieces[1..], text, pos, ic, caps);
+            return match_pieces(&pieces[1..], text, pos, ctx, caps);
         }
         Atom::End => {
-            if pos != text.len() {
+            // `m` makes `$` a line end: the string end, or just before `\n`.
+            let at_end = pos == text.len() || (ctx.multiline && pos < text.len() && text[pos] == '\n');
+            if !at_end {
                 return None;
             }
-            return match_pieces(&pieces[1..], text, pos, ic, caps);
+            return match_pieces(&pieces[1..], text, pos, ctx, caps);
         }
         Atom::WordBoundary(want) => {
             let left = pos > 0 && is_word_char(text[pos - 1]);
@@ -446,7 +446,7 @@ fn match_pieces(pieces: &[Piece], text: &[char], pos: usize, ic: bool, caps: &mu
             if (left != right) != *want {
                 return None;
             }
-            return match_pieces(&pieces[1..], text, pos, ic, caps);
+            return match_pieces(&pieces[1..], text, pos, ctx, caps);
         }
         _ => {}
     }
@@ -457,7 +457,7 @@ fn match_pieces(pieces: &[Piece], text: &[char], pos: usize, ic: bool, caps: &mu
         let mut p = pos;
         let mut ok = true;
         for _ in 0..count {
-            match atom_once(&piece.atom, text, p, ic, caps) {
+            match atom_once(&piece.atom, text, p, ctx, caps) {
                 Some(e) => p = e,
                 None => {
                     ok = false;
@@ -466,7 +466,7 @@ fn match_pieces(pieces: &[Piece], text: &[char], pos: usize, ic: bool, caps: &mu
             }
         }
         if ok {
-            if let Some(end) = match_pieces(&pieces[1..], text, p, ic, caps) {
+            if let Some(end) = match_pieces(&pieces[1..], text, p, ctx, caps) {
                 return Some(end);
             }
         }
@@ -478,37 +478,46 @@ fn match_pieces(pieces: &[Piece], text: &[char], pos: usize, ic: bool, caps: &mu
     }
 }
 
-/// Whether a lookaround assertion holds at `pos`. Captures made inside a
-/// lookaround are discarded: the assertion is zero-width.
-fn look_ok(ahead: bool, alts: &[Vec<Piece>], text: &[char], pos: usize, ic: bool, ncaps: usize) -> bool {
+/// Whether a lookaround assertion holds at `pos`. Captures made inside an
+/// assertion are discarded (a documented limit), so the scratch capture list
+/// stays empty and `atom_once` drops them through its bounds check.
+fn look_ok(ahead: bool, alts: &[Vec<Piece>], text: &[char], pos: usize, ctx: Flags) -> bool {
     if ahead {
-        let mut scratch = vec![None; ncaps];
-        match_alts(alts, text, pos, ic, &mut scratch).is_some()
-    } else {
-        let mut hit = false;
-        for start in 0..=pos {
-            let mut scratch = vec![None; ncaps];
-            if match_alts(alts, text, start, ic, &mut scratch) == Some(pos) {
-                hit = true;
-                break;
-            }
-        }
-        hit
+        return match_alts(alts, text, pos, ctx, &mut Caps::new()).is_some();
     }
+    (0..=pos).any(|start| match_alts(alts, text, start, ctx, &mut Caps::new()) == Some(pos))
 }
 
 /// All (leftmost, non-overlapping) matches with their capture spans, honoring
 /// the `i` flag; all matches when `all`, otherwise just the first.
 pub fn find(pattern: &str, flags: &str, text: &str, all: bool) -> Vec<Match> {
+    find_from(pattern, flags, text, 0, all)
+}
+
+/// `find`, scanning from a character offset: how a `g` regex honors
+/// `lastIndex`. `^` still means the start of `text`, not of the scan (JS
+/// without the `m` flag).
+pub fn find_from(
+    pattern: &str,
+    flags: &str,
+    text: &str,
+    from: usize,
+    all: bool,
+) -> Vec<Match> {
     let (alts, names) = compile(pattern);
     let chars: Vec<char> = text.chars().collect();
-    let ic = flags.contains('i');
+    let ctx = Flags {
+        ic: flags.contains('i'),
+        multiline: flags.contains('m'),
+    };
+    // `y`: every attempt starts exactly at `from` and never scans forward.
+    let sticky = flags.contains('y');
     let ncaps = names.len();
     let mut out = Vec::new();
-    let mut pos = 0;
+    let mut pos = from.min(chars.len());
     while pos <= chars.len() {
         let mut caps: Caps = vec![None; ncaps];
-        match match_alts(&alts, &chars, pos, ic, &mut caps) {
+        match match_alts(&alts, &chars, pos, ctx, &mut caps) {
             Some(end) => {
                 out.push(Match { start: pos, end, groups: caps, names: names.clone() });
                 if !all {
@@ -516,7 +525,12 @@ pub fn find(pattern: &str, flags: &str, text: &str, all: bool) -> Vec<Match> {
                 }
                 pos = if end > pos { end } else { pos + 1 };
             }
-            None => pos += 1,
+            None => {
+                if sticky {
+                    break;
+                }
+                pos += 1;
+            }
         }
     }
     out
@@ -538,20 +552,21 @@ pub fn replace_with_flags(
     pattern: &str,
     flags: &str,
     text: &str,
+    from: usize,
     mut replacer: impl FnMut(&Match) -> String,
-) -> String {
-    let matches = find(pattern, flags, text, flags.contains('g'));
+) -> (String, Option<usize>) {
+    let matches = find_from(pattern, flags, text, from, flags.contains('g'));
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
     let mut last = 0;
+    let mut last_end = None;
+    // `find` yields non-overlapping matches in order, so they never go back.
     for m in matches {
-        if m.start < last {
-            continue;
-        }
         out.extend(chars[last..m.start].iter());
         out.push_str(&replacer(&m));
         last = m.end;
+        last_end = Some(m.end);
     }
     out.extend(chars[last..].iter());
-    out
+    (out, last_end)
 }

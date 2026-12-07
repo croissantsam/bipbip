@@ -314,7 +314,7 @@ impl Parser {
                             callee: Box::new(Expr::Arrow {
                                 params: Vec::new(),
                                 body: Box::new(ArrowBody::Block(vec![
-                                    Stmt::FunctionDecl { name: name.clone(), params, body, async_: false },
+                                    Stmt::FunctionDecl { name: name.clone(), params, body, async_: false, generator: false },
                                     Stmt::Return(Some(Expr::Ident(name))),
                                 ])),
                                 async_: false,
@@ -419,6 +419,8 @@ impl Parser {
                     } else {
                         false
                     };
+                    // Generator method: `{ *m(){} }`.
+                    let generator = self.eat(&TokenKind::Star);
                     // Computed key `[expr]: value` is encoded as a sentinel
                     // key with `[keyExpr, value]` as its value; the runtime
                     // evaluates the key expression.
@@ -471,6 +473,7 @@ impl Parser {
                             params,
                             body,
                             async_: async_,
+                            generator,
                         };
                         // `{ get x(){} }` / `{ set x(v){} }` with a static name:
                         // encode as an accessor sentinel so the runtime defines a
@@ -515,7 +518,7 @@ impl Parser {
                 // async function expression (async already consumed).
                 if *self.peek() == TokenKind::Function {
                     self.advance();
-                    self.eat(&TokenKind::Star);
+                    let generator = self.eat(&TokenKind::Star);
                     let name = match self.peek() {
                         TokenKind::Identifier(_) => match self.advance() {
                             TokenKind::Identifier(s) => Some(s),
@@ -530,6 +533,7 @@ impl Parser {
                         params,
                         body,
                         async_: true,
+                        generator,
                     })
                 } else {
                     Err(syntax("expected function after async"))
@@ -538,7 +542,7 @@ impl Parser {
             TokenKind::Function => {
                 // Function expression (the `function` token was consumed by
                 // `parse_primary`'s match).
-                self.eat(&TokenKind::Star); // generator
+                let generator = self.eat(&TokenKind::Star); // generator
                 let name = ident_like(self.peek()).map(|s| {
                     self.advance();
                     s
@@ -550,6 +554,7 @@ impl Parser {
                     params,
                     body,
                     async_: false,
+                    generator,
                 })
             }
             TokenKind::New => {

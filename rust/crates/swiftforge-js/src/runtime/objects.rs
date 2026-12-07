@@ -1,5 +1,49 @@
 use super::*;
 
+impl<'a> Interpreter<'a> {
+    /// The prototype a constructor value contributes: a function's canonical
+    /// prototype object, or the `prototype` property of a constructor held as a
+    /// plain object — the `Object` global is one.
+    pub(crate) fn ctor_prototype(&self, ctor: &Value) -> Option<Value> {
+        match ctor {
+            Value::Function(f) => Some(fn_proto_get_or_create(f)),
+            Value::Object(o) => o.borrow().get("prototype").cloned(),
+            _ => None,
+        }
+    }
+
+    /// An object's prototype — what `Object.getPrototypeOf` reports and what
+    /// `instanceof` walks: its own `proto` when one is set (`Some(Value::Null)`
+    /// is an explicit null), otherwise the prototype its class global carries,
+    /// and `null` for that class prototype itself, where the chain ends.
+    pub(crate) fn prototype_of(&self, o: &Rc<RefCell<Object>>) -> Value {
+        // The common case — an object with its own prototype — does not even
+        // read its class.
+        if let Some(proto) = o.borrow().proto.clone() {
+            return proto;
+        }
+        let class = o.borrow().class.clone();
+        let Some(ctor) = self.global.borrow().get(&class) else {
+            return Value::Null;
+        };
+        match self.ctor_prototype(&ctor) {
+            Some(proto) if !proto.strict_eq(&Value::Object(o.clone())) => proto,
+            _ => Value::Null,
+        }
+    }
+
+    /// Where a lookup's prototype chain starts: the object's own prototype,
+    /// else the one its class carries, and `None` when there is none — an
+    /// explicit null included. Member lookup and the `in` operator both start
+    /// here, so both agree with `Object.getPrototypeOf`.
+    pub(crate) fn chain_start(&self, o: &Rc<RefCell<Object>>) -> Option<Value> {
+        match self.prototype_of(o) {
+            Value::Null => None,
+            proto => Some(proto),
+        }
+    }
+}
+
 /// Array constructor with a prototype carrying generic methods that operate on
 /// `this` (so Array.prototype.indexOf.call(arr, x) works).
 pub(crate) fn array_ctor() -> Value {
@@ -31,7 +75,10 @@ pub(crate) fn array_ctor() -> Value {
     );
     let f = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::array(Vec::new()))))));
     if let Value::Function(fun) = &f {
-        set_fn_prop(fun, "prototype", proto.clone());
+        // No ``prototype`` static: `get_member` serves the canonical prototype
+        // object, which is the one the methods are copied into below and the one
+        // instances inherit from — one identity, so
+        // `Object.getPrototypeOf([]) === Array.prototype` holds.
         // Array.from(iterable)
         set_fn_prop(fun, "from", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
             let src = a.first().cloned().unwrap_or(Value::Undefined);
@@ -46,6 +93,11 @@ pub(crate) fn array_ctor() -> Value {
         set_fn_prop(fun, "isArray", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
             let is_array = matches!(a.first(), Some(Value::Object(o)) if o.borrow().is_array);
             Ok(Value::Bool(is_array))
+        })))));
+        // Array.of(...items): the arguments themselves become the elements, so
+        // `Array.of(7)` is a one-element array while `new Array(7)` is empty.
+        set_fn_prop(fun, "of", Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Ok(Value::array(a))
         })))));
     }
     // `Array.prototype` is materialised by `get_member` from FN_PROTOS, not

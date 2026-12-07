@@ -5,9 +5,11 @@
 //! fetched here through a [`FetcherBroker`] (identity, cookies, policy), and the
 //! renderer only ever receives bytes.
 //!
-//! Opt-in: `SF_RENDERER=1` selects this backend, `SF_RENDERER_BIN` overrides the
+//! Production always requires this backend; `SF_RENDERER_BIN` overrides the
 //! renderer's path (otherwise the app bundle's `Contents/Resources` and the
-//! executable's own directory are tried).
+//! executable's own directory are tried). Tests and development shells can opt
+//! into the in-process engine with `SF_RENDERER=in-process`, but only when
+//! their engine configuration allows it; production refuses that escape.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -15,7 +17,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use swiftforge_browser::{RendererCommand, ResourceReply, Session, SessionState};
-use swiftforge_ipc::{Credentials as IpcCredentials, QueryKind, QueryValue};
+use swiftforge_ipc::{Credentials as IpcCredentials, LinkInfo, QueryKind, QueryValue};
 use swiftforge_net::{Credentials, FetcherBroker, ResourceKind, UreqFetcher};
 
 /// How long one round-trip may take before it counts as a hang.
@@ -24,6 +26,12 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long `load` waits for isolated frames to paint before handing the
 /// parent's frame to the shell anyway: a slow frame must not block the tab.
 const FRAME_SETTLE: Duration = Duration::from_millis(250);
+
+/// What a pointer move produced: the repaint flag and the link under it.
+pub struct PointerResult {
+    pub changed: bool,
+    pub link: Option<LinkInfo>,
+}
 
 /// A page that lives in a renderer process.
 pub struct RemotePage {
@@ -230,34 +238,37 @@ impl RemotePage {
         }
     }
 
-    pub fn click(&mut self, x: f32, y: f32) -> Option<String> {
+    /// Follow the link at a viewport point; the answer carries its URL, policy
+    /// and target in one round-trip.
+    pub fn click(&mut self, x: f32, y: f32) -> Option<LinkInfo> {
         match self.ask(QueryKind::Click { x, y }) {
-            Ok(QueryValue::Text(url)) => Some(url),
+            Ok(QueryValue::Click(link)) => Some(link),
             _ => None,
         }
     }
 
-    /// Move the pointer to a viewport point in the renderer's document.
-    /// Returns whether the page repainted (`:hover` started or stopped
-    /// matching), in which case the new frame has been picked up.
-    pub fn hover(&mut self, x: f32, y: f32) -> bool {
-        let changed = matches!(
-            self.ask(QueryKind::Hover { x, y }),
-            Ok(QueryValue::Bool(true))
-        );
-        if changed {
-            let _ = self.wait_for_frame();
+    /// Resolve the link a new-tab click would open, without following it.
+    pub fn click_in_new_tab(&mut self, x: f32, y: f32) -> Option<LinkInfo> {
+        match self.ask(QueryKind::ClickInNewTab { x, y }) {
+            Ok(QueryValue::Click(link)) => Some(link),
+            _ => None,
         }
-        changed
     }
 
-    /// Whether the link the last click followed asked for `rel="noreferrer"`
-    /// in the renderer's document.
-    pub fn link_noreferrer(&mut self) -> bool {
-        matches!(
-            self.ask(QueryKind::TakeLinkNoreferrer),
-            Ok(QueryValue::Bool(true))
-        )
+    /// Move the pointer: whether the page repainted, and the link it landed on.
+    pub fn pointer(&mut self, x: f32, y: f32) -> PointerResult {
+        let result = match self.ask(QueryKind::Pointer { x, y }) {
+            Ok(QueryValue::Pointer { changed, link }) => PointerResult { changed, link },
+            _ => PointerResult {
+                changed: false,
+                link: None,
+            },
+        };
+        if result.changed {
+            // A repaint is waiting; pick its pixels up before the shell asks.
+            let _ = self.wait_for_frame();
+        }
+        result
     }
 
     /// Scroll the isolated frame under a viewport point by `dy` CSS pixels.

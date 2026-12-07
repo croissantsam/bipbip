@@ -23,6 +23,33 @@ impl<'a> Interpreter<'a> {
         match &f {
             Value::Function(func) => match func.as_ref() {
                 Function::Native(nf) => nf(self, this, args),
+                // Calling a `function*` only builds the generator: parameters
+                // are bound and declarations hoisted, but no body statement
+                // runs until the first `.next()`.
+                Function::User {
+                    name,
+                    params,
+                    body,
+                    closure,
+                    this: bound_this,
+                    async_,
+                    generator: true,
+                } => {
+                    if *async_ {
+                        return Err(Error::new(
+                            "TypeError: async generators are not supported",
+                        ));
+                    }
+                    crate::runtime::generator::create_generator(
+                        self,
+                        name.clone(),
+                        params.clone(),
+                        body.clone(),
+                        closure.clone(),
+                        bound_this.clone().unwrap_or(this),
+                        args,
+                    )
+                }
                 Function::User {
                     name,
                     params,
@@ -167,6 +194,17 @@ impl<'a> Interpreter<'a> {
                 }
             },
             _ => {
+                // Proxy: the `apply` trap decides; with no trap, call the target.
+                if let Some((target, handler)) = crate::runtime::proxy::proxy_of(&f) {
+                    if let Some(trap) = self.proxy_trap(&handler, "apply")? {
+                        return self.invoke(
+                            Value::Undefined,
+                            trap,
+                            vec![target, this.clone(), Value::array(args.clone())],
+                        );
+                    }
+                    return self.call_with_this(this, target, args);
+                }
                 if let Value::Object(o) = &f {
                     let trap = o.borrow().get("__call").cloned();
                     if let Some(t) = trap {
@@ -199,9 +237,22 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate)     fn construct(&mut self, f: Value, args: Vec<Value>) -> Result<Value> {
+        // Proxy: the `construct` trap decides; with no trap, construct the
+        // target with the same arguments.
+        if let Some((target, handler)) = crate::runtime::proxy::proxy_of(&f) {
+            if let Some(trap) = self.proxy_trap(&handler, "construct")? {
+                return self.invoke(Value::Undefined, trap, vec![target, Value::array(args)]);
+            }
+            return self.construct(target, args);
+        }
         // `new` on a user function: fresh `this` object linked to the
         // constructor's `.prototype` (prototype chain for methods).
         if let Value::Function(func) = &f {
+            if let Function::User { generator: true, .. } = func.as_ref() {
+                // A generator function is not a constructor; `new g()` throws
+                // in JS instead of handing back a generator object.
+                return Err(type_error("generator is not a constructor"));
+            }
             if let Function::User { .. } = func.as_ref() {
                 let obj = match fn_proto_get_or_create(func) {
                     Value::Object(proto) => match proto.borrow().get("__customTag") {

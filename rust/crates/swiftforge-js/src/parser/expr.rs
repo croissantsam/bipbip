@@ -52,6 +52,7 @@ impl Parser {
                     params: vec![tmp],
                     body: stmts,
                     async_: false,
+                    generator: false,
                 };
                 return Ok(Expr::Call {
                     callee: Box::new(f),

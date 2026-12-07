@@ -62,6 +62,7 @@ final class ScrollFrameTests: XCTestCase {
     }
 
     func testDamagedScrollFramesMatchAFullRepaint() throws {
+        TestEngine.inProcess()
         let path = try longPage()
         let engine = Engine(userAgent: "SwiftForge/test (Macintosh)", diagnostics: false)
         let page = try XCTUnwrap(engine.makePage())

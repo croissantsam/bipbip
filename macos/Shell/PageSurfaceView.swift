@@ -37,6 +37,8 @@ final class PageSurfaceView: NSView {
     }
     /// Called when the pointer moves over the surface, in view coordinates.
     var onMouseMove: ((NSPoint) -> ())?
+    /// Called when the pointer leaves the surface: any hover preview is over.
+    var onMouseExit: (() -> Void)?
     private var trackingArea: NSTrackingArea?
 
     override var acceptsFirstResponder: Bool { true }
@@ -47,7 +49,7 @@ final class PageSurfaceView: NSView {
         if let trackingArea { removeTrackingArea(trackingArea) }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -60,6 +62,7 @@ final class PageSurfaceView: NSView {
     override func mouseMoved(with event: NSEvent) {
         onMouseMove?(convert(event.locationInWindow, from: nil))
     }
+    override func mouseExited(with event: NSEvent) { onMouseExit?() }
     override func scrollWheel(with event: NSEvent) { onScroll?(event) }
 
     override init(frame frameRect: NSRect) {

@@ -34,9 +34,11 @@ Software rendering backend (Metal planned)
   CSP/CORS subset, grid/tables/sticky, borders/shadows/outlines, `@keyframes`).
   The capability detail lives in `docs/standards/` and the ADRs in
   `docs/decisions/`.
-- The engine runs out of process: a sandboxed renderer per site, a browser-side
-  broker for network and frames, and crash containment (ADR 0010). The Swift
-  shell drives the out-of-process page when built with `SF_RENDERER=1`.
+- Production runs the engine out of process: a sandboxed renderer per site, a
+  browser-side broker for network and frames, and crash containment (ADR 0010).
+  If the renderer cannot start, loads fail rather than falling back to the shell
+  process. Only a debug/test host may opt into the in-process engine with
+  `SF_RENDERER=in-process`; a Release binary refuses that escape.
 - Rendering is software-only (RGBA canvas); the Metal backend is still planned.
   Text is measured by the platform text system (CoreText metrics, ADR 0011) and
   drawn by the shell; the deterministic built-in shaper keeps the engine
@@ -57,8 +59,10 @@ Software rendering backend (Metal planned)
 ## Threading
 
 The engine is **thread-confined**: all FFI calls must occur on the thread that
-created the engine (currently the main thread). This is documented as a
-precondition and not yet enforced.
+created the engine. The shell funnels every call onto one serial thread
+(`EngineThread`, `swiftforge.engine`). This is documented as a precondition and
+not yet enforced; because a load occupies that thread synchronously and cannot be
+cancelled, the shell queues what arrives meanwhile (ADR 0041).
 
 ## Status codes
 

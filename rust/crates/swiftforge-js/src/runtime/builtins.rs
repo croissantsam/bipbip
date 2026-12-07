@@ -42,6 +42,10 @@ mod collections;
 mod math_json;
 mod date;
 mod object;
+mod intl;
+mod proxy;
+mod typedarray;
 mod headers;
 
 pub(crate) use headers::*;
+pub(crate) use typedarray::coerce_typed_element;

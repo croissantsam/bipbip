@@ -41,24 +41,24 @@ Beyond the probes, two real applications run unmodified through the engine:
 | Custom Elements (`customElements.define`, upgrade, `connectedCallback`) | Web Components / Lit | ✅ |
 | `requestAnimationFrame` + cancellation | animation loops | ✅ |
 | ES modules + dynamic `import()` | modern bundles | ✅ |
-| `Proxy` / `Reflect` | Vue 3 reactivity, TanStack Query | ⚠️ Proxy is a passthrough without traps |
-| `Symbol`, `WeakMap`, `WeakSet` | React, misc | ⚠️ Symbols real; weak collections are thin host objects |
+| `Reflect` (`get`, `set`, `has`, `ownKeys`, `deleteProperty`, `apply`, `construct`, `defineProperty`) | Vue 3 / TanStack Query internals | ✅ real, each method over the engine's own member access (see `js.md`) |
+| `Proxy` (`get`, `set`, `has`, `deleteProperty`, `ownKeys`, `apply`, `construct`) | Vue 3 reactivity, TanStack Query | ✅ real traps, with a trap-less operation forwarded to the target (see `js.md`) |
+| `Symbol`, `WeakMap`, `WeakSet` | React, misc | ✅ Symbols real; `WeakMap`/`WeakSet` store real entries with identity keys (held strongly — no observable GC; see `js.md`) |
 | `fetch` + `Headers`/`Response` | apps, RPC | ✅ |
 | `localStorage` / `sessionStorage` (quota) | apps | ✅ |
 | MutationObserver | frameworks | ✅ |
-| Selection / caret / `contenteditable` | editors | ❌ |
+| `Range` / `Selection` (`createRange`, `getSelection`) | text extraction, copy handlers | ✅ real boundary points over the DOM, text between them in document order (`selection.rs`; see `js.md`). No rects, no editing |
+| Caret in a text control, `contenteditable` | editors | ❌ |
 | Canvas / WebGL | charts, drawing | ❌ |
-| `IntersectionObserver` / `ResizeObserver` | lazy-load, responsive | ❌ |
+| `IntersectionObserver` / `ResizeObserver` | lazy-load, responsive | ✅ real geometry from the frame the host painted (`WebContext::set_layout_snapshot`, published by `InteractivePage` after each render and scroll), entries only on change, unchanged frames skipped (39–45 ns per idle flush, 42 ns on the last run; measure: `swiftforge-bench/tests/google.rs`). Limits: viewport root, px `rootMargin`, main document only (see `js.md`) |
 
 ## Documented gaps (required by some frameworks, not yet implemented)
 
 | Gap | Blocks |
 |---|---|
-| Real `Proxy` traps (`get`/`set`/`ownKeys`) | Vue 3 fine-grained reactivity; some state managers |
-| Selection, `Range`, `contenteditable` | editors (CodeMirror, TipTap), any text editing |
+| `contenteditable`, `selectionStart`/`setSelectionRange` | editors (CodeMirror, TipTap), any text editing |
 | Canvas 2D / WebGL | chart libraries, games, design tools |
-| `IntersectionObserver` / `ResizeObserver` | image lazy-loading, virtualized lists |
-| `Intl` (real) | localized dates/numbers, some UI libraries |
+| `Intl` locale data and time zones (only `en`/`fr` tables; dates always UTC) | localized dates/numbers, some UI libraries |
 | GC | long-running pages, tab stability |
 | CSS transitions and `z-index`/stacking | animated/modal UI |
 | `object-fit`, `filter`, `backdrop-filter` | image/video layouts, modern design systems |
@@ -70,8 +70,8 @@ Beyond the probes, two real applications run unmodified through the engine:
   matches (`STREAMING_HYDRATION_STATUS.md`).
 - **Preact / React-Redux**: bundles still hit parser/DOM gaps (documented by the
   Speedometer runner per suite).
-- **Vue**: Options API patterns work; Composition API reactivity needs real
-  `Proxy` traps (gap).
+- **Vue**: Options API patterns work; Composition API reactivity has real
+  `Proxy` traps now (no `Proxy.revocable`, no `defineProperty`/prototype traps).
 - **Svelte / Lit**: template + DOM building works; custom elements and shadow
   DOM are implemented, so Lit suites are no longer blocked on the DOM layer.
 - **jQuery**: bundles load against a minimal stub; a full selector engine and

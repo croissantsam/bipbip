@@ -67,6 +67,8 @@ pub enum Stmt {
         params: std::rc::Rc<Vec<String>>,
         body: std::rc::Rc<Vec<Stmt>>,
         async_: bool,
+        /// `function*`: calling one builds a resumable generator object.
+        generator: bool,
     },
     Throw(Expr),
     /// `break` (unlabeled) or `break label`.
@@ -134,6 +136,7 @@ pub enum Expr {
         params: Vec<String>,
         body: Vec<Stmt>,
         async_: bool,
+        generator: bool,
     },
     Unary {
         op: UnaryOp,

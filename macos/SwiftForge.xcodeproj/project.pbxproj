@@ -288,6 +288,7 @@
 					"-lswiftforge_ffi",
 					"-lc++",
 				);
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) SF_TESTS";
 				SWIFT_OBJC_BRIDGING_HEADER = "SwiftForgeApp/EngineBridge/SwiftForge-Bridging-Header.h";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -313,6 +314,7 @@
 					"-lswiftforge_ffi",
 					"-lc++",
 				);
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) SF_TESTS";
 				SWIFT_OBJC_BRIDGING_HEADER = "SwiftForgeApp/EngineBridge/SwiftForge-Bridging-Header.h";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;

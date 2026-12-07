@@ -159,7 +159,23 @@ pub(crate) fn error_as_value(e: &Error) -> Value {
         // `QuotaExceededError` is a DOM exception rather than a core JS error,
         // but it reaches a page the same way: a native refusal must stay
         // catchable and keep its `name`, which is what pages test.
-        Some((n, rest)) if matches!(n, "TypeError" | "RangeError" | "ReferenceError" | "SyntaxError" | "EvalError" | "URIError" | "QuotaExceededError") => {
+        Some((n, rest))
+            if matches!(
+                n,
+                "TypeError"
+                    | "RangeError"
+                    | "ReferenceError"
+                    | "SyntaxError"
+                    | "EvalError"
+                    | "URIError"
+                    | "QuotaExceededError"
+                    // DOM exceptions pages test by name (`Range.setStart` past
+                    // the node, `Selection.getRangeAt` with no range).
+                    | "IndexSizeError"
+                    | "NotFoundError"
+                    | "WrongDocumentError"
+            ) =>
+        {
             (n.to_string(), rest.trim().to_string())
         }
         _ => ("Error".to_string(), e.message.clone()),

@@ -28,14 +28,28 @@ impl<'a> Interpreter<'a> {
     pub fn run(&mut self, program: &Program) -> Result<Value> {
         self.thrown_values.clear();
         let env = self.global.clone();
+        self.run_in(program, &env)
+    }
+
+    /// Run a script in `env`.
+    pub(crate) fn run_in(&mut self, program: &Program, env: &Env) -> Result<Value> {
         // Hoist top-level function declarations (and var bindings) so code
         // that references them before their textual position resolves — as it
         // must per JS semantics.
-        self.hoist(&program.body, &env);
+        self.hoist(&program.body, env);
+        self.run_body(program, env)
+    }
+
+    /// Run `program`'s statements in `env`: the scope they execute in.
+    fn run_body(&mut self, program: &Program, env: &Env) -> Result<Value> {
+        // A program's value comes from its own statements. Without this reset a
+        // program ending in a declaration would report the last value of an
+        // earlier program, which `eval('var q = 1')` must not.
+        Self::LAST.with(|l| *l.borrow_mut() = None);
         let mut last: Option<&Expr> = None;
         let mut last_val = Value::Undefined;
         for stmt in &program.body {
-            match self.exec_stmt(stmt, &env)? {
+            match self.exec_stmt(stmt, env)? {
                 Completion::Normal => {}
                 Completion::Return(v) => return Ok(v),
                 Completion::Throw(v) => return Err(self.throw_to_error(v)),
@@ -53,9 +67,48 @@ impl<'a> Interpreter<'a> {
         // Re-read a trailing *pure* expression (identifier/member) so `run`
         // observes post-microtask state without re-running side effects.
         if let Some(e @ (Expr::Ident(_) | Expr::IdentAt(_, _) | Expr::Member { .. })) = last {
-            return self.eval(e, &env);
+            if pure_read(e) {
+                return self.eval(e, env);
+            }
         }
         Ok(last_val)
+    }
+
+    /// `eval(x)`: a non-string argument is returned unchanged, a string is
+    /// parsed and run against `env`.
+    ///
+    /// `var` and function declarations belong to the calling function, so they
+    /// are hoisted into `env`; the statements themselves run in a child scope,
+    /// which is what keeps a `let`/`const` of the source from leaking into the
+    /// caller (and from overwriting a caller binding of the same name).
+    pub(crate) fn eval_source_value(&mut self, arg: Option<Value>, env: &Env) -> Result<Value> {
+        match arg {
+            None => Ok(Value::Undefined),
+            Some(Value::String(src)) => {
+                let program = crate::parser::parse(&src)
+                    .map_err(|e| Error::new(format!("SyntaxError: {}", e)))?;
+                // `var` and function declarations belong to the enclosing
+                // function (or module/global) frame, not to the block the call
+                // happens to sit in.
+                self.hoist(&program.body, &enclosing_var_scope(env));
+                // The last-value slot belongs to the caller's program: `eval`
+                // must not rewrite the completion the caller is building.
+                let outer_last = Self::LAST.with(|l| l.borrow().clone());
+                let scope = Scope::new(Some(env.clone()));
+                let result = self.run_body(&program, &scope);
+                Self::LAST.with(|l| *l.borrow_mut() = outer_last);
+                result
+            }
+            Some(other) => Ok(other),
+        }
+    }
+
+    /// Whether `f` is the global `eval` (rather than a binding that shadows it).
+    pub(crate) fn is_builtin_eval(&self, f: &Value) -> bool {
+        match (f, &self.builtin_eval) {
+            (Value::Function(a), Some(Value::Function(b))) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 
     pub(crate) fn throw_to_error(&mut self, v: Value) -> Error {
@@ -421,6 +474,7 @@ impl<'a> Interpreter<'a> {
                 params,
                 body,
                 async_,
+                generator,
             } => {
                 let f = Value::Function(Rc::new(Function::User {
                     name: Some(Rc::from(name.as_str())),
@@ -429,6 +483,7 @@ impl<'a> Interpreter<'a> {
                     closure: env.clone(),
                     this: None,
                     async_: *async_,
+                    generator: *generator,
                 }));
                 env.borrow_mut().define(name.clone(), f);
                 Ok(Completion::Normal)
@@ -566,7 +621,7 @@ impl<'a> Interpreter<'a> {
             }
         }
         match stmt {
-            Stmt::FunctionDecl { name, params, body, async_ } => {
+            Stmt::FunctionDecl { name, params, body, async_, generator } => {
                 let f = Value::Function(Rc::new(Function::User {
                     name: Some(Rc::from(name.as_str())),
                     params: params.clone(),
@@ -574,6 +629,7 @@ impl<'a> Interpreter<'a> {
                     closure: env.clone(),
                     this: None,
                     async_: *async_,
+                    generator: *generator,
                 }));
                 env.borrow_mut().define(name.clone(), f);
                 // Do not recurse into the body: its `var`s belong to the
@@ -655,7 +711,7 @@ impl<'a> Interpreter<'a> {
     /// statements can bind a name in it. Loop bodies of expressions and control
     /// flow are the common case, and they used to allocate a scope (and its
     /// hash map) on every iteration.
-    fn block_needs_scope(body: &[Stmt]) -> bool {
+    pub(crate) fn block_needs_scope(body: &[Stmt]) -> bool {
         body.iter().any(|s| {
             !matches!(
                 s,
@@ -674,4 +730,24 @@ impl<'a> Interpreter<'a> {
         })
     }
 
+}
+
+/// Whether re-reading an expression is harmless: a name, or a member chain of
+/// names and literals. A call, `new`, assignment or update anywhere inside makes
+/// it unsafe — a script ending in `r.exec(s).index` must not run `exec` twice
+/// (the trailing re-read exists for state that changes after microtasks).
+fn pure_read(e: &Expr) -> bool {
+    match e {
+        // Reading a name, `this` or a literal twice costs nothing.
+        Expr::Ident(_) | Expr::IdentAt(_, _) | Expr::This => true,
+        Expr::Number(_) | Expr::String(_) | Expr::Bool(_) | Expr::Null | Expr::Undefined => true,
+        // A member chain is as safe as what it is read from, and a computed
+        // key must be safe on its own (`o[k()]` runs `k`).
+        Expr::Member {
+            object,
+            property,
+            computed,
+        } => pure_read(object) && (!*computed || pure_read(property)),
+        _ => false,
+    }
 }

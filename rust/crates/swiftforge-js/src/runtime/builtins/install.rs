@@ -38,8 +38,11 @@ impl<'a> Interpreter<'a> {
         self.install_json();
         self.install_date();
         self.install_object();
+        self.install_reflect();
+        self.install_typed_arrays();
         self.install_url_search_params();
         self.install_set_map();
+        self.install_weak_collections();
         self.install_fetch_primitives();
         // Error constructors: used by real suite code for validation errors.
         // Each subclass produces an object with the matching `name`.
@@ -90,6 +93,46 @@ impl<'a> Interpreter<'a> {
             SYMBOL_CTOR.with(|c| c.set(Rc::as_ptr(f) as usize));
         }
         self.global.borrow_mut().define("Symbol".to_string(), symbol_ctor);
+        // `RegExp`: the constructor regex literals and the string methods assume.
+        // `exec`/`test` are served by member access for `__isRegExp` objects, so
+        // this only builds the object. `RegExp(re)` returns `re` itself, and
+        // `RegExp(re, flags)` keeps `re`'s source, as the spec says.
+        self.global.borrow_mut().define(
+            "RegExp".to_string(),
+            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+                let first = a.first().cloned().unwrap_or(Value::Undefined);
+                let flags = a.get(1).map(|v| v.to_string()).unwrap_or_default();
+                if let Value::Object(o) = &first {
+                    let borrowed = o.borrow();
+                    if matches!(borrowed.get("__isRegExp"), Some(Value::Bool(true))) {
+                        if flags.is_empty() {
+                            return Ok(first.clone());
+                        }
+                        let source = borrowed
+                            .get("source")
+                            .map(|v| v.to_string())
+                            .unwrap_or_default();
+                        drop(borrowed);
+                        return Ok(regexp_object(source, flags));
+                    }
+                }
+                let source = match &first {
+                    Value::Undefined => String::new(),
+                    v => v.to_string(),
+                };
+                Ok(regexp_object(source, flags))
+            })))),
+        );
+        // `eval`: a call spelled `eval(...)` runs in the caller's scope (see
+        // `eval.rs`); reached any other way it runs in the global scope. The
+        // function is kept on the interpreter so the call site can tell it
+        // apart from a binding that shadows the name.
+        let eval_fn = Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            let env = it.global.clone();
+            it.eval_source_value(a.first().cloned(), &env)
+        }))));
+        self.builtin_eval = Some(eval_fn.clone());
+        self.global.borrow_mut().define("eval".to_string(), eval_fn);
         self.global.borrow_mut().define("parseInt".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
             let raw = a.first().map(|v| v.to_string()).unwrap_or_default().trim().to_string();
             let radix = a.get(1).map(|v| v.to_number() as u32).unwrap_or(10);
@@ -189,8 +232,8 @@ impl<'a> Interpreter<'a> {
             Ok(Value::Undefined)
         })))));
         // TextEncoder/TextDecoder are installed by `install_object`
-        // (`runtime/builtins/object.rs`), next to the rest of the typed-array
-        // surface; this module must not define them a second time.
+        // (`runtime/builtins/object.rs`); this module must not define them a
+        // second time.
         // Streams queuing strategies (react-dom pulls these in transitively).
         for name in ["ByteLengthQueuingStrategy", "CountQueuingStrategy"] {
             let is_byte = name == "ByteLengthQueuingStrategy";
@@ -361,12 +404,8 @@ impl<'a> Interpreter<'a> {
             Ok(Value::string(format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", n >> 32, (n >> 16) as u32 as u16 as u64, (n >> 8) as u32 as u16 as u64, n as u16 as u64, n & 0xFFFFFFFFFFFF)))
         })))));
         self.global.borrow_mut().define("crypto".to_string(), crypto);
-        // Intl: minimal stub (collator, etc. not needed for framework bundles).
-        let intl = Value::object();
-        for name in ["Collator", "NumberFormat", "DateTimeFormat"] {
-            intl.as_object().borrow_mut().set(name, Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| Ok(Value::object()))))));
-        }
-        self.global.borrow_mut().define("Intl".to_string(), intl);
+        self.install_intl();
+        self.install_proxy();
         // `Error.captureStackTrace` (V8) is not provided; native-function statics
         // aren't modeled here. Bundles that call it are rare.
         // `Function` constructor: Function(body) or Function(param, ..., body).
@@ -395,9 +434,31 @@ impl<'a> Interpreter<'a> {
                 closure: it.global.clone(),
                 this: None,
                 async_: false,
+                generator: false,
             }));
             Ok(f)
         }))));
         self.global.borrow_mut().define("Function".to_string(), function_ctor);
     }
+}
+
+/// A regex object: the marker every regex-aware method looks for, plus the
+/// properties JS exposes. `exec`/`test` come from `member.rs`.
+fn regexp_object(source: String, flags: String) -> Value {
+    let obj = Value::object();
+    if let Value::Object(o) = &obj {
+        let mut b = o.borrow_mut();
+        b.set("__isRegExp", Value::Bool(true));
+        b.set("source", Value::string(source.clone()));
+        b.set("flags", Value::string(flags.clone()));
+        b.set("lastIndex", Value::Number(0.0));
+        // `/re/flags`, as `RegExp.prototype.toString` prints it.
+        b.set(
+            "toString",
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
+                Ok(Value::string(format!("/{}/{}", source, flags)))
+            })))),
+        );
+    }
+    obj
 }

@@ -23,7 +23,7 @@ use std::io::{self, Read, Write};
 use std::rc::Rc;
 
 use swiftforge_display::{DisplayList, Paint};
-use swiftforge_ipc::{IpcError, Message, QueryKind, QueryValue, Rect};
+use swiftforge_ipc::{IpcError, LinkInfo, Message, QueryKind, QueryValue, Rect};
 use swiftforge_origin::Origin;
 use brokered::BrokeredFetch;
 pub use link::Link;
@@ -299,14 +299,37 @@ impl Renderer {
                 let before = page.dom_signature();
                 let target = page.click_at(*x, *y);
                 let repaint = page.dom_signature() != before;
+                let no_referrer = page.take_link_noreferrer();
+                let link_target = page.take_link_target();
                 let value = match target {
-                    Some(url) => QueryValue::Text(url),
+                    Some(url) => QueryValue::Click(LinkInfo::new(url, no_referrer, link_target)),
                     None => QueryValue::Null,
                 };
                 (Ok(value), repaint)
             }
-            QueryKind::TakeLinkNoreferrer => {
-                (Ok(QueryValue::Bool(page.take_link_noreferrer())), false)
+            QueryKind::ClickInNewTab { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return (Err("non-finite click point".into()), false);
+                }
+                let value = match page.link_at(*x, *y) {
+                    Some(link) => QueryValue::Click(LinkInfo::new(
+                        link.url,
+                        link.no_referrer,
+                        link.target,
+                    )),
+                    None => QueryValue::Null,
+                };
+                (Ok(value), false)
+            }
+            QueryKind::Pointer { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return (Err("non-finite pointer".into()), false);
+                }
+                let changed = page.set_hover_at(*x, *y);
+                let link = page
+                    .link_at(*x, *y)
+                    .map(|link| LinkInfo::new(link.url, link.no_referrer, link.target));
+                (Ok(QueryValue::Pointer { changed, link }), changed)
             }
             QueryKind::Key { key } => {
                 // A text control that takes the key changes the document; a key
@@ -322,13 +345,6 @@ impl Renderer {
                 page.scroll_to(*y);
                 self.scroll_repaint = true;
                 (Ok(QueryValue::Null), false)
-            }
-            QueryKind::Hover { x, y } => {
-                if !x.is_finite() || !y.is_finite() {
-                    return (Err("non-finite pointer".into()), false);
-                }
-                let changed = page.set_hover_at(*x, *y);
-                (Ok(QueryValue::Bool(changed)), changed)
             }
             QueryKind::Render => (Ok(QueryValue::Null), true),
             QueryKind::ScrollY => (Ok(QueryValue::Number(page.scroll_y() as f64)), false),

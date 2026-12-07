@@ -45,6 +45,28 @@ impl Context for WebContext {
                 },
             )))));
         }
+        // `document.createRange()` and `document.getSelection()`: ranges read
+        // the DOM the page already has, and the Selection is the one object the
+        // state keeps, so `document` and `window` return the same value.
+        if self.dom_handle.doc(doc_key).borrow().node(node).kind()
+            == swiftforge_dom::NodeKind::Document
+        {
+            if key == "getSelection" {
+                let handle = self.dom_handle.clone();
+                let state = self.state.clone();
+                return Some(Value::Function(Rc::new(Function::Native(Box::new(
+                    move |_i, _t, _a| {
+                        Ok(crate::selection::current_selection(&handle, &state, doc_key))
+                    },
+                )))));
+            }
+            if key == "createRange" {
+                let handle = self.dom_handle.clone();
+                return Some(Value::Function(Rc::new(Function::Native(Box::new(
+                    move |_i, _t, _a| Ok(crate::selection::create_range(&handle, doc_key)),
+                )))));
+            }
+        }
         if tag == "template" && key == "content" {
             let dom = self.dom_handle.doc(doc_key);
             let kids: Vec<swiftforge_dom::NodeId> = {
@@ -380,6 +402,25 @@ impl Context for WebContext {
     ) -> Option<swiftforge_js::Result<Value>> {
         let node = unwrap_node(this)?;
         let doc_key = unwrap_doc_key(this);
+
+        // `document.createRange()` and `document.getSelection()`: the range is
+        // built here (it reads the same DOM), and the selection is the one the
+        // state keeps so `window.getSelection()` returns the same object.
+        if method == "createRange" || method == "getSelection" {
+            let is_doc = self.dom_handle.doc(doc_key).borrow().node(node).kind()
+                == swiftforge_dom::NodeKind::Document;
+            if is_doc {
+                if method == "createRange" {
+                    let handle = self.dom_handle.clone();
+                    return Some(Ok(crate::selection::create_range(&handle, doc_key)));
+                }
+                return Some(Ok(crate::selection::current_selection(
+                    &self.dom_handle,
+                    &self.state,
+                    doc_key,
+                )));
+            }
+        }
 
         // `form.submit()`: encode the form and ask the embedder to load it.
         if method == "submit" {

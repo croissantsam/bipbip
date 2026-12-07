@@ -15,6 +15,10 @@ impl<'a> Interpreter<'a> {
         // Minimal Map
         let map_ctor = Value::Function(Rc::new(Function::Native(Box::new(|_it, _t, args| {
             let obj = Value::object();
+            // Its methods stay per instance (they close over this map's keys and
+            // values), while the class gives it the constructor's prototype for
+            // `instanceof` and `Object.getPrototypeOf`.
+            obj.as_object().borrow_mut().class = "Map".to_string();
             let keys = Value::array(Vec::new());
             let vals = Value::array(Vec::new());
             obj.as_object().borrow_mut().set("__keys", keys.clone());

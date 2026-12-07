@@ -114,10 +114,24 @@ pub struct Object {
     /// so a host-side write (`Object::set` from native code) cannot leave a
     /// stale value cached.
     pub version: u64,
+    /// Identity assigned at creation, instead of the object's address: the
+    /// allocator hands a freed address to the next object, and the inline cache
+    /// keyed on it would then serve the dead object's property.
+    pub uid: u64,
     /// Optional hook invoked when an own data property is assigned. Used by
     /// host objects such as `CSSStyleDeclaration` to mirror writes into the
     /// real DOM (e.g. `el.style.width = "10px"`).
     pub assign_hook: Option<Rc<dyn Fn(&str, &Value)>>,
+    /// `Some((target, handler))` when this object is a `Proxy` wrapper. The
+    /// pair belongs to the object, so a member access on an ordinary object
+    /// pays one `None` check and no state is keyed by an address the allocator
+    /// can hand to the next object.
+    pub proxy: Option<(Value, Value)>,
+}
+
+fn next_uid() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Object {
@@ -132,8 +146,23 @@ impl Object {
             is_array: false,
             frozen: false,
             version: 0,
+            uid: next_uid(),
             assign_hook: None,
+            proxy: None,
         }
+    }
+
+    /// Turn this object into a `Proxy` wrapper of `target`: copy the target's
+    /// class, array-ness and prototype (so `Array.isArray` and `instanceof`
+    /// still answer for it) and record the pair the traps run against.
+    pub fn become_proxy(&mut self, target: Value, handler: Value) {
+        if let Value::Object(t) = &target {
+            let t = t.borrow();
+            self.class = t.class.clone();
+            self.is_array = t.is_array;
+            self.proto = t.proto.clone();
+        }
+        self.proxy = Some((target, handler));
     }
 
     pub fn array() -> Self {
@@ -147,7 +176,9 @@ impl Object {
             is_array: true,
             frozen: false,
             version: 0,
+            uid: next_uid(),
             assign_hook: None,
+            proxy: None,
         }
     }
 
@@ -245,6 +276,9 @@ pub enum Function {
         closure: crate::runtime::Env,
         this: Option<Value>,
         async_: bool,
+        /// `function*`: calling it builds a resumable generator object instead
+        /// of running the body (see `runtime/generator.rs`).
+        generator: bool,
     },
 }
 
@@ -287,7 +321,9 @@ impl Value {
             elements,
             is_array: true,
             version: 0,
+            uid: next_uid(),
             assign_hook: None,
+            proxy: None,
         })))
     }
 
@@ -476,37 +512,43 @@ pub fn apply_binary(op: BinaryOp, l: &Value, r: &Value) -> Value {
         // `>>>` shifts the left operand's bits as unsigned: `-1 >>> 0` is 2^32 - 1.
         BinaryOp::UShr => Value::Number(((to_int32(l.to_number()) as u32) >> shift_count(r)) as f64),
         BinaryOp::InstanceOf => Value::Bool(false),
-        BinaryOp::In => {
-            let key = to_property_key(l);
-            // `key in obj` walks the prototype chain; a non-object right operand
-            // is `false` rather than a TypeError. Array elements and `length`
-            // are not in `props`, so they are checked here.
-            let index = key.parse::<usize>().ok();
-            let present = |ob: &Object| {
-                ob.has_own(&key)
-                    || (ob.is_array
-                        && (key == "length"
-                            // Only a canonical index counts: "0" yes, "01" no.
-                            || index.map_or(false, |i| i.to_string() == key && i < ob.elements.len())))
-            };
-            let mut cur = match r {
-                Value::Object(o) => Some(o.clone()),
-                _ => None,
-            };
-            let has = loop {
-                let Some(o) = cur else { break false };
-                let ob = o.borrow();
-                if present(&ob) {
-                    break true;
-                }
-                cur = match &ob.proto {
-                    Some(Value::Object(p)) => Some(p.clone()),
-                    _ => None,
-                };
-            };
-            Value::Bool(has)
-        }
+        BinaryOp::In => Value::Bool(has_in(r, &to_property_key(l))),
     }
+}
+
+/// `key in target`: an own property, an array element or `length`, or anything
+/// on the prototype chain it stores. A non-object target is `false`, as in JS
+/// (no TypeError). This is the chain half of the `in` operator and `Reflect.has`
+/// — `property_in` adds the class prototype and the proxy trap around it.
+pub(crate) fn has_in(target: &Value, key: &str) -> bool {
+    // Array elements and `length` are not in `props`, so they are checked here.
+    // Only a canonical index counts: "0" yes, "01" no.
+    let index = key.parse::<usize>().ok();
+    let present = |ob: &Object| {
+        ob.has_own(key)
+            || (ob.is_array
+                && (key == "length"
+                    || index.map_or(false, |i| i.to_string() == key && i < ob.elements.len())))
+    };
+    let mut cur = match target {
+        Value::Object(o) => Some(o.clone()),
+        _ => None,
+    };
+    while let Some(o) = cur {
+        // The borrow is confined to this block so the chain can advance below.
+        let next = {
+            let ob = o.borrow();
+            if present(&ob) {
+                return true;
+            }
+            ob.proto.clone()
+        };
+        cur = match next {
+            Some(Value::Object(p)) => Some(p),
+            _ => None,
+        };
+    }
+    false
 }
 
 /// Apply a unary operator.

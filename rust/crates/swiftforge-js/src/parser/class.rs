@@ -1,5 +1,21 @@
 use super::*;
 
+/// A class method collected while parsing, before the class is desugared into
+/// prototype assignments. Named fields rather than a tuple: `is_async`,
+/// `is_static` and `generator` are all `bool`, so threading `generator` through
+/// a positional tuple made the three flags indistinguishable.
+struct ClassMethod {
+    name: String,
+    computed: Option<Expr>,
+    params: Vec<String>,
+    body: Vec<Stmt>,
+    is_async: bool,
+    is_static: bool,
+    /// `Some("get")` / `Some("set")` for `get x(){}` / `set x(v){}`.
+    accessor: Option<String>,
+    generator: bool,
+}
+
 impl Parser {
     pub(crate) fn parse_class_decl(&mut self) -> Result<Stmt> {
         self.advance(); // consume "class" identifier
@@ -47,9 +63,7 @@ impl Parser {
         };
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut constructor = None;
-        // (name, computed-name, params, body, is_async, is_static, accessor)
-        // `accessor` is Some("get")/Some("set") for `get x(){}`/`set x(v){}`.
-        let mut methods: Vec<(String, Option<Expr>, Vec<String>, Vec<Stmt>, bool, bool, Option<String>)> = Vec::new();
+        let mut methods: Vec<ClassMethod> = Vec::new();
         // (name, init, is_static)
         let mut fields: Vec<(String, Option<Expr>, bool)> = Vec::new();
         let mut static_blocks: Vec<Stmt> = Vec::new();
@@ -72,6 +86,7 @@ impl Parser {
                             params: Vec::new(),
                             body,
                             async_: false,
+                            generator: false,
                         }),
                         property: Box::new(Expr::String("call".to_string())),
                         computed: false,
@@ -84,7 +99,6 @@ impl Parser {
             // Optional getter/setter or static/async modifiers.
             let is_static = self.eat_ident("static");
             let async_flag = self.eat_ident("async");
-            let _ = async_flag;
             // `get foo(){}` / `set foo(v){}` modifiers, but a method named
             // `get(v){}` must keep its name.
             let mut accessor: Option<String> = None;
@@ -100,7 +114,7 @@ impl Parser {
                 }
             }
             // Generator method: `*method(){}` / `async *method(){}`.
-            let _ = self.eat(&TokenKind::Star);
+            let generator = self.eat(&TokenKind::Star);
             // Class field: name [= expr];
             if let TokenKind::Identifier(nm) = self.peek().clone() {
                 if matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Assign) | Some(TokenKind::Semicolon) | Some(TokenKind::RBrace)) {
@@ -132,7 +146,16 @@ impl Parser {
             if mname == "constructor" {
                 constructor = Some((params, body));
             } else {
-                methods.push((mname, computed_name, params, body, async_flag, is_static, accessor));
+                methods.push(ClassMethod {
+                    name: mname,
+                    computed: computed_name,
+                    params,
+                    body,
+                    is_async: async_flag,
+                    is_static,
+                    accessor,
+                    generator,
+                });
             }
         }
         self.expect(&TokenKind::RBrace, "'}'")?;
@@ -180,7 +203,17 @@ impl Parser {
         // immediately when the class is inspected.
         let mut proto_inits: Vec<Stmt> = Vec::new();
         let mut static_method_inits: Vec<Stmt> = Vec::new();
-        for (mname, computed_name, params, mut mbody, masync, is_static, accessor) in methods {
+        for ClassMethod {
+            name: mname,
+            computed: computed_name,
+            params,
+            body: mut mbody,
+            is_async: masync,
+            is_static,
+            accessor,
+            generator,
+        } in methods
+        {
             // `super.m()` / `super.p` inside an *instance* method resolve
             // against the parent prototype, not just inside the constructor.
             // Static methods are left alone: `super` there would mean the
@@ -213,6 +246,7 @@ impl Parser {
                         params,
                         body: mbody,
                         async_: masync,
+                        generator,
                     },
                 )]);
                 let call = Stmt::Expr(Expr::Call {
@@ -252,6 +286,7 @@ impl Parser {
                         params,
                         body: mbody,
                         async_: masync,
+                        generator,
                     }),
                 }));
                 continue;
@@ -274,6 +309,7 @@ impl Parser {
                     params,
                     body: mbody,
                     async_: masync,
+                    generator,
                 }),
             }));
         }
@@ -289,6 +325,7 @@ impl Parser {
             params: std::rc::Rc::new(ctor_params),
             body: std::rc::Rc::new(body),
             async_: false,
+            generator: false,
         };
         // Prototype inheritance, prototype methods, static members, and static
         // blocks run at class-definition time, right after the class binding
@@ -324,7 +361,7 @@ impl Parser {
             return Ok(Stmt::Expr(e));
         }
         self.advance(); // function
-        self.eat(&TokenKind::Star); // generator
+        let generator = self.eat(&TokenKind::Star); // generator
         let name = match ident_like(self.peek()) {
             Some(s) => {
                 self.advance();
@@ -339,6 +376,7 @@ impl Parser {
             params: std::rc::Rc::new(params),
             body: std::rc::Rc::new(body),
             async_,
+            generator,
         })
     }
 

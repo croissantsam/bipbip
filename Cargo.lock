@@ -1362,7 +1362,6 @@ dependencies = [
  "swiftforge-dom",
  "swiftforge-html",
  "swiftforge-js",
- "swiftforge-layout",
  "swiftforge-net",
  "swiftforge-origin",
  "tracing",

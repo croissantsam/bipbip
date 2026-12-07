@@ -29,6 +29,35 @@ fn mutate_text_content_from_js() {
 }
 
 #[test]
+fn page_scripts_get_working_weak_map_and_set() {
+    let (ctx, mut interp) =
+        setup("<p id='a'>A</p><p id='b'>B</p><div id='out'></div>");
+    // Weak collections are installed with the JS builtins (not by the context),
+    // so this also checks that a page script actually sees them.
+    let prog = swiftforge_js::parse(
+        "let a = document.getElementById('a'), b = document.getElementById('b'); \
+         let wm = new WeakMap(); \
+         wm.set(a, 'na').set(b, 'nb'); \
+         let ws = new WeakSet([a]); \
+         document.getElementById('out').textContent = \
+             typeof WeakMap + '|' + typeof WeakSet + '|' + wm.get(a) + '|' + wm.get(b) \
+             + '|' + wm.has(a) + '|' + ws.has(a) + '|' + ws.has(b) \
+             + '|' + ws.delete(a) + '|' + ws.has(a) \
+             + '|' + wm.delete(b) + '|' + wm.has(b);",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    let d = ctx.state.dom.borrow();
+    let root = d.root();
+    let out = d.get_element_by_id(root, "out").unwrap();
+    assert_eq!(
+        d.text_content(out),
+        "function|function|na|nb|true|true|false|true|false|true|false",
+        "a page script must see real WeakMap/WeakSet collections keyed by DOM nodes"
+    );
+}
+
+#[test]
 fn create_and_append_element() {
     let (ctx, mut interp) = setup("<div id='host'></div>");
     let prog = swiftforge_js::parse(
@@ -726,4 +755,51 @@ fn outer_html_setter_replaces_the_element_with_the_parsed_nodes() {
         out, "A,I,EM,|true|new|n|EM",
         "the setter splices the parsed nodes in at the element's position and drops the element itself"
     );
+}
+
+/// `document.title` reads the `<title>` element, and nothing else.
+#[test]
+fn document_title_reads_the_title_element() {
+    let (ctx, mut interp) = setup("<html><head><title>First</title></head><body></body></html>");
+    let prog = swiftforge_js::parse(
+        "if (document.title !== 'First') throw new Error('title: ' + document.title);",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog)
+        .expect("document.title returns the element's text");
+}
+
+#[test]
+fn writing_document_title_rewrites_the_existing_element() {
+    let (ctx, mut interp) = setup("<html><head><title>Old</title></head><body></body></html>");
+    let prog = swiftforge_js::parse("document.title = 'New';").unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+
+    let d = ctx.state.dom.borrow();
+    assert_eq!(d.title(), "New");
+    assert_eq!(
+        d.descendants(d.root())
+            .into_iter()
+            .filter(|&id| d.node(id).tag() == Some("title"))
+            .count(),
+        1,
+        "the existing title element is rewritten, not duplicated"
+    );
+}
+
+#[test]
+fn writing_document_title_creates_the_element_when_it_is_missing() {
+    let (ctx, mut interp) = setup("<div id='a'></div>");
+    let prog = swiftforge_js::parse("document.title = 'Made';").unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+
+    let d = ctx.state.dom.borrow();
+    assert_eq!(d.title(), "Made");
+    let title = d
+        .descendants(d.root())
+        .into_iter()
+        .find(|&id| d.node(id).tag() == Some("title"))
+        .expect("the title element was created");
+    let parent = d.node(title).parent().expect("it was inserted");
+    assert_eq!(d.node(parent).tag(), Some("head"), "it goes in the head");
 }

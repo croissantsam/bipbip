@@ -97,6 +97,9 @@ pub struct InteractivePage {
     /// Layout tree from the last full render, in document coordinates; used
     /// for hit testing (clicks, links).
     layout: Option<LayoutBox>,
+    /// Bumped for every frame published to the web API (a render or a scroll);
+    /// observers skip a flush whose revision is unchanged.
+    layout_revision: u64,
     /// Parsed stylesheet plus the CSS text it came from. Reparsing a
     /// Tailwind-sized sheet costs ~5 ms per render for an unchanged document.
     sheet_cache: Option<(String, swiftforge_css::Stylesheet)>,
@@ -135,6 +138,16 @@ pub struct InteractivePage {
     referrer_policy_from_header: bool,
     /// Whether the link the last click followed asked for `rel="noreferrer"`.
     link_no_referrer: bool,
+    /// The `target` the link the last click followed named, if any.
+    link_target: Option<String>,
+}
+
+/// A link under a viewport point: what a hover preview or a middle click needs,
+/// without dispatching anything into the document.
+pub struct LinkHit {
+    pub url: String,
+    pub no_referrer: bool,
+    pub target: Option<String>,
 }
 
 impl InteractivePage {
@@ -171,6 +184,7 @@ impl InteractivePage {
             content_height: 0.0,
             created: std::time::Instant::now(),
             layout: None,
+            layout_revision: 0,
             sheet_cache: None,
             sourcemaps: RefCell::new(std::collections::HashMap::new()),
             frames: HashMap::new(),
@@ -189,6 +203,7 @@ impl InteractivePage {
             csp_from_header: false,
             referrer_policy_from_header: false,
             link_no_referrer: false,
+            link_target: None,
         }
     }
 
@@ -837,6 +852,22 @@ impl InteractivePage {
         true
     }
 
+    /// The link at a viewport point (CSS px), if any, without clicking it: the
+    /// resolved URL, the policy it names and its target. Hit-tests the last
+    /// layout only, so a hover preview costs no render.
+    pub fn link_at(&self, x: f32, y: f32) -> Option<LinkHit> {
+        let root = self.layout.clone()?;
+        let mut best: Option<(usize, NodeId)> = None;
+        hit_test(&root, x, y + self.scroll_y, 0, &mut best);
+        let (_, node) = best?;
+        let (_, href, no_referrer, target) = self.anchor_for(node)?;
+        Some(LinkHit {
+            url: self.resolve_href(&href)?,
+            no_referrer,
+            target,
+        })
+    }
+
     /// The link at a viewport point (CSS px), if any. Hit-tests the last
     /// layout, dispatches a `click` on the innermost element there (which
     /// bubbles to JS handlers), and returns the resolved URL of the nearest
@@ -894,10 +925,11 @@ impl InteractivePage {
                 return None;
             }
         }
-        let (_, href, no_referrer) = self.anchor_for(node)?;
-        // A top-level link is loaded by the embedder, which can read this
-        // through `take_link_noreferrer`.
+        let (_, href, no_referrer, target) = self.anchor_for(node)?;
+        // A top-level link is loaded by the embedder, which can read these
+        // through `take_link_noreferrer` and `take_link_target`.
         self.link_no_referrer = no_referrer;
+        self.link_target = target;
         self.resolve_href(&href)
     }
 
@@ -1078,8 +1110,9 @@ impl InteractivePage {
         true
     }
 
-    /// The nearest `<a href>` ancestor of `node` (or `node` itself).
-    fn anchor_for(&self, node: NodeId) -> Option<(NodeId, String, bool)> {
+    /// The nearest `<a href>` ancestor of `node` (or `node` itself): its href,
+    /// whether it asked for `rel="noreferrer"`, and its `target`.
+    fn anchor_for(&self, node: NodeId) -> Option<(NodeId, String, bool, Option<String>)> {
         let d = self.dom.borrow();
         let mut cur = Some(node);
         while let Some(id) = cur {
@@ -1087,15 +1120,19 @@ impl InteractivePage {
             if n.tag() == Some("a") {
                 if let Some(href) = n.attributes().get("href") {
                     if !href.trim().is_empty() {
-                        let no_referrer = n
-                            .attributes()
+                        let attrs = n.attributes();
+                        let no_referrer = attrs
                             .get("rel")
                             .map(|rel| {
                                 rel.split_whitespace()
                                     .any(|token| token.eq_ignore_ascii_case("noreferrer"))
                             })
                             .unwrap_or(false);
-                        return Some((id, href.to_string(), no_referrer));
+                        let target = attrs
+                            .get("target")
+                            .map(|t| t.trim().to_string())
+                            .filter(|t| !t.is_empty());
+                        return Some((id, href.to_string(), no_referrer, target));
                     }
                 }
             }
@@ -1108,6 +1145,12 @@ impl InteractivePage {
     /// cleared by the read so a later click starts from `false`.
     pub fn take_link_noreferrer(&mut self) -> bool {
         std::mem::take(&mut self.link_no_referrer)
+    }
+
+    /// The `target` the link the last click followed named, cleared by the read
+    /// so a later click starts from `None`.
+    pub fn take_link_target(&mut self) -> Option<String> {
+        self.link_target.take()
     }
 
     /// Resolve a link target against the page URL. In-page fragments and
@@ -1516,6 +1559,13 @@ impl InteractivePage {
             }
         }
         self.layout = Some(root.clone());
+        // Observers take their geometry from this frame and no other: publish
+        // its boxes here, instead of letting the web API lay the document out a
+        // second time (which would miss this cascade's CSP `style-src` policy,
+        // external sheets and `matchMedia` decisions, and report rectangles no
+        // one painted).
+        self.layout_revision += 1;
+        self.publish_layout_snapshot(self.layout_revision);
         // Nested documents first: they are laid out at their box size, and the
         // display list composites their pixels in tree order below.
         self.sync_frames(&root);
@@ -1655,7 +1705,50 @@ impl InteractivePage {
     /// Scroll to `y` (CSS pixels) and re-rasterize from the cached layout.
     pub fn scroll_to(&mut self, y: f32) -> &Canvas {
         self.scroll_y = y.max(0.0);
+        // A scroll moves the viewport without re-laying out: republish the same
+        // boxes at the new offset so observers see the frame on screen.
+        self.layout_revision += 1;
+        self.publish_layout_snapshot(self.layout_revision);
         self.redraw()
+    }
+
+    /// Deliver pending `IntersectionObserver`/`ResizeObserver` entries from the
+    /// frame this page last painted.
+    pub fn flush_observers(&mut self) {
+        let _ = self.ctx.flush_observers(&mut self.interp);
+    }
+
+    /// Hand the last layout's border boxes to the web API, which is the only
+    /// place observers read geometry from.
+    fn publish_layout_snapshot(&self, revision: u64) {
+        fn walk(
+            root: &LayoutBox,
+            document: usize,
+            out: &mut Vec<swiftforge_webapi::LayoutBoxRect>,
+        ) {
+            let rect = root.border_rect();
+            out.push(swiftforge_webapi::LayoutBoxRect {
+                document,
+                node: root.node,
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+            });
+            for child in &root.children {
+                walk(child, document, out);
+            }
+        }
+        let mut boxes = Vec::new();
+        if let Some(root) = &self.layout {
+            walk(root, 0, &mut boxes);
+        }
+        self.ctx.set_layout_snapshot(swiftforge_webapi::LayoutSnapshot::new(
+            revision,
+            (self.viewport.width, self.viewport.height),
+            (0.0, self.scroll_y),
+            boxes,
+        ));
     }
 
     /// The viewport this page is currently laid out for.

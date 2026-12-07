@@ -15,9 +15,9 @@ xcodebuild \
 APP="macos/DerivedData/Build/Products/Debug/SwiftForge.app"
 echo "==> Built $APP"
 
-# ADR 0010: the renderer runs out of process, so it ships inside the bundle.
-# `SF_RENDERER=1` selects it at runtime; without the flag the shell keeps using
-# the in-process engine.
+# ADR 0010: production always renders out of process, so the renderer ships
+# inside the bundle. Only a debug/test host may request the in-process engine
+# with `SF_RENDERER=in-process`; a production Release binary refuses it.
 echo "==> Bundling the renderer (swiftforge-renderer)"
 # `uname -m` reports arm64; rustc wants aarch64-apple-darwin.
 case "$(uname -m)" in
@@ -50,10 +50,10 @@ echo "==> Browser entitlements:"
 codesign -d --entitlements - "$APP" 2>&1 | sed 's/^/    /'
 
 if [ "${1:-}" = "--run" ]; then
-  if [ "${SF_RENDERER:-0}" = "1" ]; then
-    # `open` does not pass this shell's environment to the app, so run the
-    # binary directly when the out-of-process engine is requested.
-    SF_RENDERER=1 "$APP/Contents/MacOS/SwiftForge"
+  # `open` does not pass this shell's environment to the app, so run the
+  # binary directly when a test override or renderer path is set.
+  if [ -n "${SF_RENDERER:-}" ] || [ -n "${SF_RENDERER_BIN:-}" ]; then
+    "$APP/Contents/MacOS/SwiftForge"
   else
     open "$APP"
   fi

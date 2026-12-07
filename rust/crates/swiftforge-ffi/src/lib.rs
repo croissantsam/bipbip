@@ -15,6 +15,7 @@ use std::ffi::{c_char, CStr, CString};
 use std::ptr;
 
 use swiftforge_core::{Browser, BrowserConfig, PageId};
+use swiftforge_ipc::LinkInfo;
 use swiftforge_page::{InteractivePage, Viewport};
 
 mod remote;
@@ -25,6 +26,9 @@ pub struct SFEngine {
     browser: Browser,
     /// In-memory bookmarks: (title, url).
     bookmarks: Vec<(String, String)>,
+    /// Whether this engine may honor the in-process test escape. Development
+    /// and test shells set it; a production binary leaves it false.
+    allow_in_process: bool,
 }
 
 /// Opaque page handle. Owns the interactive page (DOM + JS + render).
@@ -32,12 +36,17 @@ pub struct SFPage {
     id: PageId,
     /// The in-process engine, when the page runs locally.
     page: Option<InteractivePage>,
-    /// The out-of-process engine, when `SF_RENDERER` is on.
+    /// The out-of-process engine. Production always has one; only tests opt
+    /// into the in-process engine.
     remote: Option<RemotePage>,
     source: Option<Source>,
     /// Session history of URLs/paths and current position.
     history: Vec<String>,
     history_pos: usize,
+    /// Why this page has no engine. Production requires a renderer process;
+    /// when none can start, every load fails with this message instead of
+    /// running the document in the shell process.
+    failure: Option<String>,
 }
 
 /// Stored page source for re-rendering on resize.
@@ -97,6 +106,8 @@ pub struct SFNavigation {
     /// The referrer policy the navigation named (`no-referrer` for a link with
     /// `rel="noreferrer"`), or null when the document's own policy applies.
     pub referrer_policy: *const c_char,
+    /// The link's `target` (`_blank` and friends), or null when it named none.
+    pub target: *const c_char,
 }
 
 #[no_mangle]
@@ -121,7 +132,21 @@ pub extern "C" fn sf_engine_create(config: *const SFEngineConfig) -> *mut SFEngi
         user_agent,
         diagnostics: cfg.diagnostics,
     });
-    Box::into_raw(Box::new(SFEngine { browser, bookmarks: Vec::new() }))
+    Box::into_raw(Box::new(SFEngine {
+        browser,
+        bookmarks: Vec::new(),
+        allow_in_process: false,
+    }))
+}
+
+/// Allow this engine to honor `SF_RENDERER=in-process`. It defaults to false;
+/// only a debug/test shell calls this, so a production engine always requires
+/// a renderer. This is additive: it does not change `SFEngineConfig`'s layout.
+#[no_mangle]
+pub extern "C" fn sf_engine_set_in_process_allowed(engine: *mut SFEngine, allowed: bool) {
+    if let Some(engine) = unsafe { engine.as_mut() } {
+        engine.allow_in_process = allowed;
+    }
 }
 
 #[no_mangle]
@@ -139,6 +164,16 @@ pub extern "C" fn sf_engine_last_error() -> *const c_char {
     })
 }
 
+/// Whether the in-process engine was explicitly requested by a test or
+/// development shell. Production never enables `allow_in_process`, so the
+/// environment variable is ignored there and a renderer is still required.
+fn in_process_requested(engine: &SFEngine) -> bool {
+    engine.allow_in_process
+        && std::env::var("SF_RENDERER")
+            .map(|flag| matches!(flag.to_ascii_lowercase().as_str(), "in-process" | "test"))
+            .unwrap_or(false)
+}
+
 #[no_mangle]
 pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
     if engine.is_null() {
@@ -147,20 +182,23 @@ pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
     }
     let engine = unsafe { &mut *engine };
     let id = engine.browser.create_page();
-    // ADR 0010: `SF_RENDERER=1` renders out of process. A renderer that cannot
-    // be started is reported through `sf_engine_last_error` and the page falls
-    // back to the in-process engine, so the app keeps working.
-    let remote = match std::env::var("SF_RENDERER") {
-        Ok(flag) if !matches!(flag.as_str(), "" | "0" | "off" | "false") => {
-            match RemotePage::spawn(1280, 800) {
-                Ok(page) => Some(page),
-                Err(e) => {
-                    set_error(&format!("remote renderer unavailable: {e}"));
-                    None
-                }
+    // Production requires a renderer process. If it cannot start, the page is
+    // left without an engine: every load reports this failure and the document
+    // is never run in the shell process. Only a development/test host may opt
+    // into the local engine, and only with `SF_RENDERER=in-process`.
+    let mut failure = None;
+    let remote = if in_process_requested(engine) {
+        None
+    } else {
+        match RemotePage::spawn(1280, 800) {
+            Ok(page) => Some(page),
+            Err(e) => {
+                let message = format!("renderer unavailable: {e}");
+                set_error(&message);
+                failure = Some(message);
+                None
             }
         }
-        _ => None,
     };
     Box::into_raw(Box::new(SFPage {
         id,
@@ -169,6 +207,7 @@ pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
         source: None,
         history: Vec::new(),
         history_pos: 0,
+        failure,
     }))
 }
 
@@ -407,6 +446,9 @@ pub extern "C" fn sf_page_load_url_with_referrer_policy(
         }
     };
     let page = unsafe { &mut *page };
+    if let Some(failure) = &page.failure {
+        return err(SF_ERR_IO, failure);
+    }
 
     if let Some(path) = url.strip_prefix("file://") {
         return load_file(page, path);
@@ -426,6 +468,9 @@ fn load_http(
     url: &str,
     referrer_policy: Option<swiftforge_net::ReferrerPolicy>,
 ) -> SFStatus {
+    if let Some(failure) = &page.failure {
+        return err(SF_ERR_IO, failure);
+    }
     if let Some(renderer) = &mut page.remote {
         return match renderer.load_url_with_referrer_policy(url, referrer_policy) {
             Ok(()) => {
@@ -487,16 +532,21 @@ pub extern "C" fn sf_page_load_file(
 }
 
 fn load_file(page: &mut SFPage, path: &str) -> SFStatus {
+    if let Some(failure) = &page.failure {
+        return err(SF_ERR_IO, failure);
+    }
     let html = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => return err(SF_ERR_IO, &format!("cannot read {path}: {e}")),
     };
+    // History keeps URLs, so an entry the embedder reads back is one it can show
+    // as it stands.
+    let url = format!("file://{path}");
     if let Some(renderer) = &mut page.remote {
-        let url = format!("file://{path}");
         return match renderer.load(&url, html.as_bytes()) {
             Ok(()) => {
                 page.source = Some(Source::Html(html));
-                page.commit_history(path);
+                page.commit_history(&url);
                 ok()
             }
             Err(e) => err(SF_ERR_IO, &e),
@@ -523,7 +573,7 @@ fn load_file(page: &mut SFPage, path: &str) -> SFStatus {
     ip.render();
     page.page = Some(ip);
     page.source = Some(Source::Html(html));
-    page.commit_history(path);
+    page.commit_history(&url);
     ok()
 }
 
@@ -556,7 +606,7 @@ pub extern "C" fn sf_page_set_frame_isolation(page: *mut SFPage, enabled: bool) 
         }
         None => err(
             SF_ERR_UNIMPLEMENTED,
-            "frame isolation needs the out-of-process renderer (SF_RENDERER=1)",
+            "frame isolation needs the out-of-process renderer",
         ),
     }
 }
@@ -714,13 +764,18 @@ pub extern "C" fn sf_page_go_forward(engine: *mut SFEngine, page: *mut SFPage) -
     st
 }
 
-/// Load a URL/path without touching history. History navigation replays an
+/// Load a history entry without touching history. History navigation replays an
 /// entry, so no link named a policy for it.
 fn load_target(page: &mut SFPage, target: &str) -> SFStatus {
-    if target.starts_with("http://") || target.starts_with("https://") {
+    if let Some(path) = target.strip_prefix("file://") {
+        load_file(page, path)
+    } else if target.starts_with("http://") || target.starts_with("https://") {
         load_http(page, target, None)
     } else {
-        load_file(page, target)
+        err(
+            SF_ERR_UNIMPLEMENTED,
+            &format!("unsupported history entry: {target}"),
+        )
     }
 }
 
@@ -739,8 +794,36 @@ pub extern "C" fn sf_page_can_go_forward(page: *mut SFPage) -> bool {
 
 #[no_mangle]
 pub extern "C" fn sf_page_history_len(page: *mut SFPage) -> usize {
-    if page.is_null() { return 0; }
+    if page.is_null() {
+        return 0;
+    }
     unsafe { &*page }.history.len()
+}
+
+/// The URL of the history entry the page is showing (a `file:` entry included).
+/// History navigation loads an entry without committing a new one, so this is
+/// how the embedder learns where the page actually went. The pointer is a thread-local buffer valid
+/// until the next FFI call; do not free it. Null for a null page or an empty
+/// history.
+#[no_mangle]
+pub extern "C" fn sf_page_current_url(page: *mut SFPage) -> *const c_char {
+    thread_local! {
+        static BUF: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
+    }
+    if page.is_null() {
+        return ptr::null();
+    }
+    let entry = {
+        let page = unsafe { &*page };
+        page.history.get(page.history_pos).cloned()
+    };
+    BUF.with(|slot| {
+        *slot.borrow_mut() = entry.and_then(|url| CString::new(url).ok());
+        slot.borrow()
+            .as_ref()
+            .map(|s| s.as_ptr())
+            .unwrap_or(ptr::null())
+    })
 }
 
 /// Reload the current history entry.
@@ -795,6 +878,37 @@ pub extern "C" fn sf_engine_page_count(engine: *mut SFEngine) -> usize {
         return 0;
     }
     unsafe { &*engine }.browser.page_count()
+}
+
+/// The document's title (empty when it has none), for a window caption. The
+/// returned pointer is a thread-local buffer valid until the next FFI call; do
+/// not free it. Returns null only for a null page.
+#[no_mangle]
+pub extern "C" fn sf_page_title(page: *mut SFPage) -> *const c_char {
+    thread_local! {
+        static BUF: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
+    }
+    if page.is_null() {
+        return ptr::null();
+    }
+    let title = {
+        let page = unsafe { &mut *page };
+        match &mut page.remote {
+            Some(renderer) => renderer.eval_string("document.title").unwrap_or_default(),
+            None => page
+                .page
+                .as_ref()
+                .map(|p| p.dom().borrow().title())
+                .unwrap_or_default(),
+        }
+    };
+    BUF.with(|slot| {
+        *slot.borrow_mut() = CString::new(title).ok();
+        slot.borrow()
+            .as_ref()
+            .map(|s| s.as_ptr())
+            .unwrap_or(ptr::null())
+    })
 }
 
 /// Return the page's text runs as a JSON string (for CoreText rasterization).
@@ -864,6 +978,7 @@ pub extern "C" fn sf_page_click(page: *mut SFPage, x: f32, y: f32) -> *const c_c
     let mut navigation = SFNavigation {
         url: ptr::null(),
         referrer_policy: ptr::null(),
+        target: ptr::null(),
     };
     if !sf_page_click_navigation(page, x, y, &mut navigation) {
         return ptr::null();
@@ -871,30 +986,106 @@ pub extern "C" fn sf_page_click(page: *mut SFPage, x: f32, y: f32) -> *const c_c
     navigation.url
 }
 
-/// Move the pointer to a viewport point (CSS px): `:hover` matches the element
-/// there and its ancestors, and the page repaints when that set changes.
-/// Returns whether the page changed.
-#[no_mangle]
-pub extern "C" fn sf_page_hover(page: *mut SFPage, x: f32, y: f32) -> bool {
-    if page.is_null() || !x.is_finite() || !y.is_finite() {
+/// Shared body of the two click queries: `new_tab` resolves the link without
+/// following it.
+fn click_into(
+    page: *mut SFPage,
+    x: f32,
+    y: f32,
+    new_tab: bool,
+    out: *mut SFNavigation,
+) -> bool {
+    thread_local! {
+        static URL: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
+        static POLICY: std::cell::RefCell<Option<CString>> =
+            const { std::cell::RefCell::new(None) };
+        static TARGET: std::cell::RefCell<Option<CString>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    if out.is_null() || page.is_null() || !x.is_finite() || !y.is_finite() {
         return false;
     }
     let page = unsafe { &mut *page };
-    if let Some(renderer) = &mut page.remote {
-        return renderer.hover(x, y);
-    }
-    page.page
-        .as_mut()
-        .map(|ip| ip.set_hover_at(x, y))
-        .unwrap_or(false)
+    let found = if let Some(renderer) = &mut page.remote {
+        if new_tab {
+            renderer.click_in_new_tab(x, y)
+        } else {
+            renderer.click(x, y)
+        }
+    } else if let Some(ip) = &mut page.page {
+        if new_tab {
+            ip.link_at(x, y)
+                .map(|link| LinkInfo::new(link.url, link.no_referrer, link.target))
+        } else {
+            let before = ip.dom_signature();
+            let url = ip.click_at(x, y);
+            // Only pay for a full re-render when a click handler actually
+            // changed the document; clicks on static content need no repaint.
+            if ip.dom_signature() != before {
+                ip.render();
+            }
+            let no_referrer = ip.take_link_noreferrer();
+            let link_target = ip.take_link_target();
+            url.map(|url| LinkInfo::new(url, no_referrer, link_target))
+        }
+    } else {
+        None
+    };
+    let Some(link) = found else {
+        return false;
+    };
+    let navigation = unsafe { &mut *out };
+    navigation.url = URL.with(|b| {
+        *b.borrow_mut() = CString::new(link.url).ok();
+        b.borrow().as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null())
+    });
+    navigation.referrer_policy = POLICY.with(|b| {
+        *b.borrow_mut() = link
+            .referrer_policy
+            .and_then(|policy| CString::new(policy).ok());
+        b.borrow().as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null())
+    });
+    navigation.target = TARGET.with(|b| {
+        *b.borrow_mut() = link.target.and_then(|t| CString::new(t).ok());
+        b.borrow().as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null())
+    });
+    true
 }
 
 /// Hit-test a viewport point (CSS px) and follow links, reporting the whole
-/// navigation the embedder must perform: the resolved URL and the referrer
-/// policy the link named (`no-referrer` for `rel="noreferrer"`), if any.
-/// Returns false when the point is not on a link.
+/// navigation the embedder must perform: the resolved URL, the referrer policy
+/// the link named (`no-referrer` for `rel="noreferrer"`) and its `target`, if
+/// any. Returns false when the point is not on a link.
 #[no_mangle]
 pub extern "C" fn sf_page_click_navigation(
+    page: *mut SFPage,
+    x: f32,
+    y: f32,
+    out: *mut SFNavigation,
+) -> bool {
+    click_into(page, x, y, false, out)
+}
+
+/// The link a click with new-tab intent (⌘-click, middle click) would open at a
+/// viewport point, without following it — including inside an isolated frame, so
+/// the shell opens a tab and the frame keeps its document. Returns false when
+/// the point is not on a link.
+#[no_mangle]
+pub extern "C" fn sf_page_click_new_tab(
+    page: *mut SFPage,
+    x: f32,
+    y: f32,
+    out: *mut SFNavigation,
+) -> bool {
+    click_into(page, x, y, true, out)
+}
+
+/// Move the pointer to a viewport point (CSS px): `:hover` follows it and the
+/// page repaints when that changed; `out` (when not null) receives the link now
+/// under it. One call per move, in process or across the renderer split alike.
+/// Returns whether the page changed.
+#[no_mangle]
+pub extern "C" fn sf_page_pointer(
     page: *mut SFPage,
     x: f32,
     y: f32,
@@ -904,49 +1095,50 @@ pub extern "C" fn sf_page_click_navigation(
         static URL: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
         static POLICY: std::cell::RefCell<Option<CString>> =
             const { std::cell::RefCell::new(None) };
+        static TARGET: std::cell::RefCell<Option<CString>> =
+            const { std::cell::RefCell::new(None) };
     }
-    if out.is_null() || page.is_null() || !x.is_finite() || !y.is_finite() {
+    if page.is_null() || !x.is_finite() || !y.is_finite() {
         return false;
     }
     let page = unsafe { &mut *page };
-    let target = if let Some(renderer) = &mut page.remote {
-        match renderer.click(x, y) {
-            Some(url) => {
-                let no_referrer = renderer.link_noreferrer();
-                Some((url, no_referrer))
-            }
-            None => None,
-        }
+    let (changed, link) = if let Some(renderer) = &mut page.remote {
+        let pointer = renderer.pointer(x, y);
+        (pointer.changed, pointer.link)
     } else if let Some(ip) = &mut page.page {
-        let before = ip.dom_signature();
-        let target = ip.click_at(x, y);
-        // Only pay for a full re-render when a click handler actually changed
-        // the document; clicks on static content need no repaint.
-        if ip.dom_signature() != before {
-            ip.render();
-        }
-        let no_referrer = ip.take_link_noreferrer();
-        target.map(|url| (url, no_referrer))
+        let changed = ip.set_hover_at(x, y);
+        let link = ip
+            .link_at(x, y)
+            .map(|link| LinkInfo::new(link.url, link.no_referrer, link.target));
+        (changed, link)
     } else {
-        None
+        (false, None)
     };
-    let Some((url, no_referrer)) = target else {
-        return false;
-    };
+    if out.is_null() {
+        return changed;
+    }
     let navigation = unsafe { &mut *out };
     navigation.url = URL.with(|b| {
-        *b.borrow_mut() = CString::new(url).ok();
+        *b.borrow_mut() = link
+            .as_ref()
+            .and_then(|link| CString::new(link.url.clone()).ok());
         b.borrow().as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null())
     });
     navigation.referrer_policy = POLICY.with(|b| {
-        *b.borrow_mut() = if no_referrer {
-            CString::new("no-referrer").ok()
-        } else {
-            None
-        };
+        *b.borrow_mut() = link
+            .as_ref()
+            .and_then(|link| link.referrer_policy.clone())
+            .and_then(|policy| CString::new(policy).ok());
         b.borrow().as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null())
     });
-    true
+    navigation.target = TARGET.with(|b| {
+        *b.borrow_mut() = link
+            .as_ref()
+            .and_then(|link| link.target.clone())
+            .and_then(|target| CString::new(target).ok());
+        b.borrow().as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null())
+    });
+    changed
 }
 
 /// Evaluate a script string in the page, then re-render. On error, returns

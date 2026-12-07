@@ -45,6 +45,20 @@ impl<'a> Interpreter<'a> {
 
     pub(crate)     fn set_member(&mut self, o: &Value, key: &str, v: Value) -> Result<()> {
         self.profile.member_sets += 1;
+        // Proxy: the `set` trap decides; with no trap, forward to the target.
+        // A trap may write the target, so cached reads are invalidated first.
+        if let Some((target, handler)) = crate::runtime::proxy::proxy_of(o) {
+            self.ic = None;
+            if let Some(trap) = self.proxy_trap(&handler, "set")? {
+                self.invoke(
+                    Value::Undefined,
+                    trap,
+                    vec![target, Value::string(key), v, o.clone()],
+                )?;
+                return Ok(());
+            }
+            return self.set_member(&target, key, v);
+        }
         if self.ctx.set_prop(o, key, v.clone()) {
             // A host write can land anywhere (a frame's `src` loads a document, a
             // `location.href` assignment navigates), so no cached member read is
@@ -70,7 +84,7 @@ impl<'a> Interpreter<'a> {
         if let Value::Object(obj) = o {
             // Invalidate the inline cache for this object (write barrier).
             if let Some((p, _, _, _)) = &self.ic {
-                if *p == Rc::as_ptr(obj) as usize {
+                if *p == obj.borrow().uid {
                     self.ic = None;
                 }
             }
@@ -90,7 +104,10 @@ impl<'a> Interpreter<'a> {
                     if idx >= obj_ref.elements.len() {
                         obj_ref.elements.resize(idx + 1, Value::Undefined);
                     }
-                    obj_ref.elements[idx] = v;
+                    // Typed arrays coerce on store (`Uint8Array` wraps modulo
+                    // 256, `Uint8ClampedArray` clamps, …); plain arrays keep v.
+                    obj_ref.elements[idx] =
+                        crate::runtime::builtins::coerce_typed_element(&obj_ref.class, v);
                     return Ok(());
                 }
             }

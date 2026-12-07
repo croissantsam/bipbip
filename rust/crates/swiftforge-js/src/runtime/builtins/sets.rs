@@ -18,6 +18,9 @@ pub(crate) fn set_elements(v: &Value) -> Vec<Value> {
 /// Build a Set object from an element list (deduped, insertion order).
 pub(crate) fn set_new(elements: Vec<Value>) -> Value {
     let obj = Value::object();
+    // Per-instance methods, constructor prototype for `instanceof` and
+    // `Object.getPrototypeOf`.
+    obj.as_object().borrow_mut().class = "Set".to_string();
     let store = Value::array(Vec::new());
     for v in elements { store_set_add(&store, v); }
     obj.as_object().borrow_mut().set("__store", store.clone());
@@ -107,5 +110,124 @@ pub(crate) fn set_new(elements: Vec<Value>) -> Value {
     let s = store.clone();
     obj.as_object().borrow_mut().set_accessor("size", live_size(move || store_set_size(&s)));
     obj
+}
+
+/// A WeakMap: parallel key/value arrays looked up with `value_eq` (`===`), so
+/// two structurally equal objects are different keys. Entries are held
+/// strongly — there is no collector whose effect could be observed.
+pub(crate) fn weak_map_new(entries: Vec<Value>) -> Value {
+    let map = Value::object();
+    let keys = Value::array(Vec::new());
+    let vals = Value::array(Vec::new());
+    for entry in entries {
+        let Value::Object(e) = &entry else { continue };
+        let e = e.borrow();
+        let key = e.elements.first().cloned().unwrap_or(Value::Undefined);
+        let val = e.elements.get(1).cloned().unwrap_or(Value::Undefined);
+        map_set(&keys, &vals, key, val);
+    }
+    let mut map_obj = map.as_object().borrow_mut();
+    map_obj.set("__keys", keys.clone());
+    map_obj.set("__vals", vals.clone());
+    let k = keys.clone();
+    let v = vals.clone();
+    // `set` returns its receiver, so `set(a, 1).set(b, 2)` chains.
+    map_obj.set("set", Value::Function(Rc::new(Function::Native(Box::new(
+        move |_i, this, a| {
+            let key = a.first().cloned().unwrap_or(Value::Undefined);
+            let val = a.get(1).cloned().unwrap_or(Value::Undefined);
+            map_set(&k, &v, key, val);
+            Ok(this)
+        },
+    )))));
+    let k = keys.clone();
+    let v = vals.clone();
+    map_obj.set("get", Value::Function(Rc::new(Function::Native(Box::new(
+        move |_i, _t, a| {
+            let key = a.first().cloned().unwrap_or(Value::Undefined);
+            Ok(map_get(&k, &v, &key).unwrap_or(Value::Undefined))
+        },
+    )))));
+    let k = keys.clone();
+    map_obj.set("has", Value::Function(Rc::new(Function::Native(Box::new(
+        move |_i, _t, a| {
+            let key = a.first().cloned().unwrap_or(Value::Undefined);
+            Ok(Value::Bool(map_pos(&k, &key).is_some()))
+        },
+    )))));
+    map_obj.set("delete", Value::Function(Rc::new(Function::Native(Box::new(
+        move |_i, _t, a| {
+            let key = a.first().cloned().unwrap_or(Value::Undefined);
+            let Some(i) = map_pos(&keys, &key) else {
+                return Ok(Value::Bool(false));
+            };
+            if let Value::Object(o) = &keys {
+                o.borrow_mut().elements.remove(i);
+            }
+            if let Value::Object(o) = &vals {
+                o.borrow_mut().elements.remove(i);
+            }
+            Ok(Value::Bool(true))
+        },
+    )))));
+    drop(map_obj);
+    map
+}
+
+/// A WeakSet: one array of members with identity comparisons.
+pub(crate) fn weak_set_new(values: Vec<Value>) -> Value {
+    let set = Value::object();
+    let store = Value::array(Vec::new());
+    for v in values {
+        store_set_add(&store, v);
+    }
+    let mut set_obj = set.as_object().borrow_mut();
+    set_obj.set("__store", store.clone());
+    let s = store.clone();
+    // `add` returns its receiver, so `add(a).add(b)` chains.
+    set_obj.set("add", Value::Function(Rc::new(Function::Native(Box::new(
+        move |_i, this, a| {
+            if let Some(v) = a.first().cloned() {
+                store_set_add(&s, v);
+            }
+            Ok(this)
+        },
+    )))));
+    let s = store.clone();
+    set_obj.set("has", Value::Function(Rc::new(Function::Native(Box::new(
+        move |_i, _t, a| {
+            let v = a.first().cloned().unwrap_or(Value::Undefined);
+            Ok(Value::Bool(store_set_has(&s, &v)))
+        },
+    )))));
+    set_obj.set("delete", Value::Function(Rc::new(Function::Native(Box::new(
+        move |_i, _t, a| {
+            let v = a.first().cloned().unwrap_or(Value::Undefined);
+            Ok(Value::Bool(store_set_delete(&store, &v)))
+        },
+    )))));
+    drop(set_obj);
+    set
+}
+
+/// The `WeakMap`/`WeakSet` constructors: a fresh collection per call, seeded
+/// from an array of entries (`[[k, v]]`) or of values.
+fn weak_ctor(build: fn(Vec<Value>) -> Value) -> Value {
+    Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+        let seed = match a.first() {
+            Some(Value::Object(o)) => o.borrow().elements.clone(),
+            _ => Vec::new(),
+        };
+        Ok(build(seed))
+    }))))
+}
+
+pub(crate) fn install_weak_collections(&mut self) {
+    self.global
+        .borrow_mut()
+        .define("WeakMap".to_string(), Self::weak_ctor(Self::weak_map_new));
+    self.global
+        .borrow_mut()
+        .define("WeakSet".to_string(), Self::weak_ctor(Self::weak_set_new));
 }
 }

@@ -136,18 +136,48 @@ final class Engine {
     private var handle: OpaquePointer?
 
     init(userAgent: String, diagnostics: Bool) {
+        #if DEBUG || SF_TESTS
+        handle = Self.makeHandle(userAgent: userAgent, diagnostics: diagnostics, allowInProcess: true)
+        #else
+        handle = Self.makeHandle(userAgent: userAgent, diagnostics: diagnostics, allowInProcess: false)
+        #endif
+        if handle == nil {
+            let msg = SFResult.lastError() ?? "unknown error"
+            fatalError("Failed to create SwiftForge engine: \(msg)")
+        }
+    }
+
+    #if DEBUG || SF_TESTS
+    /// Test-only entry point: lets a test exercise the production refusal.
+    init(userAgent: String, diagnostics: Bool, allowInProcess: Bool) {
+        handle = Self.makeHandle(userAgent: userAgent, diagnostics: diagnostics, allowInProcess: allowInProcess)
+        if handle == nil {
+            let msg = SFResult.lastError() ?? "unknown error"
+            fatalError("Failed to create SwiftForge engine: \(msg)")
+        }
+    }
+    #endif
+
+    private static func makeHandle(
+        userAgent: String,
+        diagnostics: Bool,
+        allowInProcess: Bool
+    ) -> OpaquePointer? {
+        var start: OpaquePointer?
         SFEngineThread.sync {
             var cfg = SFEngineConfig()
             userAgent.withCString { ua in
                 cfg.user_agent = ua
                 cfg.diagnostics = diagnostics
-                self.handle = sf_engine_create(&cfg)
+                start = sf_engine_create(&cfg)
             }
+            #if DEBUG || SF_TESTS
+            if let start, allowInProcess {
+                sf_engine_set_in_process_allowed(start, true)
+            }
+            #endif
         }
-        if handle == nil {
-            let msg = SFResult.lastError() ?? "unknown error"
-            fatalError("Failed to create SwiftForge engine: \(msg)")
-        }
+        return start
     }
 
     deinit {
@@ -188,7 +218,9 @@ final class Engine {
 
 /// RAII wrapper around the opaque `SFPage` handle.
 final class Page {
-    private unowned let engine: Engine
+    // Held strongly: a page must never outlive the engine it renders through,
+    // and the engine never holds its pages, so this cannot form a cycle.
+    private let engine: Engine
     private var handle: OpaquePointer?
 
     fileprivate init(engine: Engine, handle: OpaquePointer) {
@@ -463,40 +495,105 @@ final class Page {
         }
     }
 
-    /// The navigation a click asked for: where to go, and the referrer policy
-    /// the link named (`no-referrer` for `rel="noreferrer"`), if any.
+    /// The navigation a click asked for: where to go, the referrer policy the
+    /// link named (`no-referrer` for `rel="noreferrer"`), and its `target`
+    /// (`_blank` or a name for a link that asks for a new tab), if any.
     struct ClickNavigation {
         let url: String
         let referrerPolicy: String?
+        let target: String?
+
+        /// Whether the shell opens this link in a tab: `_blank` or a name (the
+        /// shell keeps no named browsing contexts). `_self`, `_parent` and
+        /// `_top` stay in the current page.
+        var opensInNewTab: Bool {
+            guard let target, !target.isEmpty else { return false }
+            switch target.lowercased() {
+            case "_self", "_parent", "_top": return false
+            default: return true
+            }
+        }
     }
 
     /// Move the pointer to a viewport point (CSS px, top-left origin): `:hover`
-    /// follows it. Returns whether the engine repainted.
-    func mouseMoved(x: Float, y: Float) -> Bool {
-        guard let handle else { return false }
-        return SFEngineThread.sync { sf_page_hover(handle, x, y) }
+    /// follows it and the link there (if any) comes back. True when the engine
+    /// repainted. One round-trip per move, in process or out.
+    func pointer(x: Float, y: Float) -> (changed: Bool, link: ClickNavigation?) {
+        guard let handle else { return (false, nil) }
+        return SFEngineThread.sync {
+            var navigation = SFNavigation(url: nil, referrer_policy: nil, target: nil)
+            let changed = sf_page_pointer(handle, x, y, &navigation)
+            guard let target = navigation.url else { return (changed, nil) }
+            return (changed, Self.navigation(from: navigation, url: String(cString: target)))
+        }
+    }
+
+
+    /// The navigation a click query answers with. `ask` is either
+    /// `sf_page_click_navigation` (follow) or `sf_page_click_new_tab` (resolve
+    /// without following, including inside an isolated frame).
+    private func clicked(
+        x: Float,
+        y: Float,
+        _ ask: @escaping (OpaquePointer?, Float, Float, UnsafeMutablePointer<SFNavigation>?) -> Bool
+    ) -> ClickNavigation? {
+        guard let handle else { return nil }
+        return SFEngineThread.sync {
+            var navigation = SFNavigation(url: nil, referrer_policy: nil, target: nil)
+            guard ask(handle, x, y, &navigation),
+                  let target = navigation.url
+            else { return nil }
+            return Self.navigation(from: navigation, url: String(cString: target))
+        }
+    }
+
+    /// The link a new-tab click (⌘-click, middle click) would open at a point,
+    /// resolved without following it — including inside an isolated frame.
+    func newTabClick(x: Float, y: Float) -> ClickNavigation? {
+        clicked(x: x, y: y, sf_page_click_new_tab)
     }
 
     /// Hit-test a viewport point (CSS px, top-left origin) and follow any link
     /// there, reporting the whole navigation the page asked for.
     func click(x: Float, y: Float) -> ClickNavigation? {
-        guard let handle else { return nil }
-        return SFEngineThread.sync {
-            var navigation = SFNavigation(url: nil, referrer_policy: nil)
-            guard sf_page_click_navigation(handle, x, y, &navigation),
-                  let target = navigation.url
-            else { return nil }
-            let url = String(cString: target)
-            guard !url.isEmpty else { return nil }
-            let policy = navigation.referrer_policy.map { String(cString: $0) }
-            return ClickNavigation(url: url, referrerPolicy: policy)
-        }
+        clicked(x: x, y: y, sf_page_click_navigation)
+    }
+
+    /// The strings behind an `SFNavigation`, or nil for an empty URL. The
+    /// pointers are thread-local and only valid until the next FFI call, so the
+    /// conversion happens inside the engine-thread closure.
+    private static func navigation(from c: SFNavigation, url: String) -> ClickNavigation? {
+        guard !url.isEmpty else { return nil }
+        return ClickNavigation(
+            url: url,
+            referrerPolicy: c.referrer_policy.map { String(cString: $0) },
+            target: c.target.map { String(cString: $0) }
+        )
     }
 
     func textRunsJSON() -> String? {
         guard let handle else { return nil }
         return SFEngineThread.sync {
             guard let p = sf_page_text_runs_json(handle) else { return nil }
+            return String(cString: p)
+        }
+    }
+
+    /// The document's title (empty when it has none).
+    var title: String {
+        guard let handle else { return "" }
+        return SFEngineThread.sync {
+            guard let p = sf_page_title(handle) else { return "" }
+            return String(cString: p)
+        }
+    }
+
+    /// The URL of the history entry the page is showing: a history step loads an
+    /// entry without committing one, so this is where the page went.
+    func currentURL() -> String? {
+        guard let handle else { return nil }
+        return SFEngineThread.sync {
+            guard let p = sf_page_current_url(handle) else { return nil }
             return String(cString: p)
         }
     }

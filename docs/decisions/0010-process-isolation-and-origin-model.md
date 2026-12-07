@@ -427,8 +427,8 @@ Evidence (`swiftforge-renderer/tests/process.rs`, driving the real binary):
   loader does pre-scan such call sites textually, which is harmless but does not
   make them run.
 
-- **The C ABI can drive the renderer** (`SF_RENDERER=1`): `SFPage` holds either
-  the in-process `InteractivePage` or a `RemotePage`, and every shell call
+- **The C ABI drives the renderer**: production always renders out of process;
+  `SFPage` holds a `RemotePage`, and every shell call
   (`load`, `render`, `eval*`, `click`, `scroll*`, `node_count`, `dispatch`,
   `copy_pixels`, `text_runs_json`, resize) is dispatched to whichever is
   present. The host side owns the network: documents are fetched through a
@@ -436,20 +436,25 @@ Evidence (`swiftforge-renderer/tests/process.rs`, driving the real binary):
   come back to it as `RequestResource`. Frames and glyph runs arrive as
   protocol messages and are copied out through the same C functions as before,
   so the Swift shell is unchanged. `sf_page_is_remote` reports which engine is
-  live. A renderer that cannot start falls back to the in-process engine and
-  leaves a message in `sf_engine_last_error` rather than breaking the app.
-  Evidence: `c_abi_runs_on_the_renderer_process` — through the C ABI only, a
+  live. A renderer that cannot start leaves the page without an engine: every
+  load fails with `renderer unavailable: …`, so the document never runs in the
+  shell process. Only a debug/test host may opt into `InteractivePage` with
+  `SF_RENDERER=in-process` through the test-only allowance; a production binary
+  never enables it and refuses the escape. Evidence: `c_abi_runs_on_the_renderer_process` — through the C ABI only, a
   file page's inline script paints green in the renderer and those pixels come
   back via `sf_page_copy_pixels`, `sf_page_eval_number` returns `8`,
   `sf_page_eval_string` returns `"7"`, `sf_page_node_count > 3`, and
   `sf_page_is_remote` is true. The same test run with `SF_RENDERER_BIN` set to
   the copy inside `SwiftForge.app/Contents/Resources` also passes, so the
   packaged (release) renderer is not just present but functional.
+  `a_missing_renderer_fails_the_load_instead_of_running_the_document_here`
+  points the renderer at a non-executable file: the load fails, the error names
+  the missing renderer, and the page keeps zero nodes and zero display items.
 - **The renderer ships in the bundle**: `scripts/build-app.sh` builds
   `swiftforge-renderer` for the host triple, copies it to
   `SwiftForge.app/Contents/Resources`, and re-signs ad-hoc (adding a file
-  invalidates the app's signature). `--run` with `SF_RENDERER=1` executes the
-  bundle binary directly, because `open` does not forward the environment.
+  invalidates the app's signature). `--run` executes the bundle binary directly
+  when a test override is set, because `open` does not forward the environment.
 - **A crash during load is contained**: the remote backend respawns the
   renderer once and retries the document. The reload path itself is covered by
   `killing_the_renderer_is_contained_and_reload_recovers`; the FFI-level crash
@@ -760,9 +765,10 @@ The renderer is now confined by the OS, not only by the protocol.
   and composite it from the frame site's process; a load then waits — bounded
   at 250 ms — for those frames to paint, so the first frame the shell shows has
   no holes and a frame that never paints cannot hold the tab back. The C ABI
-  stays additive: without `SF_RENDERER` there is no second process, the call
-  reports `SF_ERR_UNIMPLEMENTED`, and the in-process engine keeps rendering
-  frames itself exactly as before. Evidence through the C ABI:
+  stays additive: a debug/test host can select the in-process engine with
+  `SF_RENDERER=in-process`; frame isolation then reports `SF_ERR_UNIMPLEMENTED`,
+  and that engine keeps rendering frames itself exactly as before. Evidence
+  through the C ABI:
   `c_abi_isolates_cross_site_frames` (a page on `127.0.0.1` embedding
   `localhost` paints the frame's green inside its box and white below it,
   `sf_page_child_frames` reports exactly one child process, and the same page
@@ -834,7 +840,8 @@ The renderer is now confined by the OS, not only by the protocol.
   last click went into an isolated cross-site frame, the browser sends the key
   into that child's own renderer instead (`Session::focused_child`), and a click
   outside every box gives the keyboard back to the page. The in-process engine
-  takes the same path, so `SF_RENDERER` unset behaves like the app. The shell
+  (explicit test opt-in) takes the same path, so the app and that engine agree.
+  The shell
   puts the page's keyboard **before** its old Google-only text hack — that
   fallback now only runs for pages that do not take the key themselves, so the
   demo search box still works. Evidence: `typing_edits_the_focused_input`,
@@ -1203,13 +1210,25 @@ The renderer is now confined by the OS, not only by the protocol.
   the policy to `fetch_resource_with_policy` while still composing every other
   identity header). A **top-level** link is loaded by the embedder, so the
   navigation now travels whole: `sf_page_click_navigation` fills an
-  `SFNavigation { url, referrer_policy }` (`sf_page_click` keeps answering with
-  the URL alone, so its ABI is unchanged), and
+  `SFNavigation { url, referrer_policy, target }` (`sf_page_click` keeps
+  answering with the URL alone, so its ABI is unchanged), and
   `sf_page_load_url_with_referrer_policy` applies that policy to the document
   request — the one place a top-level navigation would otherwise leak the
-  previous document's URL. Under `SF_RENDERER` the flag crosses the IPC as
-  `QueryKind::TakeLinkNoreferrer`, asked right after the click, so the
-  `DidCommit` policy chain is untouched. In process the document request is made
+  previous document's URL. Under `SF_RENDERER` the whole navigation crosses in
+  the click's own answer (`QueryKind::Click` → `QueryValue::Click(LinkInfo)`),
+  so a click is one round-trip and the `DidCommit` policy chain is untouched.
+  A pointer move is likewise one request: `QueryKind::Pointer` answers with
+  `QueryValue::Pointer { changed, link }`, so the `:hover` repaint and the link
+  preview share a round-trip instead of asking twice. Over an isolated frame the
+  browser relays the move in the frame's own coordinates and answers with
+  `link: None`: the child repaints, the top document keeps owning the preview.
+  A click with new-tab intent (⌘-click, middle click) is its own query,
+  `QueryKind::ClickInNewTab`: the browser relays it into the frame in frame
+  coordinates and returns the frame's link to the embedder without loading it
+  there, so the shell opens a tab and the frame keeps its document. A followed
+  click on a link that names a tab (`_blank` or any name) in an isolated frame
+  is likewise returned to the embedder, while `_self`, `_parent` and `_top`
+  stay in the frame. In process the document request is made
   by a transport with no identity, so there the policy has nothing to suppress.
   Evidence: `a_top_level_link_carries_its_policy_to_the_load` (remote: the plain
   link sends the document URL, the `rel` link sends nothing),

@@ -246,7 +246,10 @@ impl DOMHandle {
                 }
                 Some(o)
             }
-            "title" => Some(Value::string("")),
+            // The document's title is its `<title>` element's text; an element's
+            // title is its `title` attribute.
+            "title" if is_doc => Some(Value::string(d.title())),
+            "title" => Some(Value::string(attr(&d, node, "title"))),
             "value" => Some(Value::string(attr(&d, node, "value"))),
             "src" => Some(Value::string(attr(&d, node, "src"))),
             "href" => Some(Value::string(attr(&d, node, "href"))),
@@ -580,6 +583,12 @@ impl DOMHandle {
                 d.node_mut(node)
                     .attributes_mut()
                     .set("cookie".into(), value.to_string());
+                true
+            }
+            // `document.title = …` rewrites the `<title>` element (creating it
+            // when the document has none).
+            "title" if d.node(node).kind() == NodeKind::Document => {
+                d.set_title(&value.to_string());
                 true
             }
             _ => false,

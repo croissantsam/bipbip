@@ -1,5 +1,14 @@
 use super::*;
 
+/// The argument list of `Reflect.apply` / `Reflect.construct`: an array's
+/// elements, or an empty list for anything else.
+fn reflect_args(arg: Option<&Value>) -> Vec<Value> {
+    match arg {
+        Some(Value::Object(o)) => o.borrow().elements.clone(),
+        _ => Vec::new(),
+    }
+}
+
 impl<'a> Interpreter<'a> {
     pub(crate)     fn install_object(&mut self) {
         let object = Value::object();
@@ -183,14 +192,21 @@ impl<'a> Interpreter<'a> {
             let m = mode.to_string();
             object.as_object().borrow_mut().set(
                 mode,
-                Value::Function(Rc::new(Function::Native(Box::new(move |_it, _t, a| {
+                Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
                     let src = a.first().cloned().unwrap_or(Value::Undefined);
                     if m == "values" {
                         Ok(Value::array(object_values(&src)))
                     } else if m == "getOwnPropertySymbols" {
                         Ok(Value::array(object_symbols(&src)))
                     } else {
-                        Ok(Value::array(object_keys(&src)))
+                        // `keys` / `getOwnPropertyNames`: own string keys, via
+                        // `own_keys` so a proxy's `ownKeys` trap is honoured.
+                        Ok(Value::array(
+                            it.own_keys(&src)?
+                                .into_iter()
+                                .filter(|k| !matches!(k, Value::Symbol(..)))
+                                .collect(),
+                        ))
                     }
                 })))),
             );
@@ -310,8 +326,16 @@ impl<'a> Interpreter<'a> {
             "create",
             Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
                 let obj = Value::object();
-                if let Some(Value::Object(proto)) = a.first() {
-                    if let Value::Object(o) = &obj { o.borrow_mut().proto = Some(Value::Object(proto.clone())); }
+                if let Value::Object(o) = &obj {
+                    match a.first() {
+                        // An explicit null is stored as such: the new object then
+                        // has no prototype at all, not the class default.
+                        Some(Value::Null) => o.borrow_mut().proto = Some(Value::Null),
+                        Some(Value::Object(proto)) => {
+                            o.borrow_mut().proto = Some(Value::Object(proto.clone()))
+                        }
+                        _ => {}
+                    }
                 }
                 Ok(obj)
             })))),
@@ -326,23 +350,43 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "setPrototypeOf",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
                 let obj = a.first().cloned().unwrap_or(Value::Undefined);
-                let proto = a.get(1).cloned().unwrap_or(Value::Null);
-                if let Value::Object(o) = &obj {
-                    o.borrow_mut().proto = if matches!(proto, Value::Null | Value::Undefined) { None } else { Some(proto) };
+                let Value::Object(o) = &obj else { return Ok(obj) };
+                // An explicit null must stop the chain, not fall back to the
+                // class prototype, so it is stored as `Some(Null)`; a prototype
+                // has to be an object or null, and a cycle is refused because it
+                // would hang every later lookup and `instanceof` walk.
+                let proto = match a.get(1) {
+                    Some(Value::Object(p)) => Value::Object(p.clone()),
+                    Some(Value::Null) | Some(Value::Undefined) | None => Value::Null,
+                    Some(_) => {
+                        return Err(Error::new(
+                            "TypeError: Object prototype may only be an Object or null",
+                        ))
+                    }
+                };
+                let mut cur = proto.clone();
+                for _ in 0..1_000 {
+                    let Value::Object(p) = cur else { break };
+                    if Value::Object(p.clone()).strict_eq(&obj) {
+                        return Err(Error::new("TypeError: Cyclic Object.setPrototypeOf"));
+                    }
+                    cur = it.prototype_of(&p);
                 }
+                o.borrow_mut().proto = Some(proto);
                 Ok(obj)
             })))),
         );
         object.as_object().borrow_mut().set(
             "getPrototypeOf",
-            Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, a| {
-                let obj = a.first().cloned().unwrap_or(Value::Undefined);
-                if let Value::Object(o) = &obj {
-                    if let Some(p) = &o.borrow().proto { return Ok(p.clone()); }
-                }
-                Ok(Value::Null)
+            Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+                // Primitives and functions are not objects here, so they have
+                // no chain to report (no boxing).
+                Ok(match a.first() {
+                    Some(Value::Object(o)) => it.prototype_of(o),
+                    _ => Value::Null,
+                })
             })))),
         );
         self.global.borrow_mut().define("Object".to_string(), object);
@@ -351,29 +395,6 @@ impl<'a> Interpreter<'a> {
         // sloppy-mode scripts using Array.prototype.slice.call etc. work.
         self.global.borrow_mut().define("Array".to_string(), array_ctor());
         self.global.borrow_mut().define("String".to_string(), primitive_ctor("String"));
-        // Typed arrays (minimal: backed by a dense number array).
-        for ta in ["Uint8Array","Int8Array","Uint16Array","Int16Array","Uint32Array","Int32Array","Float32Array","Float64Array","Uint8ClampedArray"] {
-            let name = ta.to_string();
-            self.global.borrow_mut().define(name.clone(), Value::Function(Rc::new(Function::Native(Box::new(move |_i,_t,args| {
-                let a = args.first().cloned().unwrap_or(Value::Undefined);
-                let elems: Vec<Value> = match &a {
-                    Value::Number(n) => (0..(*n as usize)).map(|_| Value::Number(0.0)).collect(),
-                    Value::Object(o) if o.borrow().is_array => o.borrow().elements.clone(),
-                    Value::Object(o) => o.borrow().elements.iter().map(|v| Value::Number(v.to_number())).collect(),
-                    _ => Vec::new(),
-                };
-                let arr = Value::array(elems);
-                if let Value::Object(o) = &arr { o.borrow_mut().class = name.clone(); }
-                Ok(arr)
-            })))));
-        }
-        self.global.borrow_mut().define("ArrayBuffer".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,args| {
-            let n = args.first().map(|v| v.to_number() as usize).unwrap_or(0);
-            let buf = Value::array((0..n).map(|_| Value::Number(0.0)).collect());
-            if let Value::Object(o) = &buf { o.borrow_mut().class = "ArrayBuffer".to_string(); o.borrow_mut().set("byteLength", Value::Number(n as f64)); }
-            Ok(buf)
-        })))));
-        self.global.borrow_mut().define("DataView".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| Ok(Value::object()))))));
         // TextEncoder / TextDecoder (UTF-8, minimal).
         self.global.borrow_mut().define("TextEncoder".to_string(), Value::Function(Rc::new(Function::Native(Box::new(|_i,_t,_a| {
             let enc = Value::object();
@@ -454,5 +475,81 @@ impl<'a> Interpreter<'a> {
                 e.insert("NaN".to_string(), Value::Number(f64::NAN));
             });
         }
+    }
+
+    /// `Reflect`: real operations, each one over the primitive the engine
+    /// already uses for that operation (`get_member`, `set_member`, `has_in`,
+    /// `Object::delete`, `invoke`, `construct`, `Object.defineProperty`), so
+    /// `Reflect.x` and the syntax agree by construction instead of drifting as
+    /// two implementations.
+    pub(crate) fn install_reflect(&mut self) {
+        let reflect = Value::object();
+        let set = |name: &str, f: Value| reflect.as_object().borrow_mut().set(name, f);
+
+        // Reflect.get(target, key): inherited and accessor properties included.
+        set("get", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            let target = a.first().cloned().unwrap_or(Value::Undefined);
+            let key = a.get(1).map(to_property_key).unwrap_or_default();
+            it.get_member(&target, &key)
+        })))));
+
+        // Reflect.set(target, key, value): the same write path as `t[k] = v`,
+        // which already handles arrays, typed arrays and host objects.
+        set("set", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            let target = a.first().cloned().unwrap_or(Value::Undefined);
+            let key = a.get(1).map(to_property_key).unwrap_or_default();
+            let value = a.get(2).cloned().unwrap_or(Value::Undefined);
+            it.set_member(&target, &key, value)?;
+            Ok(Value::Bool(true))
+        })))));
+
+        set("has", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            let target = a.first().cloned().unwrap_or(Value::Undefined);
+            let key = a.get(1).map(to_property_key).unwrap_or_default();
+            Ok(Value::Bool(it.property_in(&target, &key)?))
+        })))));
+
+        // Reflect.ownKeys: string keys first, then symbol keys, as JS orders
+        // them (the two halves `Object.keys` / `Object.getOwnPropertySymbols`
+        // already produce).
+        set("ownKeys", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            let target = a.first().cloned().unwrap_or(Value::Undefined);
+            Ok(Value::array(it.own_keys(&target)?))
+        })))));
+
+        set("deleteProperty", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            let target = a.first().cloned().unwrap_or(Value::Undefined);
+            let key = a.get(1).map(to_property_key).unwrap_or_default();
+            it.delete_property(&target, &key)?;
+            Ok(Value::Bool(true))
+        })))));
+
+        // Reflect.apply(fn, thisArg, argsArray).
+        set("apply", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            let f = a.first().cloned().unwrap_or(Value::Undefined);
+            let this_arg = a.get(1).cloned().unwrap_or(Value::Undefined);
+            it.invoke(this_arg, f, reflect_args(a.get(2)))
+        })))));
+
+        // Reflect.construct(fn, argsArray): the `new` path, so `instanceof`
+        // holds and a constructor returning an object still wins.
+        set("construct", Value::Function(Rc::new(Function::Native(Box::new(|it, _t, a| {
+            let f = a.first().cloned().unwrap_or(Value::Undefined);
+            it.construct(f, reflect_args(a.get(1)))
+        })))));
+
+        // Reflect.defineProperty delegates to `Object.defineProperty` so a
+        // descriptor keeps one meaning (getter vs value) instead of two.
+        let define_property = match self.global.borrow().get("Object") {
+            Some(Value::Object(o)) => o.borrow().get("defineProperty").cloned(),
+            _ => None,
+        }
+        .unwrap_or(Value::Undefined);
+        set("defineProperty", Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, a| {
+            it.invoke(Value::Undefined, define_property.clone(), a)?;
+            Ok(Value::Bool(true))
+        })))));
+
+        self.global.borrow_mut().define("Reflect".to_string(), reflect);
     }
 }

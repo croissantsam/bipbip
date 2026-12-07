@@ -13,10 +13,12 @@ use std::time::{Duration, Instant};
 
 use swiftforge_ffi::{
     sf_engine_create, sf_engine_destroy, sf_engine_last_error, sf_page_child_frames,
-    sf_page_click_navigation, sf_page_copy_pixels, sf_page_create, sf_page_destroy,
-    sf_page_eval_number, sf_page_eval_string, sf_page_height, sf_page_hover, sf_page_is_remote,
+    sf_page_click_navigation, sf_page_click_new_tab, sf_page_copy_pixels, sf_page_create,
+    sf_page_destroy,
+    sf_page_eval_number, sf_page_eval_string, sf_page_height, sf_page_is_remote,
     sf_page_load_file, sf_page_load_url, sf_page_load_url_with_referrer_policy,
-    sf_page_node_count, sf_page_render, sf_page_scroll_y, sf_page_set_frame_isolation,
+    sf_page_node_count, sf_page_pointer, sf_page_render, sf_page_scroll_y,
+    sf_page_set_frame_isolation,
     sf_page_text_runs_json,
     sf_page_set_scroll, sf_page_width, SFEngine, SFEngineConfig, SFNavigation, SFPage,
 };
@@ -48,6 +50,149 @@ fn pixel(pixels: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
 /// The frame document's `#00ff00`, as opposed to the parent's white.
 fn green_in(px: [u8; 4]) -> bool {
     px[1] > 150 && px[0] < 90 && px[2] < 90
+}
+
+/// Render until the isolated frame's green link box at (`x`, `y`) has been
+/// composited: its own process has then loaded and painted its document.
+fn wait_for_isolated_frame(page: *mut SFPage, x: u32, y: u32) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        sf_page_render(page);
+        let (width, height) = (sf_page_width(page), sf_page_height(page));
+        assert!(width > 0 && height > 0, "the renderer sent no frame");
+        let mut frame = vec![0u8; (width * height * 4) as usize];
+        let copied = sf_page_copy_pixels(page, frame.as_mut_ptr(), frame.len());
+        assert_eq!(copied, frame.len(), "pixel copy was short");
+        if green_in(pixel(&frame, width, x, y)) {
+            assert_eq!(
+                sf_page_child_frames(page),
+                1,
+                "the frame painted but got no process of its own"
+            );
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the isolated frame never painted: {} child frame(s), {}",
+            sf_page_child_frames(page),
+            last_error()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A loaded top page whose isolated cross-site frame sits at (100, 60) and
+/// holds three green 80x40 links to `/target`: `target="_blank"`, plain, and
+/// `target="nom"`. It has painted when this returns, so a test can compare
+/// opening a tab with navigating the frame.
+fn isolated_frame_page() -> (TestServer, *mut SFEngine, *mut SFPage) {
+    let server = TestServer::bind();
+    let port = server.port();
+    let frame_url = format!("http://localhost:{port}/frame");
+    server.route(
+        "/frame",
+        "<html><body style='margin:0;background:#ffffff'>\
+         <a href='/target' target='_blank' style='display:block;width:80px;height:40px;\
+         background:#00ff00'></a>\
+         <a href='/target' style='display:block;width:80px;height:40px;background:#00ff00'></a>\
+         <a href='/target' target='nom' style='display:block;width:80px;height:40px;\
+         background:#00ff00'></a></body></html>",
+    );
+    server.route(
+        "/",
+        &format!(
+            "<!doctype html><html><body style='margin:0;background:#ffffff'>\
+             <iframe src=\"{frame_url}\" style='position:absolute;left:100px;top:60px;\
+             width:120px;height:160px;border:0'></iframe></body></html>"
+        ),
+    );
+    server.route(
+        "/target",
+        "<html><body style='background:#ffffff'>target</body></html>",
+    );
+
+    let (engine, page) = remote_page();
+    assert_eq!(
+        sf_page_set_frame_isolation(page, true).code,
+        0,
+        "enabling frame isolation failed: {}",
+        last_error()
+    );
+    let url = CString::new(format!("http://127.0.0.1:{port}/")).unwrap();
+    assert_eq!(
+        sf_page_load_url(engine, page, url.as_ptr()).code,
+        0,
+        "load failed: {}",
+        last_error()
+    );
+    wait_for_isolated_frame(page, 110, 70);
+    (server, engine, page)
+}
+
+/// The helper's frame kept its document: its green box at (110, 70) is still
+/// what paints. A click that navigated the frame would have replaced it with
+/// `/target`'s white page.
+fn assert_frame_kept_its_document(page: *mut SFPage) {
+    sf_page_render(page);
+    let (width, height) = (sf_page_width(page), sf_page_height(page));
+    let mut frame = vec![0u8; (width * height * 4) as usize];
+    let copied = sf_page_copy_pixels(page, frame.as_mut_ptr(), frame.len());
+    assert_eq!(copied, frame.len(), "pixel copy was short");
+    assert!(
+        green_in(pixel(&frame, width, 110, 70)),
+        "the click navigated the frame instead of opening a tab"
+    );
+}
+
+/// Follow a click on a link in the helper's frame through
+/// `sf_page_click_navigation` and check it reaches the embedder with `target`,
+/// leaving the frame's document in place.
+fn assert_link_opens_tab(page: *mut SFPage, x: f32, y: f32, target: &str) {
+    let mut navigation = SFNavigation {
+        url: std::ptr::null(),
+        referrer_policy: std::ptr::null(),
+        target: std::ptr::null(),
+    };
+    assert!(
+        sf_page_click_navigation(page, x, y, &mut navigation),
+        "the frame swallowed a target={target} click"
+    );
+    let opened = unsafe { CStr::from_ptr(navigation.url) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        opened.ends_with("/target"),
+        "unexpected new-tab URL: {opened}"
+    );
+    assert_eq!(
+        unsafe { CStr::from_ptr(navigation.target) }.to_str().unwrap(),
+        target
+    );
+    assert_frame_kept_its_document(page);
+}
+
+/// A plain link in the helper's frame is navigated by the frame itself: the
+/// embedder gets no navigation and the frame's green box disappears.
+fn assert_plain_link_navigates_frame(page: *mut SFPage) {
+    let mut followed = SFNavigation {
+        url: std::ptr::null(),
+        referrer_policy: std::ptr::null(),
+        target: std::ptr::null(),
+    };
+    assert!(
+        !sf_page_click_navigation(page, 110.0, 120.0, &mut followed),
+        "a followed click in a frame is handled there, not by the embedder"
+    );
+    sf_page_render(page);
+    let (width, height) = (sf_page_width(page), sf_page_height(page));
+    let mut frame = vec![0u8; (width * height * 4) as usize];
+    let copied = sf_page_copy_pixels(page, frame.as_mut_ptr(), frame.len());
+    assert_eq!(copied, frame.len(), "pixel copy was short");
+    assert!(
+        !green_in(pixel(&frame, width, 110, 70)),
+        "a followed click left the frame where it was, so the check above proves nothing"
+    );
 }
 
 /// These tests each spawn renderer processes and run their own loopback server.
@@ -207,8 +352,8 @@ fn serve(
 #[test]
 fn c_abi_runs_on_the_renderer_process() {
     let _serial = serial();
-    // The shell's switch and a renderer it can find.
-    std::env::set_var("SF_RENDERER", "1");
+    // No switch: a production page must find and use a renderer by default.
+    std::env::remove_var("SF_RENDERER");
     // An explicitly selected renderer (e.g. the copy inside the app bundle)
     // wins, so this test can also verify a packaged binary.
     let renderer = std::env::var("SF_RENDERER_BIN")
@@ -523,6 +668,7 @@ fn a_top_level_link_carries_its_policy_to_the_load() {
     let mut navigation = SFNavigation {
         url: std::ptr::null(),
         referrer_policy: std::ptr::null(),
+        target: std::ptr::null(),
     };
 
     // The link without `rel` names no policy, so the load sends the document's
@@ -588,6 +734,240 @@ fn a_top_level_link_carries_its_policy_to_the_load() {
     sf_engine_destroy(engine);
 }
 
+/// A link preview and a link's `target` cross the process split: the renderer
+/// answers the hit test, and the click that follows carries the target to the
+/// embedder.
+#[test]
+fn a_link_preview_and_target_cross_the_process_split() {
+    let _serial = serial();
+    let server = TestServer::bind();
+    let port = server.port();
+    server.route(
+        "/",
+        "<!doctype html><html><body style='margin:0'>\
+         <a href='/next' target='_blank' style='display:block;width:200px;height:100px'>a</a>\
+         <a href='/plain' style='display:block;width:200px;height:100px'>b</a>\
+         </body></html>",
+    );
+    server.route("/next", "<!doctype html><html><body>next</body></html>");
+    server.route("/plain", "<!doctype html><html><body>plain</body></html>");
+
+    let (engine, page) = remote_page();
+    let url = CString::new(format!("http://127.0.0.1:{port}/")).unwrap();
+    assert_eq!(
+        sf_page_load_url(engine, page, url.as_ptr()).code,
+        0,
+        "load failed: {}",
+        last_error()
+    );
+
+    let mut link = SFNavigation {
+        url: std::ptr::null(),
+        referrer_policy: std::ptr::null(),
+        target: std::ptr::null(),
+    };
+    assert!(
+        sf_page_pointer(page, 10.0, 10.0, &mut link),
+        "the pointer move reported no change"
+    );
+    let preview = unsafe { CStr::from_ptr(link.url) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(preview.ends_with("/next"), "unexpected link: {preview}");
+    assert_eq!(
+        unsafe { CStr::from_ptr(link.target) }.to_str().unwrap(),
+        "_blank"
+    );
+    assert!(link.referrer_policy.is_null());
+
+    // The control: the link below names no target.
+    assert!(sf_page_pointer(page, 10.0, 150.0, &mut link));
+    assert!(link.target.is_null(), "a link without target named one");
+
+    // Following the blank link carries the target with the navigation.
+    let mut clicked = SFNavigation {
+        url: std::ptr::null(),
+        referrer_policy: std::ptr::null(),
+        target: std::ptr::null(),
+    };
+    assert!(sf_page_click_navigation(page, 10.0, 10.0, &mut clicked));
+    assert_eq!(
+        unsafe { CStr::from_ptr(clicked.target) }.to_str().unwrap(),
+        "_blank"
+    );
+    assert!(unsafe { CStr::from_ptr(clicked.url) }
+        .to_str()
+        .unwrap()
+        .ends_with("/next"));
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}
+
+/// A pointer over an isolated frame is relayed in the frame's own coordinates:
+/// the child repaints, but the top document still owns the link preview, so the
+/// answer carries no link (the in-process hit test stops at the frame box too).
+#[test]
+fn a_pointer_over_an_isolated_frame_repaints_without_a_link_preview() {
+    let _serial = serial();
+    let server = TestServer::bind();
+    let port = server.port();
+    // `localhost` and `127.0.0.1` are two sites under the phase-1 rule, and the
+    // frame sits at an offset so a relay that forgot to translate the point
+    // would land outside the child's link.
+    let frame_url = format!("http://localhost:{port}/frame");
+    server.route(
+        "/frame",
+        "<html><body style='margin:0;background:#ffffff'>\
+         <a href='/target' style='display:block;width:80px;height:40px;background:#00ff00'></a>\
+         </body></html>",
+    );
+    server.route(
+        "/",
+        &format!(
+            "<!doctype html><html><body style='margin:0;background:#ffffff'>\
+             <iframe src=\"{frame_url}\" style='position:absolute;left:100px;top:60px;\
+             width:120px;height:80px;border:0'></iframe>\
+             <a href='/top' style='position:absolute;left:0;top:200px;display:block;\
+             width:120px;height:40px'>top</a></body></html>"
+        ),
+    );
+    server.route("/target", "target");
+    server.route("/top", "top");
+
+    let (engine, page) = remote_page();
+    assert_eq!(
+        sf_page_set_frame_isolation(page, true).code,
+        0,
+        "enabling frame isolation failed: {}",
+        last_error()
+    );
+    let url = CString::new(format!("http://127.0.0.1:{port}/")).unwrap();
+    assert_eq!(
+        sf_page_load_url(engine, page, url.as_ptr()).code,
+        0,
+        "load failed: {}",
+        last_error()
+    );
+
+    // The child paints its link box green; wait for it the way a repaint would.
+    wait_for_isolated_frame(page, 110, 70);
+
+    let mut navigation = SFNavigation {
+        url: std::ptr::null(),
+        referrer_policy: std::ptr::null(),
+        target: std::ptr::null(),
+    };
+    // Entering the frame starts the child's hover on its link.
+    assert!(
+        sf_page_pointer(page, 110.0, 70.0, &mut navigation),
+        "the frame's hover was not relayed"
+    );
+    assert!(
+        navigation.url.is_null(),
+        "an isolated frame must not preview its link in the top document"
+    );
+
+    // Still over the frame, now off the link: the top document's hover set does
+    // not change, so only the child's can explain this repaint.
+    assert!(
+        sf_page_pointer(page, 210.0, 130.0, &mut navigation),
+        "the frame's own hover change was not relayed"
+    );
+    assert!(
+        navigation.url.is_null(),
+        "an isolated frame must not preview its link in the top document"
+    );
+
+    // Outside the frame, the top document's own link still previews.
+    assert!(
+        sf_page_pointer(page, 10.0, 210.0, &mut navigation),
+        "the top document's hover did not repaint"
+    );
+    assert!(
+        unsafe { CStr::from_ptr(navigation.url) }
+            .to_str()
+            .unwrap()
+            .ends_with("/top"),
+        "the top document lost its link preview"
+    );
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}
+
+/// A new-tab click resolves a link inside an isolated frame without following
+/// it there: the shell gets the URL and target, and the frame keeps its
+/// document.
+#[test]
+fn a_new_tab_click_in_an_isolated_frame_opens_it_instead_of_navigating() {
+    let _serial = serial();
+    let (_server, engine, page) = isolated_frame_page();
+
+    // The top document has no link at that point (only the iframe box), so a
+    // resolved `/target` can only come from the frame's own document.
+    let mut navigation = SFNavigation {
+        url: std::ptr::null(),
+        referrer_policy: std::ptr::null(),
+        target: std::ptr::null(),
+    };
+    assert!(
+        sf_page_click_new_tab(page, 110.0, 70.0, &mut navigation),
+        "the frame's link was not resolved for a new tab"
+    );
+    let opened = unsafe { CStr::from_ptr(navigation.url) }
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(opened.ends_with("/target"), "unexpected new-tab URL: {opened}");
+    assert_eq!(
+        unsafe { CStr::from_ptr(navigation.target) }.to_str().unwrap(),
+        "_blank"
+    );
+
+    assert_frame_kept_its_document(page);
+
+    // Control: a followed click on the plain link below does navigate the
+    // frame, so the green pixel above would have shown it.
+    assert_plain_link_navigates_frame(page);
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}
+
+/// A plain click on `target="_blank"` inside an isolated frame reaches the
+/// embedder, which opens a tab, instead of loading the link in the frame.
+#[test]
+fn a_blank_link_in_an_isolated_frame_reaches_the_embedder_without_navigating() {
+    let _serial = serial();
+    let (_server, engine, page) = isolated_frame_page();
+
+    assert_link_opens_tab(page, 110.0, 70.0, "_blank");
+
+    // Control: the plain link below is navigated by the frame itself, so the
+    // pixel check above would have seen a navigation.
+    assert_plain_link_navigates_frame(page);
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}
+
+/// A named target has no browsing context to reuse in the shell, so a click on
+/// it inside an isolated frame opens a tab instead of navigating the frame.
+#[test]
+fn a_named_target_link_in_an_isolated_frame_reaches_the_embedder_without_navigating() {
+    let _serial = serial();
+    let (_server, engine, page) = isolated_frame_page();
+
+    assert_link_opens_tab(page, 110.0, 160.0, "nom");
+
+    assert_plain_link_navigates_frame(page);
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}
+
 /// `:hover` crosses the process split: the renderer decides what is under the
 /// pointer, and the repaint it triggers reaches the shell's pixels.
 #[test]
@@ -618,7 +998,10 @@ fn a_hover_rule_repaints_the_renderers_page() {
     assert_eq!(copied, pixels.len(), "pixel copy was short");
     assert_eq!(green(&pixels), 0, "the div starts red");
 
-    assert!(sf_page_hover(page, 10.0, 10.0), "the hover must repaint");
+    assert!(
+        sf_page_pointer(page, 10.0, 10.0, std::ptr::null_mut()),
+        "the hover must repaint"
+    );
     let copied = sf_page_copy_pixels(page, pixels.as_mut_ptr(), pixels.len());
     assert_eq!(copied, pixels.len(), "pixel copy was short");
     assert!(
@@ -628,7 +1011,7 @@ fn a_hover_rule_repaints_the_renderers_page() {
     );
 
     assert!(
-        !sf_page_hover(page, 15.0, 15.0),
+        !sf_page_pointer(page, 15.0, 15.0, std::ptr::null_mut()),
         "the same element under the pointer must not repaint again"
     );
 

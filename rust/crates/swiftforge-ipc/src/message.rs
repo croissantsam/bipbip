@@ -86,15 +86,17 @@ pub enum QueryKind {
     EvalNumber(String),
     /// Run a script and return its string result.
     EvalString(String),
-    /// Hit-test a viewport point and follow links; the value is the URL or
-    /// `Null`.
+    /// Hit-test a viewport point and follow links; the value is a `Click` with
+    /// everything the embedder needs, or `Null`.
     Click { x: f32, y: f32 },
-    /// Whether the link the last click followed asked for `rel="noreferrer"`.
-    /// Asked separately so the click's own answer keeps its wire shape.
-    TakeLinkNoreferrer,
-    /// The pointer moved to a viewport point; the value says whether the page
-    /// changed (a `:hover` rule started or stopped matching).
-    Hover { x: f32, y: f32 },
+    /// Hit-test a viewport point for a click that opens a new tab: the link is
+    /// returned as a `Click` without being followed, including inside an
+    /// isolated frame, so the embedding browser keeps the frame's document.
+    ClickInNewTab { x: f32, y: f32 },
+    /// The pointer moved to a viewport point: whether the page changed (a
+    /// `:hover` rule started or stopped matching) and the link now under the
+    /// pointer. One round-trip per move.
+    Pointer { x: f32, y: f32 },
     /// Scroll (fast path: re-rasterize the cached layout).
     SetScroll(f32),
     /// Re-run style, layout and raster (animation ticks).
@@ -119,6 +121,30 @@ pub enum QueryValue {
     Number(f64),
     Text(String),
     Bool(bool),
+    /// Where a followed link points and what it named alongside it.
+    Click(LinkInfo),
+    /// What a pointer move changed and what it landed on.
+    Pointer { changed: bool, link: Option<LinkInfo> },
+}
+
+/// A link's destination and the policy and target it named.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkInfo {
+    pub url: String,
+    pub referrer_policy: Option<String>,
+    pub target: Option<String>,
+}
+
+impl LinkInfo {
+    /// The wire form of a page hit test's link, naming its policy as the
+    /// header value the loader takes.
+    pub fn new(url: String, no_referrer: bool, target: Option<String>) -> Self {
+        Self {
+            url,
+            referrer_policy: no_referrer.then(|| "no-referrer".to_string()),
+            target,
+        }
+    }
 }
 
 /// Input delivered to the renderer by the browser process.

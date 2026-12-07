@@ -110,6 +110,9 @@ impl EventLoop {
             interp.drain_microtasks()?;
         }
         interp.drain_microtasks()?;
+        // Observers report on the geometry the page just produced, so they run
+        // after the pump's scripts and timers, once per pump.
+        ctx.flush_observers(interp)?;
         Ok(())
     }
 

@@ -528,12 +528,14 @@ impl<'a> Interpreter<'a> {
                     return Ok(v);
                 }
             }
-            let ptr = Rc::as_ptr(obj) as usize;
+            let uid = obj_ref.uid;
             let version = obj_ref.version;
-            // Fast path: monomorphic inline cache hit. The version guards host
-            // writes, which mutate the object without going through `set_member`.
+            // Fast path: monomorphic inline cache hit. The uid identifies the
+            // object (a recycled address would alias a dead one); the version
+            // guards host writes, which mutate the object without going through
+            // `set_member`.
             if let Some((p, k, ver, v)) = &self.ic {
-                if *p == ptr && *ver == version && k == key {
+                if *p == uid && *ver == version && k == key {
                     self.profile.ic_hits += 1;
                     return Ok(v.clone());
                 }
@@ -549,7 +551,14 @@ impl<'a> Interpreter<'a> {
             let mut found: Option<Value> = own;
             let mut getter: Option<Value> = None;
             if found.is_none() {
-                let mut cur = obj_ref.proto.clone();
+                // The chain starts at the object's own prototype, or — when it
+                // has none — at the prototype its class carries, the same answer
+                // `prototype_of` gives `Object.getPrototypeOf` and `instanceof`,
+                // so `new Date().getTime` resolves through `Date.prototype` and
+                // an explicit null still stops the walk.
+                // The same chain `Object.getPrototypeOf` reports and the `in`
+                // operator walks.
+                let mut cur = self.chain_start(obj);
                 while let Some(pv) = cur {
                     if let Value::Object(po) = &pv {
                         let pb = po.borrow();
@@ -573,7 +582,7 @@ impl<'a> Interpreter<'a> {
             }
             drop(obj_ref);
             let val = found.unwrap_or(Value::Undefined);
-            self.ic = Some((ptr, key.to_string(), version, val.clone()));
+            self.ic = Some((uid, key.to_string(), version, val.clone()));
             Ok(val)
     }
 }

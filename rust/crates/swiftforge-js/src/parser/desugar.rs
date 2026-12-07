@@ -287,7 +287,7 @@ pub(crate) fn desugar_super_expr(e: Expr, parent: &str) -> Expr {
                 .map(|(k, v)| (k, desugar_super_expr(v, parent)))
                 .collect(),
         ),
-        Expr::Function { name, params, body, async_ } => {
+        Expr::Function { name, params, body, async_, generator } => {
             let mut body = body;
             desugar_super_stmts(&mut body, parent);
             Expr::Function {
@@ -295,6 +295,7 @@ pub(crate) fn desugar_super_expr(e: Expr, parent: &str) -> Expr {
                 params,
                 body,
                 async_,
+                generator,
             }
         }
         other => other,

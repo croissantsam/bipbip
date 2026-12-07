@@ -96,6 +96,7 @@ impl<'a> Interpreter<'a> {
                 params,
                 body,
                 async_,
+                generator,
             } => Ok(Value::Function(Rc::new(Function::User {
                 name: name.as_ref().map(|n| std::rc::Rc::from(n.as_str())),
                 params: std::rc::Rc::new(params.clone()),
@@ -106,6 +107,7 @@ impl<'a> Interpreter<'a> {
                 // lexical `this`.
                 this: None,
                 async_: *async_,
+                generator: *generator,
             }))),
             Expr::Arrow {
                 params,
@@ -123,9 +125,13 @@ impl<'a> Interpreter<'a> {
                     closure: env.clone(),
                     this: self.this.clone(),
                     async_: *async_,
+                    generator: false,
                 })))
             }
-            Expr::Yield(inner) => self.eval(inner, env),
+            // A generator body is run by the resumable executor in
+            // `runtime/generator.rs`; reaching a `yield` here means it appears
+            // in a function that is not a generator, which JS rejects.
+            Expr::Yield(_) => Err(Error::new("SyntaxError: yield outside a generator")),
             Expr::Await(inner) => {
                 let v = self.eval(inner, env)?;
                 self.await_value(v)
@@ -163,9 +169,7 @@ impl<'a> Interpreter<'a> {
                     if let Expr::Member { object, property, computed } = expr.as_ref() {
                         let o = self.eval(object, env)?;
                         let key = self.member_key(property, *computed, env)?;
-                        if let Value::Object(obj) = &o {
-                            obj.borrow_mut().delete(&key);
-                        }
+                        self.delete_property(&o, &key)?;
                         return Ok(Value::Bool(true));
                     }
                     return Ok(Value::Bool(true));
@@ -179,6 +183,10 @@ impl<'a> Interpreter<'a> {
                 let r = self.eval(right, env)?;
                 if *op == BinaryOp::InstanceOf {
                     return Ok(Value::Bool(self.instanceof_value(&l, &r)));
+                }
+                if *op == BinaryOp::In {
+                    let key = crate::value::to_property_key(&l);
+                    return Ok(Value::Bool(self.property_in(&r, &key)?));
                 }
                 Ok(apply_binary(*op, &l, &r))
             }
@@ -351,6 +359,16 @@ impl<'a> Interpreter<'a> {
                 for a in args {
                     self.eval_arg(a, env, &mut argv)?;
                 }
+                // Direct `eval(src)`: only when the call is literally `eval(...)`
+                // and the name still resolves to the built-in, so a binding that
+                // shadows `eval` keeps its own behaviour.
+                // The parser spells a resolved identifier `IdentAt`, a
+                // scoping-time name `Ident`.
+                if let Expr::Ident(name) | Expr::IdentAt(name, _) = callee.as_ref() {
+                    if name.as_str() == "eval" && self.is_builtin_eval(&f) {
+                        return self.eval_source_value(argv.into_iter().next(), env);
+                    }
+                }
                 self.call(f, argv)
             }
             Expr::Member {
@@ -465,15 +483,12 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate)     fn instanceof_value(&self, l: &Value, r: &Value) -> bool {
-        let target = match r {
-            Value::Function(f) => fn_proto_get_or_create(f),
-            other => other.clone(),
-        };
+        let target = self.ctor_prototype(r).unwrap_or_else(|| r.clone());
         let Value::Object(obj) = l else { return false };
-        let mut cur = obj.borrow().proto.clone();
-        while let Some(Value::Object(p)) = cur {
+        let mut cur = self.prototype_of(obj);
+        while let Value::Object(p) = cur {
             if Value::Object(p.clone()).strict_eq(&target) { return true; }
-            cur = p.borrow().proto.clone();
+            cur = self.prototype_of(&p);
         }
         false
     }

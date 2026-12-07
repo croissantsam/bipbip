@@ -134,7 +134,8 @@ untrusted-input research software.
   broker). With it, the parent renderer never fetches or parses a frame
   document of another site: it reports the box, and a child renderer of the
   frame's site (its own sandboxed process, shared with tabs of that site) is
-  composited by the browser. The in-process engine (`SF_RENDERER` unset) has no
+  composited by the browser. Production never uses the in-process engine; only
+  a debug/test host may opt into it with `SF_RENDERER=in-process`, which has no
   second process and keeps rendering frames itself, and the script-level
   `contentDocument`/`contentWindow` model remains a same-process document.
   A click over an isolated frame's box is routed by the browser into that

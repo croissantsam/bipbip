@@ -253,7 +253,7 @@ fn queries_round_trip_to_the_renderer() {
     // Scroll back first: the link is above the scrolled viewport.
     session.query(SessionQuery::SetScroll(0.0), t).unwrap();
     match session.query(SessionQuery::Click { x: 100.0, y: 30.0 }, t).unwrap() {
-        SessionValue::Text(url) => assert_eq!(url, "https://site.test/next"),
+        SessionValue::Click(link) => assert_eq!(link.url, "https://site.test/next"),
         other => panic!("click returned {other:?}"),
     }
 

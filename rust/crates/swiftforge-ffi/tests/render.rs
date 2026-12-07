@@ -10,13 +10,21 @@ fn cstr(s: &str) -> CString {
     CString::new(s).unwrap()
 }
 
+/// These tests exercise the in-process engine; production requires a renderer.
+fn in_process() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| std::env::set_var("SF_RENDERER", "in-process"));
+}
+
 fn make_engine() -> *mut SFEngine {
+    in_process();
     let ua = cstr("test");
     let cfg = SFEngineConfig {
         user_agent: ua.as_ptr(),
         diagnostics: false,
     };
     let e = sf_engine_create(&cfg);
+    sf_engine_set_in_process_allowed(e, true);
     assert!(!e.is_null());
     e
 }

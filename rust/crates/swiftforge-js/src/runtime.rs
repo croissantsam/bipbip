@@ -8,11 +8,11 @@ use std::rc::Rc;
 use crate::ast::*;
 use crate::error::{Error, Result};
 use crate::value::{
-    apply_binary, apply_unary, symbol_key_id, to_property_key, Function, Object, Promise,
+    apply_binary, apply_unary, has_in, symbol_key_id, to_property_key, Function, Object, Promise,
     PromiseState, Value, SYMBOL_KEY_PREFIX,
 };
 
-mod promise; mod modules; mod exec; mod eval; mod member; mod calls;
+mod promise; mod modules; mod exec; mod eval; mod member; mod calls; mod proxy; mod generator;
 
 mod builtins;
 
@@ -27,15 +27,31 @@ pub struct Scope {
     /// if the function (or a nested arrow) actually reads it. Building that
     /// array for every call cost an allocation per call for no benefit.
     args: Option<Vec<Value>>,
+    /// Whether a `var` declared here belongs to this scope: a function frame, a
+    /// module body or the global scope. Blocks, catch clauses and switch bodies
+    /// are not, so their `var`s belong to an enclosing frame (which is where
+    /// `eval` must hoist them).
+    var_scope: bool,
 }
 
 impl Scope {
     pub fn new(parent: Option<Env>) -> Env {
+        // The root scope is the global frame; anything created inside one is a
+        // block until it says otherwise (see `frame`).
+        let var_scope = parent.is_none();
         Rc::new(RefCell::new(Scope {
             vars: crate::value::PropMap::default(),
             parent,
             args: None,
+            var_scope,
         }))
+    }
+
+    /// A scope that owns its `var` bindings: a function frame or a module body.
+    pub fn frame(parent: Option<Env>) -> Env {
+        let env = Scope::new(parent);
+        env.borrow_mut().var_scope = true;
+        env
     }
 
     /// A scope pre-sized for `n` bindings (function parameters and locals), so
@@ -48,6 +64,7 @@ impl Scope {
             ),
             parent,
             args: None,
+            var_scope: true,
         }))
     }
 
@@ -97,6 +114,25 @@ impl Scope {
         match &self.parent {
             Some(p) => p.borrow_mut().assign(name, v),
             None => false,
+        }
+    }
+}
+
+/// The nearest scope a `var` belongs to: the enclosing function frame, module
+/// or the global scope. Blocks, catch clauses and switch bodies are transparent.
+pub(crate) fn enclosing_var_scope(env: &Env) -> Env {
+    let mut cur = env.clone();
+    loop {
+        let parent = {
+            let scope = cur.borrow();
+            if scope.var_scope {
+                return cur.clone();
+            }
+            scope.parent.clone()
+        };
+        match parent {
+            Some(p) => cur = p,
+            None => return cur.clone(),
         }
     }
 }
@@ -169,9 +205,11 @@ pub struct Interpreter<'a> {
     /// M9 profiling counters.
     profile: Profile,
     /// M9 monomorphic inline cache: last (object, key) -> value.
-    /// `(object pointer, key, object version, value)` — the version catches
-    /// writes that bypass `set_member` (host code calling `Object::set`).
-    ic: Option<(usize, String, u64, Value)>,
+    /// `(object uid, key, object version, value)` — the uid, not the address,
+    /// because the allocator recycles addresses and the cache would then serve
+    /// a dead object's property; the version catches writes that bypass
+    /// `set_member` (host code calling `Object::set`).
+    ic: Option<(u64, String, u64, Value)>,
     /// Current module URL for relative import resolution.
     current_module: Option<String>,
     /// Most recent module URL evaluated. Used as a fallback base for relative
@@ -200,6 +238,10 @@ pub struct Interpreter<'a> {
     step_budget: u64,
     /// A rejected promise awaiting resurfaces here so `try/catch` can see it.
     pending_throw: Option<Value>,
+    /// The global `eval` function. A call spelled `eval(...)` compares the
+    /// callee against it: the built-in runs in the caller's scope, any other
+    /// value bound to the name stays an ordinary function.
+    builtin_eval: Option<Value>,
     /// Original JS value for a thrown exception crossing Rust `Err(Error)`
     /// boundaries, keyed by its formatted error message so `try/catch` and
     /// promises preserve object identity (`t === SuspenseException`).
@@ -311,6 +353,7 @@ impl<'a> Interpreter<'a> {
             current_module_rc: None,
             step_budget: u64::MAX,
             pending_throw: None,
+            builtin_eval: None,
             thrown_values: Vec::new(),
         };
         interp.install_builtins();

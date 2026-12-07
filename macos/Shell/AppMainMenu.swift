@@ -42,7 +42,20 @@ enum AppMainMenu {
 
     private static func fileMenu() -> NSMenu {
         let menu = NSMenu(title: "File")
-        menu.addItem(item("Close Window", #selector(NSWindow.performClose(_:)), "w"))
+        menu.addItem(item("New Tab", #selector(BrowserViewController.newTab), "t"))
+        let reopen = item(
+            "Reopen Closed Tab",
+            #selector(BrowserViewController.reopenClosedTab),
+            "t"
+        )
+        reopen.keyEquivalentModifierMask = [.command, .shift]
+        menu.addItem(reopen)
+        menu.addItem(item("Close Tab", #selector(BrowserViewController.closeTab), "w"))
+        menu.addItem(.separator())
+        // ⌘W belongs to the tab; closing the window it lives in is ⇧⌘W.
+        let closeWindow = item("Close Window", #selector(NSWindow.performClose(_:)), "w")
+        closeWindow.keyEquivalentModifierMask = [.command, .shift]
+        menu.addItem(closeWindow)
         return menu
     }
 
@@ -69,6 +82,28 @@ enum AppMainMenu {
         menu.addItem(item("Back", #selector(BrowserViewController.backPressed), "["))
         menu.addItem(item("Forward", #selector(BrowserViewController.forwardPressed), "]"))
         menu.addItem(.separator())
+        // ⌘1…⌘9: ⌘9 is the last tab, as in every browser.
+        for number in 1...9 {
+            let tab = item(
+                "Tab \(number)",
+                #selector(BrowserViewController.selectTabNumber(_:)),
+                "\(number)"
+            )
+            tab.tag = number
+            menu.addItem(tab)
+        }
+        menu.addItem(.separator())
+        let nextTab = item("Show Next Tab", #selector(BrowserViewController.selectNextTab), "\t")
+        nextTab.keyEquivalentModifierMask = [.control]
+        menu.addItem(nextTab)
+        let previousTab = item(
+            "Show Previous Tab",
+            #selector(BrowserViewController.selectPreviousTab),
+            "\t"
+        )
+        previousTab.keyEquivalentModifierMask = [.control, .shift]
+        menu.addItem(previousTab)
+        menu.addItem(.separator())
         let fullScreen = item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f")
         fullScreen.keyEquivalentModifierMask = [.command, .control]
         menu.addItem(fullScreen)
@@ -81,7 +116,8 @@ enum AppMainMenu {
         menu.addItem(item("Zoom", #selector(NSWindow.performZoom(_:)), ""))
         menu.addItem(.separator())
         menu.addItem(item("Focus Address Bar", #selector(BrowserViewController.focusAddressBar), "l"))
-        NSApp.windowsMenu = menu
+        // The test target builds the menu without a running application.
+        NSApp?.windowsMenu = menu
         return menu
     }
 

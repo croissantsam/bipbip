@@ -230,6 +230,16 @@ pub struct WebState {
     pub history_state: RefCell<Value>,
     /// Main window value.
     pub window: RefCell<Option<Value>>,
+    /// `IntersectionObserver`/`ResizeObserver` registrations (see
+    /// `observers.rs`); they hold the callbacks the event loop flushes.
+    pub(crate) observers: RefCell<crate::observers::ObserverRegistry>,
+    /// The boxes the host last laid out and painted: observers take their
+    /// geometry from here, never from a layout of their own.
+    pub(crate) layout: RefCell<Option<crate::observers::LayoutSnapshot>>,
+    /// Each document's `Selection`, built on first use and returned by both
+    /// `document.getSelection()` and `window.getSelection()` of that document
+    /// (see `selection.rs`).
+    pub(crate) selection: RefCell<std::collections::HashMap<usize, Value>>,
 }
 
 /// Record the document's URL: the origin it belongs to, and the `location`

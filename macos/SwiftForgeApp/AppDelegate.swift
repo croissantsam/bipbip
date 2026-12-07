@@ -28,7 +28,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.title = "SwiftForge"
         window.center()
 
-        viewController = BrowserViewController(engine: engine)
+        // `SF_HOME` opens another document first; the smoke check points it at
+        // a local file so the run needs no network.
+        let home = ProcessInfo.processInfo.environment["SF_HOME"]
+            ?? BrowserViewController.homeURL
+        viewController = BrowserViewController(engine: engine, home: home)
         window.contentViewController = viewController
 
         window.makeKeyAndOrderFront(nil)

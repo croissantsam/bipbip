@@ -14,7 +14,6 @@ swiftforge-html = { path = "../swiftforge-html" }
 swiftforge-dom = { path = "../swiftforge-dom" }
 swiftforge-js = { path = "../swiftforge-js" }
 swiftforge-css = { path = "../swiftforge-css" }
-swiftforge-layout = { path = "../swiftforge-layout" }
 swiftforge-origin = { path = "../swiftforge-origin" }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 

@@ -14,6 +14,17 @@ impl<'a> Interpreter<'a> {
 
     pub(crate)     fn get_member(&mut self, o: &Value, key: &str) -> Result<Value> {
         self.profile.member_gets += 1;
+        // Proxy: the `get` trap decides; with no trap, forward to the target.
+        if let Some((target, handler)) = crate::runtime::proxy::proxy_of(o) {
+            if let Some(trap) = self.proxy_trap(&handler, "get")? {
+                return self.invoke(
+                    Value::Undefined,
+                    trap,
+                    vec![target, Value::string(key), o.clone()],
+                );
+            }
+            return self.get_member(&target, key);
+        }
         // Lenient: undefined/null .call/.apply -> no-op (framework bundles call
         // .call on a temporarily-undefined superclass during circular init).
         if matches!(o, Value::Undefined | Value::Null) && (key == "call" || key == "apply" || key == "remove") {
@@ -39,51 +50,13 @@ impl<'a> Interpreter<'a> {
                         _ => String::new(),
                     };
                     let is_test = key == "test";
+                    let obj = obj.clone();
                     return Ok(Value::Function(Rc::new(Function::Native(Box::new(
                         move |_it, _this, args| {
                             let s = args.first().map(|v| v.to_string()).unwrap_or_default();
-                            let ms = crate::regex::find(&src, &flags, &s, false);
-                            if is_test {
-                                return Ok(Value::Bool(!ms.is_empty()));
-                            }
-                            match ms.into_iter().next() {
-                                Some(m) => {
-                                    let chars: Vec<char> = s.chars().collect();
-                                    let slice = |a: usize, b: usize| {
-                                        chars[a.min(chars.len())..b.min(chars.len())].iter().collect::<String>()
-                                    };
-                                    let mut items = vec![Value::string(slice(m.start, m.end))];
-                                    for g in &m.groups {
-                                        items.push(match g {
-                                            Some((a, b)) => Value::string(slice(*a, *b)),
-                                            None => Value::Undefined,
-                                        });
-                                    }
-                                    let arr = Value::array(items);
-                                    if let Value::Object(a) = &arr {
-                                        let mut a = a.borrow_mut();
-                                        a.set("index", Value::Number(m.start as f64));
-                                        a.set("input", Value::string(s.clone()));
-                                        if m.names.iter().any(|n| n.is_some()) {
-                                            let groups = Value::object();
-                                            if let Value::Object(g) = &groups {
-                                                let mut g = g.borrow_mut();
-                                                for (i, name) in m.names.iter().enumerate() {
-                                                    let Some(name) = name else { continue };
-                                                    let v = match m.groups.get(i).copied().flatten() {
-                                                        Some((a, b)) => Value::string(slice(a, b)),
-                                                        None => Value::Undefined,
-                                                    };
-                                                    g.set(name, v);
-                                                }
-                                            }
-                                            a.set("groups", groups);
-                                        }
-                                    }
-                                    Ok(arr)
-                                }
-                                None => Ok(Value::Null),
-                            }
+                            Ok(crate::runtime::strings::regex_exec(
+                                &obj, &src, &flags, &s, is_test,
+                            ))
                         },
                     )))));
                 }
