@@ -8,16 +8,50 @@
 import AppKit
 
 enum AppMainMenu {
-    static func build(appName: String = "SwiftForge") -> NSMenu {
+    /// One entry the Signets menu lists. The menu is built from the store's
+    /// list rather than holding the store, so it can be rebuilt when the list
+    /// changes and tested without a file.
+    struct BookmarkItem: Equatable {
+        let id: Int
+        let title: String
+        let url: String
+    }
+
+    static func build(appName: String = "SwiftForge", bookmarks: [BookmarkItem] = []) -> NSMenu {
         let main = NSMenu()
 
         main.addItem(submenu(applicationMenu(appName), title: appName))
         main.addItem(submenu(fileMenu(), title: "File"))
         main.addItem(submenu(editMenu(), title: "Edit"))
         main.addItem(submenu(viewMenu(), title: "View"))
+        main.addItem(submenu(bookmarksMenu(bookmarks), title: "Signets"))
         main.addItem(submenu(windowMenu(), title: "Window"))
 
         return main
+    }
+
+    /// The Signets menu: add the page on screen (⌘D), then the saved pages, then
+    /// remove. Every browser command travels the responder chain, so
+    /// `BrowserViewController` decides what is available ("grisés sans page").
+    static func bookmarksMenu(_ bookmarks: [BookmarkItem]) -> NSMenu {
+        let menu = NSMenu(title: "Signets")
+        menu.addItem(item("Ajouter la page courante", #selector(BrowserViewController.addBookmark(_:)), "d"))
+        if !bookmarks.isEmpty {
+            menu.addItem(.separator())
+            for bookmark in bookmarks {
+                let entry = item(bookmark.title, #selector(BrowserViewController.openBookmark(_:)), "")
+                entry.tag = bookmark.id
+                entry.toolTip = bookmark.url
+                menu.addItem(entry)
+            }
+        }
+        menu.addItem(.separator())
+        menu.addItem(item(
+            "Supprimer le signet de la page courante",
+            #selector(BrowserViewController.removeBookmarkForCurrentPage(_:)),
+            ""
+        ))
+        return menu
     }
 
     private static func submenu(_ menu: NSMenu, title: String) -> NSMenuItem {

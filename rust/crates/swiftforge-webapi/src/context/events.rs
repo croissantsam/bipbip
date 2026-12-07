@@ -1,5 +1,14 @@
 use super::*;
 
+/// Milliseconds since the engine started: the clock `event.timeStamp` reads.
+/// A monotonic, non-decreasing number, as in a browser's time origin.
+fn now_ms() -> f64 {
+    thread_local! {
+        static START: std::time::Instant = std::time::Instant::now();
+    }
+    START.with(|s| s.elapsed().as_secs_f64() * 1000.0)
+}
+
 /// Construct an event object.
 pub fn make_event(ty: &str, options: &Value, class: &str) -> Value {
     let ev = Value::Object(Rc::new(RefCell::new(Object::new(class))));
@@ -21,7 +30,19 @@ pub fn make_event(ty: &str, options: &Value, class: &str) -> Value {
         .set("defaultPrevented", Value::Bool(false));
     ev.as_object()
         .borrow_mut()
-        .set("timeStamp", Value::Number(0.0));
+        .set("eventPhase", Value::Number(0.0));
+    ev.as_object()
+        .borrow_mut()
+        .set("timeStamp", Value::Number(now_ms()));
+    // An event a script constructs is not the browser's: `isTrusted` is false
+    // and stays false (the host sets it true on the events it raises itself).
+    ev.as_object()
+        .borrow_mut()
+        .set("isTrusted", Value::Bool(false));
+    // The path of the dispatch that is running; empty outside one.
+    ev.as_object()
+        .borrow_mut()
+        .set("__path", Value::array(Vec::new()));
     // copy known option keys
     for key in [
         "detail",
@@ -69,13 +90,35 @@ fn install_event_methods(ev: &Value) {
             Ok(Value::Undefined)
         })))),
     );
+    // `preventDefault` cancels only a cancelable event, and never while a
+    // passive listener runs: in both cases the call is silent, as in a browser.
     ev.as_object().borrow_mut().set(
         "preventDefault",
         Value::Function(Rc::new(Function::Native(Box::new(|_i, t, _a| {
-            t.as_object()
-                .borrow_mut()
-                .set("defaultPrevented", Value::Bool(true));
+            if let Value::Object(o) = &t {
+                let mut b = o.borrow_mut();
+                let cancelable = b.get("cancelable").map(|v| v.is_truthy()).unwrap_or(false);
+                let passive = b.get("__passive").map(|v| v.is_truthy()).unwrap_or(false);
+                if cancelable && !passive {
+                    b.set("defaultPrevented", Value::Bool(true));
+                }
+            }
             Ok(Value::Undefined)
+        })))),
+    );
+    // `composedPath` reports the path of the dispatch being run: target first,
+    // then its ancestors in the same tree. Outside a dispatch it is empty.
+    ev.as_object().borrow_mut().set(
+        "composedPath",
+        Value::Function(Rc::new(Function::Native(Box::new(|_i, t, _a| {
+            let path = match &t {
+                Value::Object(o) => o.borrow().get("__path").cloned(),
+                _ => None,
+            };
+            Ok(match path {
+                Some(v @ Value::Object(_)) => v,
+                _ => Value::array(Vec::new()),
+            })
         })))),
     );
     // Propagation flags are read back by `event::dispatch_event_value`; the
@@ -113,13 +156,27 @@ pub(crate) fn get_bool(o: &Value, key: &str) -> Option<bool> {
     get_opt(o, key).map(|v| v.is_truthy())
 }
 
-/// `addEventListener`'s third argument: a boolean, `{capture: true}`, or
-/// `{capture: false}`.
-pub(crate) fn capture_flag(arg: Option<&Value>) -> bool {
+/// The options `addEventListener` carries in its third argument: a boolean
+/// (the capture flag, the DOM's oldest form), or `{capture, once, passive}`.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ListenerOptions {
+    pub capture: bool,
+    pub once: bool,
+    pub passive: bool,
+}
+
+pub(crate) fn listener_options(arg: Option<&Value>) -> ListenerOptions {
     match arg {
-        Some(Value::Bool(b)) => *b,
-        Some(v @ Value::Object(_)) => get_bool(v, "capture").unwrap_or(false),
-        _ => false,
+        Some(Value::Bool(b)) => ListenerOptions {
+            capture: *b,
+            ..ListenerOptions::default()
+        },
+        Some(v @ Value::Object(_)) => ListenerOptions {
+            capture: get_bool(v, "capture").unwrap_or(false),
+            once: get_bool(v, "once").unwrap_or(false),
+            passive: get_bool(v, "passive").unwrap_or(false),
+        },
+        _ => ListenerOptions::default(),
     }
 }
 

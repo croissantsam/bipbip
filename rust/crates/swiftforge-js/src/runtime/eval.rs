@@ -290,47 +290,33 @@ impl<'a> Interpreter<'a> {
                     for a in args {
                         self.eval_arg(a, env, &mut argv)?;
                     }
-                    // dispatchEvent on a *host DOM node*: run registered
-                    // handlers synchronously. Plain JS objects (e.g. a
+                    // dispatchEvent on a *host DOM node*: run the propagation
+                    // phases synchronously (capture, target, bubble), as the
+                    // host's own dispatch does. Plain JS objects (e.g. a
                     // PageElement wrapper with its own dispatchEvent method)
                     // must still use their JS method.
                     if key == "dispatchEvent" && self.ctx.get_prop(&this, "__nodeId").is_some() {
                         let ev = argv.first().cloned().unwrap_or(Value::Undefined);
-                        let ty = self
-                            .ctx
-                            .get_prop(&ev, "type")
-                            .map(|v| v.to_string())
-                            .or_else(|| match &ev {
-                                Value::Object(o) => o.borrow().get("type").map(|v| v.to_string()),
-                                _ => None,
-                            })
-                            .unwrap_or_default();
-                        // event.target = dispatch target; currentTarget set per handler.
-                        if let Value::Object(o) = &ev {
-                            o.borrow_mut().set("target", this.clone());
-                        }
-                        for h in self.ctx.node_event_handlers(&this, &ty) {
-                            if let Value::Object(o) = &ev { o.borrow_mut().set("currentTarget", this.clone()); }
-                            let _ = self.invoke(this.clone(), h, vec![ev.clone()]);
-                        }
-                        return Ok(Value::Bool(true));
+                        return self.dispatch_event(this, ev);
                     }
                     // `.click()` on a host node: run the host side effect
-                    // (checkbox toggle) and dispatch a bubbling `click` event
-                    // to registered listeners / delegated handlers.
+                    // (checkbox toggle) and dispatch a real `click` event —
+                    // bubbling, cancelable, trusted, with the event methods a
+                    // listener expects — so `.click()` and a host click are
+                    // indistinguishable to the page.
                     if key == "click" && self.ctx.get_prop(&this, "__nodeId").is_some() {
                         let _ = self.ctx.call_method(&this, "click", argv.clone());
-                        let ev = Value::object();
-                        if let Value::Object(o) = &ev {
-                            o.borrow_mut().set("type", Value::string("click"));
-                            o.borrow_mut().set("bubbles", Value::Bool(true));
-                            o.borrow_mut().set("cancelable", Value::Bool(true));
-                            o.borrow_mut().set("target", this.clone());
-                        }
-                        for h in self.ctx.node_event_handlers(&this, "click") {
-                            if let Value::Object(o) = &ev { o.borrow_mut().set("currentTarget", this.clone()); }
-                            let _ = self.invoke(this.clone(), h, vec![ev.clone()]);
-                        }
+                        let ev = self.ctx.make_event("click", true, true).unwrap_or_else(|| {
+                            let ev = Value::object();
+                            if let Value::Object(o) = &ev {
+                                o.borrow_mut().set("type", Value::string("click"));
+                                o.borrow_mut().set("bubbles", Value::Bool(true));
+                                o.borrow_mut().set("cancelable", Value::Bool(true));
+                                o.borrow_mut().set("isTrusted", Value::Bool(true));
+                            }
+                            ev
+                        });
+                        let _ = self.dispatch_event(this, ev);
                         return Ok(Value::Undefined);
                     }
                     // attachShadow: expose the host shadow root as the

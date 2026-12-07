@@ -12,7 +12,7 @@ use crate::value::{
     PromiseState, Value, Wrapper, SYMBOL_KEY_PREFIX,
 };
 
-mod promise; mod modules; mod exec; mod eval; mod member; mod calls; mod proxy; mod generator;
+mod promise; mod modules; mod exec; mod eval; mod member; mod calls; mod proxy; mod generator; mod dispatch;
 
 mod builtins;
 
@@ -170,6 +170,42 @@ pub trait Context {
         let _ = (node, event_type);
         Vec::new()
     }
+    /// The propagation path of a host node: the node first, then each ancestor
+    /// in its own tree, ending at that tree's root (a document or a shadow
+    /// root). The default is a node with no ancestors.
+    fn event_path(&self, node: &Value) -> Vec<Value> {
+        vec![node.clone()]
+    }
+    /// The listeners registered on one host node for one event type, in
+    /// registration order, with the options each was registered with.
+    fn node_listeners(&self, node: &Value, event_type: &str) -> Vec<ListenerSpec> {
+        let _ = (node, event_type);
+        Vec::new()
+    }
+    /// Drop one listener by identity: what a `once` listener needs before it
+    /// runs, so it cannot be reached by a later dispatch even if it throws.
+    fn remove_listener(&self, id: u64) {
+        let _ = id;
+    }
+    /// Build a host-raised event object, with the methods a listener expects
+    /// (`preventDefault`, `stopPropagation`, `composedPath`). The default is
+    /// none, and the dispatcher then works with the bare object it was given.
+    fn make_event(&self, type_: &str, bubbles: bool, cancelable: bool) -> Option<Value> {
+        let _ = (type_, bubbles, cancelable);
+        None
+    }
+}
+
+/// One registered DOM listener, as the dispatch algorithm needs it: the host
+/// owns the registry, the interpreter runs the phases.
+#[derive(Clone)]
+pub struct ListenerSpec {
+    /// Identity of this registration, used to consume a `once` listener.
+    pub id: u64,
+    pub callback: Value,
+    pub capture: bool,
+    pub once: bool,
+    pub passive: bool,
 }
 
 /// A completion signal from executing a statement.

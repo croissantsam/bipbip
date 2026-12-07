@@ -135,15 +135,7 @@ impl EventLoop {
         fields: &[(&str, &str)],
     ) {
         ctx.renew_pump_allowance();
-        let handlers = ctx.state.handlers.borrow().clone();
-        dispatch_dom_event_with(
-            interp,
-            &ctx.state.dom,
-            target,
-            event_type,
-            &handlers,
-            fields,
-        );
+        dispatch_dom_event_with(interp, &ctx.state.dom, target, event_type, fields);
     }
 
     /// Dispatch an already-built event object (a JS `new CustomEvent(...)`) at
@@ -154,23 +146,7 @@ impl EventLoop {
         target: swiftforge_dom::NodeId,
         event: Value,
     ) {
-        let event_type = match &event {
-            Value::Object(o) => o
-                .borrow()
-                .get("type")
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
-            _ => String::new(),
-        };
         ctx.renew_pump_allowance();
-        let handlers = ctx.state.handlers.borrow().clone();
-        crate::event::dispatch_event_value(
-            interp,
-            &ctx.state.dom,
-            target,
-            event,
-            &event_type,
-            &handlers,
-        );
+        crate::event::dispatch_event_value(interp, &ctx.state.dom, target, event);
     }
 }
