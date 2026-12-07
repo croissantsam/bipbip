@@ -74,8 +74,21 @@ fn a_refused_overwrite_leaves_the_previous_value() {
         "\
 var before = localStorage.getItem('k0').length;
 var name = 'none';
-try { localStorage.setItem('k0', chunk + chunk); } catch (e) { name = e.name; }
+var proto = 'none';
+var kinds = 'none';
+var tag = 'none';
+try { localStorage.setItem('k0', chunk + chunk); }
+catch (e) {
+  name = e.name;
+  proto = String(Object.getPrototypeOf(e) === Error.prototype);
+  kinds = String(e instanceof Error) + '/' + String(e instanceof TypeError);
+  tag = Object.prototype.toString.call(e);
+}
 if (name !== 'QuotaExceededError') { throw new Error('the write was accepted: ' + name); }
+// A DOM name with no global constructor falls back to `Error.prototype`.
+if (tag !== '[object Error]') { throw new Error('tag ' + tag); }
+if (proto !== 'true') { throw new Error('prototype ' + proto); }
+if (kinds !== 'true/false') { throw new Error('instanceof ' + kinds); }
 if (localStorage.getItem('k0').length !== before) { throw new Error('the previous value changed'); }
 // The value being replaced frees its own bytes, so the same size still fits.
 localStorage.setItem('k0', chunk);

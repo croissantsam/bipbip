@@ -2534,10 +2534,14 @@ fn regexp_and_error_objects_carry_their_class() {
         eval("let t = Object.prototype.toString; let o = {}; o.__isRegExp = true; t.call(o) + '|' + String(o instanceof RegExp)").to_string(),
         "[object Object]|false"
     );
-    // An error thrown by the engine has the class and the name but no per-kind
-    // prototype: it is built without an interpreter (documented limit).
+    // An error thrown by the engine gets its kind's prototype from the global
+    // constructor, like a constructed one.
     assert_eq!(
-        eval("let t = Object.prototype.toString; try { let f = {}; f() } catch (e) { t.call(e) + '|' + e.name + '|' + String(e instanceof Error) + '|' + String(e instanceof TypeError) }").to_string(),
-        "[object Error]|TypeError|true|false"
+        eval("let t = Object.prototype.toString; try { let f = {}; f() } catch (e) { t.call(e) + '|' + e.name + '|' + String(e instanceof Error) + '|' + String(e instanceof TypeError) + '|' + String(Object.getPrototypeOf(e) === TypeError.prototype) + '|' + String(new Error('e') instanceof TypeError) }").to_string(),
+        "[object Error]|TypeError|true|true|true|false"
+    );
+    assert_eq!(
+        eval("try { let d = new DataView(new ArrayBuffer(1)); d.getInt8(5) } catch (e) { e.name + '|' + String(e instanceof RangeError) + '|' + String(e instanceof Error) + '|' + String(e instanceof TypeError) }").to_string(),
+        "RangeError|true|true|false"
     );
 }

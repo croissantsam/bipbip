@@ -154,7 +154,13 @@ pub fn take_observer_records(obs: &Value) -> Vec<Value> {
 
 
 /// Turn a Rust `Error` into a throwable JS error value (`e.name`, `e.message`).
-pub(crate) fn error_as_value(e: &Error) -> Value {
+///
+/// The value carries the `Error` class and, when the global scope has a
+/// constructor for its kind, that constructor's prototype — so an error the
+/// engine raises is `instanceof TypeError` and `instanceof Error` exactly like
+/// a constructed one. A DOM-only name (`QuotaExceededError`) has no
+/// constructor to ask and keeps the class's prototype.
+pub(crate) fn error_as_value(e: &Error, it: &Interpreter) -> Value {
     let (name, message) = match e.message.split_once(':') {
         // `QuotaExceededError` is a DOM exception rather than a core JS error,
         // but it reaches a page the same way: a native refusal must stay
@@ -184,8 +190,12 @@ pub(crate) fn error_as_value(e: &Error) -> Value {
     o.as_object().borrow_mut().set("name", Value::string(name.clone()));
     o.as_object().borrow_mut().set("message", Value::string(message.clone()));
     o.as_object().borrow_mut().set("stack", Value::string(format!("{}: {}", name, message)));
-    // The class `Object.prototype.toString` reads and `Error.prototype.toString`
-    // hangs off; no separate `class` property (JS errors have none).
+    // The class `Object.prototype.toString` reads; no separate `class` property
+    // (JS errors have none). The prototype then names the kind, as the
+    // constructor of that kind stamps it, so `instanceof` agrees with a
+    // constructed error.
     o.as_object().borrow_mut().class = "Error".to_string();
+    o.as_object().borrow_mut().proto =
+        it.global.borrow().get(&name).and_then(|ctor| fn_proto_get(&ctor));
     o
 }

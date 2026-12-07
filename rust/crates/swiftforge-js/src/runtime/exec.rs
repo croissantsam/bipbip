@@ -139,7 +139,7 @@ impl<'a> Interpreter<'a> {
         if crate::debug_flag!("SF_DEBUG_THROWID") {
             eprintln!("THROWID miss msg={:?} depth={}", e.message, self.thrown_values.len());
         }
-        error_as_value(e)
+        error_as_value(e, self)
     }
 
     pub(crate)     fn exec_stmt(&mut self, stmt: &Stmt, env: &Env) -> Result<Completion> {
