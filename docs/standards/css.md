@@ -68,7 +68,7 @@ are the evidence for the row.
 | `position: relative` | ✅ | `sticky.rs::a_relative_box_still_moves` |
 | `position: absolute` | ✅ | `layout.rs::absolute_positioning_offsets` |
 | `position: sticky` | ✅ | `swiftforge-layout/tests/sticky.rs::a_sticky_box_stays_where_the_flow_put_it`; scroll behaviour in `page/tests/sticky.rs` |
-| `position: fixed` | ✅ | `swiftforge-layout/tests/position.rs::position_fixed_is_out_of_flow_like_absolute` (out of flow, offsets from the containing block). Same code path as `absolute`, so it is **not** anchored to the viewport |
+| `position: fixed` | ✅ | `swiftforge-layout/tests/position.rs::a_fixed_box_offsets_from_the_viewport_not_the_containing_block`, `fixed_right_and_bottom_measure_from_the_viewport_edges`, `position_fixed_is_out_of_flow_like_absolute` (out of flow like `absolute`, but offsets measure from the viewport); `swiftforge-page/tests/fixed.rs::a_fixed_box_does_not_move_when_the_page_scrolls`, `scrolling_with_a_fixed_box_matches_a_full_repaint`, `a_click_on_a_fixed_box_hits_it_after_scrolling`. The display list keeps its ops out of `translate_y` and `has_fixed_paint` disables the pixel copy |
 | `top` / `left` | ✅ | `layout.rs::absolute_positioning_offsets` |
 | `right` / `bottom` | ✅ | `swiftforge-layout/tests/position.rs::right_and_bottom_place_an_absolute_box_from_the_far_edges`; `left`/`top` win when both sides are given (`left_and_top_win_when_both_offsets_are_given`). Offsets are measured from the containing block's **content** box, so a padded container shifts the box inward by its padding |
 | `width`, `height`, `min-*`, `max-*` | ✅ | `layout.rs::width_fills_container`, `explicit_width_and_padding`; `min_max_width.rs::min_width_grows_an_authored_width`, `max_width_caps_an_authored_width`; `min_max_height.rs::max_height_caps_an_authored_height`; content-driven height: `position.rs::height_follows_the_content_of_a_block` |
@@ -95,7 +95,7 @@ are the evidence for the row.
 | `box-shadow` | ✅ | `layout/tests/box_shadow.rs::offsets_blur_spread_and_color_are_parsed`, `inset_layers_are_flagged_not_dropped`; `page/tests/box_shadow.rs::the_offsets_move_the_shadow`, `an_inset_spread_paints_a_ring_inside_the_box`; outer and `inset`, multiple layers |
 | `outline` (+ `outline-offset`, `outline-style/width/color`) | ✅ | `page/tests/outline.rs`; painted as a ring outside the border box |
 | `clip-path` | ⚠️ | Only `inset(50%)` (the `.sr-only` pattern) is recognised (`builder.rs:677`, `inline.rs:97`); no general shapes, no test |
-| `z-index` | ❌ | No stacking contexts; paint order is structural |
+| `z-index` | ✅ | `swiftforge-display/tests/stacking.rs::z_index_paints_a_positioned_box_above_a_later_sibling`, `a_negative_z_index_paints_before_the_normal_flow`, `an_element_never_escapes_its_parent_stacking_context`; new contexts from `opacity` (`opacity_creates_a_stacking_context`) and `transform` (`transform_creates_a_stacking_context`). Within a context: backgrounds/in-flow content in document order, then positioned boxes by ascending `z-index` (negative, auto/0, positive) |
 
 ### Text
 
@@ -108,7 +108,7 @@ are the evidence for the row.
 | `letter-spacing`, `word-spacing` | ✅ | `swiftforge-layout/tests/text_properties.rs`; measured into run widths, wrapping and piece positions, carried through the display list to the host's text runs (`ls`/`ws`) and painted as CoreText tracking by the shell (`swiftforge-page/tests/device_scale.rs`) |
 | `white-space` (`normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`) | ✅ | `swiftforge-layout/tests/text_properties.rs`; newlines are hard breaks, `pre` keeps them and never wraps, `nowrap` never wraps. Interior spaces are not collapsed yet |
 | `overflow-wrap: break-word` / `word-break: break-all` | ✅ | `swiftforge-layout/tests/text_properties.rs`; a word with no break opportunity is cut at the line edge. `overflow-wrap: anywhere` behaves like `break-word` |
-| `text-overflow` | ❌ | No ellipsis painting |
+| `text-overflow` | ✅ | `swiftforge-display/tests/text_overflow.rs::an_ellipsis_replaces_the_text_that_does_not_fit`, `text_overflow_clip_cuts_without_an_ellipsis`; `swiftforge-layout/tests/text_overflow.rs::an_ellipsized_run_stays_inside_its_clip`. `ellipsis` only on a single line with `overflow: hidden`: the kept run still indexes the source text, and the `…` is reserved inside the clip |
 | `@font-face`, emoji fallback, bidi, `writing-mode`/`direction` | ❌ | |
 
 ### Flexbox
@@ -160,9 +160,9 @@ are the evidence for the row.
 
 ## Not supported
 
-`float`, margin collapsing, `z-index`/stacking contexts, transitions,
-per-corner and elliptical radii, web fonts (`@font-face`), `text-overflow`
-ellipsis, `object-fit`, `filter`/`backdrop-filter`, blend modes, masks,
+`float`, margin collapsing, transitions,
+per-corner and elliptical radii, web fonts (`@font-face`), `object-fit`,
+`filter`/`backdrop-filter`, blend modes, masks,
 `grid-template-areas`, `@container`, the `::first-line`/`::first-letter`/
 `::selection`/`::marker`/`::placeholder` pseudo-elements, bidi and writing modes.
 

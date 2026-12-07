@@ -140,3 +140,53 @@ Two things from the first pass did not earn their place; both are gone.
   describes neither the code (the symbols are gone) nor the state (the shell
   persists bookmarks). `docs/performance/speedometer-run.md` likewise still
   names `node_event_handlers`.
+
+## Agent A — 2026-12-07
+
+Branche `agent/rendu` (worktree `../swiftforge-rendu`, `CARGO_TARGET_DIR=/tmp/sf-target-rendu`).
+
+### Changements d'interface à connaître
+
+- `LayoutBox` gagne quatre champs publics : `z_index: Option<i32>`,
+  `stacking_context: bool`, `fixed: bool`, `text_overflow: u8`. Tout code qui
+  construit un `LayoutBox` littéralement doit les renseigner (`None`, `false`,
+  `false`, `0` pour une boîte neutre).
+- `LineBox` gagne `ellipsis: bool`, `ellipsis_x: f32`, `ellipsis_width: f32`.
+- `swiftforge-layout` expose `layout_document_in_viewport(doc, styles, w, h)` ;
+  `layout_document` reste compatible. Sans hauteur de viewport connue, un
+  `bottom` de `position: fixed` se résout contre la hauteur du document mis en
+  page, jamais contre la largeur
+  (`the_plain_layout_api_anchors_fixed_bottom_to_the_document_height`,
+  `swiftforge-layout/tests/position.rs`). La page interactive et
+  `pipeline::load_html` utilisent la variante avec la hauteur réelle.
+- `DisplayList` expose `has_fixed_paint()` et garde les ops fixes hors de
+  `translate_y` et de `content_bottom`. `page::redraw` ne réutilise plus la
+  copie de pixels quand une op fixe existe (repaint complet).
+- `hit_test` (privé à `swiftforge-page`) prend maintenant `scroll_y` et un
+  drapeau `in_fixed` ; une boîte fixe gagne le hit à profondeur égale sur le
+  flux défilé.
+
+### Ce dont j'ai besoin de B
+
+Rien pour l'instant. Le collecteur/JS n'est pas touché. Point de suivi noté par
+B : `WebState::window_handlers` (forme `(type, callback)`) est lu par
+`fire_load_events` dans `swiftforge-page/src/interactive.rs` ; passer cette
+liste à `Listener` (`once`/`passive`/`eventPhase` pour `window`) demandera une
+coordination A/B, ce n'est pas fait ici.
+
+### Décisions non triviales
+
+- Les participants d'un contexte d'empilement (positionnés, ou contextes créés
+  par `opacity`/`transform`) sont peints atomiquement ; un `position: relative;
+  z-index: auto` est donc traité comme une pseudo-contexte pour l'ordre de
+  peinture. Les tests nommés du lot 1 passent ; la nuance spec (les descendants
+  positionnés d'un `z-index:auto` participent au contexte ancêtre) n'est pas
+  modélisée.
+- Le drapeau `fixed` est porté par des plages d'items dans `DisplayList` plutôt
+  que par un champ de `DisplayItem` : ajouter un champ au struct public aurait
+  cassé les littéraux de `swiftforge-bench` et `swiftforge-renderer`, hors de mon
+  périmètre.
+- `text-overflow: ellipsis` peint `…` comme un run séparé ; le run tronqué garde
+  les offsets du texte source (aucun index inventé).
+- `position_fixed_boxes` ancre aussi un `fixed` imbriqué dans un autre `fixed`,
+  contre le viewport.

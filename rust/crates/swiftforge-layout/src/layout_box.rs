@@ -155,6 +155,15 @@ pub struct LayoutBox {
     pub frame_src: String,
     /// Position mode: 0=static,1=relative,2=absolute,3=fixed,4=sticky.
     pub position: u8,
+    /// `z-index` when authored as an integer; `None` is `auto`.
+    pub z_index: Option<i32>,
+    /// Whether this box paints as one atomic stacking context: a positioned box
+    /// with a `z-index`, `opacity` below 1, or a non-identity `transform`.
+    pub stacking_context: bool,
+    /// `position: fixed`: the box is anchored to the viewport, not the document.
+    pub fixed: bool,
+    /// `text-overflow`: 0 = clip (cut at the line edge), 1 = ellipsis.
+    pub text_overflow: u8,
     /// Offsets for positioned elements (NaN = auto).
     pub off_top: f32,
     pub off_left: f32,
@@ -237,6 +246,13 @@ pub struct LineBox {
     /// The line split at run boundaries, in paint order. Empty for a line drawn
     /// in the box's own face (the single-run case, and generated content).
     pub pieces: Vec<TextPiece>,
+    /// `text-overflow: ellipsis` truncated this line: `…` paints after the kept
+    /// text, at `ellipsis_x`, instead of the source text that does not fit.
+    pub ellipsis: bool,
+    /// Where the `…` starts, relative to the line's left edge.
+    pub ellipsis_x: f32,
+    /// Width of the `…` the line reserves, so the line stays inside its box.
+    pub ellipsis_width: f32,
 }
 
 /// Edge spacing (top/right/bottom/left) in pixels.

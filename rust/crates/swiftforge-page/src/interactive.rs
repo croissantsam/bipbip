@@ -12,7 +12,7 @@ use swiftforge_dom::Document;
 use swiftforge_dom::NodeId;
 use swiftforge_html::parse;
 use swiftforge_js::{Interpreter, Value};
-use swiftforge_layout::{layout_document, LayoutBox};
+use swiftforge_layout::{layout_document_in_viewport, LayoutBox};
 use swiftforge_render::{collect_text_runs_in_viewport, paint_without_text, Canvas, TextRun};
 use swiftforge_webapi::{EventLoop, WebContext};
 
@@ -841,9 +841,9 @@ impl InteractivePage {
         let Some(root) = self.layout.clone() else {
             return false;
         };
-        let mut best: Option<(usize, NodeId)> = None;
-        hit_test(&root, x, y + self.scroll_y, 0, &mut best);
-        let node = best.map(|(_, node)| node);
+        let mut best: Option<(usize, bool, NodeId)> = None;
+        hit_test(&root, x, y, self.scroll_y, 0, false, &mut best);
+        let node = best.map(|(_, _, node)| node);
         if node == self.hover_node {
             return false;
         }
@@ -857,9 +857,9 @@ impl InteractivePage {
     /// layout only, so a hover preview costs no render.
     pub fn link_at(&self, x: f32, y: f32) -> Option<LinkHit> {
         let root = self.layout.clone()?;
-        let mut best: Option<(usize, NodeId)> = None;
-        hit_test(&root, x, y + self.scroll_y, 0, &mut best);
-        let (_, node) = best?;
+        let mut best: Option<(usize, bool, NodeId)> = None;
+        hit_test(&root, x, y, self.scroll_y, 0, false, &mut best);
+        let (_, _, node) = best?;
         let (_, href, no_referrer, target) = self.anchor_for(node)?;
         Some(LinkHit {
             url: self.resolve_href(&href)?,
@@ -880,11 +880,11 @@ impl InteractivePage {
         let root = self.layout.clone()?;
         // Layout coordinates are document coordinates; the point is in the
         // viewport, so add the scroll offset.
-        let mut best: Option<(usize, NodeId)> = None;
-        hit_test(&root, x, y + self.scroll_y, 0, &mut best);
+        let mut best: Option<(usize, bool, NodeId)> = None;
+        hit_test(&root, x, y, self.scroll_y, 0, false, &mut best);
         // A click on empty page area hits no box, but it still takes focus away
         // from whatever had it, as in a browser.
-        let Some((_, node)) = best else {
+        let Some((_, _, node)) = best else {
             self.focus = None;
             return None;
         };
@@ -1541,7 +1541,7 @@ impl InteractivePage {
         }
         let mut root = {
             let d = self.dom.borrow();
-            layout_document(&d, &styles, self.viewport.width)
+            layout_document_in_viewport(&d, &styles, self.viewport.width, self.viewport.height)
         };
         // Cache inline SVG as rendered images, keyed by the serialized markup:
         // the layout's `__inline_svg_<node>` key is per document, so two pages
@@ -1633,16 +1633,15 @@ impl InteractivePage {
         self.scroll_pending += -delta * scale;
         let step = self.scroll_pending.round() as i32;
         let rows = step.unsigned_abs() as usize;
-        // A sticky box moves with the viewport, not with the content, so
-        // shifting the pixels would leave it behind: repaint instead. (A fixed
-        // box is painted in document coordinates, like an absolute one, so it
-        // does move with the copy.)
+        // A sticky box moves with the viewport, not with the content, and a
+        // fixed box is anchored to it: shifting the pixels would leave them
+        // behind, so such a frame is repainted instead of copied.
         let damage = if reusable && rows == 0 {
             // Less than half a device pixel of travel: nothing to paint, the
             // frame stays as it is and the offset waits for the next event.
             self.display_list = Some(list);
             return self.last_canvas.as_ref().unwrap();
-        } else if reusable && rows < h && !list.has_sticky_paint() {
+        } else if reusable && rows < h && !list.has_sticky_paint() && !list.has_fixed_paint() {
             self.scroll_pending -= step as f32;
             list.translate_y(-(step as f32) / scale);
             Some(rows)
@@ -2360,12 +2359,18 @@ fn hit_test<'a>(
     b: &'a LayoutBox,
     x: f32,
     y: f32,
+    scroll_y: f32,
     depth: usize,
-    best: &mut Option<(usize, NodeId)>,
+    in_fixed: bool,
+    best: &mut Option<(usize, bool, NodeId)>,
 ) {
     if b.hidden {
         return;
     }
+    // A fixed box (and everything it carries) already sits in viewport
+    // coordinates, so the pointer's document offset must not be added to it.
+    let in_fixed = in_fixed || b.fixed;
+    let point_y = if in_fixed { y } else { y + scroll_y };
     // Boxes for text runs carry node 0 (they own no DOM element), so they are
     // never the hit — the click belongs to the nearest element box around them
     // — but their children (none) would still be visited.
@@ -2375,17 +2380,20 @@ fn hit_test<'a>(
             && r.height > 0.0
             && x >= r.x
             && x <= r.x + r.width
-            && y >= r.y
-            && y <= r.y + r.height
+            && point_y >= r.y
+            && point_y <= r.y + r.height
         {
+            // The deepest box wins; at equal depth the later box wins, except
+            // that a fixed box paints above the document flow and so keeps the
+            // hit over a scrolled box that happens to cover the same point.
             match best {
-                Some((d, _)) if *d > depth => {}
-                _ => *best = Some((depth, b.node)),
+                Some((d, fixed, _)) if *d > depth || (*d == depth && *fixed && !in_fixed) => {}
+                _ => *best = Some((depth, in_fixed, b.node)),
             }
         }
     }
     for c in &b.children {
-        hit_test(c, x, y, depth + 1, best);
+        hit_test(c, x, y, scroll_y, depth + 1, in_fixed, best);
     }
 }
 

@@ -11,10 +11,37 @@ use crate::layout_box::{BoxKind, LayoutBox, LineBox, Spacing, TextPiece, TextRun
 /// Lay out `doc` with the given computed styles into a forest of layout boxes
 /// (one root block for the document). `viewport_width` is the initial containing
 /// block width.
+///
+/// No viewport height is known here, so a `position: fixed` box anchored only
+/// by `bottom` is placed against the laid-out document height — never against
+/// the width, which would put it past the bottom of a tall document and short
+/// of it on a narrow one. Callers that know the viewport height should use
+/// [`layout_document_in_viewport`].
 pub fn layout_document(
     doc: &Document,
     styles: &HashMap<NodeId, ComputedStyle>,
     viewport_width: f32,
+) -> LayoutBox {
+    layout_with_viewport(doc, styles, viewport_width, None)
+}
+
+/// Lay `doc` out against a viewport of `viewport_width` x `viewport_height`.
+/// `position: fixed` boxes anchor to that viewport, so a page that knows its
+/// height (the interactive page does) resolves their `bottom` offsets too.
+pub fn layout_document_in_viewport(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    viewport_width: f32,
+    viewport_height: f32,
+) -> LayoutBox {
+    layout_with_viewport(doc, styles, viewport_width, Some(viewport_height))
+}
+
+fn layout_with_viewport(
+    doc: &Document,
+    styles: &HashMap<NodeId, ComputedStyle>,
+    viewport_width: f32,
+    viewport_height: Option<f32>,
 ) -> LayoutBox {
     let shaper = PlatformShaper::default();
     let mut builder = Builder {
@@ -34,7 +61,53 @@ pub fn layout_document(
         root_box.rect.width = viewport_width;
     }
     position_children(&mut root_box, 0.0, 0.0);
+    // A fixed box anchored by `bottom` needs a bottom edge. Without a viewport
+    // height, the document's own laid-out height is the only honest one.
+    let bottom_edge = viewport_height.unwrap_or_else(|| root_box.rect.height.max(0.0));
+    position_fixed_boxes(&mut root_box, viewport_width, bottom_edge);
     root_box
+}
+
+/// Move every `position: fixed` box (and the subtree it carries) onto the
+/// viewport: `top`/`left` measure from the viewport's top-left corner,
+/// `right`/`bottom` from its far edges, never from the containing block. The
+/// subtree moves with the box, so its normal-flow descendants keep their place
+/// relative to it, and a fixed box nested in another is re-anchored too.
+fn position_fixed_boxes(plant: &mut LayoutBox, viewport_width: f32, viewport_height: f32) {
+    for child in &mut plant.children {
+        if child.fixed {
+            let top = if !child.off_top.is_nan() {
+                Some(child.off_top)
+            } else if !child.off_bottom.is_nan() {
+                Some(viewport_height - child.off_bottom - child.rect.height)
+            } else {
+                None
+            };
+            let left = if !child.off_left.is_nan() {
+                Some(child.off_left)
+            } else if !child.off_right.is_nan() {
+                Some(viewport_width - child.off_right - child.rect.width)
+            } else {
+                None
+            };
+            let dx = left.map(|x| x - child.rect.x).unwrap_or(0.0);
+            let dy = top.map(|y| y - child.rect.y).unwrap_or(0.0);
+            shift_subtree(child, dx, dy);
+            // A fixed box inside this one is anchored to the viewport as well,
+            // against its already-shifted position.
+            position_fixed_boxes(child, viewport_width, viewport_height);
+        } else {
+            position_fixed_boxes(child, viewport_width, viewport_height);
+        }
+    }
+}
+
+fn shift_subtree(plant: &mut LayoutBox, dx: f32, dy: f32) {
+    plant.rect.x += dx;
+    plant.rect.y += dy;
+    for child in &mut plant.children {
+        shift_subtree(child, dx, dy);
+    }
 }
 
 /// Assign absolute coordinates to a box's children given the box's content

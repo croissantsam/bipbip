@@ -147,10 +147,14 @@ pub struct DisplayList {
     scroll: f32,
     /// Whether some paint op is a `position: sticky` box, which follows the
     /// viewport instead of moving with the document. Such a frame cannot be
-    /// reused by shifting its pixels. (`position: fixed` is laid out like
-    /// `absolute` and painted in document coordinates, so it does move with
-    /// them and does not set this.)
+    /// reused by shifting its pixels.
     sticky_paint: bool,
+    /// Item ranges painted by a `position: fixed` box (and the subtree it
+    /// carries): they already sit in viewport coordinates, so a scroll must not
+    /// translate them, and a frame with one cannot be recycled by a pixel copy.
+    fixed_ranges: Vec<(usize, usize)>,
+    /// Whether any op came from a fixed box.
+    fixed_paint: bool,
 }
 
 /// The rendered pixels of a nested document (`<iframe>`), painted into the
@@ -179,6 +183,19 @@ impl DisplayList {
         self.sticky_paint
     }
 
+    /// Whether any paint op is anchored to the viewport, so a scroll cannot be
+    /// applied by shifting the pixels: the whole frame is repainted instead.
+    pub fn has_fixed_paint(&self) -> bool {
+        self.fixed_paint
+    }
+
+    /// Whether item `index` belongs to a `position: fixed` subtree.
+    fn is_fixed_index(fixed_ranges: &[(usize, usize)], index: usize) -> bool {
+        fixed_ranges
+            .iter()
+            .any(|&(start, end)| index >= start && index < end)
+    }
+
     /// Shift every paint op vertically by `dy` (used to apply a scroll offset).
     ///
     /// A sticky box is placed by the scroll offset rather than shifted by it: its
@@ -186,7 +203,13 @@ impl DisplayList {
     /// containing block), so only the change in that push is applied here.
     pub fn translate_y(&mut self, dy: f32) {
         self.scroll -= dy;
-        for it in &mut self.items {
+        let fixed_ranges = &self.fixed_ranges;
+        for (index, it) in self.items.iter_mut().enumerate() {
+            // A fixed box is anchored to the viewport: it does not move with the
+            // document, so neither it nor its descendants are translated.
+            if DisplayList::is_fixed_index(fixed_ranges, index) {
+                continue;
+            }
             shift_y(&mut it.paint, dy);
             if let Some(clip) = it.clip {
                 it.clip = Some(clip.shifted(dy));
@@ -214,7 +237,12 @@ impl DisplayList {
     /// Used as the scrollable content height.
     pub fn content_bottom(&self) -> f32 {
         let mut m = 0.0f32;
-        for it in &self.items {
+        for (index, it) in self.items.iter().enumerate() {
+            // A fixed box hangs off the viewport; it is not part of the
+            // document's scrollable height.
+            if DisplayList::is_fixed_index(&self.fixed_ranges, index) {
+                continue;
+            }
             match &it.paint {
                 Paint::FillRect { rect, .. }
                 | Paint::BorderRect { rect, .. }
@@ -258,13 +286,27 @@ fn shift_y(paint: &mut Paint, dy: f32) {
 /// document where the frame sits in the tree (not appended at the end, which
 /// would put frames above absolutely positioned content that follows them).
 pub fn build_display_list_with(root: &LayoutBox, frames: &HashMap<u32, FramePaint>) -> DisplayList {
-    let mut list = DisplayList::default();
-    let mut deferred: Vec<DeferredSticky> = Vec::new();
-    collect(root, &mut list, frames, &mut deferred, false, f32::INFINITY, None);
+    let mut painter = Painter {
+        frames,
+        deferred: Vec::new(),
+        sticky_paint: false,
+        fixed_ranges: Vec::new(),
+    };
+    let mut items = Vec::new();
+    painter.paint_context(root, &mut items, None, false, false);
+    let fixed_paint = !painter.fixed_ranges.is_empty();
+    let mut list = DisplayList {
+        items,
+        stickies: Vec::new(),
+        scroll: 0.0,
+        sticky_paint: painter.sticky_paint,
+        fixed_ranges: std::mem::take(&mut painter.fixed_ranges),
+        fixed_paint,
+    };
     // A sticky box is positioned, so it paints above the content around it: its
     // paint ops go on top, after everything that is merely in flow. (This is what
     // lets a sticky header sit over the content that scrolls beneath it.)
-    for group in deferred {
+    for group in std::mem::take(&mut painter.deferred) {
         let start = list.items.len();
         list.items.extend(group.items);
         list.sticky_paint = true;
@@ -277,7 +319,11 @@ pub fn build_display_list_with(root: &LayoutBox, frames: &HashMap<u32, FramePain
             limit: group.limit,
             shift: 0.0,
         });
+        if group.fixed {
+            list.fixed_ranges.push((start, list.items.len()));
+        }
     }
+    list.fixed_paint |= !list.fixed_ranges.is_empty();
     list
 }
 
@@ -288,54 +334,170 @@ struct DeferredSticky {
     height: f32,
     offset: f32,
     limit: f32,
+    /// The box (or an ancestor) is `position: fixed`, so these ops stay put on
+    /// scroll too.
+    fixed: bool,
 }
 
-/// `container_bottom` is the bottom of the box around `b`, which is what a sticky
-/// `b` is held inside of; `inside_sticky` stops a sticky box nested in another
-/// from being registered twice.
-fn collect(
-    b: &LayoutBox,
-    list: &mut DisplayList,
-    frames: &HashMap<u32, FramePaint>,
-    deferred: &mut Vec<DeferredSticky>,
-    inside_sticky: bool,
-    container_bottom: f32,
+/// One box taking part in its parent stacking context's positioned phase.
+struct Pending<'a> {
+    z: i32,
+    b: &'a LayoutBox,
     clip: Option<Clip>,
-) {
-    let sticky = !inside_sticky
-        && b.position == 4
-        && !b.off_top.is_nan()
-        && b.rect.height > 0.0
-        && !b.hidden;
-    let content_bottom = b.rect.y + b.rect.height;
-    // `overflow: hidden` clips this box's descendants to its padding box. The box's
-    // own background and border are outside that clip, as in CSS: overflow clips
-    // the content, not the box.
-    let child_clip = if b.overflow == 1 && !b.hidden {
-        Some(clipped(clip, to_rect(b.padding_rect()), b.border_radius))
+    fixed: bool,
+}
+
+/// The paint order of one stacking context: its in-flow descendants in document
+/// order, and the positioned participants sorted into negative, zero and
+/// positive `z-index` groups.
+#[derive(Default)]
+struct CtxOrder<'a> {
+    flow: Vec<(&'a LayoutBox, Option<Clip>)>,
+    negative: Vec<Pending<'a>>,
+    zero: Vec<Pending<'a>>,
+    positive: Vec<Pending<'a>>,
+}
+
+/// Walks the layout tree in CSS paint order, one stacking context at a time.
+struct Painter<'a> {
+    frames: &'a HashMap<u32, FramePaint>,
+    deferred: Vec<DeferredSticky>,
+    sticky_paint: bool,
+    fixed_ranges: Vec<(usize, usize)>,
+}
+
+/// Whether `b` paints as one atomic unit in its parent: a positioned box (whose
+/// `z-index` orders it) or a stacking context made without positioning
+/// (`opacity`/`transform`), which takes the `z-index: 0` group.
+fn participant_z(b: &LayoutBox) -> Option<i32> {
+    if b.position != 0 {
+        Some(b.z_index.unwrap_or(0))
+    } else if b.stacking_context {
+        Some(0)
     } else {
-        clip
-    };
-    if sticky {
-        let mut own = DisplayList::default();
-        emit_self(b, &mut own, frames, clip);
-        for child in &b.children {
-            collect(child, &mut own, frames, deferred, true, content_bottom, child_clip);
-        }
-        deferred.push(DeferredSticky {
-            items: own.items,
-            natural_top: b.rect.y,
-            height: b.rect.height,
-            offset: b.off_top,
-            // It can follow the scroll until its bottom reaches its containing
-            // block's bottom, then it goes with the rest of the content.
-            limit: (container_bottom - b.rect.height - b.rect.y).max(0.0),
-        });
-        return;
+        None
     }
-    emit_self(b, list, frames, clip);
-    for child in &b.children {
-        collect(child, list, frames, deferred, false, content_bottom, child_clip);
+}
+
+fn sticky_box(b: &LayoutBox) -> bool {
+    b.position == 4 && !b.off_top.is_nan() && b.rect.height > 0.0 && !b.hidden
+}
+
+impl<'a> Painter<'a> {
+    /// Paint a stacking context rooted at `b`: its own background and border,
+    /// then negative `z-index` participants, in-flow content in document order,
+    /// `z-index: auto`/`0` participants in source order, and positive ones by
+    /// ascending `z-index` (source order at equal values). A participant is
+    /// painted whole, so nothing inside it can escape the context.
+    fn paint_context(
+        &mut self,
+        b: &'a LayoutBox,
+        out: &mut Vec<DisplayItem>,
+        clip: Option<Clip>,
+        in_fixed: bool,
+        inside_sticky: bool,
+    ) {
+        let fixed = in_fixed || b.fixed;
+        let start = out.len();
+        emit_self(b, out, self.frames, clip, &mut self.sticky_paint);
+        // `overflow: hidden` clips this box's descendants to its padding box. The
+        // box's own background and border are outside that clip, as in CSS:
+        // overflow clips the content, not the box.
+        let child_clip = if b.overflow == 1 && !b.hidden {
+            Some(clipped(clip, to_rect(b.padding_rect()), b.border_radius))
+        } else {
+            clip
+        };
+        let mut order = CtxOrder::default();
+        self.gather_children(b, child_clip, fixed, inside_sticky, &mut order);
+        order.negative.sort_by_key(|p| p.z);
+        for p in order.negative {
+            self.paint_context(p.b, out, p.clip, p.fixed, true);
+        }
+        for (child, child_clip) in order.flow {
+            emit_self(child, out, self.frames, child_clip, &mut self.sticky_paint);
+        }
+        for p in order.zero {
+            self.paint_context(p.b, out, p.clip, p.fixed, true);
+        }
+        order.positive.sort_by_key(|p| p.z);
+        for p in order.positive {
+            self.paint_context(p.b, out, p.clip, p.fixed, true);
+        }
+        if fixed && out.len() > start {
+            self.fixed_ranges.push((start, out.len()));
+        }
+    }
+
+    /// Collect the participants of `parent`'s stacking context, recursing through
+    /// in-flow descendants so a positioned box is lifted to the nearest context
+    /// that actually owns it.
+    fn gather_children(
+        &mut self,
+        parent: &'a LayoutBox,
+        child_clip: Option<Clip>,
+        in_fixed: bool,
+        inside_sticky: bool,
+        order: &mut CtxOrder<'a>,
+    ) {
+        for child in &parent.children {
+            if !inside_sticky && sticky_box(child) {
+                let mut own = Vec::new();
+                let mut sub = Painter {
+                    frames: self.frames,
+                    deferred: Vec::new(),
+                    sticky_paint: false,
+                    fixed_ranges: Vec::new(),
+                };
+                sub.paint_context(child, &mut own, child_clip, in_fixed, true);
+                self.sticky_paint |= sub.sticky_paint;
+                self.deferred.push(DeferredSticky {
+                    items: own,
+                    natural_top: child.rect.y,
+                    height: child.rect.height,
+                    offset: child.off_top,
+                    // It can follow the scroll until its bottom reaches its
+                    // containing block's bottom, then it goes with the content.
+                    limit: (parent.rect.y + parent.rect.height - child.rect.height - child.rect.y)
+                        .max(0.0),
+                    fixed: in_fixed || !sub.fixed_ranges.is_empty(),
+                });
+                continue;
+            }
+            let fixed = in_fixed || child.fixed;
+            match participant_z(child) {
+                Some(z) => {
+                    let pending = Pending {
+                        z,
+                        b: child,
+                        clip: child_clip,
+                        fixed,
+                    };
+                    if z < 0 {
+                        order.negative.push(pending);
+                    } else if z > 0 {
+                        order.positive.push(pending);
+                    } else {
+                        order.zero.push(pending);
+                    }
+                }
+                None => {
+                    order.flow.push((child, child_clip));
+                    // Its descendants belong to the same context as it does, and
+                    // `overflow: hidden` on this box clips them (not itself).
+                    let grandchild_clip = if child.overflow == 1 && !child.hidden {
+                        Some(clipped(
+                            child_clip,
+                            to_rect(child.padding_rect()),
+                            child.border_radius,
+                        ))
+                    } else {
+                        child_clip
+                    };
+                    self.gather_children(child, grandchild_clip, fixed, inside_sticky, order);
+                }
+            }
+        }
     }
 }
 
@@ -378,21 +540,22 @@ fn clipped(clip: Option<Clip>, inner: Rect, radius: f32) -> Clip {
 /// pixels. Children are the caller's business.
 fn emit_self(
     b: &LayoutBox,
-    list: &mut DisplayList,
+    out: &mut Vec<DisplayItem>,
     frames: &HashMap<u32, FramePaint>,
     clip: Option<Clip>,
+    sticky_paint: &mut bool,
 ) {
     // A sticky box is placed by the scroll offset rather than shifted by it, so
     // a frame that contains one cannot be recycled by a pixel copy.
     if b.position == 4 {
-        list.sticky_paint = true;
+        *sticky_paint = true;
     }
     // Outer `box-shadow` layers paint beneath the box, before its background.
     // The first layer listed is on top, so paint them back to front.
     if !b.hidden {
         for shadow in b.shadows.iter().rev().filter(|s| !s.inset) {
             let br = b.border_rect();
-            list.items.push(DisplayItem {
+            out.push(DisplayItem {
                 node: b.node.0,
                 clip,
                 paint: Paint::BoxShadow {
@@ -419,7 +582,7 @@ fn emit_self(
     if let Some((r, g, bl, alpha)) = b.background.filter(|_| !b.hidden) {
         let bg = (r, g, bl);
         let br = b.border_rect();
-        list.items.push(DisplayItem {
+        out.push(DisplayItem {
             node: b.node.0,
             clip,
             paint: Paint::FillRect {
@@ -441,7 +604,7 @@ fn emit_self(
     if !b.hidden {
         for gradient in b.background_gradients.iter().rev() {
             let br = b.border_rect();
-            list.items.push(DisplayItem {
+            out.push(DisplayItem {
                 node: b.node.0,
                 clip,
                 paint: Paint::Gradient {
@@ -467,7 +630,7 @@ fn emit_self(
             (b.border_radius - bw.top.max(bw.right).max(bw.bottom).max(bw.left)).max(0.0);
         for shadow in b.shadows.iter().rev().filter(|s| s.inset) {
             let pb = b.padding_rect();
-            list.items.push(DisplayItem {
+            out.push(DisplayItem {
                 node: b.node.0,
                 clip,
                 paint: Paint::BoxShadow {
@@ -498,7 +661,7 @@ fn emit_self(
             // the harmless stand-in for it.
             let colors = b.border_colors.map(|color| color.unwrap_or((0, 0, 0, 0.0)));
             let br = b.border_rect();
-            list.items.push(DisplayItem {
+            out.push(DisplayItem {
                 node: b.node.0,
                 clip,
                 paint: Paint::BorderRect {
@@ -551,7 +714,7 @@ fn emit_self(
             } else {
                 0.0
             };
-            list.items.push(DisplayItem {
+            out.push(DisplayItem {
                 node: b.node.0,
                 clip,
                 paint: Paint::BorderRect {
@@ -602,7 +765,7 @@ fn emit_self(
                     Some(t) if !t.trim().is_empty() => t,
                     _ => continue,
                 };
-                list.items.push(DisplayItem {
+                out.push(DisplayItem {
                     node: b.node.0,
                     clip,
                     paint: Paint::TextRun {
@@ -624,7 +787,7 @@ fn emit_self(
                         Some(t) if !t.trim().is_empty() => t,
                         _ => continue,
                     };
-                    list.items.push(DisplayItem {
+                    out.push(DisplayItem {
                         node: b.node.0,
                         clip,
                         paint: Paint::TextRun {
@@ -640,9 +803,31 @@ fn emit_self(
                     });
                 }
             }
+            // `text-overflow: ellipsis` kept a prefix of the line: the `…`
+            // paints where the source text stopped fitting.
+            if line.ellipsis {
+                let (font, font_size, color) = match line.pieces.last() {
+                    Some(piece) => (piece.font.clone(), piece.font_size, piece.color),
+                    None => (b.font.clone(), b.font_size, b.color),
+                };
+                out.push(DisplayItem {
+                    node: b.node.0,
+                    clip,
+                    paint: Paint::TextRun {
+                        x: line_x + line.ellipsis_x,
+                        baseline_y: baseline,
+                        font_size,
+                        font,
+                        color,
+                        text: "…".to_string(),
+                        letter_spacing: 0.0,
+                        word_spacing: 0.0,
+                    },
+                });
+            }
             if b.text_decoration {
                 let uw = line.width.max(b.font_size * 0.5);
-                list.items.push(DisplayItem {
+                out.push(DisplayItem {
                     node: b.node.0,
                     clip,
                     paint: Paint::FillRect {
@@ -661,7 +846,7 @@ fn emit_self(
     // nor allowed to paint outside the box.
     if b.kind == BoxKind::Frame && !b.hidden {
         if let Some(frame) = frames.get(&b.node.0) {
-            list.items.push(DisplayItem {
+            out.push(DisplayItem {
                 node: b.node.0,
                 clip,
                 paint: Paint::Image {
