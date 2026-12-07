@@ -2,9 +2,10 @@
 //!
 //! TLS certificate validation is always on (ureq/rustls defaults). Redirects
 //! are followed manually so the engine's [`RedirectPolicy`] is enforced and the
-//! final URL is known. Cookies are handled by the engine's `CookieJar`, not
-//! here: this fetcher only reports what each hop sent, with the URL that sent
-//! it (`Fetcher::fetch_chain`), so the jar can attribute them correctly.
+//! final URL is known. Cookies belong to the engine's `CookieJar`: this fetcher
+//! only relays through the [`HopJar`] it is given — storing each hop's
+//! `set-cookie` against the URL that sent it, and asking for the next hop's
+//! cookie header — so a session set on a redirect is sent on where it goes.
 //!
 //! A 4xx/5xx is a response, not a transport error: its status, headers and body
 //! reach the engine, because a page's own 404 or a login form on a 401 is
@@ -15,7 +16,7 @@
 
 use std::time::Duration;
 
-use crate::fetcher::{FetchError, FetchRequest, Fetcher, Method, RedirectPolicy};
+use crate::fetcher::{FetchError, FetchRequest, Fetcher, HopJar, Method, RedirectPolicy};
 use crate::response::Response;
 
 /// A ureq-backed fetcher. Cheap to clone (shares an agent/connection pool).
@@ -52,7 +53,8 @@ impl UreqFetcher {
     /// or `delete` keeps its method and its body.
     ///
     /// Returns the final response and every hop's `Set-Cookie` with the URL that
-    /// answered it, in arrival order.
+    /// answered it, in arrival order. With a `jar`, each hop's cookies are
+    /// stored as they arrive and the next hop's `cookie` header comes from it.
     fn fetch_with(
         &self,
         url: &str,
@@ -60,6 +62,7 @@ impl UreqFetcher {
         extra: &[(String, String)],
         method: Method,
         body: Option<&[u8]>,
+        jar: Option<&dyn HopJar>,
     ) -> Result<(Response, Vec<(String, String)>), FetchError> {
         let mut current = url.to_string();
         let mut method = method;
@@ -79,11 +82,16 @@ impl UreqFetcher {
             const ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
             const ACCEPT_LANG: &str = "fr-FR,fr;q=0.9,en;q=0.8";
             // ureq's builders are distinct types per method, so the header setup
-            // is spelled out for each.
+            // is spelled out for each. With a jar, it answers for `current`: a
+            // redirect may have set a cookie on the way here, or moved to a host
+            // that must not receive the one the first hop carried.
+            let hop_cookie: Option<String> = jar.and_then(|jar| jar.header(&current));
             let hop_headers: Vec<(&str, &str)> = extra
                 .iter()
+                .filter(|(name, _)| jar.is_none() || !name.eq_ignore_ascii_case("cookie"))
                 .filter(|(name, _)| !dropped_body || !name.eq_ignore_ascii_case("content-type"))
                 .map(|(name, value)| (name.as_str(), value.as_str()))
+                .chain(hop_cookie.iter().map(|c| ("cookie", c.as_str())))
                 .collect();
             macro_rules! call {
                 ($builder:expr) => {{
@@ -176,9 +184,13 @@ impl UreqFetcher {
 
             // A cookie belongs to the URL that answered, and any hop may answer
             // with one: read them here, before a redirect moves `current` on.
+            // The jar stores them at once, so the next hop can carry them.
             for (name, value) in &headers {
                 if name.eq_ignore_ascii_case("set-cookie") {
                     set_cookies.push((current.clone(), value.clone()));
+                    if let Some(jar) = jar {
+                        jar.store(value, &current);
+                    }
                 }
             }
 
@@ -247,12 +259,19 @@ impl Default for UreqFetcher {
 
 impl Fetcher for UreqFetcher {
     fn fetch(&self, url: &str, policy: RedirectPolicy) -> Result<Response, FetchError> {
-        Ok(self.fetch_with(url, policy, &[], Method::Get, None)?.0)
+        Ok(self.fetch_with(url, policy, &[], Method::Get, None, None)?.0)
     }
 
     fn fetch_request(&self, req: &FetchRequest) -> Result<Response, FetchError> {
         Ok(self
-            .fetch_with(&req.url, req.policy, &req.headers(), req.method, req.body.as_deref())?
+            .fetch_with(
+                &req.url,
+                req.policy,
+                &req.headers(),
+                req.method,
+                req.body.as_deref(),
+                None,
+            )?
             .0)
     }
 
@@ -266,7 +285,28 @@ impl Fetcher for UreqFetcher {
             &req.headers(),
             req.method,
             req.body.as_deref(),
+            None,
         )
+    }
+
+    /// The chain keeps the jar current hop by hop: what a hop sets is stored
+    /// before the next request is built, and the next request carries whatever
+    /// the jar holds for its own URL.
+    fn fetch_chain_with_jar(
+        &self,
+        req: &FetchRequest,
+        jar: &dyn HopJar,
+    ) -> Result<Response, FetchError> {
+        Ok(self
+            .fetch_with(
+                &req.url,
+                req.policy,
+                &req.headers(),
+                req.method,
+                req.body.as_deref(),
+                Some(jar),
+            )?
+            .0)
     }
 }
 

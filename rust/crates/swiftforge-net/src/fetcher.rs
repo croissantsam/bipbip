@@ -204,6 +204,38 @@ impl FetchRequest {
     }
 }
 
+/// The engine's cookie jar, seen from a redirect chain: store what a hop
+/// answered with, and ask what the next hop should carry.
+///
+/// The jar is engine state — partitioned, expiry-checked, invisible to page
+/// script — so a transport only relays through it: it never decides what a
+/// cookie is, and the engine never hands the jar itself to it.
+pub trait HopJar {
+    /// Store a `set-cookie` header `value` that `answered_by` sent.
+    fn store(&self, value: &str, answered_by: &str);
+    /// The `cookie` header `url` should carry, if the jar holds one in scope.
+    fn header(&self, url: &str) -> Option<String>;
+}
+
+/// Every cookie a chain reported, or — when a transport follows redirects
+/// itself and reports no hop — the final response's own, attributed to the URL
+/// that answered it.
+pub fn final_hop_cookies(
+    response: &Response,
+    cookies: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    if !cookies.is_empty() {
+        return cookies;
+    }
+    let url = response.url.clone();
+    response
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+        .map(|(_, value)| (url.clone(), value.clone()))
+        .collect()
+}
+
 /// A resource fetcher. Implementations must validate TLS and never silently
 /// ignore certificate errors.
 pub trait Fetcher {
@@ -250,5 +282,26 @@ pub trait Fetcher {
         req: &FetchRequest,
     ) -> Result<(Response, Vec<(String, String)>), FetchError> {
         Ok((self.fetch_request(req)?, Vec::new()))
+    }
+
+    /// The same, with the engine's jar in hand, so a chain can keep it current
+    /// as it goes.
+    ///
+    /// A hop that sets a session cookie must have it sent on the next hop: a
+    /// login that posts to one URL and greets the user on the redirect target
+    /// only works if the jar is consulted again there. A transport that can
+    /// send a second request (a `307`, a `301` keeping its `PUT`) overrides
+    /// this and asks the jar per hop; the default stores the chain's cookies
+    /// once, at the end, which is all a transport that sends one request needs.
+    fn fetch_chain_with_jar(
+        &self,
+        req: &FetchRequest,
+        jar: &dyn HopJar,
+    ) -> Result<Response, FetchError> {
+        let (response, cookies) = self.fetch_chain(req)?;
+        for (url, value) in final_hop_cookies(&response, cookies) {
+            jar.store(&value, &url);
+        }
+        Ok(response)
     }
 }

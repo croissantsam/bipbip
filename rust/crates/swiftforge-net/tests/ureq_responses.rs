@@ -36,44 +36,58 @@ fn content_length(head: &[u8]) -> usize {
 fn serve_owned(replies: Vec<String>) -> (String, thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr").to_string();
-    let handle = thread::spawn(move || {
-        let mut seen = Vec::new();
-        for reply in &replies {
-            let (mut stream, _) = listener.accept().expect("accept");
-            let mut request = Vec::new();
-            let mut buf = [0u8; 2048];
-            // The head, then the body the head announced: reading only up to the
-            // blank line would make whether a body arrived depend on how TCP
-            // split the request.
-            let mut head_end: Option<usize> = None;
-            let mut body_len = 0usize;
-            loop {
-                if let Some(at) = head_end {
-                    if request.len() >= at + body_len {
-                        break;
-                    }
-                }
-                match stream.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        request.extend_from_slice(&buf[..n]);
-                        if head_end.is_none() {
-                            if let Some(pos) = request.windows(4).position(|w| w == b"\r\n\r\n") {
-                                head_end = Some(pos + 4);
-                                body_len = content_length(&request[..pos + 4]);
-                            }
-                        }
-                    }
-                    Err(_) => break,
+    let handle = thread::spawn(move || accept_and_answer(listener, &replies));
+    (addr, handle)
+}
+
+/// The same, for a reply that must name the address the server was bound to
+/// (a redirect to an absolute URL, for instance).
+fn serve_for(
+    build: impl FnOnce(&str) -> Vec<String> + Send + 'static,
+) -> (String, thread::JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr").to_string();
+    let replies = build(&addr);
+    let handle = thread::spawn(move || accept_and_answer(listener, &replies));
+    (addr, handle)
+}
+
+fn accept_and_answer(listener: TcpListener, replies: &[String]) -> Vec<String> {
+    let mut seen = Vec::new();
+    for reply in replies {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut request = Vec::new();
+        let mut buf = [0u8; 2048];
+        // The head, then the body the head announced: reading only up to the
+        // blank line would make whether a body arrived depend on how TCP split
+        // the request.
+        let mut head_end: Option<usize> = None;
+        let mut body_len = 0usize;
+        loop {
+            if let Some(at) = head_end {
+                if request.len() >= at + body_len {
+                    break;
                 }
             }
-            let _ = stream.write_all(reply.as_bytes());
-            let _ = stream.flush();
-            seen.push(String::from_utf8_lossy(&request).into_owned());
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    request.extend_from_slice(&buf[..n]);
+                    if head_end.is_none() {
+                        if let Some(pos) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                            head_end = Some(pos + 4);
+                            body_len = content_length(&request[..pos + 4]);
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
         }
-        seen
-    });
-    (addr, handle)
+        let _ = stream.write_all(reply.as_bytes());
+        let _ = stream.flush();
+        seen.push(String::from_utf8_lossy(&request).into_owned());
+    }
+    seen
 }
 
 #[test]
@@ -151,6 +165,82 @@ fn a_cookie_set_on_a_redirect_keeps_the_url_that_set_it() {
         cookies[0].1.contains("session=abc"),
         "cookie = {:?}",
         cookies[0].1
+    );
+}
+
+/// A redirect that sets a session must have it sent on the next hop: a login
+/// that posts to one URL and greets the user on the redirect target only works
+/// if the jar is consulted again there.
+#[test]
+fn a_cookie_set_on_a_redirect_is_sent_with_the_next_hop() {
+    let (addr, server) = serve(&[
+        "HTTP/1.1 302 Found\r\n\
+         location: /home\r\n\
+         set-cookie: session=abc; Path=/\r\n\
+         content-length: 0\r\n\
+         connection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n\
+         content-type: text/html\r\n\
+         content-length: 2\r\n\
+         connection: close\r\n\r\n\
+         ok",
+    ]);
+
+    let start = format!("http://{addr}/start");
+    let broker = FetcherBroker::new(UreqFetcher::new());
+    broker.set_document(&start);
+    broker
+        .fetch(&start, RedirectPolicy::default())
+        .expect("the chain answers");
+    let seen = server.join().expect("server thread");
+
+    assert!(
+        seen[1]
+            .to_lowercase()
+            .contains("cookie: session=abc"),
+        "the hop after the redirect must carry the cookie it set: {:?}",
+        seen[1]
+    );
+}
+
+/// The cookie follows its host, not the chain: a hop may redirect somewhere
+/// else, and the new host is not handed a cookie it never set.
+#[test]
+fn a_hop_cookie_stays_with_the_host_that_set_it() {
+    let (addr, server) = serve_for(|addr| {
+        // Asked as `localhost`, answered with a cookie and a redirect to the
+        // same server by address: the cookie belongs to `localhost` only.
+        vec![
+            format!(
+                "HTTP/1.1 302 Found\r\n\
+                 location: http://{addr}/home\r\n\
+                 set-cookie: session=abc; Path=/\r\n\
+                 content-length: 0\r\n\
+                 connection: close\r\n\r\n"
+            ),
+            "HTTP/1.1 200 OK\r\n\
+             content-type: text/html\r\n\
+             content-length: 2\r\n\
+             connection: close\r\n\r\n\
+             ok"
+                .to_string(),
+        ]
+    });
+
+    let port = addr.rsplit(':').next().expect("port");
+    let start = format!("http://localhost:{port}/start");
+    let broker = FetcherBroker::new(UreqFetcher::new());
+    broker.set_document(&start);
+    broker
+        .fetch(&start, RedirectPolicy::default())
+        .expect("the chain answers");
+    let seen = server.join().expect("server thread");
+
+    assert_eq!(seen.len(), 2, "the redirect is followed");
+    assert!(
+        !seen[1].to_lowercase().contains("cookie:"),
+        "127.0.0.1 must not receive localhost's cookie: {:?}",
+        seen[1]
     );
 }
 

@@ -26,7 +26,7 @@ pub use cookies::CookieJar;
 /// The document policy the broker applies to the requests it makes.
 pub use swiftforge_origin::ReferrerPolicy;
 pub use csp::{framing_refused, FrameAncestors, Source};
-pub use fetcher::{FetchError, FetchRequest, Fetcher, Method, RedirectPolicy};
+pub use fetcher::{final_hop_cookies, FetchError, FetchRequest, Fetcher, HopJar, Method, RedirectPolicy};
 pub use file::FileFetcher;
 pub use mock::MockFetcher;
 pub use response::{Resource, Response};

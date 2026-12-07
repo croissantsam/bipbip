@@ -20,7 +20,7 @@ use swiftforge_origin::{
 use url::Url;
 
 use crate::cookies::CookieJar;
-use crate::fetcher::{FetchError, FetchRequest, Fetcher, Method, RedirectPolicy};
+use crate::fetcher::{FetchError, FetchRequest, Fetcher, HopJar, Method, RedirectPolicy};
 use crate::response::Response;
 
 /// What a subresource is for. Mirrors `swiftforge_ipc::ResourceKind`; the
@@ -276,39 +276,59 @@ impl<F: Fetcher> FetcherBroker<F> {
             }
         }
 
-        let (response, chain_cookies) = self.fetcher.fetch_chain(&request)?;
-
-        if store_cookies {
-            // A cookie belongs to the URL that answered it, not to the URL the
-            // chain was asked for: a login that sets its session on a redirect
-            // must land on the host that sent it.
-            let cookies: Vec<(String, String)> = if chain_cookies.is_empty() {
-                // A transport that does not report its hops: the one response is
-                // also the last hop.
-                let url = response.url.clone();
-                response
-                    .headers
-                    .iter()
-                    .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
-                    .map(|(_, value)| (url.clone(), value.clone()))
-                    .collect()
-            } else {
-                chain_cookies
+        // The jar travels with the chain: a hop that sets a session must have
+        // it sent on the next one, so the transport stores each hop's cookie as
+        // it arrives and asks the jar again for every redirect target.
+        let response = if store_cookies {
+            let jar = BrokerJar {
+                jar: &self.jar,
+                partition: ctx.partition.as_ref(),
+                now,
             };
-            let mut jar = self.jar.borrow_mut();
-            for (url, value) in cookies {
-                let Ok(answered_by) = Url::parse(&url) else {
-                    continue;
-                };
-                if !matches!(answered_by.scheme(), "http" | "https") {
-                    continue;
-                }
-                // Rejections are silent on the wire, as in browsers.
-                let _ = jar.store(&value, &url, ctx.partition.as_ref(), now);
-            }
-        }
+            self.fetcher.fetch_chain_with_jar(&request, &jar)?
+        } else {
+            // Credentials are omitted: nothing to send, nothing to store.
+            self.fetcher.fetch_chain(&request)?.0
+        };
 
         Ok(response)
+    }
+}
+
+/// The broker's jar as a redirect chain sees it.
+///
+/// Ownership, partitioning and expiry stay in the broker: a transport only asks
+/// and stores, and cannot see or replace the jar.
+struct BrokerJar<'a> {
+    jar: &'a Rc<RefCell<CookieJar>>,
+    partition: Option<&'a Site>,
+    now: i64,
+}
+
+impl HopJar for BrokerJar<'_> {
+    /// A cookie belongs to the URL that answered it, not to the URL the chain
+    /// was asked for: a login that sets its session on a redirect must land on
+    /// the host that sent it.
+    fn store(&self, value: &str, answered_by: &str) {
+        let Ok(url) = Url::parse(answered_by) else {
+            return;
+        };
+        if !matches!(url.scheme(), "http" | "https") {
+            return;
+        }
+        // Rejections are silent on the wire, as in browsers.
+        let _ = self
+            .jar
+            .borrow_mut()
+            .store(value, answered_by, self.partition, self.now);
+    }
+
+    /// What the next hop should carry: the jar decides, so a hop on another host
+    /// receives only what that host may see.
+    fn header(&self, url: &str) -> Option<String> {
+        self.jar
+            .borrow()
+            .request_header(url, self.partition, self.now)
     }
 }
 
