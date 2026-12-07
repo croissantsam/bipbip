@@ -7,13 +7,14 @@ The engine fetches through the `Fetcher` trait. Tests use `MockFetcher`
 |---|---|---|
 | HTTP / HTTPS GET | ✅ | HTTP/1.1; TLS validation always on |
 | Request methods + bodies (`fetch`) | ✅ | `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`; `text/plain` default content type unless the page sets one |
-| Redirects (3xx) | ✅ | Manual follow, max 10, relative `Location` resolved |
+| Redirects (3xx) | ✅ | `301`/`302`/`303`/`307`/`308` followed by the engine (max 10), relative `Location` resolved; `307`/`308` keep the method and the body, `301`/`302` turn only a `POST` into a bodyless `GET`, `303` a `GET`. Other 3xx are answers, not redirects (`ureq_responses.rs::a_307_and_a_302_after_a_put_keep_the_method_and_the_body`, `…a_302_or_a_303_after_a_post_becomes_a_bodyless_get`, `…a_304_is_an_answer_not_a_broken_redirect`) |
 | Request/response headers | ✅ | Case-insensitive lookup; page headers filtered through a safelist + CORS opt-in |
 | Content types | ✅ | Params stripped, lowercased |
 | Compression | ✅ | gzip (ureq `gzip` feature); no brotli/zstd |
 | Charset decoding | ⚠️ | UTF-8 (lossy); other charsets are not decoded |
 | Cache-Control `max-age` | ✅ | Logical clock, in-memory only; no disk cache, no ETag/`Last-Modified` revalidation |
-| Cookies | ✅ | `name=value`, `Domain`/host-only, `Path`, `Secure`, `HttpOnly`, `SameSite` (Lax default), expiry; 4096-byte pair cap, 180/domain, 3000 total, expired-first eviction |
+| Cookies | ✅ | `name=value`, `Domain`/host-only, `Path`, `Secure`, `HttpOnly`, `SameSite` (Lax default), expiry; 4096-byte pair cap, 180/domain, 3000 total, expired-first eviction. Every hop's `Set-Cookie` is stored against the URL that sent it, so a redirect that sets a session cookie is kept (`ureq_responses.rs::a_cookie_set_on_a_redirect_keeps_the_url_that_set_it`, `the_broker_stores_a_hop_cookie_for_the_host_that_sent_it`); a hop's cookie is stored but not yet re-sent on the remaining hops of the same chain |
+| 4xx / 5xx responses | ✅ | A status code is an answer, not a transport failure: status, headers and body reach the engine, so a site's own error page renders (`ureq_responses.rs::an_error_page_keeps_its_body_and_its_headers`) |
 | `document.cookie` view | ✅ | Never exposes `HttpOnly` cookies |
 | Resource cancellation | ❌ | |
 | Prioritization / parallel subresource loading | ❌ | Sequential loading |

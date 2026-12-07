@@ -234,4 +234,21 @@ pub trait Fetcher {
             )),
         }
     }
+
+    /// The same, with every `Set-Cookie` the redirect chain set, paired with the
+    /// URL that sent it.
+    ///
+    /// A transport that follows redirects itself answers one `Response`, so an
+    /// intermediate hop's `Set-Cookie` would be lost — and the final URL is the
+    /// wrong place to attribute one. A cookie jar needs both facts: a login that
+    /// sets its session on a redirect must store it for the host that answered.
+    ///
+    /// The default reports none, which is right for a transport that does not
+    /// follow redirects: its one response is also its last hop.
+    fn fetch_chain(
+        &self,
+        req: &FetchRequest,
+    ) -> Result<(Response, Vec<(String, String)>), FetchError> {
+        Ok((self.fetch_request(req)?, Vec::new()))
+    }
 }

@@ -276,23 +276,35 @@ impl<F: Fetcher> FetcherBroker<F> {
             }
         }
 
-        let response = self.fetcher.fetch_request(&request)?;
+        let (response, chain_cookies) = self.fetcher.fetch_chain(&request)?;
 
         if store_cookies {
-            if let Ok(final_url) = Url::parse(&response.url) {
-                if matches!(final_url.scheme(), "http" | "https") {
-                    let set_cookies: Vec<String> = response
-                        .headers
-                        .iter()
-                        .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
-                        .map(|(_, value)| value.clone())
-                        .collect();
-                    let mut jar = self.jar.borrow_mut();
-                    for value in set_cookies {
-                        // Rejections are silent on the wire, as in browsers.
-                        let _ = jar.store(&value, &req.url, ctx.partition.as_ref(), now);
-                    }
+            // A cookie belongs to the URL that answered it, not to the URL the
+            // chain was asked for: a login that sets its session on a redirect
+            // must land on the host that sent it.
+            let cookies: Vec<(String, String)> = if chain_cookies.is_empty() {
+                // A transport that does not report its hops: the one response is
+                // also the last hop.
+                let url = response.url.clone();
+                response
+                    .headers
+                    .iter()
+                    .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+                    .map(|(_, value)| (url.clone(), value.clone()))
+                    .collect()
+            } else {
+                chain_cookies
+            };
+            let mut jar = self.jar.borrow_mut();
+            for (url, value) in cookies {
+                let Ok(answered_by) = Url::parse(&url) else {
+                    continue;
+                };
+                if !matches!(answered_by.scheme(), "http" | "https") {
+                    continue;
                 }
+                // Rejections are silent on the wire, as in browsers.
+                let _ = jar.store(&value, &url, ctx.partition.as_ref(), now);
             }
         }
 
