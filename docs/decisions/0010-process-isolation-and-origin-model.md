@@ -1300,7 +1300,7 @@ The renderer is now confined by the OS, not only by the protocol.
   parent; it remains open for everything phase 5 owes. Blast
   containment (invariant 2) remains met.
 
-## Phase 5 status (partial, 2026-12-04)
+## Phase 5 status (partial, 2026-12-07)
 
 Landed, each with tests:
 
@@ -1325,6 +1325,48 @@ Landed, each with tests:
 - **Brokered subresources**: in the out-of-process page the renderer asks the
   browser for documents and subresources; the browser owns sockets and the
   cookie jar.
+- **Per-renderer limits are enforced by the browser** (`swiftforge-browser`):
+  `RendererLimits` — nodes per document, resident memory, CPU per document, hang
+  timeout and `max_backlog_bytes` — is set on `RendererCommand` and owned by the
+  process host, so the renderer cannot relax it. Node counts come from the `FrameState` the
+  renderer already reports; memory and CPU are read from the child with
+  `proc_pid_rusage` (macOS) rather than self-reported, CPU as the timebase-
+  converted user+system ticks since the document was handed over; a document
+  still loading with no message for the hang timeout marks the renderer stuck,
+  and writes the pipe has not taken are bounded by `max_backlog_bytes`: a frame
+  the pipe has no room for waits in the transport's outbox rather than failing
+  (a paused or SIGSTOPped renderer loses nothing and resumes at the exact byte
+  it stopped at), so a backlog past that budget means the process has stopped
+  reading — the same stall, the same crash path. The transport itself keeps no
+  budget and has no `Busy` refusal: a peer that is not reading is not asking for
+  anything either, so the engine that owns the process owns the patience, and
+  `pending_bytes` is how it sees the queue.
+  Any breach kills the process and takes the crash path (crash page, then
+  reload), so the tab recovers and the browser survives. The browser's reason
+  travels with it: the crash page names the limit, a crash or the hang, and the
+  shell shows the same text (`sf_page_crash_reason`), so a kill is never hidden
+  behind a generic "stopped". The crossing is tested from both ends:
+  `ffi_remote::c_abi_reports_why_the_renderer_died` kills a real renderer and
+  reads its reason back through the C ABI,
+  `LoadErrorTests.testTheStatusLineCarriesTheRenderersOwnReason` covers the
+  shell's line. An idle tab is never killed for silence, but it is not left to
+  grow the outbox either: the backlog check runs on every pump whatever the tab
+  is doing, so a stopped reader is caught with no load in flight. Tests:
+  `limits::the_browser_kills_a_renderer_that_exceeds_its_node_limit`,
+  `…_memory_limit`, `…_cpu_budget`,
+  `the_watchdog_kills_a_renderer_that_stops_responding`,
+  `a_quiet_renderer_is_not_killed`, `a_query_to_a_stalled_renderer_kills_it`,
+  `a_limit_kill_with_no_document_keeps_its_reason`,
+  `a_shared_process_killed_for_a_limit_leaves_the_other_tab_recoverable`,
+  `the_default_limits_do_not_kill_a_normal_page`,
+  `hang_clock::a_deferred_write_does_not_push_the_hang_clock_forward`,
+  `write_backlog::writes_piling_up_past_the_budget_take_the_crash_path`,
+  `idle_backlog::an_idle_tab_whose_writes_pile_up_takes_the_crash_path`, plus the
+  `process_usage_matches_a_busy_loop` and `the_crash_page_names_the_reason`
+  unit tests. Enforcement runs while the browser pumps the process, which is
+  enough because a renderer only works when spoken to; a limit already crossed
+  is acted on at that tab's next pump, or at any pump of a tab sharing its
+  process.
 
 Still open (not claimed as done):
 
@@ -1332,8 +1374,6 @@ Still open (not claimed as done):
   event objects, frame-to-frame messaging beyond the checked paths).
 - **Permission prompts** (camera, microphone, geolocation, notifications,
   clipboard, persistent storage): none are implemented, so nothing is granted.
-- **Per-renderer resource limits** enforced by the browser process (memory/CPU);
-  today the DOM-node cap and step budget live inside the renderer.
 - **CSP nonces, hashes and `'strict-dynamic'`**; CSP reporting
   (`report-uri`/`report-to`).
 - **HSTS**, certificate pinning, OCSP.

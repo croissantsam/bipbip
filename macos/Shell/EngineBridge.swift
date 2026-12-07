@@ -65,6 +65,8 @@ struct UncheckedSendable<T>: @unchecked Sendable {
 final class EngineThread: @unchecked Sendable {
     private let lock = NSCondition()
     private var jobs: [() -> Void] = []
+    /// True while a job is on the thread: what `trySync` reads to stay away.
+    private var running = false
     private var stopped = false
     private static let currentKey = "com.swiftforge.engine.current"
 
@@ -85,8 +87,12 @@ final class EngineThread: @unchecked Sendable {
             while jobs.isEmpty && !stopped { lock.wait() }
             if jobs.isEmpty && stopped { lock.unlock(); return }
             let job = jobs.removeFirst()
+            running = true
             lock.unlock()
             job()
+            lock.lock()
+            running = false
+            lock.unlock()
         }
     }
 
@@ -102,19 +108,43 @@ final class EngineThread: @unchecked Sendable {
 
     /// Run `body` on the engine thread, inline if already there.
     func sync<T>(_ body: @escaping () -> T) -> T {
+        run(body, onlyIfFree: false)!
+    }
+
+    /// Run `body` on the engine thread only when that thread is free — no job
+    /// running, none queued — and answer nil at once when it is busy.
+    ///
+    /// For work that is allowed to be skipped. `sync` waits behind whatever the
+    /// engine is doing, which for a load is 0.6–2 s: a periodic check that used
+    /// it would freeze its caller for the length of the load. This one either
+    /// slips in between jobs or reports nothing.
+    func trySync<T>(_ body: @escaping () -> T) -> T? {
+        run(body, onlyIfFree: true)
+    }
+
+    /// Queue `body` and wait for it; with `onlyIfFree`, decline instead of
+    /// queueing when the engine thread is busy.
+    private func run<T>(_ body: @escaping () -> T, onlyIfFree: Bool) -> T? {
         if isCurrent { return body() }
         let done = NSCondition()
         var result: T?
-        submit {
+        lock.lock()
+        if onlyIfFree && (running || !jobs.isEmpty) {
+            lock.unlock()
+            return nil
+        }
+        jobs.append {
             result = body()
             done.lock()
             done.signal()
             done.unlock()
         }
+        lock.signal()
+        lock.unlock()
         done.lock()
         while result == nil { done.wait() }
         done.unlock()
-        return result!
+        return result
     }
 
     /// Run `body` on the engine thread without waiting for it.
@@ -128,6 +158,7 @@ final class EngineThread: @unchecked Sendable {
 enum SFEngineThread {
     static var isCurrent: Bool { EngineThread.shared.isCurrent }
     static func sync<T>(_ body: @escaping () -> T) -> T { EngineThread.shared.sync(body) }
+    static func trySync<T>(_ body: @escaping () -> T) -> T? { EngineThread.shared.trySync(body) }
     static func async(_ body: @escaping () -> Void) { EngineThread.shared.async(body) }
 }
 
@@ -420,6 +451,7 @@ final class Page {
         SFEngineThread.sync { sf_page_render(handle) }
     }
 
+
     /// Whether the page currently has a running CSS animation.
     var hasAnimations: Bool {
         guard let handle else { return false }
@@ -594,6 +626,35 @@ final class Page {
         guard let handle else { return nil }
         return SFEngineThread.sync {
             guard let p = sf_page_current_url(handle) else { return nil }
+            return String(cString: p)
+        }
+    }
+
+    /// One non-blocking liveness check for an idle page: it reads what the
+    /// renderer already sent and asks the OS about the child, without waiting
+    /// for a frame or laying anything out. True means the page has news — its
+    /// renderer is gone, a limit was crossed, the crash page painted.
+    @discardableResult
+    func pollIdle() -> Bool {
+        guard let handle else { return false }
+        // A skipped beat is a beat with no news: the engine is busy with work
+        // that pumps the same page anyway, and the next check is 0.5 s away.
+        return SFEngineThread.trySync { sf_page_poll_idle(handle) } ?? false
+    }
+
+    /// The renderer process behind this page, or 0 when it renders in-process.
+    /// 0 means there is no child to name — and so nothing safe to signal.
+    var rendererPid: UInt32 {
+        guard let handle else { return 0 }
+        return SFEngineThread.sync { sf_page_renderer_pid(handle) }
+    }
+
+    /// Why the renderer was killed, while its crash page is on screen: a limit
+    /// the browser enforced, a crash or a hang.
+    func crashReason() -> String? {
+        guard let handle else { return nil }
+        return SFEngineThread.sync {
+            guard let p = sf_page_crash_reason(handle) else { return nil }
             return String(cString: p)
         }
     }

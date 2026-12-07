@@ -121,4 +121,13 @@ final class LoadErrorTests: XCTestCase {
         )
     }
 
+    func testTheStatusLineCarriesTheRenderersOwnReason() {
+        XCTAssertEqual(
+            BrowserViewController.crashStatus(
+                "renderer exceeded its node limit (40 nodes, limit 15)"
+            ),
+            "Renderer stopped: renderer exceeded its node limit (40 nodes, limit 15)"
+        )
+    }
+
 }

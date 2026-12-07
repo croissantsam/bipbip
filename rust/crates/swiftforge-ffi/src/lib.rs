@@ -807,9 +807,6 @@ pub extern "C" fn sf_page_history_len(page: *mut SFPage) -> usize {
 /// history.
 #[no_mangle]
 pub extern "C" fn sf_page_current_url(page: *mut SFPage) -> *const c_char {
-    thread_local! {
-        static BUF: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
-    }
     if page.is_null() {
         return ptr::null();
     }
@@ -817,13 +814,78 @@ pub extern "C" fn sf_page_current_url(page: *mut SFPage) -> *const c_char {
         let page = unsafe { &*page };
         page.history.get(page.history_pos).cloned()
     };
+    borrowed_c_string(entry)
+}
+
+/// A string handed to the caller for the length of this call only: the buffer
+/// lives in a thread-local, so the embedder must copy what it needs before the
+/// next FFI call.
+fn borrowed_c_string(text: Option<String>) -> *const c_char {
+    thread_local! {
+        static BUF: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
+    }
     BUF.with(|slot| {
-        *slot.borrow_mut() = entry.and_then(|url| CString::new(url).ok());
+        *slot.borrow_mut() = text.and_then(|text| CString::new(text).ok());
         slot.borrow()
             .as_ref()
             .map(|s| s.as_ptr())
             .unwrap_or(ptr::null())
     })
+}
+
+/// Why the renderer was killed, while its crash page is showing: the browser's
+/// own reason (a limit, a crash, a hang), not a generic message. Borrowed until
+/// the next FFI call; null for a null page, a local page, or no crash.
+#[no_mangle]
+pub extern "C" fn sf_page_crash_reason(page: *mut SFPage) -> *const c_char {
+    if page.is_null() {
+        return ptr::null();
+    }
+    let reason = {
+        let page = unsafe { &*page };
+        page.remote
+            .as_ref()
+            .and_then(|remote| remote.crash_reason())
+            .map(str::to_string)
+    };
+    borrowed_c_string(reason)
+}
+
+/// A cheap liveness check for an idle page: one non-blocking pass over the
+/// renderer's pipe, with no wait, no layout and no frame.
+///
+/// Loading, clicking, scrolling and querying already pump the renderer, so they
+/// notice a death by themselves. A tab nobody is touching does none of those,
+/// and without this check a renderer that died while the user was reading
+/// stayed dead on screen until the next click or reload. The shell calls this
+/// on a timer; `true` means there is news (a death, a crossed limit, the crash
+/// page painting), so it only re-reads the status line when the answer changed.
+/// A page that renders in-process has no renderer to watch and always answers
+/// false.
+#[no_mangle]
+pub extern "C" fn sf_page_poll_idle(page: *mut SFPage) -> bool {
+    if page.is_null() {
+        return false;
+    }
+    let page = unsafe { &mut *page };
+    match &mut page.remote {
+        Some(renderer) => renderer.poll_idle(),
+        None => false,
+    }
+}
+
+/// The renderer process this page lives in, or 0 when it has none: a local
+/// page runs in the shell itself, so there is no child process to name — and
+/// nothing to signal.
+#[no_mangle]
+pub extern "C" fn sf_page_renderer_pid(page: *mut SFPage) -> u32 {
+    if page.is_null() {
+        return 0;
+    }
+    unsafe { &*page }
+        .remote
+        .as_ref()
+        .map_or(0, |renderer| renderer.pid())
 }
 
 /// Reload the current history entry.

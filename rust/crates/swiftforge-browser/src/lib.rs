@@ -30,6 +30,66 @@ use swiftforge_origin::Site;
 pub use swiftforge_ipc::TextRun as FrameTextRun;
 pub use swiftforge_ipc::{QueryKind as SessionQuery, QueryValue as SessionValue};
 
+/// What one renderer process may use (ADR 0010, D1 criterion 3).
+///
+/// The browser enforces these, so a renderer cannot relax them: node counts
+/// arrive in its own `FrameState`, its resident memory and CPU are measured by
+/// the OS on the child, and a quiet document that is still loading means it is
+/// stuck. Crossing a limit kills the process, exactly like a crash, and the
+/// reason travels to the crash page and the shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RendererLimits {
+    /// DOM nodes in one document. The renderer's own cap stays below this, so
+    /// the browser's copy is the one that governs.
+    pub max_nodes: u32,
+    /// Resident set size of the renderer process.
+    pub max_memory_bytes: u64,
+    /// CPU time the renderer may spend on one document, measured by the OS from
+    /// the moment the document is handed over. Bounds a page that spins without
+    /// tripping the script budgets, without penalising a tab that has been open
+    /// all afternoon for work it already did. Tabs sharing a process share the
+    /// measurement, so a load by any of them restarts it.
+    pub max_cpu_time: Duration,
+    /// How long a loading document may produce nothing before the renderer is
+    /// treated as stuck. An idle tab owes nothing, so it is never killed.
+    ///
+    /// Enforcement happens while the browser pumps the process. That is enough
+    /// here because a renderer only works when spoken to (its loop blocks on the
+    /// pipe): a tab nobody pumps cannot build nodes, run scripts or hang, and a
+    /// limit it already crossed is acted on at its next pump — or at the next
+    /// pump of any tab sharing its process.
+    pub hang_timeout: Duration,
+    /// How much may wait in the outbox for a renderer that is not reading it.
+    ///
+    /// A write the pipe has not taken is a delay; a backlog is a reader that has
+    /// stopped, and waiting longer only costs memory. Past this the process takes
+    /// the crash path, so the outbox is bounded whatever the tab is doing — unlike
+    /// the hang timeout, which only applies to a document it owes. The budget
+    /// covers what queues behind the frame being written; one frame is bounded by
+    /// its own size and is never refused for it.
+    pub max_backlog_bytes: usize,
+}
+
+impl Default for RendererLimits {
+    fn default() -> Self {
+        RendererLimits {
+            // Above the engine's own 100_000-node cap: a document the renderer
+            // accepted is never killed by the browser for the same nodes.
+            max_nodes: 200_000,
+            max_memory_bytes: 1024 * 1024 * 1024,
+            max_cpu_time: Duration::from_secs(300),
+            hang_timeout: Duration::from_secs(20),
+            // Far above any document a page queues in one go, far below what it
+            // would take to matter: a renderer that left this much unread is not
+            // coming back to it.
+            max_backlog_bytes: 8 * 1024 * 1024,
+        }
+    }
+}
+
+/// How often the browser samples the child's memory and CPU while it pumps.
+const USAGE_SAMPLE_EVERY: Duration = Duration::from_millis(200);
+
 /// How to start a renderer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RendererCommand {
@@ -37,6 +97,8 @@ pub struct RendererCommand {
     pub args: Vec<String>,
     pub width: u32,
     pub height: u32,
+    /// Enforced by the browser once the process runs.
+    pub limits: RendererLimits,
 }
 
 impl RendererCommand {
@@ -47,7 +109,15 @@ impl RendererCommand {
             args: Vec::new(),
             width: 800,
             height: 600,
+            limits: RendererLimits::default(),
         }
+    }
+
+    /// Use these limits for the process. A second tab of the same site joins
+    /// the process already running, with the limits it was started with.
+    pub fn with_limits(mut self, limits: RendererLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
     /// Set the initial viewport, in CSS pixels.
@@ -195,20 +265,25 @@ impl Frame {
     }
 }
 
-/// The stand-in document shown when a renderer dies.
-fn crash_page_html(url: &str) -> String {
-    let escaped = url
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
+/// The stand-in document shown when a renderer dies. It names the browser's own
+/// reason (a limit, a crash, a hang) so the page tells the user which one.
+fn crash_page_html(url: &str, reason: &str) -> String {
+    let escaped = escape_html(url);
+    let reason = escape_html(reason);
     format!(
         "<!doctype html><html><head><title>Renderer stopped</title></head>\
          <body style=\"margin:0;background:#ffffff\">\
          <div style=\"width:100%;height:80px;background:#b00020\"></div>\
          <h1 style=\"color:#b00020;font-family:sans-serif;margin:16px\">This page stopped responding</h1>\
-         <p style=\"font-family:sans-serif;margin:16px\">The renderer process for {escaped} exited. Reload to try again.</p>\
+         <p style=\"font-family:sans-serif;margin:16px\">The renderer process for {escaped} exited: {reason}. Reload to try again.</p>\
          </body></html>"
     )
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// A random session token: 64 bits from the OS entropy behind `RandomState`.
@@ -392,6 +467,20 @@ struct Host {
     inbox: HashMap<u64, VecDeque<Message>>,
     /// No more targets may join: the process is shutting down.
     closed: bool,
+    /// What this process may use; set when it was spawned.
+    limits: RendererLimits,
+    /// When it last said anything, or was last spoken to.
+    last_activity: Instant,
+    /// A node limit a message already showed to be crossed.
+    breach: Option<String>,
+    /// Resident memory and CPU time of the child, resampled at most every
+    /// [`USAGE_SAMPLE_EVERY`].
+    resident: Option<u64>,
+    cpu: Option<Duration>,
+    /// CPU time when the current document was handed over; `None` until the
+    /// first sample after a load establishes it.
+    cpu_at_load: Option<Duration>,
+    sampled_at: Instant,
 }
 
 impl Host {
@@ -409,6 +498,13 @@ impl Host {
             live: HashSet::new(),
             inbox: HashMap::new(),
             closed: false,
+            limits: command.limits.clone(),
+            last_activity: Instant::now(),
+            breach: None,
+            resident: None,
+            cpu: None,
+            cpu_at_load: None,
+            sampled_at: Instant::now(),
         })))
     }
 
@@ -426,12 +522,20 @@ impl Host {
     fn send(&mut self, target: u64, msg: Message) -> Result<(), SessionError> {
         if target == 0 {
             self.transport.send(msg)?;
-            return Ok(());
+        } else {
+            self.transport.send(Message::ToTarget {
+                target,
+                inner: Box::new(msg),
+            })?;
         }
-        self.transport.send(Message::ToTarget {
-            target,
-            inner: Box::new(msg),
-        })?;
+        // Being spoken to is progress, and the watchdog measures silence — but
+        // only traffic that reached the pipe counts. A frame still waiting for
+        // room says nothing about a peer that is not reading, and counting it
+        // would let every deferred write push the hang budget forward, keeping
+        // a stuck renderer alive for as long as anything kept trying.
+        if !self.transport.has_backlog() {
+            self.last_activity = Instant::now();
+        }
         Ok(())
     }
 
@@ -463,6 +567,64 @@ impl Host {
 
     fn is_dead(&self) -> bool {
         self.closed
+    }
+
+    /// Every message proves the renderer is alive; `FrameState` also carries
+    /// the node count the browser enforces. The first crossed limit is kept, so
+    /// the kill names the limit that was actually hit.
+    fn observe(&mut self, msg: &Message) {
+        self.last_activity = Instant::now();
+        if let Message::FrameState { node_count, .. } = msg {
+            if *node_count > self.limits.max_nodes && self.breach.is_none() {
+                self.breach = Some(format!(
+                    "renderer exceeded its node limit ({node_count} nodes, limit {})",
+                    self.limits.max_nodes
+                ));
+            }
+        }
+    }
+
+    /// A new document starts a fresh CPU budget: the renderer's CPU time is
+    /// measured from here, not from process start.
+    fn note_document(&mut self) {
+        self.cpu_at_load = process_usage(self.child.id()).map(|usage| usage.cpu);
+    }
+
+    /// The first limit this process has crossed, if any. Memory and CPU are
+    /// sampled at most every [`USAGE_SAMPLE_EVERY`]: the syscall is cheap, but
+    /// not free at frame rate.
+    fn limit_breach(&mut self) -> Option<String> {
+        if let Some(reason) = self.breach.take() {
+            return Some(reason);
+        }
+        if self.resident.is_none() || self.sampled_at.elapsed() >= USAGE_SAMPLE_EVERY {
+            self.sampled_at = Instant::now();
+            if let Some(usage) = process_usage(self.child.id()) {
+                self.resident = Some(usage.resident);
+                self.cpu = Some(usage.cpu);
+            }
+        }
+        if let Some(bytes) = self.resident.filter(|b| *b > self.limits.max_memory_bytes) {
+            return Some(format!(
+                "renderer exceeded its memory limit ({} MiB, limit {} MiB)",
+                bytes / (1024 * 1024),
+                self.limits.max_memory_bytes / (1024 * 1024)
+            ));
+        }
+        if self.cpu_at_load.is_none() {
+            self.cpu_at_load = self.cpu;
+        }
+        if let (Some(cpu), Some(base)) = (self.cpu, self.cpu_at_load) {
+            let used = cpu.saturating_sub(base);
+            if used > self.limits.max_cpu_time {
+                return Some(format!(
+                    "renderer exceeded its CPU budget ({:.1} s, limit {:.1} s)",
+                    used.as_secs_f32(),
+                    self.limits.max_cpu_time.as_secs_f32()
+                ));
+            }
+        }
+        None
     }
 
     /// The process died: no tab may join it again, even if some sessions have
@@ -542,6 +704,8 @@ pub struct Session {
     crash_page: bool,
     /// The URL the crash page stands in for, so the tab can be reloaded.
     crashed_url: Option<String>,
+    /// Why the renderer was killed, while the crash page is showing.
+    crash_reason: Option<String>,
     committed: Option<String>,
     /// The committed document's `Referrer-Policy`, as reported by its renderer.
     referrer_policy: Option<String>,
@@ -598,6 +762,7 @@ impl Session {
             site: None,
             crash_page: false,
             crashed_url: None,
+            crash_reason: None,
             committed: None,
             referrer_policy: None,
             resource_handler: None,
@@ -677,6 +842,7 @@ impl Session {
         }
         self.crash_page = false;
         self.crashed_url = None;
+        self.crash_reason = None;
         self.last_document = Some((url.to_string(), body.to_vec(), headers.clone()));
         self.drop_children();
         self.focused_child = None;
@@ -687,6 +853,7 @@ impl Session {
         self.committed = None;
         self.referrer_policy = None;
         self.state = SessionState::Loading;
+        self.host.borrow_mut().note_document();
         // A frame document belongs to another site: the renderer must not
         // render it, and must report its box for this session to composite.
         // Without a loader there is no child process to feed, so isolation
@@ -788,6 +955,7 @@ impl Session {
     /// than hidden behind an empty frame.
     fn renderer_died(&mut self, reason: String) {
         let url = self.last_document.as_ref().map(|(url, _, _)| url.clone());
+        self.crash_reason = Some(reason.clone());
         self.state = SessionState::Crashed(reason);
         self.drop_children();
         self.base = None;
@@ -806,7 +974,11 @@ impl Session {
         self.crash_page = true;
         self.crashed_url = Some(url.clone());
         self.state = SessionState::Loading;
-        let body = crash_page_html(&url);
+        // The crash page is a document too: its CPU budget starts here, not
+        // against what the dead page spent.
+        self.host.borrow_mut().note_document();
+        let reason = self.crash_reason.as_deref().unwrap_or_default();
+        let body = crash_page_html(&url, reason);
         let _ = self.send(Message::LoadDocument {
             request_id: 1,
             url,
@@ -826,6 +998,14 @@ impl Session {
         self.crashed_url.as_deref()
     }
 
+    /// Why the renderer was killed, while the crash page is showing: a limit
+    /// the browser enforced, a crash or a hang. `None` once a new document is
+    /// handed over.
+    pub fn crash_reason(&self) -> Option<&str> {
+        self.crash_reason.as_deref()
+    }
+
+
     /// The site whose renderer process this document lives in, if it has
     /// loaded anything yet.
     pub fn site(&self) -> Option<&str> {
@@ -839,6 +1019,13 @@ impl Session {
         let deadline = Instant::now() + timeout;
         let seen = self.frames;
         loop {
+            // The browser owns the limits: check them before waiting on a
+            // renderer that may already be over one, or stuck. A kill starts a
+            // new process, so this pump ends here rather than reading the dead
+            // one's pipe (which would overwrite the reason with "pipe closed").
+            if self.enforce_limits() || self.check_backlog() || self.check_watchdog() {
+                return Ok(None);
+            }
             // A child frame can change the composited result without the parent
             // renderer sending anything.
             self.pump_children();
@@ -862,7 +1049,7 @@ impl Session {
                 Ok(None) => {
                     let exited = self.host.borrow_mut().exited()?;
                     if let Some(status) = exited {
-                        self.renderer_died(format!("renderer exited: {status}"));
+                        self.renderer_gone(format!("renderer exited: {status}"));
                         return Ok(None);
                     }
                     if Instant::now() >= deadline {
@@ -871,12 +1058,29 @@ impl Session {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 Err(SessionError::Ipc(IpcError::Disconnected)) => {
-                    self.renderer_died("renderer pipe closed".into());
+                    self.renderer_gone("renderer pipe closed".into());
                     return Ok(None);
                 }
                 Err(err) => return Err(err),
             }
         }
+    }
+
+    /// A cheap liveness check for a tab nobody is touching.
+    ///
+    /// Loading, querying and scrolling already pump the renderer, so they
+    /// notice a death on their own. An idle tab does none of those: without
+    /// this, a renderer that dies while the user is reading goes unnoticed
+    /// until the next click or reload. This is a single non-blocking pass —
+    /// whatever the renderer has already sent, the OS's word on the child and
+    /// the browser-owned limits — with no wait, no layout and no frame. `true`
+    /// means the session learned something (the renderer is gone, a limit was
+    /// crossed, the crash page painted), so a caller only re-reads its state
+    /// when there is news.
+    pub fn poll_idle(&mut self) -> Result<bool, SessionError> {
+        let before = self.state.clone();
+        self.pump(Duration::ZERO)?;
+        Ok(self.state != before)
     }
 
     /// The next message that belongs to this tab. A message another tab of the
@@ -891,6 +1095,7 @@ impl Session {
             let Some(msg) = next else {
                 return Ok(None);
             };
+            self.host.borrow_mut().observe(&msg);
             match msg {
                 Message::FromTarget { target, inner } => {
                     if target == self.target {
@@ -1590,8 +1795,21 @@ impl Session {
                 Ok(None) => {
                     let exited = self.host.borrow_mut().exited()?;
                     if let Some(status) = exited {
-                        self.renderer_died(format!("renderer exited: {status}"));
+                        self.renderer_gone(format!("renderer exited: {status}"));
                         return Err(SessionError::Ipc(IpcError::Disconnected));
+                    }
+                    // Writes nobody has taken, or an answer that never comes:
+                    // either way the renderer has stopped, not slowed down.
+                    if self.check_backlog() {
+                        return Err(SessionError::Timeout);
+                    }
+                    // A query is an answer owed: silence for the whole hang
+                    // timeout is a stuck renderer, not a slow one.
+                    if self.watchdog_expired() {
+                        self.limit_hit(
+                            "renderer stopped responding while answering a query".into(),
+                        );
+                        return Err(SessionError::Timeout);
                     }
                     if Instant::now() >= deadline {
                         return Err(SessionError::Timeout);
@@ -1599,7 +1817,7 @@ impl Session {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 Err(SessionError::Ipc(IpcError::Disconnected)) => {
-                    self.renderer_died("renderer pipe closed".into());
+                    self.renderer_gone("renderer pipe closed".into());
                     return Err(SessionError::Ipc(IpcError::Disconnected));
                 }
                 Err(err) => return Err(err),
@@ -1614,6 +1832,82 @@ impl Session {
         handler: Box<dyn FnMut(&ResourceRequest) -> Result<ResourceReply, String>>,
     ) {
         self.resource_handler = Some(Rc::new(RefCell::new(handler)));
+    }
+
+    /// Kill the renderer when a limit the browser owns has been crossed;
+    /// `true` when a kill happened (the pump's state is no longer this process).
+    fn enforce_limits(&mut self) -> bool {
+        // The borrow ends before the kill: `limit_hit` takes `&mut self`.
+        let breach = self.host.borrow_mut().limit_breach();
+        match breach {
+            Some(reason) => {
+                self.limit_hit(reason);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// How much is waiting for a renderer that is not reading it, when that is
+    /// past the budget. Checked on every pump, so an idle tab — where the hang
+    /// timeout does not apply — is still bounded: the outbox cannot grow while
+    /// the tab sits there. Requesting nothing from the shell is the point; the
+    /// kill, the crash page and the reload are the ones it already knows.
+    fn backlog_over_budget(&self) -> Option<usize> {
+        let host = self.host.borrow();
+        let pending = host.transport.pending_bytes();
+        (pending > host.limits.max_backlog_bytes).then_some(pending)
+    }
+
+    /// Kill a renderer whose writes have piled up past the budget.
+    fn check_backlog(&mut self) -> bool {
+        let Some(pending) = self.backlog_over_budget() else {
+            return false;
+        };
+        self.limit_hit(format!(
+            "renderer stopped reading ({:.1} MiB of writes waiting for it)",
+            pending as f64 / (1024.0 * 1024.0)
+        ));
+        true
+    }
+
+    /// Whether the renderer has said nothing for its whole hang timeout.
+    fn watchdog_expired(&self) -> bool {
+        let host = self.host.borrow();
+        host.last_activity.elapsed() >= host.limits.hang_timeout
+    }
+
+    /// A document the renderer was given is still loading and nothing has come
+    /// back: silence while an answer is owed means the process is stuck. An
+    /// idle tab owes nothing, so it is never killed for being quiet.
+    fn check_watchdog(&mut self) -> bool {
+        if !matches!(self.state, SessionState::Loading) || !self.watchdog_expired() {
+            return false;
+        }
+        let silence = self.host.borrow().last_activity.elapsed();
+        self.limit_hit(format!(
+            "renderer stopped responding (nothing for {:.1} s)",
+            silence.as_secs_f32()
+        ));
+        true
+    }
+
+    /// A limit was crossed: this is a crash the browser caused, so it takes the
+    /// same path as a renderer that died — kill, crash page, reload.
+    fn limit_hit(&mut self, reason: String) {
+        self.console.push(("error".into(), reason.clone()));
+        let _ = self.host.borrow_mut().kill();
+        self.renderer_died(reason);
+    }
+
+    /// The renderer is gone, unless this session already knows: the first reason
+    /// is the one the user sees, so a limit kill is not relabelled "pipe closed"
+    /// by the next read of the dead process.
+    fn renderer_gone(&mut self, reason: String) {
+        if matches!(self.state, SessionState::Crashed(_)) {
+            return;
+        }
+        self.renderer_died(reason);
     }
 
     pub fn state(&self) -> &SessionState {
@@ -1766,6 +2060,99 @@ pub fn full_damage(width: u32, height: u32) -> Rect {
     }
 }
 
+/// What the OS says a child process has used.
+struct ProcessUsage {
+    /// Resident set size, in bytes.
+    resident: u64,
+    /// User + system CPU time since the process started.
+    cpu: Duration,
+}
+
+/// Memory and CPU of a child process, as the OS reports them.
+///
+/// macOS only: `proc_pid_rusage` is the same accounting Activity Monitor shows.
+/// Elsewhere these limits cannot be enforced (nodes and hangs still are), and
+/// `None` says so rather than guessing.
+#[cfg(target_os = "macos")]
+fn process_usage(pid: u32) -> Option<ProcessUsage> {
+    use std::ffi::c_void;
+
+    /// `struct rusage_info_v0` from `<libproc.h>`, flavour `RUSAGE_INFO_V0`.
+    #[repr(C)]
+    struct RusageInfoV0 {
+        ri_uuid: [u8; 16],
+        ri_user_time: u64,
+        ri_system_time: u64,
+        ri_pkg_idle_wkups: u64,
+        ri_interrupt_wkups: u64,
+        ri_pageins: u64,
+        ri_wired_size: u64,
+        ri_resident_size: u64,
+        ri_phys_footprint: u64,
+        ri_proc_start_abstime: u64,
+        ri_proc_exit_abstime: u64,
+    }
+
+    extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut c_void) -> i32;
+    }
+
+    const RUSAGE_INFO_V0: i32 = 0;
+
+    let mut info = RusageInfoV0 {
+        ri_uuid: [0; 16],
+        ri_user_time: 0,
+        ri_system_time: 0,
+        ri_pkg_idle_wkups: 0,
+        ri_interrupt_wkups: 0,
+        ri_pageins: 0,
+        ri_wired_size: 0,
+        ri_resident_size: 0,
+        ri_phys_footprint: 0,
+        ri_proc_start_abstime: 0,
+        ri_proc_exit_abstime: 0,
+    };
+    let status = unsafe {
+        proc_pid_rusage(pid as i32, RUSAGE_INFO_V0, &mut info as *mut _ as *mut c_void)
+    };
+    (status == 0).then(|| ProcessUsage {
+        resident: info.ri_resident_size,
+        cpu: ticks_to_duration(info.ri_user_time.saturating_add(info.ri_system_time)),
+    })
+}
+
+/// `proc_pid_rusage` reports CPU time in mach absolute ticks, not nanoseconds;
+/// the timebase converts. A wrong unit here would be off by ~24 million.
+#[cfg(target_os = "macos")]
+fn ticks_to_duration(ticks: u64) -> Duration {
+    #[repr(C)]
+    struct MachTimebaseInfo {
+        numer: u32,
+        denom: u32,
+    }
+
+    extern "C" {
+        fn mach_timebase_info(info: *mut MachTimebaseInfo) -> u32;
+    }
+
+    let mut info = MachTimebaseInfo {
+        numer: 0,
+        denom: 0,
+    };
+    // SAFETY: the kernel fills the struct it is handed; no pointers outlive it.
+    unsafe { mach_timebase_info(&mut info) };
+    if info.denom == 0 {
+        return Duration::from_nanos(ticks);
+    }
+    let nanos = (u128::from(ticks) * u128::from(info.numer) / u128::from(info.denom)) as u64;
+    Duration::from_nanos(nanos)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_usage(_pid: u32) -> Option<ProcessUsage> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::{buffer_owner, opens_in_new_tab};
@@ -1780,6 +2167,43 @@ mod tests {
         assert!(opens_in_new_tab(Some("_blank")));
         assert!(opens_in_new_tab(Some("_BLANK")));
         assert!(opens_in_new_tab(Some("results")));
+    }
+
+    #[test]
+    fn the_crash_page_names_the_reason() {
+        let html = super::crash_page_html(
+            "https://e.test/?a=1&b=<x>",
+            "renderer exceeded its node limit (40 nodes, limit 15)",
+        );
+        assert!(html.contains("renderer exceeded its node limit"), "{html}");
+        assert!(html.contains("&amp;b=&lt;x&gt;"), "{html}");
+        assert!(!html.contains("<x>"), "{html}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn process_usage_matches_a_busy_loop() {
+        // The struct layout and the CPU unit both matter: a wrong layout or a
+        // microsecond reading would be off by 1000x from the wall time.
+        use std::time::Instant;
+
+        let before = super::process_usage(std::process::id())
+            .expect("proc_pid_rusage")
+            .cpu;
+        let started = Instant::now();
+        let mut x = 0u64;
+        while started.elapsed() < std::time::Duration::from_millis(150) {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+        }
+        std::hint::black_box(x);
+        let elapsed = started.elapsed();
+        let usage = super::process_usage(std::process::id()).expect("proc_pid_rusage");
+
+        assert!(usage.resident > 1 << 20, "{} bytes", usage.resident);
+        assert!(usage.resident < 64 << 30, "{} bytes", usage.resident);
+        let used = usage.cpu.saturating_sub(before);
+        assert!(used >= elapsed / 2, "cpu {used:?} vs wall {elapsed:?}");
+        assert!(used <= elapsed * 2, "cpu {used:?} vs wall {elapsed:?}");
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use swiftforge_ffi::{
     sf_engine_create, sf_engine_destroy, sf_engine_last_error, sf_page_child_frames,
     sf_page_click_navigation, sf_page_click_new_tab, sf_page_copy_pixels, sf_page_create,
-    sf_page_destroy,
+    sf_page_crash_reason, sf_page_destroy,
     sf_page_eval_number, sf_page_eval_string, sf_page_height, sf_page_is_remote,
     sf_page_load_file, sf_page_load_url, sf_page_load_url_with_referrer_policy,
     sf_page_node_count, sf_page_pointer, sf_page_render, sf_page_scroll_y,
@@ -1050,4 +1050,75 @@ fn the_resolved_face_crosses_the_process_split() {
 
     sf_page_destroy(engine, page);
     sf_engine_destroy(engine);
+}
+
+/// The reason a renderer died crosses the C ABI: the shell reads it with
+/// `sf_page_crash_reason` and shows that instead of a generic message.
+#[cfg(target_os = "macos")]
+#[test]
+fn c_abi_reports_why_the_renderer_died() {
+    use std::ffi::c_void;
+
+    extern "C" {
+        fn proc_listchildpids(ppid: i32, buffer: *mut c_void, size: i32) -> i32;
+        fn proc_name(pid: i32, buffer: *mut c_void, size: u32) -> i32;
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+
+    let _serial = serial();
+    let dir = std::env::temp_dir().join(format!("sf-crash-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let document = dir.join("page.html");
+    std::fs::write(&document, "<html><body><p>alive</p></body></html>").expect("page");
+
+    let (engine, page) = remote_page();
+    let path = CString::new(document.to_string_lossy().into_owned()).expect("path");
+    let status = sf_page_load_file(engine, page, path.as_ptr());
+    assert_eq!(status.code, 0, "load failed: {}", last_error());
+
+    let mut pids = [0i32; 32];
+    let filled = unsafe {
+        proc_listchildpids(
+            std::process::id() as i32,
+            pids.as_mut_ptr() as *mut c_void,
+            std::mem::size_of_val(&pids) as i32,
+        )
+    };
+    // A count of pids, zero-padded to the buffer: entries past it stay 0.
+    let count = (filled.max(0) as usize).min(pids.len());
+    let renderers: Vec<i32> = pids[..count]
+        .iter()
+        .copied()
+        .filter(|pid| {
+            let mut name = [0u8; 64];
+            let length = unsafe {
+                proc_name(*pid, name.as_mut_ptr() as *mut c_void, name.len() as u32)
+            };
+            length > 0
+                && String::from_utf8_lossy(&name[..length as usize]).contains("swiftforge-renderer")
+        })
+        .collect();
+    assert!(!renderers.is_empty(), "the tab runs in its own process");
+    for pid in &renderers {
+        unsafe { kill(*pid, SIGKILL) };
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut reason = None;
+    while Instant::now() < deadline {
+        sf_page_render(page);
+        let raw = sf_page_crash_reason(page);
+        if !raw.is_null() {
+            reason = Some(unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned());
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let reason = reason.expect("the reason must cross the C ABI");
+    assert!(reason.contains("renderer"), "reason = {reason}");
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+    let _ = std::fs::remove_dir_all(&dir);
 }

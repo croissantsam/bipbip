@@ -14,12 +14,36 @@ use crate::message::{Direction, Message};
 /// A message channel between the browser process and a renderer.
 ///
 /// `send` is non-blocking and validated: the receiver of a message must be the
-/// side that accepts its [`Direction`]. `try_recv` returning `Ok(None)` means
-/// "nothing yet"; `Err(Disconnected)` means the peer hung up.
+/// side that accepts its [`Direction`].
+///
+/// `try_recv` services the pipe — it carries out any write the pipe had no room
+/// for last time — and then answers. `Ok(None)` means "nothing yet"; a failure
+/// is reported only once the messages already received have been handed over.
 pub trait Transport {
     fn send(&mut self, msg: Message) -> Result<(), IpcError>;
     fn try_recv(&mut self) -> Result<Option<Message>, IpcError>;
     fn close(&mut self);
+
+    /// Whether a message `send` accepted is still waiting for room on the pipe.
+    ///
+    /// A caller that measures the peer's liveness must count only traffic that
+    /// actually went out: a frame waiting for room says nothing about a peer
+    /// that is not reading, and counting it would hold a stuck renderer's clock
+    /// open forever.
+    fn has_backlog(&self) -> bool {
+        false
+    }
+
+    /// How many bytes are waiting behind the frame currently being written.
+    ///
+    /// The transport never refuses a `send` and has no `Busy` variant: a peer
+    /// that is not reading cannot be the one asking for anything, so a refusal
+    /// would have nobody to inform. What is queued is bounded by the engine that
+    /// owns the process, which reads this and treats a backlog past its budget as
+    /// a reader that has stopped — the crash path, not a wait.
+    fn pending_bytes(&self) -> usize {
+        0
+    }
 }
 
 /// One endpoint of an in-process pair.

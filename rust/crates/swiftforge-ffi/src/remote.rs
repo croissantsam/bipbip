@@ -128,6 +128,27 @@ impl RemotePage {
         self.session.child_frame_count()
     }
 
+    /// Why the renderer was killed, while its crash page is showing.
+    pub fn crash_reason(&self) -> Option<&str> {
+        self.session.crash_reason()
+    }
+
+
+    /// One non-blocking pass over the renderer's pipe, for a tab nobody is
+    /// touching: it notices a death (or a crossed limit) without a load, a
+    /// query or a repaint. `true` means the page learned something.
+    pub fn poll_idle(&mut self) -> bool {
+        // A malformed message is not a death: it surfaces as an error at the
+        // next real operation rather than being reported here as a crash.
+        self.session.poll_idle().unwrap_or(false)
+    }
+
+    /// The renderer process behind this page, so a task manager (or a test)
+    /// can name it before signalling it.
+    pub fn pid(&self) -> u32 {
+        self.session.pid()
+    }
+
     /// Fetch a document here (cookies, redirects, origin) and hand the bytes to
     /// the renderer.
     pub fn load_url(&mut self, url: &str) -> Result<(), String> {
@@ -217,6 +238,7 @@ impl RemotePage {
             let _ = self.wait_for_frame();
         }
     }
+
 
     pub fn eval(&mut self, src: &str) -> Result<(), String> {
         self.ask(QueryKind::Eval(src.to_string()))?;

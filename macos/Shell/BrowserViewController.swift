@@ -70,7 +70,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     private let backButton = NSButton(title: "◀", target: nil, action: nil)
     private let forwardButton = NSButton(title: "▶", target: nil, action: nil)
     private let reloadButton = NSButton(title: "⟳", target: nil, action: nil)
-    private let statusLabel = NSTextField(labelWithString: "Ready")
+    let statusLabel = NSTextField(labelWithString: "Ready")
     private let tabScroll = NSScrollView()
     private let tabStrip = NSStackView()
     /// The tab commands that arrived while a load owned the engine, in order;
@@ -111,6 +111,14 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     private let newTabButton = NSButton(title: "+", target: nil, action: nil)
     private let contentView = PageSurfaceView(frame: .zero)
     private var animTimer: Timer?
+    /// The idle check: a tab nobody is touching still has a renderer, and one
+    /// that dies while the user reads must show up on the status line without a
+    /// click or a reload. One non-blocking pass per tab, twice a second.
+    private var idleTimer: DispatchSourceTimer?
+    /// How often an idle tab checks that its renderer is alive: slow enough to
+    /// disappear in CPU time, fast enough that a crash is visible while the
+    /// user is still looking at the page.
+    static let idleCheckInterval: TimeInterval = 0.5
     private var lastViewportSize = CGSize.zero
     private var lastScale: CGFloat = 0
     private var lastScrollAt = Date.distantPast
@@ -134,6 +142,10 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         return nil
     }
 
+    deinit {
+        idleTimer?.cancel()
+    }
+
     override func loadView() {
         view = NSView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800))
     }
@@ -142,6 +154,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         super.viewDidLoad()
         buildToolbar()
         buildContent()
+        startIdleChecks()
         addTab(loading: home)
     }
 
@@ -633,6 +646,46 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         }
     }
 
+    /// Wake twice a second and listen for a renderer that died while nobody was
+    /// touching the page.
+    ///
+    /// Every other way the shell learns a renderer is gone is an input: a
+    /// click, a scroll, a key, a reload — each one pumps the engine, and the
+    /// pump is what reads the pipe and the child's exit status. A tab the user
+    /// is reading produces none of those, so before this check a dead renderer
+    /// sat behind a live-looking page until the next event. A dispatch timer on
+    /// the main queue is the cheapest thing that fires without a window event;
+    /// the work it schedules is one non-blocking FFI pass per open tab, with no
+    /// layout and no frame.
+    private func startIdleChecks() {
+        guard idleTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(
+            deadline: .now() + Self.idleCheckInterval,
+            repeating: Self.idleCheckInterval,
+            leeway: .milliseconds(100)
+        )
+        timer.setEventHandler { [weak self] in self?.checkIdleRenderers() }
+        timer.resume()
+        idleTimer = timer
+    }
+
+    /// Ask every open tab's renderer whether it is still there. A load already
+    /// pumps the engine, so it is left alone.
+    ///
+    /// Every tab is asked, because tabs of one site share a process and each
+    /// tab's own session has to learn the death for its reason to be there when
+    /// the tab is shown. Only the tab on screen owns the status line, so only
+    /// its news is redrawn; `pollIdle` never waits, so a busy engine costs a
+    /// skipped beat rather than a frozen window.
+    private func checkIdleRenderers() {
+        guard !loading, let active = activeTab else { return }
+        for tab in tabs where tab !== active {
+            tab.page.pollIdle()
+        }
+        if active.page.pollIdle() { updateStatus() }
+    }
+
     /// Push engine pixels to the surface view, sized to the current viewport.
     private func renderCurrentPage() {
         guard let page, !loading else { return }
@@ -1056,17 +1109,26 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
             return
         }
         let page = tab.page
-        if let failure = tab.failure {
-            setStatus("Load failed: \(failure.message)")
+        let base: String
+        if let crash = page.crashReason() {
+            base = Self.crashStatus(crash)
+        } else if let failure = tab.failure {
+            base = "Load failed: \(failure.message)"
         } else {
             let state = page.state()?.rawValue ?? "unknown"
-            setStatus(
-                "State: \(state)  ·  Nodes: \(page.nodeCount)  ·  Items: \(page.displayItems)  ·  Tabs: \(tabs.count)  ·  M10"
-            )
+            base = "State: \(state)  ·  Nodes: \(page.nodeCount)  ·  Items: \(page.displayItems)  ·  Tabs: \(tabs.count)  ·  M10"
         }
+        setStatus(base)
         backButton.isEnabled = page.canGoBack()
         forwardButton.isEnabled = page.canGoForward()
     }
+
+    /// The status line for a page whose renderer was killed: the reason the
+    /// browser enforced is the useful part, so it is shown, not hidden.
+    static func crashStatus(_ reason: String) -> String {
+        "Renderer stopped: \(reason)"
+    }
+
 
     /// Put `text` on the line as the state of the page or the load; what the
     /// load holds back is added on top of it.

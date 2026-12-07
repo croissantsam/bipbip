@@ -28,5 +28,5 @@ pub use message::{
     QueryKind, QueryValue,
     Rect, RequestId, ResourceKind, TextRun,
 };
-pub use pipe::PipeTransport;
+pub use pipe::{PipeTransport, WriteEnd};
 pub use transport::{pair, Loopback, Transport};
