@@ -190,3 +190,69 @@ coordination A/B, ce n'est pas fait ici.
   les offsets du texte source (aucun index inventé).
 - `position_fixed_boxes` ancre aussi un `fixed` imbriqué dans un autre `fixed`,
   contre le viewport.
+
+## Agent C — 2026-12-07
+
+### GC : étape 0 (compteurs) et étape 1 (collecteur de cycles)
+
+Changed, **tous dans `swiftforge-js`** (rien hors périmètre) :
+`src/runtime/gc.rs` (nouveau : registre, compteurs, trial deletion),
+`src/runtime.rs`, `src/value.rs`, `src/runtime/eval.rs`,
+`src/runtime/proto.rs` (+ `fn_entry_values`), `src/runtime/promise.rs`,
+`src/runtime/generator.rs`, `src/runtime/calls.rs`, `src/runtime/exec.rs`,
+`src/runtime/builtins/**` (343 allocations `Function::` passent par
+`gc::function`), `src/lib.rs` (reexports), `tests/gc.rs` (nouveau, 8 tests),
+`examples/gc_probe.rs` (nouveau, l'outil de mesure). Docs : `docs/standards/gc.md`
+(nouveau), `docs/decisions/0042-garbage-collection.md` (nouveau), la section
+« Execution model » de `docs/standards/js.md`.
+
+- Le funnel d'allocation est unique : `gc::object/function/scope/promise`.
+  Chaque conteneur est enregistré (`Weak`) et compté ; `Interpreter::gc_stats()`
+  rend les vivants par type, les allocations, les passes et les octets.
+- Le collecteur est un trial deletion Bacon–Rajan sur `Rc` : `strong_count` moins
+  les arêtes internes = références externes = racines. Tout ce qui n'est pas
+  énuméré (captures de closures natives, tables thread-local, champs hôte) est
+  une racine — le pass ne peut qu'être trop conservateur.
+- Safepoints : retour d'appel utilisateur, fin de drain de microtâches, fin de
+  `run`. Budget adaptatif (vivants, borné 10 000–100 000 allocations),
+  `SF_GC_THRESHOLD`, `SF_GC_STRESS`, `SF_GC_STATS`.
+- Mesure : `gc_probe leak 100000` passe de **+142 864 KB (1 463 o/appel)** à
+  **+2 512 KB (26 o/appel)** ; témoin +368 KB, 0 conteneur récupéré dessus ;
+  `watch 40` tient RSS à 7 296 KB sur 42,9 M appels. Cinq des six formes de cycle
+  reviennent au baseline ; un générateur suspendu fuit encore (état dans une
+  table `uid` + continuation Rust).
+- Coût mesuré contre `main`, même profil release : +10,8 % sur une boucle de
+  closures sans fuite, +12,9 % sur une boucle d'allocation de littéraux.
+  **Speedometer non exécuté** (`/tmp/speedo` absent, les tests se skippent) : le
+  budget « ≤ 2 % » de l'étape 1 n'est pas démontré.
+
+### Ce dont j'ai besoin ailleurs
+
+- `docs/security/threat-model.md` (§ « Reference-counted JS memory (no GC) »,
+  ~ligne 169) est désormais faux : il faut le réécrire, `docs/security/` n'est
+  pas dans mon périmètre.
+- Étape 3 (heap traçant) : `swiftforge-webapi` (wrappers DOM, listeners, timers,
+  observers), `swiftforge-ffi` (handles shell) et `swiftforge-browser`
+  (télémétrie) devront déclarer un `RootSet` et des finaliseurs. Aujourd'hui ils
+  sont des racines externes automatiquement, donc **rien à faire** pour l'étape 1.
+- `Object::assign_hook` et les captures de `NativeFn` sont des feuilles opaques :
+  ce qu'elles retiennent n'est jamais collecté. Les convertir en objets du heap à
+  pointeur externe est un travail d'étape 3/5.
+
+### Décisions d'interface non triviale
+
+- API hôte ajoutée : `Interpreter::collect_garbage()`, `Interpreter::gc_stats()`,
+  et `swiftforge_js::{collect_garbage, gc_stats, GcStats}`. Rien d'existant ne
+  change de signature.
+- Les entrées de table de fonction (`FnEntry`, keyées par adresse) sont traitées
+  comme des arêtes de leur fonction : c'est ce qui rend `class A { m(){} }`
+  collectable. Les autres tables keyées par adresse restent des racines.
+- Le sweep vide les slots des conteneurs morts. `Rc<Function>` étant immuable,
+  son arête `closure` n'est jamais vidée : la fonction meurt quand la portée qui
+  la lie est vidée (ou quand son dernier détenteur externe la lâche).
+- Une adresse n'est utilisée que pendant une passe (tous les candidats y sont
+  tenus en vie) ; l'identité reste `Object::uid`, comme l'exige l'IC.
+- `runtime/proto.rs::ephemeral_constructors_leave_no_table_entries` était **déjà
+  rouge sur `main` à `b37e15f`** (vérifié en stashant mes changements). Il passe
+  maintenant, en collectant explicitement avant l'assertion ; la raison est dans
+  le commentaire du test.
