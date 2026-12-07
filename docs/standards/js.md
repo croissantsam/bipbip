@@ -151,10 +151,57 @@ Implemented in `swiftforge-webapi`; see `docs/standards/html.md` and the
   initial script. `performance.now()` is real wall-clock time.
 - `await` on a pending promise pumps timers/rAF/microtasks until settlement
   (`primitives.rs::await_pumps_raf_to_settlement`).
-- **No garbage collector**: values are reference-counted in an arena; cycles
-  are not collected, so long-running pages grow. Generator states hold their
-  suspended continuation closures in a thread-local map and are not reclaimed
-  either.
+- **No garbage collector**: values are reference-counted with `Rc`, and cycles
+  are never collected, so long-running pages grow. The commonest cycle is a
+  function and the frame that declares it: `runtime/exec.rs` builds
+  `Function::User { closure: env.clone(), .. }` and then defines it in that
+  same `env`, so `frame -> function -> closure -> frame` outlives the call.
+  The function's prototype/static table entry (`FnEntry` in
+  `runtime/proto.rs`, keyed by address, owned by a `Weak`) stays with it,
+  because the `Drop for Function` that would remove it never runs: the table
+  reports the leak, it does not cause it. Measured with a Rust probe on one
+  interpreter, 5 000 calls of
+  `function make(){ function C(){} C.prototype.marker = 1; } make();`:
+  **5 028 entries — the 5 000 dead constructors plus the 28 the interpreter
+  already held**; **0 growth** with the cycle broken
+  (`let C = function(){}; C.prototype.marker = 1; C = null;`), **0 growth**
+  when the function is not bound in the frame it captures
+  (`return function D(){}.prototype`), and 5 000 when the constructors are
+  genuinely kept (pushed into a global array), so the count follows liveness.
+  100 000 calls cost **150.7 MB** of resident memory (100 028 entries) against
+  **4.3 MB** (28 entries) for the same loop with the cycle broken — about
+  1.5 KB per call, plus whatever the frame's locals hold. The same edge exists
+  for any declaration whose binding lives in the scope it closes over (a
+  `let`/`const` function or arrow, a class and its methods) and for the
+  interpreter's global built-ins (the 28 above, one cluster per `Interpreter`).
+  Generator states hold their suspended continuation closures in a
+  thread-local map and are not reclaimed either.
+
+  A narrow, **unmerged** attempt lives on `spike/cycle-collector`:
+  `release_self_cycles` in `runtime.rs`, called from `runtime/calls.rs` when a
+  user call returns. It frees exactly one shape, and only when nothing outside
+  holds the frame: every reference to the frame is a function the frame itself
+  binds, and each of those functions is held only by the frame. It then
+  removes those bindings, which drops the functions (and their table entries)
+  and finally the frame. Its guards are counts, so an escaped closure, a live
+  child scope, a table bucket or an object holding one of the functions makes
+  it leave the frame alone. On that branch, 5 000 ephemeral constructors leave
+  0 entries instead of 5 000, and 100 000 of them cost 28 entries and 4.3 MB
+  instead of 100 028 and 150.7 MB. What it still does not collect, measured as
+  entries left by 200 calls each: a declaration in an inner block
+  (`{ function C(){} C.prototype.m = 1; }`, 200 — the cycle is block scope
+  against function, and only call frames are visited), a class
+  (`class C { m(){} }`, 200 — its prototype table bucket holds the method
+  closures, which count as holders outside the frame), and a function the
+  frame also stores in an object literal (`const o = { C: C }`, 200 — the
+  object is part of the cycle). A constructor returned from its frame is
+  deliberately kept (200, and its behaviour is tested): it still needs that
+  frame. Generators, and the global built-ins installed per `Interpreter` (the
+  28 above), are untouched. The scan runs at every user call's return and
+  costs about 0.2 µs per call in the test profile (~4% over 200 000 calls of a
+  function with five locals, debug build). Removing those limits still needs
+  a real cycle collector over environments and functions; nothing ships one
+  today, so the engine in this tree leaks as measured above.
 - **No bytecode VM, no JIT**; an inline cache and a profiler exist and are
   tested (`tests/m9.rs::ic_miss_then_hit`, `profiler_counts_work`). The cache
   keys on `Object::uid` and the write `version`, never on the object's address:
