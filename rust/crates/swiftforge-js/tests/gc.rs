@@ -266,6 +266,40 @@ fn a_cluster_wider_than_the_window_is_only_reclaimed_by_a_full_pass() {
     gc::set_slice(20_000);
 }
 
+/// The periodic prune has to keep up with the shells a churning heap leaves
+/// behind: a dead handle keeps its container's memory reserved, so a prune that
+/// only works through the registry at a fixed rate would hold millions of shells
+/// on a heap of a million live containers. Measured: at 1 M live containers and
+/// 34 M churned allocations this used to reach +1.13 GB of RSS above the live
+/// heap; the handles now stay within a few ticks of the live set.
+#[test]
+fn the_periodic_prune_keeps_up_with_a_churning_heap() {
+    gc::set_stress(false);
+    gc::set_threshold(1_000_000);
+    let mut interp = interpreter();
+    run(
+        &mut interp,
+        "var live = []; for (let i = 0; i < 100000; i++) { live.push({ i: i }); }",
+    );
+    let _ = interp.gc_stats();
+
+    // 1 000 000 allocations, each short-lived: a shell per allocation.
+    for _ in 0..50 {
+        run(
+            &mut interp,
+            "var box = null; for (let j = 0; j < 20000; j++) { box = { j: j }; }",
+        );
+    }
+
+    let tracked = gc::tracked()[0];
+    let live = interp.gc_stats().containers();
+    assert!(live > 99_000, "the live set shrank: {live}");
+    assert!(
+        tracked < live + 16_384,
+        "the registry held {tracked} handles for {live} live objects: the prune fell behind"
+    );
+}
+
 /// Objects, arrays, prototypes and maps that the program still references are
 /// untouched by a collection, and keep their identity.
 #[test]

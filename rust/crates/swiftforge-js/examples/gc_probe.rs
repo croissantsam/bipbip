@@ -109,6 +109,7 @@ fn main() {
         "sustained" => sustained(n as u64),
         "watch" => watch(n as u64, args.get(3).cloned()),
         "pause" => pause(n),
+        "churn" => churn(n, args.get(3).and_then(|s| s.parse().ok()).unwrap_or(10.0)),
         "leak" | "control" => run_program(&scenario, n, if scenario == "control" { CONTROL } else { LEAK }),
         other => {
             eprintln!(
@@ -182,6 +183,62 @@ fn shapes(n: usize) {
             after_collect.allocations
         );
     }
+}
+
+/// A big live heap under allocation pressure: does the windowed prune keep up
+/// with the shells the churn leaves behind?
+///
+/// The registry's dead handles are dropped `PRUNE_EVERY` allocations at a time,
+/// at a fixed visit rate. If that rate fell behind the death rate, the dead
+/// shells would pile up and the RSS would climb while the live set stayed put —
+/// this scenario holds `live` containers alive and churns for `seconds`, printing
+/// the RSS every 500 ms. A flat RSS under churn is the whole claim.
+fn churn(live: usize, seconds: f64) {
+    let mut interp = interp();
+    let build = format!("var live = []; for (let i = 0; i < {live}; i++) live.push({{ tag: i }});");
+    interp
+        .run(&swiftforge_js::parse(&build).expect("parse"))
+        .expect("build");
+    let churn = swiftforge_js::parse(
+        "var box = null; for (let j = 0; j < 20000; j++) { box = { j: j, s: 'x' }; }",
+    )
+    .expect("parse");
+    let base = rss_kb();
+    println!("scenario=churn live={live} base_rss_kb={base} seconds={seconds}");
+    println!("t_s,rss_kb,delta_kb,allocations,objects,functions,scopes");
+    let start = Instant::now();
+    let mut rounds = 0u64;
+    let mut next = 0.0f64;
+    while start.elapsed().as_secs_f64() < seconds {
+        interp.run(&churn).expect("run");
+        rounds += 1;
+        let t = start.elapsed().as_secs_f64();
+        if t >= next {
+            let rss = rss_kb();
+            let tracked = swiftforge_js::runtime::gc::tracked();
+            println!(
+                "{t:.1},{rss},{},{},{},{},{} ",
+                rss as i64 - base as i64,
+                rounds * 20_000,
+                tracked[0],
+                tracked[1],
+                tracked[2]
+            );
+            next = t + 0.5;
+        }
+    }
+    let rss = rss_kb();
+    println!(
+        "FINAL rss_kb={rss} delta_kb={} allocations={}",
+        rss as i64 - base as i64,
+        rounds * 20_000
+    );
+    let tracked = swiftforge_js::runtime::gc::tracked();
+    println!(
+        "tracked objects={} functions={} scopes={} promises={}",
+        tracked[0], tracked[1], tracked[2], tracked[3]
+    );
+    print_stats("stats", &interp.gc_stats());
 }
 
 /// What a pass costs when `live` containers are retained while the heap keeps

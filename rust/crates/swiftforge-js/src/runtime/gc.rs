@@ -387,6 +387,11 @@ struct Registry {
     examined: usize,
     /// Where the bounded prune of each vector left off.
     prune_cursor: [usize; 4],
+    /// Entries pushed into each vector since the last prune. The prune visits
+    /// exactly that many from the tail, so a container that dies young has its
+    /// handle dropped within one tick instead of waiting for a cursor to come
+    /// back around a heap of a million entries.
+    pushed: [usize; 4],
     /// How long the last pass took, and the longest one on this thread.
     pass_nanos_last: u64,
     pass_nanos_max: u64,
@@ -438,9 +443,16 @@ const MAX_EDGES_PER_NODE: usize = 16_384;
 /// Dead handles are pruned this often (in allocations), independently of a
 /// collection: a `Weak` keeps its container's memory reserved until it is
 /// dropped, and a container shell is a few hundred bytes, so leaving 50 000 dead
-/// handles behind is megabytes of RSS for nothing. Pruning is one linear read of
-/// `Weak::strong_count`, so it is amortised over these allocations.
+/// handles behind is megabytes of RSS for nothing. Each tick visits the entries
+/// added since the previous one plus [`SWEEP_PER_TICK`] from the rotating cursor,
+/// so the cost is one `Weak::strong_count` per allocation at worst, whatever the
+/// size of the registry.
 const PRUNE_EVERY: u64 = 4_096;
+
+/// Entries the periodic prune also visits from the rotating cursor, so a container
+/// that dies long after it was allocated is still reached. Small on purpose: the
+/// tail visits are what keep the shells of a churning heap from piling up.
+const SWEEP_PER_TICK: usize = 1_024;
 
 /// The allocation budget of the next collection.
 ///
@@ -519,6 +531,13 @@ pub fn set_threshold(n: usize) {
     FIXED.with(|f| f.set(2));
 }
 
+/// Handles the registry holds, dead ones included: live containers plus the shells
+/// whose handle has not been pruned yet. [`stats`] prunes before counting and only
+/// reports live containers; this is what tells whether the prune is keeping up.
+pub fn tracked() -> [usize; 4] {
+    REGISTRY.with(|cell| cell.borrow().tracked())
+}
+
 /// Collect at every safepoint instead of on the allocation threshold.
 pub fn set_stress(on: bool) {
     STRESS.with(|s| s.set(if on { 2 } else { 1 }));
@@ -550,7 +569,7 @@ fn register(f: impl FnOnce(&mut Registry)) {
             if since % PRUNE_EVERY == 0 {
                 // Bounded: visiting the whole registry on an allocation would make
                 // the cost of an allocation grow with the size of the heap.
-                reg.prune_some(PRUNE_EVERY as usize);
+                reg.prune_recent();
             }
         }
     });
@@ -559,7 +578,10 @@ fn register(f: impl FnOnce(&mut Registry)) {
 /// Allocate an object and register it as a collection candidate.
 pub(crate) fn object(o: Object) -> Rc<RefCell<Object>> {
     let rc = Rc::new(RefCell::new(o));
-    register(|reg| reg.objects.push(Rc::downgrade(&rc)));
+    register(|reg| {
+        reg.objects.push(Rc::downgrade(&rc));
+        reg.pushed[0] += 1;
+    });
     rc
 }
 
@@ -568,21 +590,30 @@ pub(crate) fn object(o: Object) -> Rc<RefCell<Object>> {
 /// count complete.
 pub(crate) fn function(f: Function) -> Rc<Function> {
     let rc = Rc::new(f);
-    register(|reg| reg.functions.push(Rc::downgrade(&rc)));
+    register(|reg| {
+        reg.functions.push(Rc::downgrade(&rc));
+        reg.pushed[1] += 1;
+    });
     rc
 }
 
 /// Allocate a scope and register it as a collection candidate.
 pub(crate) fn scope(s: Scope) -> Env {
     let rc = Rc::new(RefCell::new(s));
-    register(|reg| reg.scopes.push(Rc::downgrade(&rc)));
+    register(|reg| {
+        reg.scopes.push(Rc::downgrade(&rc));
+        reg.pushed[2] += 1;
+    });
     rc
 }
 
 /// Allocate a promise and register it as a collection candidate.
 pub(crate) fn promise(p: Promise) -> Rc<RefCell<Promise>> {
     let rc = Rc::new(RefCell::new(p));
-    register(|reg| reg.promises.push(Rc::downgrade(&rc)));
+    register(|reg| {
+        reg.promises.push(Rc::downgrade(&rc));
+        reg.pushed[3] += 1;
+    });
     rc
 }
 
@@ -605,15 +636,37 @@ fn prune_window<T>(v: &mut Vec<Weak<T>>, cursor: &mut usize, budget: usize) -> u
     }
     let mut visited = 0usize;
     let mut i = *cursor;
+    // Every position costs one visit, dead or alive: a run of dead handles is
+    // not a licence to walk the rest of the vector inside one allocation.
     while visited < budget && i < v.len() {
+        visited += 1;
         if v[i].strong_count() == 0 {
             v.swap_remove(i);
         } else {
             i += 1;
-            visited += 1;
         }
     }
     *cursor = if i >= v.len() { 0 } else { i };
+    visited
+}
+
+/// Visit the `budget` newest handles of `v` and drop the dead ones.
+///
+/// The rotating [`prune_window`] walks the registry at a fixed rate, so on a heap
+/// of a million entries a handle whose container died is only reached after a
+/// full lap: minutes of RSS for shells nobody can reach. New handles are appended
+/// at the tail, so visiting the tail costs one read per allocation and catches a
+/// container that died young — which is the case that produces shells in bulk.
+fn prune_tail<T>(v: &mut Vec<Weak<T>>, budget: usize) -> usize {
+    let mut visited = 0usize;
+    let mut i = v.len();
+    while visited < budget && i > 0 {
+        i -= 1;
+        visited += 1;
+        if v[i].strong_count() == 0 {
+            v.swap_remove(i);
+        }
+    }
     visited
 }
 
@@ -634,6 +687,28 @@ impl Registry {
         prune_window(&mut self.functions, &mut self.prune_cursor[1], share);
         prune_window(&mut self.scopes, &mut self.prune_cursor[2], share);
         prune_window(&mut self.promises, &mut self.prune_cursor[3], share);
+    }
+
+    /// The periodic prune of the allocation path: the entries added since the last
+    /// tick, then a small rotating sweep for containers that died old.
+    fn prune_recent(&mut self) {
+        let recent = self.pushed;
+        self.pushed = [0; 4];
+        prune_tail(&mut self.objects, recent[0]);
+        prune_tail(&mut self.functions, recent[1]);
+        prune_tail(&mut self.scopes, recent[2]);
+        prune_tail(&mut self.promises, recent[3]);
+        self.prune_some(SWEEP_PER_TICK);
+    }
+
+    /// Handles held, dead or alive: what [`Registry::snapshot`] counts.
+    fn tracked(&self) -> [usize; 4] {
+        [
+            self.objects.len(),
+            self.functions.len(),
+            self.scopes.len(),
+            self.promises.len(),
+        ]
     }
 
     /// The accounting, without pruning first: counts of *tracked* handles, which
@@ -823,8 +898,9 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
     });
 
     if candidates.is_empty() {
+        // The registry was pruned above: the snapshot is what a pass reports.
         COLLECTING.set(false);
-        return stats();
+        return REGISTRY.with(|cell| cell.borrow().snapshot());
     }
 
     // 2. Trial deletion: enumerate edges, then subtract the internal ones.
