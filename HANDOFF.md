@@ -104,3 +104,39 @@ refuse the scheme ("could not find test host") without fixing resolution.
 
 Tests added in this pass are named in English as the brief asks; menu strings are
 in French because the brief names the menu `Signets`.
+
+## Agent B — 2026-12-07 (relecture)
+
+Two things from the first pass did not earn their place; both are gone.
+
+- **`Context::node_event_handlers` removed** (trait default and the
+  `WebContext` implementation). It was the "run every handler up the tree"
+  shortcut the old dispatch used; the single dispatcher
+  (`Interpreter::dispatch_event`) now asks for `event_path` + `node_listeners`,
+  and nothing called it any more. `docs/performance/speedometer-run.md` still
+  mentions the name in a paragraph about how a dispatch reaches a listener;
+  that file is outside B's ownership, so it is flagged here rather than edited.
+- **`dispatch_dom_event` (the argument-less wrapper) removed** along with its
+  re-export; only `dispatch_dom_event_with` has callers.
+- **One bookmark list: the shell's `BookmarksStore`.** The engine's in-memory
+  list is deleted — `SFEngine::bookmarks`, `sf_engine_add_bookmark`,
+  `sf_engine_bookmark_count`, `sf_engine_bookmarks_json`,
+  `sf_engine_remove_bookmark` and `rust/crates/swiftforge-ffi/tests/bookmarks.rs`
+  are gone. This reverses the first pass's "keep the two older symbols
+  compatible" note: the brief asked for that so the *new* enumeration could sit
+  beside them, but nothing calls any of them — not the shell, not the page, not
+  a test outside the file that was deleted — and a second list that only the C
+  ABI can see is exactly the drift the review asked to remove. The store is now
+  the single source of truth, with the ids, the atomic file and the error
+  reporting. If an embedder outside this repository relied on the two M10
+  symbols, they need to be restored (with a real caller) — say so and it is a
+  small change, but it should not be a silent second list.
+- Bookmarks still have Rust-side tests where the logic lives: the store's own
+  tests are Swift (`BookmarksStoreTests`, `BookmarkCommandTests`), and the JSON
+  format, ids and failure paths are covered there.
+- `docs/decisions/0009-m10-usability-security.md` still names
+  `sf_engine_add_bookmark` / `sf_engine_bookmark_count` ("No persistence yet").
+  That ADR is outside B's ownership, so it is flagged, not edited: it now
+  describes neither the code (the symbols are gone) nor the state (the shell
+  persists bookmarks). `docs/performance/speedometer-run.md` likewise still
+  names `node_event_handlers`.

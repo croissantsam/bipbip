@@ -6,9 +6,9 @@
 // list and an unreadable one is an empty list plus a reported error, so a
 // damaged file never stops the browser from starting.
 //
-// The engine keeps its own in-memory bookmark list behind the C ABI
-// (`sf_engine_bookmarks_json`, `sf_engine_remove_bookmark`); that list belongs
-// to the engine's lifetime, and this store is what survives a relaunch.
+// This is the browser's only bookmark list. The engine keeps none: a second
+// copy on the engine side could only drift from this one, and nothing in the
+// engine reads or renders bookmarks.
 
 import Foundation
 

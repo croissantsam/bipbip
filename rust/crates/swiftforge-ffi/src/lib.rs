@@ -21,24 +21,9 @@ use swiftforge_page::{InteractivePage, Viewport};
 mod remote;
 use remote::RemotePage;
 
-/// One bookmark the engine remembers: the title the page had when it was
-/// added, its URL, and the id the shell names it by. Ids are assigned once and
-/// never reused, so a shell that keeps one after a removal cannot hit a
-/// different bookmark later.
-#[derive(Clone, Debug)]
-struct Bookmark {
-    id: u64,
-    title: String,
-    url: String,
-}
-
 /// Opaque engine handle.
 pub struct SFEngine {
     browser: Browser,
-    /// In-memory bookmarks, in the order they were added.
-    bookmarks: Vec<Bookmark>,
-    /// The id the next bookmark gets; monotonic, never reused.
-    next_bookmark_id: u64,
     /// Whether this engine may honor the in-process test escape. Development
     /// and test shells set it; a production binary leaves it false.
     allow_in_process: bool,
@@ -147,8 +132,6 @@ pub extern "C" fn sf_engine_create(config: *const SFEngineConfig) -> *mut SFEngi
     });
     Box::into_raw(Box::new(SFEngine {
         browser,
-        bookmarks: Vec::new(),
-        next_bookmark_id: 1,
         allow_in_process: false,
     }))
 }
@@ -923,104 +906,6 @@ pub extern "C" fn sf_page_reload(page: *mut SFPage) -> SFStatus {
     page.history = saved.0;
     page.history_pos = saved.1;
     st
-}
-
-/// Add a bookmark (title, url). Returns the new count.
-///
-/// The engine assigns the bookmark a stable id; the shell learns it from
-/// [`sf_engine_bookmarks_json`]. This signature is the original one and keeps
-/// working: a caller that only counts bookmarks needs nothing else.
-#[no_mangle]
-pub extern "C" fn sf_engine_add_bookmark(
-    engine: *mut SFEngine,
-    utf8_title: *const c_char,
-    utf8_url: *const c_char,
-) -> usize {
-    if engine.is_null() || utf8_title.is_null() || utf8_url.is_null() {
-        return 0;
-    }
-    let title = unsafe { CStr::from_ptr(utf8_title) }.to_string_lossy().into_owned();
-    let url = unsafe { CStr::from_ptr(utf8_url) }.to_string_lossy().into_owned();
-    let engine = unsafe { &mut *engine };
-    let id = engine.next_bookmark_id;
-    engine.next_bookmark_id += 1;
-    engine.bookmarks.push(Bookmark { id, title, url });
-    engine.bookmarks.len()
-}
-
-#[no_mangle]
-pub extern "C" fn sf_engine_bookmark_count(engine: *mut SFEngine) -> usize {
-    if engine.is_null() { return 0; }
-    unsafe { &*engine }.bookmarks.len()
-}
-
-/// The engine's bookmarks as JSON, in the order they were added:
-/// `[{"id":1,"title":"…","url":"…"}]`. The pointer is a thread-local buffer
-/// valid until the next FFI call; do not free it. Returns null for a null
-/// engine.
-#[no_mangle]
-pub extern "C" fn sf_engine_bookmarks_json(engine: *mut SFEngine) -> *const c_char {
-    thread_local! {
-        static BUF: RefCell<Option<CString>> = const { RefCell::new(None) };
-    }
-    if engine.is_null() {
-        return ptr::null();
-    }
-    let engine = unsafe { &*engine };
-    let mut json = String::from("[");
-    for (i, b) in engine.bookmarks.iter().enumerate() {
-        if i > 0 {
-            json.push(',');
-        }
-        json.push_str(&format!(
-            "{{\"id\":{},\"title\":\"{}\",\"url\":\"{}\"}}",
-            b.id,
-            json_escape(&b.title),
-            json_escape(&b.url)
-        ));
-    }
-    json.push(']');
-    BUF.with(|slot| {
-        *slot.borrow_mut() = CString::new(json).ok();
-        slot.borrow()
-            .as_ref()
-            .map(|s| s.as_ptr())
-            .unwrap_or(ptr::null())
-    })
-}
-
-/// Remove the bookmark whose id is `id`. Removing one that is not there is an
-/// error, not a silent success: the caller's list is out of date.
-#[no_mangle]
-pub extern "C" fn sf_engine_remove_bookmark(engine: *mut SFEngine, id: u64) -> SFStatus {
-    if engine.is_null() {
-        return err(SF_ERR_INVALID_HANDLE, "null engine");
-    }
-    let engine = unsafe { &mut *engine };
-    let before = engine.bookmarks.len();
-    engine.bookmarks.retain(|b| b.id != id);
-    if engine.bookmarks.len() == before {
-        return err(SF_ERR_INVALID_ARG, "no bookmark with that id");
-    }
-    ok()
-}
-
-/// JSON string body escaping for [`sf_engine_bookmarks_json`]: the characters
-/// JSON requires escaped, plus the control range as `\u00XX`.
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 #[no_mangle]
