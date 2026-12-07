@@ -11,6 +11,10 @@ pub enum FetchError {
     Transport(String),
     /// Too many redirects.
     TooManyRedirects,
+    /// The chain of requests did not finish within the time the engine allows.
+    /// The budget belongs to the chain: a slow hop is cut against what is left
+    /// of it, not against a fresh allowance.
+    Timeout,
     /// An unsupported URL scheme.
     UnsupportedScheme(String),
     /// The URL could not be parsed.
@@ -22,6 +26,7 @@ impl std::fmt::Display for FetchError {
         match self {
             FetchError::Transport(s) => write!(f, "transport error: {s}"),
             FetchError::TooManyRedirects => write!(f, "too many redirects"),
+            FetchError::Timeout => write!(f, "timed out"),
             FetchError::UnsupportedScheme(s) => write!(f, "unsupported scheme: {s}"),
             FetchError::BadUrl(s) => write!(f, "bad url: {s}"),
         }

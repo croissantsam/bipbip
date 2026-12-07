@@ -11,25 +11,42 @@
 //! reach the engine, because a page's own 404 or a login form on a 401 is
 //! something a browser has to render.
 //!
+//! Time is spent from one budget per chain, not one per hop: a redirect target
+//! only gets what the hops before it left, so a chain of slow hops cannot hold
+//! a navigation for its length times the timeout.
+//!
 //! Identity headers (`Origin`, `Referer`) come from [`FetchRequest`]; the page
 //! can never set them.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::fetcher::{FetchError, FetchRequest, Fetcher, HopJar, Method, RedirectPolicy};
 use crate::response::Response;
+
+/// How long a whole chain — every hop of it — has to finish.
+const CHAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A ureq-backed fetcher. Cheap to clone (shares an agent/connection pool).
 #[derive(Clone)]
 pub struct UreqFetcher {
     agent: ureq::Agent,
+    /// The budget for one chain, shared by all its hops.
+    chain_timeout: Duration,
 }
 
 impl UreqFetcher {
-    /// Build a fetcher with a global timeout.
+    /// Build a fetcher whose chains get 30 seconds in total.
     pub fn new() -> Self {
+        Self::with_chain_timeout(CHAIN_TIMEOUT)
+    }
+
+    /// Build a fetcher whose whole chain gets `timeout`.
+    ///
+    /// The budget is not per hop: ten redirects that each take four seconds
+    /// would otherwise hold a navigation for forty. Each hop is left with what
+    /// the deadline has not already spent, and the chain stops where it stands.
+    pub fn with_chain_timeout(timeout: Duration) -> Self {
         let config = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(30)))
             // Status codes are answers: keeping them out of the error path is
             // what lets an error page (or a 401 carrying a form) be rendered
             // instead of being replaced by an empty body.
@@ -42,6 +59,7 @@ impl UreqFetcher {
             .build();
         UreqFetcher {
             agent: config.new_agent(),
+            chain_timeout: timeout,
         }
     }
 
@@ -64,6 +82,10 @@ impl UreqFetcher {
         body: Option<&[u8]>,
         jar: Option<&dyn HopJar>,
     ) -> Result<(Response, Vec<(String, String)>), FetchError> {
+        // One deadline for the chain: what a hop may spend is what the earlier
+        // hops left of it, so a chain cannot outlive its budget by multiplying
+        // it by the number of redirects.
+        let deadline = Instant::now() + self.chain_timeout;
         let mut current = url.to_string();
         let mut method = method;
         let mut body = body;
@@ -74,6 +96,10 @@ impl UreqFetcher {
         // that never had a body keeps whatever the page chose to send.
         let mut dropped_body = false;
         loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(FetchError::Timeout);
+            }
             let parsed = url::Url::parse(&current).map_err(|e| FetchError::BadUrl(e.to_string()))?;
             if !matches!(parsed.scheme(), "http" | "https") {
                 return Err(FetchError::UnsupportedScheme(parsed.scheme().to_string()));
@@ -95,7 +121,7 @@ impl UreqFetcher {
                 .collect();
             macro_rules! call {
                 ($builder:expr) => {{
-                    let mut request = $builder;
+                    let mut request = $builder.config().timeout_global(Some(remaining)).build();
                     for (name, value) in &hop_headers {
                         request = request.header(*name, *value);
                     }
@@ -104,7 +130,7 @@ impl UreqFetcher {
             }
             macro_rules! send {
                 ($builder:expr) => {{
-                    let mut request = $builder;
+                    let mut request = $builder.config().timeout_global(Some(remaining)).build();
                     for (name, value) in &hop_headers {
                         request = request.header(*name, *value);
                     }
@@ -148,28 +174,16 @@ impl UreqFetcher {
                     .header("user-agent", UA)
                     .header("accept", ACCEPT)
                     .header("accept-language", ACCEPT_LANG)),
-                Method::Options => {
-                    // ureq has no `options` builder: the preflight is assembled
-                    // from its `http` types, the only way to send it over the
-                    // real client. A failure here fails closed (the caller treats
-                    // it as a refused preflight).
-                    let mut builder = ureq::http::Request::builder()
-                        .method("OPTIONS")
-                        .uri(current.as_str())
-                        .header("user-agent", UA)
-                        .header("accept", ACCEPT)
-                        .header("accept-language", ACCEPT_LANG);
-                    for (name, value) in &hop_headers {
-                        builder = builder.header(*name, *value);
-                    }
-                    match builder.body(()) {
-                        Ok(request) => self.agent.run(request),
-                        Err(e) => return Err(FetchError::Transport(e.to_string())),
-                    }
-                }
+                Method::Options => call!(self
+                    .agent
+                    .options(current.as_str())
+                    .header("user-agent", UA)
+                    .header("accept", ACCEPT)
+                    .header("accept-language", ACCEPT_LANG)),
             };
             let http_resp = match http_resp {
                 Ok(r) => r,
+                Err(ureq::Error::Timeout(_)) => return Err(FetchError::Timeout),
                 Err(e) => return Err(FetchError::Transport(e.to_string())),
             };
 
@@ -259,7 +273,9 @@ impl Default for UreqFetcher {
 
 impl Fetcher for UreqFetcher {
     fn fetch(&self, url: &str, policy: RedirectPolicy) -> Result<Response, FetchError> {
-        Ok(self.fetch_with(url, policy, &[], Method::Get, None, None)?.0)
+        Ok(self
+            .fetch_with(url, policy, &[], Method::Get, None, None)?
+            .0)
     }
 
     fn fetch_request(&self, req: &FetchRequest) -> Result<Response, FetchError> {

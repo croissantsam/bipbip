@@ -7,7 +7,7 @@ The engine fetches through the `Fetcher` trait. Tests use `MockFetcher`
 |---|---|---|
 | HTTP / HTTPS GET | ✅ | HTTP/1.1; TLS validation always on |
 | Request methods + bodies (`fetch`) | ✅ | `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`; `text/plain` default content type unless the page sets one |
-| Redirects (3xx) | ✅ | `301`/`302`/`303`/`307`/`308` followed by the engine (max 10), relative `Location` resolved; `307`/`308` keep the method and the body, `301`/`302` turn only a `POST` into a bodyless `GET`, `303` a `GET`. Other 3xx are answers, not redirects (`ureq_responses.rs::a_307_and_a_302_after_a_put_keep_the_method_and_the_body`, `…a_302_or_a_303_after_a_post_becomes_a_bodyless_get`, `…a_304_is_an_answer_not_a_broken_redirect`) |
+| Redirects (3xx) | ✅ | `301`/`302`/`303`/`307`/`308` followed by the engine (max 10), relative `Location` resolved; `307`/`308` keep the method and the body, `301`/`302` turn only a `POST` into a bodyless `GET`, `303` a `GET`. Other 3xx are answers, not redirects (`ureq_responses.rs::a_307_and_a_302_after_a_put_keep_the_method_and_the_body`, `…a_302_or_a_303_after_a_post_becomes_a_bodyless_get`, `…a_304_is_an_answer_not_a_broken_redirect`). The chain's hops share one 30 s deadline, not one each (`…a_slow_chain_is_cut_by_one_deadline`) |
 | Request/response headers | ✅ | Case-insensitive lookup; page headers filtered through a safelist + CORS opt-in |
 | Content types | ✅ | Params stripped, lowercased |
 | Compression | ✅ | gzip (ureq `gzip` feature); no brotli/zstd |

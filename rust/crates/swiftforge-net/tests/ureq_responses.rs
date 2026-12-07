@@ -11,6 +11,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use swiftforge_net::{
     FetchError, FetchRequest, Fetcher, FetcherBroker, Method, RedirectPolicy, Response, UreqFetcher,
@@ -36,7 +37,16 @@ fn content_length(head: &[u8]) -> usize {
 fn serve_owned(replies: Vec<String>) -> (String, thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr").to_string();
-    let handle = thread::spawn(move || accept_and_answer(listener, &replies));
+    let handle = thread::spawn(move || accept_and_answer(listener, &replies, None));
+    (addr, handle)
+}
+
+/// The same, answering each request only after `pause`: a chain of hops that
+/// each finish well within a timeout, but together do not.
+fn serve_slow(replies: Vec<String>, pause: Duration) -> (String, thread::JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr").to_string();
+    let handle = thread::spawn(move || accept_and_answer(listener, &replies, Some(pause)));
     (addr, handle)
 }
 
@@ -48,11 +58,15 @@ fn serve_for(
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr").to_string();
     let replies = build(&addr);
-    let handle = thread::spawn(move || accept_and_answer(listener, &replies));
+    let handle = thread::spawn(move || accept_and_answer(listener, &replies, None));
     (addr, handle)
 }
 
-fn accept_and_answer(listener: TcpListener, replies: &[String]) -> Vec<String> {
+fn accept_and_answer(
+    listener: TcpListener,
+    replies: &[String],
+    pause: Option<Duration>,
+) -> Vec<String> {
     let mut seen = Vec::new();
     for reply in replies {
         let (mut stream, _) = listener.accept().expect("accept");
@@ -82,6 +96,9 @@ fn accept_and_answer(listener: TcpListener, replies: &[String]) -> Vec<String> {
                 }
                 Err(_) => break,
             }
+        }
+        if let Some(pause) = pause {
+            thread::sleep(pause);
         }
         let _ = stream.write_all(reply.as_bytes());
         let _ = stream.flush();
@@ -195,9 +212,7 @@ fn a_cookie_set_on_a_redirect_is_sent_with_the_next_hop() {
     let seen = server.join().expect("server thread");
 
     assert!(
-        seen[1]
-            .to_lowercase()
-            .contains("cookie: session=abc"),
+        seen[1].to_lowercase().contains("cookie: session=abc"),
         "the hop after the redirect must carry the cookie it set: {:?}",
         seen[1]
     );
@@ -223,7 +238,7 @@ fn a_hop_cookie_stays_with_the_host_that_set_it() {
              content-length: 2\r\n\
              connection: close\r\n\r\n\
              ok"
-                .to_string(),
+            .to_string(),
         ]
     });
 
@@ -241,6 +256,70 @@ fn a_hop_cookie_stays_with_the_host_that_set_it() {
         !seen[1].to_lowercase().contains("cookie:"),
         "127.0.0.1 must not receive localhost's cookie: {:?}",
         seen[1]
+    );
+}
+
+/// The budget belongs to the chain, not to each hop: a hop that answers in a
+/// quarter of the timeout still must not buy a fresh timeout for the next one.
+#[test]
+fn a_slow_chain_is_cut_by_one_deadline() {
+    let pause = Duration::from_millis(250);
+    let budget = Duration::from_millis(700);
+
+    // One slow hop is fine: the budget is not simply too tight for a hop.
+    let (addr, server) = serve_slow(
+        vec!["HTTP/1.1 200 OK\r\n\
+             content-type: text/plain\r\n\
+             content-length: 2\r\n\
+             connection: close\r\n\r\n\
+             ok"
+        .to_string()],
+        pause,
+    );
+    UreqFetcher::with_chain_timeout(budget)
+        .fetch(&format!("http://{addr}/one"), RedirectPolicy::default())
+        .expect("one slow hop fits the budget");
+    server.join().expect("server thread");
+
+    // The same pause on every hop of a chain does not: the third hop is cut
+    // with a fifth of a second still to go, and the chain stops there.
+    let replies = vec![
+        "HTTP/1.1 302 Found\r\n\
+         location: /2\r\n\
+         content-length: 0\r\n\
+         connection: close\r\n\r\n"
+            .to_string(),
+        "HTTP/1.1 302 Found\r\n\
+         location: /3\r\n\
+         content-length: 0\r\n\
+         connection: close\r\n\r\n"
+            .to_string(),
+        "HTTP/1.1 200 OK\r\n\
+         content-length: 2\r\n\
+         connection: close\r\n\r\n\
+         ok"
+        .to_string(),
+    ];
+    let (addr, server) = serve_slow(replies, pause);
+    let started = Instant::now();
+    let err = UreqFetcher::with_chain_timeout(budget)
+        .fetch(&format!("http://{addr}/1"), RedirectPolicy::default())
+        .expect_err("the chain outlives its budget");
+    let took = started.elapsed();
+    let seen = server.join().expect("server thread");
+
+    assert!(
+        matches!(err, FetchError::Timeout),
+        "a spent budget is a timeout, not a transport error: {err:?}"
+    );
+    assert!(
+        took >= budget && took < budget + pause,
+        "the chain stops at its deadline, not after its last hop: {took:?}"
+    );
+    assert!(
+        seen.len() >= 2,
+        "the chain was cut in the middle, not at the first hop: {} hops",
+        seen.len()
     );
 }
 
