@@ -185,6 +185,19 @@ containers, against 6.4 / 17.2 / 60 ms for a pass over the whole heap.
   tests skip. Step 2 (bytecode, so the per-node work goes away) and step 3 (a real
   heap, where an allocation is a pointer bump instead of four `Rc` words plus a
   registry entry) are where that cost is supposed to go.
+- **A dead handle has to be cleared at the rate the program creates it.** One
+  `Weak` per container is what makes the candidate set exact, and a live `Weak`
+  keeps the container's memory reserved, so the registry needs a prune even when
+  no collection runs. Pruning on a rotating cursor at a fixed rate does not scale:
+  measured at 1 M live containers under churn, **+1.13 GB** of RSS sat in handles
+  the cursor had not reached yet, while the registry held exactly the live
+  containers and the pass reclaimed nothing — the containers were dead, their
+  handles were simply still registered. The prune now visits the handles added
+  since the previous tick (one `Weak::strong_count` per allocation, proportional
+  to how fast shells appear rather than to how long a lap of the registry takes),
+  plus a small rotating sweep for containers that die old: **+8.2 MB** on the same
+  run. `gc_probe churn` and
+  `tests/gc.rs::the_periodic_prune_keeps_up_with_a_churning_heap` pin it.
 - **Rejected alternatives.** A shadow stack over Rust frames (unmaintainable, one
   omission is a silent use-after-free). Per-call collection (measured at +1.8 % to
   +2.5 % on the `spike/cycle-collector` attempt and it only recognised

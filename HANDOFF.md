@@ -285,3 +285,37 @@ Coût : un cycle mort plus large qu'une fenêtre n'est récupéré que par
 Fuite 100 k appels : **2 128 KB (21 o/appel)** ; témoin +432 KB ; `sustained 20`
 (19,47 M appels) +2 736 KB ; `watch 30` RSS constant 7 344 KB, `pass_ms_max=4,76`
 sur 31,5 M appels. Suites js / webapi / page / ffi vertes, mode stress vert.
+
+### Relecture de la passe bornée et de l'élagage par fenêtre (2026-12-07)
+
+Relecture à œil neuf du commit `40d48d4`, puis mesure demandée : `gc_probe churn
+<live> <secondes>` retient `live` conteneurs, puis boucle en allouant et lâchant
+un objet par itération, en imprimant RSS et coques enregistrées toutes les 500 ms.
+
+**Défaut trouvé et corrigé.** À 1 M de vivants, 12 s de churn : base 803 MB,
+plateau 1 936 MB — **+1,13 GB** au-dessus du tas vivant, atteint en 1,7 s, alors
+que le registre ne contenait que les 1 000 023 conteneurs vivants et que la passe
+rapportait `reclaimed=0`. Les gigaoctets étaient donc des **coques mortes** :
+l'élagage tournait sur un curseur à cadence fixe (1 024 entrées / 4 096
+allocations, quelle que soit la taille du registre), soit un tour de 1 M de
+handles tous les 4 M d'allocations, plus lent que la production de coques. C'est
+exactement le cas que le `retain` complet réglait avant (au prix d'un O(n) par
+4 096 allocations).
+
+Correctif : `Registry::prune_recent` visite **les handles ajoutés depuis le tick
+précédent** (`prune_tail`, budget = nombre de push par vecteur) puis un balayage
+rotatif réduit (`SWEEP_PER_TICK = 1 024`) pour les conteneurs qui meurent vieux.
+Coût : un `Weak::strong_count` par allocation au pire, indépendant de la taille
+du tas. Aussi corrigé : `prune_window` compte maintenant chaque position visitée
+(une suite de morts ne donnait plus licence à balayer le reste du vecteur), et le
+retour tôt de `collect_inner` ne fait plus un `stats()` complet (O(n)) dans une
+passe bornée. `gc::tracked()` expose les handles détenus (vivants + coques) pour
+la mesure et le test.
+
+**Après** : 1 M de vivants, 37,2 M allocations : **+8,2 MB** (1 002 529 handles
+pour 1 000 023 vivants) ; 300 k : +4,9 MB ; 100 k : +3,5 MB. Débit inchangé
+(24,8 M allocations / 8 s avant comme après). Pause inchangée : 0,75 ms (300 k),
+1,25 ms (1 M). Fuite inchangée : 2 064 KB / 21 o par appel.
+`tests/gc.rs::the_periodic_prune_keeps_up_with_a_churning_heap` échoue avec
+l'ancien élagage (`891 428` handles pour `100 208` vivants) et passe avec le
+correctif. Suites js / webapi / page / ffi vertes, mode stress vert.

@@ -169,7 +169,9 @@ Implemented in `swiftforge-webapi`; see `docs/standards/html.md` and the
   100 000, 300 000 and 1 000 000 live containers (0.2–0.3 ms at `SF_GC_SLICE=5000`),
   against 6 / 17 / 60 ms for a pass over the whole heap; a garbage cluster wider
   than one window is only reclaimed by an explicit `collect_garbage()`, which is
-  O(live). `SF_GC_THRESHOLD` pins the budget, `SF_GC_STRESS=1`
+  O(live). A million live containers under allocation churn hold their RSS to
+  **+8.2 MB** above the live heap (`gc_probe churn 1000000 12`), and the dead
+  handles the registry keeps between prunes stay within a few thousand. `SF_GC_THRESHOLD` pins the budget, `SF_GC_STRESS=1`
   collects at every safepoint, `SF_GC_STATS=1` prints the counters, and
   `Interpreter::collect_garbage()`/`gc_stats()` expose both to a host.
   Measured with `examples/gc_probe.rs`, release, one interpreter (2026-12-07):

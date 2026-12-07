@@ -18,7 +18,7 @@ on `e94b7ed` + this work, release profile, Apple Silicon.
 | Adaptive allocation budget, `SF_GC_THRESHOLD`, `SF_GC_STRESS` | ✅ | `gc::threshold`, `gc::set_threshold`, `gc::set_stress` | probe `sustained`/`watch` vs pinned thresholds |
 | Reclaimed containers have their slots cleared (`props`, `elements`, `proto`, `boxed`, `proxy`, scope bindings, promise reactions) | ✅ | `sweep_object`, `sweep_scope`, `sweep_promise` | the leak probe's flat RSS |
 | Function tables (`FnEntry`) treated as edges of their function | ✅ | `runtime/proto.rs::fn_entry_values` | `class+method` and `class+static` shapes |
-| Dead `Weak` handles pruned every 4 096 allocations | ✅ | `Registry::prune_some` (bounded window) | control probe: 432 KB instead of 7.4 MB |
+| Dead `Weak` handles pruned every 4 096 allocations: the handles added since the last tick, then a rotating sweep | ✅ | `Registry::prune_recent`, `prune_tail` | control probe: 432 KB instead of 7.4 MB; churn at 1 M live: **+8.4 MB** instead of **+1.13 GB** |
 | **Bounded pass**: a candidate window, a bounded registry prune, a per-container edge cap | ✅ | `collect_inner`, `prune_window`, `MAX_EDGES_PER_NODE` | `gc_probe pause`: **0.8–1.0 ms** at 100 k, 300 k and 1 M live containers |
 | `WeakRef`, `FinalizationRegistry`, `WeakMap`/`WeakSet` semantics (step 5) | ❌ | — | `WeakMap` entries are still strong; `js.md` row unchanged |
 | Tracing heap, `ObjId`, `Handle`, `HandleScope`, `RootSet` (step 3) | ❌ | — | needs the bytecode VM (step 2) first |
@@ -55,7 +55,11 @@ on `e94b7ed` + this work, release profile, Apple Silicon.
    releases it.
 5. **Prune.** A full pass prunes the registry; a bounded pass prunes as many
    entries as it examined. Either way the freed handles are dropped then, so the
-   work stays proportional to the window.
+   work stays proportional to the window. The periodic prune on the allocation
+   path (every 4 096 allocations) is what keeps the registry free of shells
+   between passes: it visits the handles added since the previous tick plus
+   `SWEEP_PER_TICK` from the rotating cursor — one `Weak::strong_count` per
+   allocation at worst, and nothing that depends on the size of the heap.
 
 The pass can only be too conservative. It never subtracts a reference it did not
 read out of a candidate's own slot, so live data cannot be freed by mistake — and
@@ -73,6 +77,38 @@ makes sure the whole heap is covered. A cluster wider than one window is only
 reclaimed by an explicit `collect_garbage()`, which walks everything and is
 O(live); that is the deal the bounded pause buys, and it is pinned by
 `tests/gc.rs::a_cluster_wider_than_the_window_is_only_reclaimed_by_a_full_pass`.
+
+## Churn: does the prune keep up?
+
+A dead handle is the only thing that keeps a container's memory reserved, so the
+periodic prune has to clear shells at least as fast as the program makes them. A
+fixed-rate rotating cursor cannot: at the first version of this prune it walked
+1 024 entries per 4 096 allocations whatever the size of the registry, i.e. one
+lap of a million handles every 4 million allocations, so the shells of a
+churning heap piled up faster than the cursor reached them. Measured with
+`gc_probe churn <live> <seconds>` (1 M containers retained, then a loop
+that allocates and drops one object per iteration):
+
+| Live containers | RSS above the live heap, churn | tracked handles at the end |
+|---|---|---|
+| 100 000 | +3.5 MB (24.8 M allocations) | 103 274 for 100 023 live |
+| 300 000 | +4.9 MB (24.9 M allocations) | 303 887 for 300 023 live |
+| 1 000 000 | **+8.2 MB** (37.2 M allocations) | 1 002 529 for 1 000 023 live |
+| 1 000 000, fixed-rate prune (before) | **+1 133 MB** (34.7 M allocations) | 1 000 023 live, `reclaimed=0` |
+
+The last row is the defect the measurement found: the registry held exactly the
+live containers, the pass reclaimed nothing, and a gigabyte of RSS sat in dead
+handles that the cursor had not reached yet. Visiting the tail — where the handles
+of a churning heap are appended — costs one read per allocation and keeps the
+shells within a few ticks. The rotating sweep still runs, small, for a container
+that dies long after it was allocated. `tests/gc.rs::the_periodic_prune_keeps_up_with_a_churning_heap`
+pins it: with the fixed-rate prune it fails at `891 428` handles for `100 208`
+live objects.
+
+```sh
+cargo run --release -p swiftforge-js --example gc_probe -- churn 1000000 12
+cargo run --release -p swiftforge-js --example gc_probe -- churn 100000 8
+```
 
 ## Pause
 
