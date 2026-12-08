@@ -400,14 +400,12 @@ default) counts both: the `SF_GC_PASS_LOG` line carries the pass's `allocs=`. `l
 |---|---|---|---|
 | allocation calls per pass | 8 490 | 1 731 | **36** |
 | of which `fn_entry_values` | — | 1 695 | 0 |
-| pass, median / worst | 0.49 / 0.57 ms | 0.42 / 0.46 ms | **0.37 / 0.43 ms** |
-| `edges` phase, median / worst | 0.26 / 0.32 ms | 0.21 / 0.23 ms | **0.16 / 0.19 ms** |
+| pass, median of 60 | 0.49 ms | 0.42 ms | **0.37 ms** |
+| `edges` phase, median of 60 | 0.26 ms | 0.21 ms | **0.16 ms** |
 | `watch 90`, calls, mimalloc | 122.25 M | 126.03 M | **135.85 M** |
 | `watch 90`, calls, libmalloc | 97.83 M | 104.27 M | **114.53 M** |
-| `watch 90`, worst pass wall, mimalloc | 4.71 ms | 5.33 ms | 3.70 ms |
-| `watch 90`, worst pass CPU, mimalloc | 3.00 ms | 2.02 ms | 2.47 ms |
-| `watch 90`, worst pass wall, libmalloc | 5.86 ms | 6.82 ms | 9.43 ms |
-| `watch 90`, worst pass CPU, libmalloc | 3.33 ms | 3.45 ms | 2.76 ms |
+| 300 s `watch`, p50 / p99 / p99.9, mimalloc | — | — | **0.32 / 0.34 / 0.59 ms** |
+| 300 s `watch`, p50 / p99 / p99.9, libmalloc | — | — | **0.36 / 0.38 / 0.49 ms** |
 
 The 1 695 is measured, not read off the source: leaving the pass untouched and
 skipping that one call takes the count from 1 731 to 36, which is what a pass
@@ -418,10 +416,15 @@ candidates.
 What the two changes buy is visible in the pass itself: 8 490 allocation calls
 become 36, the typical pass 0.49 ms becomes 0.37 ms, and its `edges` phase 0.26 ms
 becomes 0.16 ms. Across 90 s `watch` runs the same binary does 10–16 % more calls
-end to end. The worst pass of a run does **not** follow the same line — 3.00 /
-2.02 / 2.47 ms of CPU under mimalloc and 3.33 / 3.45 / 2.76 ms under libmalloc —
-because a single run's maximum is the host, as the section above shows; it is
-reported here so the noise is not mistaken for a regression.
+end to end.
+
+The tail is not part of that, and the 90 s maxima of the two oldest builds (2.02
+to 3.45 ms of CPU) are not quoted here: a single run's maximum is the host (the
+section above), so those numbers said nothing about either change. What survives
+is the final build's distribution over 300 s — 0.32 / 0.34 / 0.59 ms at p50 / p99
+/ p99.9 under mimalloc, 0.36 / 0.38 / 0.49 ms under libmalloc — with its maxima
+(6.85 ms of wall for 2.70 ms of CPU, 5.80 for 2.77) measured over 257 839 and
+205 017 passes instead of one.
 
 ### Percentiles, not the maximum of one run
 
