@@ -17,7 +17,7 @@ on `e94b7ed` + this work, release profile, Apple Silicon.
 | Safepoints: returning user call, microtask drain, end of run | ✅ (non-preemptive) | `runtime/calls.rs`, `runtime/promise.rs`, `runtime/exec.rs` | `tests/gc.rs::a_program_computes_the_same_under_stress_collection` |
 | Adaptive allocation budget, `SF_GC_THRESHOLD`, `SF_GC_STRESS` | ✅ | `gc::threshold`, `gc::set_threshold`, `gc::set_stress` | probe `sustained`/`watch` vs pinned thresholds |
 | Reclaimed containers have their slots cleared (`props`, `elements`, `proto`, `boxed`, `proxy`, scope bindings, promise reactions) | ✅ | `sweep_object`, `sweep_scope`, `sweep_promise` | the leak probe's flat RSS |
-| Function tables (`FnEntry`) treated as edges of their function | ✅ | `runtime/proto.rs::fn_entry_values` | `class+method` and `class+static` shapes |
+| Function tables (`FnEntry`) treated as edges of their function | ✅ | `runtime/proto.rs::push_fn_entry_values` | `class+method` and `class+static` shapes |
 | Dead `Weak` handles pruned every 512 allocations: the handles added since the last tick, then a rotating sweep | ✅ | `Registry::prune_recent`, `prune_tail` | control probe: 432 KB instead of 7.4 MB; churn at 1 M live: **+5.0 MB** instead of **+1.13 GB** |
 | **Bounded pass**: a candidate window, a bounded registry prune, a per-container edge cap | ✅ | `collect_inner`, `prune_window`, `MAX_EDGES_PER_NODE` | `gc_probe pause`: **0.8–1.0 ms** at 100 k, 300 k and 1 M live containers |
 | `WeakRef`, `FinalizationRegistry`, `WeakMap`/`WeakSet` semantics (step 5) | ❌ | — | `WeakMap` entries are still strong; `js.md` row unchanged |
@@ -393,8 +393,7 @@ rather than guessed — see "Flat edges (CSR)"), and `sweep`/`release` free the
 `edges` used to allocate a scratch `Vec` per candidate and then a filtered copy,
 and `proto::fn_entry_values` allocated a `Vec<Value>` per Function candidate.
 `--features count-alloc` (a pass-through global allocator in the crate, off by
-default) counts both: the `SF_GC_PASS_LOG` line carries `allocs=` and the split by
-phase. `leak 100 000` at the default threshold, 60 passes, 5 211 candidates and
+default) counts both: the `SF_GC_PASS_LOG` line carries the pass's `allocs=`. `leak 100 000` at the default threshold, 60 passes, 5 211 candidates and
 5 001 reclaimed per pass, three builds of the same probe:
 
 | | `Vec` per candidate | CSR | CSR + caller buffer |
@@ -411,11 +410,10 @@ phase. `leak 100 000` at the default threshold, 60 passes, 5 211 candidates and
 | `watch 90`, worst pass CPU, libmalloc | 3.33 ms | 3.45 ms | 2.76 ms |
 
 The 1 695 is measured, not read off the source: leaving the pass untouched and
-skipping that one call takes the count from 1 731 to 36, and after the fix the
-edges phase's split is `[15, 14, 7, 0, 0, 0]` (snapshot, edges, mark, sweep,
-release, finish). The edges are one flat buffer in CSR order plus an offsets
-array, with the scratch and the value buffer reused across candidates, so a pass
-now allocates only what its five vectors grow into.
+skipping that one call takes the count from 1 731 to 36, which is what a pass
+still allocates — its five vectors growing. The edges are one flat buffer in CSR
+order plus an offsets array, with the scratch and the value buffer reused across
+candidates.
 
 What the two changes buy is visible in the pass itself: 8 490 allocation calls
 become 36, the typical pass 0.49 ms becomes 0.37 ms, and its `edges` phase 0.26 ms
@@ -424,6 +422,29 @@ end to end. The worst pass of a run does **not** follow the same line — 3.00 /
 2.02 / 2.47 ms of CPU under mimalloc and 3.33 / 3.45 / 2.76 ms under libmalloc —
 because a single run's maximum is the host, as the section above shows; it is
 reported here so the noise is not mistaken for a regression.
+
+### Percentiles, not the maximum of one run
+
+A single maximum on a shared machine says more about the host than about the
+collector. A 300 s `watch` under each allocator, with `SF_GC_PASS_LOG=0.001`
+(every pass logged) and the CPU clock, gives the distribution — 5 211 candidates
+and 5 001 reclaimed per pass, 429.8 M calls under mimalloc and 341.8 M under
+libmalloc:
+
+| 300 s `watch` | passes | p50 | p90 | p99 | p99.9 | p99.99 | max |
+|---|---|---|---|---|---|---|---|
+| mimalloc, wall | 257 839 | 0.32 | 0.33 | 0.34 | 0.59 | 1.91 | 6.85 ms |
+| mimalloc, CPU | 257 839 | 0.32 | 0.33 | 0.34 | 0.54 | — | 2.70 ms |
+| libmalloc, wall | 205 017 | 0.36 | 0.37 | 0.38 | 0.49 | 1.78 | 5.80 ms |
+| libmalloc, CPU | 205 017 | 0.36 | 0.37 | 0.38 | 0.47 | — | 2.77 ms |
+
+The tail is not the collector growing. Under mimalloc 139 of 257 839 passes came
+in over 1 ms of wall time and 22 over 2 ms (0.05 % and 0.009 %), 126 and 6 in CPU
+time, and **8 passes in 257 839 lost more than 1 ms to not being scheduled**;
+under libmalloc, 88 and 6 wall, 81 and 3 CPU, 2 descheduled. At p99 the pass is
+0.34 / 0.38 ms, at p99.9 it is still under 0.6 ms, and the pass that shows the
+multi-millisecond wall in this table spent at most 2.7 ms of CPU — the 11 ms
+story of the section above is the same tail seen once.
 
 ### In the app binary
 

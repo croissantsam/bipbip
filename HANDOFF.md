@@ -635,3 +635,31 @@ Le pire d'un run ne suit pas la même ligne — c'est l'hôte, comme montré plu
 un par configuration. Ce qui baisse sans ambiguïté : les allocations par passe
 (36, soit 8 454 en moins), la passe typique (0,37 ms), sa phase `edges` (0,16 ms)
 et les appels à durée égale (+10–16 %).
+
+### Relire le lot, couper, et mesurer des percentiles (2026-12-08, suite)
+
+Relecture à froid de `2ffbd58`, `fd45cd1` et de l'instrumentation : deux morceaux
+ne servaient plus et partent — le découpage des allocations par phase
+(`alloc_marks`/`split=[…]`) dont la question est répondue et documentée, et le
+total `allocs=` du probe, redondant avec le `allocs=` de chaque passe. L'API
+publique du compteur (`allocation_calls`, `pub mod alloc_count`) redevient privée
+au crate. Gardé : le log de passe (wall + CPU + phases) et le chrono CPU, qui sont
+ce qui permet de lire une distribution sans confondre travail et ordonnanceur.
+
+Mesure de percentiles plutôt que le maximum d'un run, 300 s de `watch` par
+allocateur avec `SF_GC_PASS_LOG=0.001` (chaque passe), 5 211 candidats et
+5 001 conteneurs récupérés par passe :
+
+| 300 s `watch` | passes | p50 | p90 | p99 | p99.9 | p99.99 | max |
+|---|---|---|---|---|---|---|---|
+| mimalloc, mur | 257 839 | 0,32 | 0,33 | 0,34 | 0,59 | 1,91 | 6,85 ms |
+| mimalloc, CPU | 257 839 | 0,32 | 0,33 | 0,34 | 0,54 | — | 2,70 ms |
+| libmalloc, mur | 205 017 | 0,36 | 0,37 | 0,38 | 0,49 | 1,78 | 5,80 ms |
+| libmalloc, CPU | 205 017 | 0,36 | 0,37 | 0,38 | 0,47 | — | 2,77 ms |
+
+Comptages sur les mêmes logs : mimalloc 139 passes > 1 ms et 22 > 2 ms en mur
+(0,05 % et 0,009 %), 126 et 6 en CPU, 8 passes sur 257 839 perdues de plus d'1 ms
+à ne pas être ordonnancées ; libmalloc 88 et 6 en mur, 81 et 3 en CPU, 2 non
+ordonnancées. p99 à 0,34 / 0,38 ms, p99.9 sous 0,6 ms : la queue multi-milliseconde
+est l'hôte (le run le plus long a consommé au plus 2,7 ms de CPU), pas une passe
+qui grossit. L'ancien « pire de 11 ms » est cette même queue vue une fois.
