@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static CALLS: AtomicU64 = AtomicU64::new(0);
 
-pub struct Counting;
+pub(crate) struct Counting;
 
 // SAFETY: every method forwards to `System`, the default allocator; the counter
 // is the only addition, and it is a relaxed atomic that cannot fail.
@@ -41,6 +41,6 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOC: Counting = Counting;
 
 /// Allocation calls on this thread and every other since the process started.
-pub fn calls() -> u64 {
+pub(crate) fn calls() -> u64 {
     CALLS.load(Ordering::Relaxed)
 }

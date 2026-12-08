@@ -126,9 +126,6 @@ fn main() {
             std::process::exit(2);
         }
     }
-
-    #[cfg(feature = "count-alloc")]
-    println!("allocs={}", swiftforge_js::allocation_calls());
 }
 
 /// Run `src` `n` times, printing RSS a quarter of the way each time.

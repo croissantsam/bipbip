@@ -1124,8 +1124,6 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
     let mut phase_ms = [0f64; 6];
     #[cfg(feature = "count-alloc")]
     let allocs_start = crate::alloc_count::calls();
-    #[cfg(feature = "count-alloc")]
-    let mut alloc_marks = [0u64; 6];
     #[cfg(target_os = "macos")]
     let cpu_start = if slow_log.is_some() { cpuclock::now() } else { 0 };
     let mut last = started;
@@ -1135,10 +1133,6 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
                 let now = std::time::Instant::now();
                 phase_ms[$i] = (now - last).as_secs_f64() * 1e3;
                 last = now;
-                #[cfg(feature = "count-alloc")]
-                {
-                    alloc_marks[$i] = crate::alloc_count::calls();
-                }
             }
         };
     }
@@ -1380,18 +1374,10 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
             #[cfg(not(target_os = "macos"))]
             let cpu_ms = 0.0f64;
             #[cfg(feature = "count-alloc")]
-            let allocs = crate::alloc_count::calls().saturating_sub(allocs_start);
-            #[cfg(feature = "count-alloc")]
-            let alloc_split = [
-                alloc_marks[0].saturating_sub(allocs_start),
-                alloc_marks[1].saturating_sub(alloc_marks[0]),
-                alloc_marks[2].saturating_sub(alloc_marks[1]),
-                alloc_marks[3].saturating_sub(alloc_marks[2]),
-                alloc_marks[4].saturating_sub(alloc_marks[3]),
-                alloc_marks[5].saturating_sub(alloc_marks[4]),
-            ];
-            #[cfg(feature = "count-alloc")]
-            let counted = format!(" allocs={allocs} split={alloc_split:?}");
+            let counted = format!(
+                " allocs={}",
+                crate::alloc_count::calls().saturating_sub(allocs_start)
+            );
             #[cfg(not(feature = "count-alloc"))]
             let counted = String::new();
             eprintln!(
