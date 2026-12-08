@@ -239,6 +239,15 @@ fn churn(live: usize, seconds: f64) {
         "tracked objects={} functions={} scopes={} promises={}",
         tracked[0], tracked[1], tracked[2], tracked[3]
     );
+    let prune = swiftforge_js::runtime::gc::prune_stats();
+    println!(
+        "prune ticks={} mean_us={:.1} max_us={:.1} scan_us_max={:.1} drop_us_max={:.1}",
+        prune.ticks,
+        prune.nanos_total as f64 / prune.ticks.max(1) as f64 / 1e3,
+        prune.max_us(),
+        prune.scan_nanos_max as f64 / 1e3,
+        prune.drop_nanos_max as f64 / 1e3
+    );
     print_stats("stats", &interp.gc_stats());
 }
 
@@ -264,6 +273,8 @@ fn drop_all(live: usize) {
         nanos: u64,
         prune_nanos_total: u64,
         prune_nanos_max: u64,
+        prune_scan_nanos_max: u64,
+        prune_drop_nanos_max: u64,
         visited_max: usize,
         ticks: u64,
     }
@@ -313,6 +324,8 @@ fn drop_all(live: usize) {
         phase.nanos += batch_nanos;
         phase.prune_nanos_total += prune.nanos_total;
         phase.prune_nanos_max = phase.prune_nanos_max.max(prune.nanos_max);
+        phase.prune_scan_nanos_max = phase.prune_scan_nanos_max.max(prune.scan_nanos_max);
+        phase.prune_drop_nanos_max = phase.prune_drop_nanos_max.max(prune.drop_nanos_max);
         phase.visited_max = phase.visited_max.max(prune.visited_max);
         phase.ticks += prune.ticks;
         let handles = gc::tracked()[0];
@@ -321,12 +334,15 @@ fn drop_all(live: usize) {
             println!(
                 "sweep_batch nominal={allocations} allocs={allocated} \
                  ns_per_alloc={:.0} ticks={} prune_us_total={:.1} prune_us_max={:.1} \
-                 visited_max={}",
+                 scan_us_max={:.1} drop_us_max={:.1} visited_max={} rss_kb={}",
                 batch_nanos as f64 / allocated as f64,
                 prune.ticks,
                 prune.nanos_total as f64 / 1e3,
                 prune.max_us(),
-                prune.visited_max
+                prune.scan_nanos_max as f64 / 1e3,
+                prune.drop_nanos_max as f64 / 1e3,
+                prune.visited_max,
+                rss_kb()
             );
         }
         if cleared_at.is_none() && handles * 100 < held {
@@ -375,11 +391,14 @@ fn drop_all(live: usize) {
         println!(
             "PHASE {name} allocs={} ns_per_alloc={per_alloc:.0} \
              prune_ns_per_alloc={prune_per_alloc:.1} prune_share={prune_share:.1}% \
-             prune_ticks={} prune_visited_max={} prune_us_max={:.1}",
+             prune_ticks={} prune_visited_max={} prune_us_max={:.1} \
+             scan_us_max={:.1} drop_us_max={:.1}",
             p.allocs,
             p.ticks,
             p.visited_max,
-            p.prune_nanos_max as f64 / 1e3
+            p.prune_nanos_max as f64 / 1e3,
+            p.prune_scan_nanos_max as f64 / 1e3,
+            p.prune_drop_nanos_max as f64 / 1e3
         );
     };
     report_phase("sweep", &sweep);

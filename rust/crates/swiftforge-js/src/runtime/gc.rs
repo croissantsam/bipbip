@@ -403,11 +403,23 @@ struct Registry {
     /// Prune ticks run since the last reset, the most positions any one visited,
     /// and how long they took. A tick runs inside the allocation that triggers
     /// it, so `prune_nanos_max` is the worst an allocation paid for the registry
-    /// prune.
+    /// prune; `prune_scan_nanos_max` and `prune_drop_nanos_max` are the split of
+    /// that same tick — walking the window and releasing what it found dead.
     prune_ticks: u64,
     prune_visited_max: usize,
     prune_nanos_max: u64,
     prune_nanos_total: u64,
+    prune_scan_nanos_max: u64,
+    prune_drop_nanos_max: u64,
+    /// Handles the tick removed, held until its windows are walked so the release
+    /// can be timed on its own — dropping a dead `Weak` frees the container's
+    /// `Rc` box, which is the allocator's work and not the registry's. Only used
+    /// under `SF_GC_STATS=1` (the extra touch costs 1–2 ns per handle); cleared by
+    /// `flush_spares`, capacity reused.
+    spare_objects: Vec<Weak<RefCell<Object>>>,
+    spare_functions: Vec<Weak<Function>>,
+    spare_scopes: Vec<Weak<RefCell<Scope>>>,
+    spare_promises: Vec<Weak<RefCell<Promise>>>,
 }
 
 thread_local! {
@@ -607,6 +619,14 @@ pub struct PruneStats {
     /// Time the prune spent in total since the reset: divided by the containers
     /// allocated over the same span, it is what the window costs per allocation.
     pub nanos_total: u64,
+    /// The split of the longest tick: walking the window (`strong_count` and
+    /// `swap_remove`) and releasing the dead handles it found. The second one is
+    /// the allocator freeing their `Rc` boxes — the only part of a tick the
+    /// registry does not control. Only filled under `SF_GC_STATS=1`: splitting
+    /// the two means deferring the release to the end of the tick, and the box is
+    /// touched twice, so the default path releases each handle where it finds it.
+    pub scan_nanos_max: u64,
+    pub drop_nanos_max: u64,
 }
 
 impl PruneStats {
@@ -624,6 +644,8 @@ pub fn prune_stats() -> PruneStats {
             visited_max: reg.prune_visited_max,
             nanos_max: reg.prune_nanos_max,
             nanos_total: reg.prune_nanos_total,
+            scan_nanos_max: reg.prune_scan_nanos_max,
+            drop_nanos_max: reg.prune_drop_nanos_max,
         }
     })
 }
@@ -636,6 +658,8 @@ pub fn reset_prune_stats() {
         reg.prune_visited_max = 0;
         reg.prune_nanos_max = 0;
         reg.prune_nanos_total = 0;
+        reg.prune_scan_nanos_max = 0;
+        reg.prune_drop_nanos_max = 0;
     });
 }
 
@@ -737,7 +761,12 @@ pub(crate) fn promise(p: Promise) -> Rc<RefCell<Promise>> {
 /// instead and wraps around, so the work per call is bounded and the whole
 /// registry is still covered over the following calls. Removal is a `swap_remove`:
 /// registry order is a locality heuristic for the pass window, never a semantic.
-fn prune_window<T>(v: &mut Vec<Weak<T>>, cursor: &mut usize, budget: usize) -> (usize, usize) {
+fn prune_window<T>(
+    v: &mut Vec<Weak<T>>,
+    cursor: &mut usize,
+    budget: usize,
+    mut dead: Option<&mut Vec<Weak<T>>>,
+) -> (usize, usize) {
     if v.is_empty() {
         *cursor = 0;
         return (0, 0);
@@ -753,7 +782,13 @@ fn prune_window<T>(v: &mut Vec<Weak<T>>, cursor: &mut usize, budget: usize) -> (
     while visited < budget && i < v.len() {
         visited += 1;
         if v[i].strong_count() == 0 {
-            v.swap_remove(i);
+            let gone = v.swap_remove(i);
+            match dead.as_deref_mut() {
+                // Measurement mode: hold it so the release can be timed on its
+                // own (`Registry::flush_spares`).
+                Some(d) => d.push(gone),
+                None => drop(gone),
+            }
             removed += 1;
         } else {
             i += 1;
@@ -770,14 +805,22 @@ fn prune_window<T>(v: &mut Vec<Weak<T>>, cursor: &mut usize, budget: usize) -> (
 /// full lap: minutes of RSS for shells nobody can reach. New handles are appended
 /// at the tail, so visiting the tail costs one read per allocation and catches a
 /// container that died young — which is the case that produces shells in bulk.
-fn prune_tail<T>(v: &mut Vec<Weak<T>>, budget: usize) -> usize {
+fn prune_tail<T>(
+    v: &mut Vec<Weak<T>>,
+    budget: usize,
+    mut dead: Option<&mut Vec<Weak<T>>>,
+) -> usize {
     let mut visited = 0usize;
     let mut i = v.len();
     while visited < budget && i > 0 {
         i -= 1;
         visited += 1;
         if v[i].strong_count() == 0 {
-            v.swap_remove(i);
+            let gone = v.swap_remove(i);
+            match dead.as_deref_mut() {
+                Some(d) => d.push(gone),
+                None => drop(gone),
+            }
         }
     }
     visited
@@ -795,7 +838,7 @@ impl Registry {
 
     /// Drop dead handles from one bounded window of the registry, returning
     /// `(positions visited, handles removed)`.
-    fn prune_some(&mut self, budget: usize) -> (usize, usize) {
+    fn prune_some(&mut self, budget: usize, trace: bool) -> (usize, usize) {
         let lens = self.tracked();
         let total: usize = lens.iter().sum();
         if total == 0 {
@@ -815,23 +858,37 @@ impl Registry {
             &mut self.objects,
             &mut self.prune_cursor[0],
             share(lens[0]),
+            if trace { Some(&mut self.spare_objects) } else { None },
         );
         let (v1, r1) = prune_window(
             &mut self.functions,
             &mut self.prune_cursor[1],
             share(lens[1]),
+            if trace { Some(&mut self.spare_functions) } else { None },
         );
         let (v2, r2) = prune_window(
             &mut self.scopes,
             &mut self.prune_cursor[2],
             share(lens[2]),
+            if trace { Some(&mut self.spare_scopes) } else { None },
         );
         let (v3, r3) = prune_window(
             &mut self.promises,
             &mut self.prune_cursor[3],
             share(lens[3]),
+            if trace { Some(&mut self.spare_promises) } else { None },
         );
         (v0 + v1 + v2 + v3, r0 + r1 + r2 + r3)
+    }
+
+    /// Release the handles the tick or pass removed. A dead `Weak` owns its
+    /// container's allocation, so this is where the `Rc` boxes are freed and
+    /// where the allocator's cost shows up.
+    fn flush_spares(&mut self) {
+        self.spare_objects.clear();
+        self.spare_functions.clear();
+        self.spare_scopes.clear();
+        self.spare_promises.clear();
     }
 
     /// Handles the prune is behind on, from the dead fraction its last window saw:
@@ -862,21 +919,54 @@ impl Registry {
         let started = std::time::Instant::now();
         let recent = self.pushed;
         self.pushed = [0; 4];
-        let mut visited = prune_tail(&mut self.objects, recent[0])
-            + prune_tail(&mut self.functions, recent[1])
-            + prune_tail(&mut self.scopes, recent[2])
-            + prune_tail(&mut self.promises, recent[3]);
+        // `SF_GC_STATS=1` defers the release to the end of the tick, so the two
+        // halves of the tick — the registry's walk and the allocator freeing the
+        // boxes — can be timed apart. Holding it costs an extra touch per handle,
+        // so the default path releases each one where it finds it.
+        let trace = report_enabled();
+        let mut visited = prune_tail(
+            &mut self.objects,
+            recent[0],
+            if trace { Some(&mut self.spare_objects) } else { None },
+        ) + prune_tail(
+            &mut self.functions,
+            recent[1],
+            if trace { Some(&mut self.spare_functions) } else { None },
+        ) + prune_tail(
+            &mut self.scopes,
+            recent[2],
+            if trace { Some(&mut self.spare_scopes) } else { None },
+        ) + prune_tail(
+            &mut self.promises,
+            recent[3],
+            if trace { Some(&mut self.spare_promises) } else { None },
+        );
 
-        let (swept, removed) = self.prune_some(self.tick_budget());
+        let (swept, removed) = self.prune_some(self.tick_budget(), trace);
         visited += swept;
         if swept > 0 {
             self.dead_fraction = removed as f64 / swept as f64;
         }
 
+        let (nanos, scan, drop) = if trace {
+            let scan = started.elapsed().as_nanos() as u64;
+            let flushing = std::time::Instant::now();
+            self.flush_spares();
+            let drop = flushing.elapsed().as_nanos() as u64;
+            (scan + drop, scan, drop)
+        } else {
+            (started.elapsed().as_nanos() as u64, 0, 0)
+        };
+
         self.prune_ticks += 1;
         self.prune_visited_max = self.prune_visited_max.max(visited);
-        let nanos = started.elapsed().as_nanos() as u64;
-        self.prune_nanos_max = self.prune_nanos_max.max(nanos);
+        // The split is kept for the longest tick, so the two numbers describe the
+        // same allocation instead of two different ones.
+        if nanos > self.prune_nanos_max {
+            self.prune_nanos_max = nanos;
+            self.prune_scan_nanos_max = scan;
+            self.prune_drop_nanos_max = drop;
+        }
         self.prune_nanos_total += nanos;
     }
 
@@ -986,7 +1076,7 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
         // pass prunes a window, so its cost follows the window and not the heap.
         match budget {
             Some(window) => {
-                reg.prune_some(window.min(64 * 1024));
+                reg.prune_some(window.min(64 * 1024), false);
             }
             None => reg.prune(),
         }
@@ -1169,7 +1259,7 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
         if full_pass {
             reg.prune();
         } else {
-            reg.prune_some(examined);
+            reg.prune_some(examined, false);
         }
         reg.reclaimed += reclaimed;
         reg.pass_nanos_last = started.elapsed().as_nanos() as u64;
