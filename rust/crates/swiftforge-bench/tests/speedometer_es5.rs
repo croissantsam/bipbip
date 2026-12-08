@@ -66,6 +66,18 @@ fn real_benchmark_runner_one_suite() {
         eprintln!("SKIP: mirror root {root} missing (mirror Speedometer 3.1 there to run this test)");
         return;
     }
+    // The harness alone is not a benchmark: without the suite document the
+    // runner still walks its steps and reports timings for a page that never
+    // loaded, so refuse to print a number instead of measuring nothing.
+    if let Some(missing) =
+        swiftforge_bench::missing_suite_document(std::path::Path::new(root), Some(SUITE))
+    {
+        eprintln!(
+            "SKIP: suite document {} missing (mirror Speedometer 3.1 with its resources/ payload into {root} to measure {SUITE})",
+            missing.display()
+        );
+        return;
+    }
 
     let fetcher = FileFetcher::new(root);
     let vp = Viewport {

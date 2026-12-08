@@ -191,6 +191,19 @@ fn full_official_suite() {
         suites.retain(|s| s == &only);
     }
     assert!(!suites.is_empty(), "no enabled suites discovered");
+    // A mirror with the harness but without the suite payload reports every
+    // suite as an instant failure with no error message. Say what is missing
+    // instead: that is a mirror gap, not an engine result.
+    let root = std::path::Path::new(ROOT);
+    for name in &suites {
+        if let Some(missing) = swiftforge_bench::missing_suite_document(root, Some(name)) {
+            eprintln!(
+                "SKIP: suite document {} missing (mirror Speedometer 3.1 with its resources/ payload into {ROOT}; {name} cannot run)",
+                missing.display()
+            );
+            return;
+        }
+    }
     println!("Official Speedometer 3.1: {} non-disabled suites, {iterations} iteration(s)", suites.len());
     println!("Build: SwiftForge 0.1.0 (cargo test profile); runner: unmodified /tmp/speedo");
     println!("Host: {}, {} CPUs", std::env::consts::OS, std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
