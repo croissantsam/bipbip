@@ -12,6 +12,10 @@ workspace = true
 default = []
 # Opt-in, for the probe: the engine does not depend on an allocator.
 mimalloc = ["dep:mimalloc"]
+# Probe instrumentation: a pass-through global allocator that counts allocation
+# calls, to price what a collection pass allocates. Off by default, and
+# exclusive with `mimalloc` (a binary has one global allocator).
+count-alloc = []
 
 [dependencies]
 swiftforge-dom = { path = "../swiftforge-dom" }

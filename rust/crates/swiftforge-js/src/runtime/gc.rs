@@ -1115,6 +1115,10 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
     // finish. Off by default (one branch per phase, no clock read).
     let slow_log = pass_log_nanos();
     let mut phase_ms = [0f64; 6];
+    #[cfg(feature = "count-alloc")]
+    let allocs_start = crate::alloc_count::calls();
+    #[cfg(feature = "count-alloc")]
+    let mut alloc_marks = [0u64; 6];
     #[cfg(target_os = "macos")]
     let cpu_start = if slow_log.is_some() { cpuclock::now() } else { 0 };
     let mut last = started;
@@ -1124,6 +1128,10 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
                 let now = std::time::Instant::now();
                 phase_ms[$i] = (now - last).as_secs_f64() * 1e3;
                 last = now;
+                #[cfg(feature = "count-alloc")]
+                {
+                    alloc_marks[$i] = crate::alloc_count::calls();
+                }
             }
         };
     }
@@ -1248,26 +1256,32 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
     for (i, (id, _, _)) in candidates.iter().enumerate() {
         index.insert(*id, i as u32);
     }
-    let mut edges: Vec<Vec<u32>> = Vec::with_capacity(candidates.len());
+    //    The edges are one flat buffer in CSR order: `offsets[i]..offsets[i + 1]`
+    //    is candidate `i`'s slice. A pass allocates it once instead of one `Vec`
+    //    per candidate (5 211 of them on the leak probe), and the scratch that
+    //    `Slot::edges` fills is reused across candidates.
+    let mut offsets: Vec<u32> = Vec::with_capacity(candidates.len() + 1);
+    offsets.push(0);
+    let mut flat: Vec<u32> = Vec::with_capacity(candidates.len());
     let mut incoming: Vec<u32> = vec![0; candidates.len()];
+    let mut scratch: Vec<NodeId> = Vec::new();
     for (_, _, slot) in &candidates {
-        let mut out = Vec::new();
-        slot.edges(&mut out, MAX_EDGES_PER_NODE);
+        scratch.clear();
+        slot.edges(&mut scratch, MAX_EDGES_PER_NODE);
         // A container with more slots than the cap contributes no edge at all:
         // everything it points at stays rooted, which is the safe direction.
-        if out.len() >= MAX_EDGES_PER_NODE {
-            out.clear();
-        }
-        let mut kept: Vec<u32> = Vec::with_capacity(out.len());
-        for target in &out {
-            if let Some(i) = index.get(target) {
-                incoming[*i as usize] += 1;
-                kept.push(*i);
+        if scratch.len() < MAX_EDGES_PER_NODE {
+            for target in &scratch {
+                if let Some(i) = index.get(target) {
+                    incoming[*i as usize] += 1;
+                    flat.push(*i);
+                }
             }
         }
-        edges.push(kept);
+        offsets.push(flat.len() as u32);
     }
     drop(index);
+    drop(scratch);
     lap!(1);
 
     // 3. Roots: a candidate whose strong count is not exactly accounted for by
@@ -1284,7 +1298,9 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
         }
     }
     while let Some(i) = stack.pop() {
-        for target in &edges[i as usize] {
+        let lo = offsets[i as usize] as usize;
+        let hi = offsets[i as usize + 1] as usize;
+        for target in &flat[lo..hi] {
             if !marked[*target as usize] {
                 marked[*target as usize] = true;
                 stack.push(*target);
@@ -1316,7 +1332,8 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
     // Drop the pass's own references last, so a freed cluster does not pull a
     // container out from under the sweep.
     drop(candidates);
-    drop(edges);
+    drop(flat);
+    drop(offsets);
     drop(marked);
     drop(stack);
     lap!(4);
@@ -1354,9 +1371,25 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
             let cpu_ms = (cpuclock::now().saturating_sub(cpu_start)) as f64 / 1e6;
             #[cfg(not(target_os = "macos"))]
             let cpu_ms = 0.0f64;
+            #[cfg(feature = "count-alloc")]
+            let allocs = crate::alloc_count::calls().saturating_sub(allocs_start);
+            #[cfg(feature = "count-alloc")]
+            let alloc_split = [
+                alloc_marks[0].saturating_sub(allocs_start),
+                alloc_marks[1].saturating_sub(alloc_marks[0]),
+                alloc_marks[2].saturating_sub(alloc_marks[1]),
+                alloc_marks[3].saturating_sub(alloc_marks[2]),
+                alloc_marks[4].saturating_sub(alloc_marks[3]),
+                alloc_marks[5].saturating_sub(alloc_marks[4]),
+            ];
+            #[cfg(feature = "count-alloc")]
+            let counted = format!(" allocs={allocs} split={alloc_split:?}");
+            #[cfg(not(feature = "count-alloc"))]
+            let counted = String::new();
             eprintln!(
-                "SF_GC_PASS slow {:.2} ms cpu={cpu_ms:.2}: examined={examined} reclaimed={reclaimed} \
-                 snapshot={:.2} edges={:.2} mark={:.2} sweep={:.2} release={:.2} finish={:.2}",
+                "SF_GC_PASS slow {:.2} ms cpu={cpu_ms:.2}{counted}: examined={examined} \
+                 reclaimed={reclaimed} snapshot={:.2} edges={:.2} mark={:.2} sweep={:.2} \
+                 release={:.2} finish={:.2}",
                 total as f64 / 1e6,
                 phase_ms[0],
                 phase_ms[1],
