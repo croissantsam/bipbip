@@ -566,6 +566,56 @@ fn report_enabled() -> bool {
     }
 }
 
+/// Thread CPU time, for `SF_GC_PASS_LOG`: a pass that took 5 ms of wall can be
+/// 5 ms of work or 0.2 ms of work on a thread the OS did not run, and only the
+/// CPU clock tells them apart. macOS only; elsewhere the log reports wall time.
+#[cfg(target_os = "macos")]
+mod cpuclock {
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
+    extern "C" {
+        fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
+    }
+    const CLOCK_THREAD_CPUTIME_ID: i32 = 16;
+
+    pub fn now() -> u64 {
+        let mut ts = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `clock_gettime` writes the struct it is given.
+        unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
+    }
+}
+
+thread_local! {
+    /// Slow-pass threshold in nanoseconds (`SF_GC_PASS_LOG=<ms>`); `u64::MAX`
+    /// means "not read yet", 0 means off. A pass that reaches it prints its
+    /// phase split: where a pass goes when it is longer than the slice explains.
+    static PASS_LOG: Cell<u64> = const { Cell::new(u64::MAX) };
+}
+
+fn pass_log_nanos() -> Option<u64> {
+    let cached = PASS_LOG.with(|c| c.get());
+    let value = if cached == u64::MAX {
+        let nanos = std::env::var("SF_GC_PASS_LOG")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|ms| *ms > 0.0)
+            .map(|ms| (ms * 1e6) as u64)
+            .unwrap_or(0);
+        PASS_LOG.with(|c| c.set(nanos));
+        nanos
+    } else {
+        cached
+    };
+    (value > 0).then_some(value)
+}
+
 /// The bounded-pass budget.
 fn slice_budget() -> usize {
     let cached = SLICE.with(|s| s.get());
@@ -1061,6 +1111,22 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
         return stats();
     }
     let started = std::time::Instant::now();
+    // Phase split for `SF_GC_PASS_LOG`: snapshot, edges, mark, sweep, release,
+    // finish. Off by default (one branch per phase, no clock read).
+    let slow_log = pass_log_nanos();
+    let mut phase_ms = [0f64; 6];
+    #[cfg(target_os = "macos")]
+    let cpu_start = if slow_log.is_some() { cpuclock::now() } else { 0 };
+    let mut last = started;
+    macro_rules! lap {
+        ($i:expr) => {
+            if slow_log.is_some() {
+                let now = std::time::Instant::now();
+                phase_ms[$i] = (now - last).as_secs_f64() * 1e3;
+                last = now;
+            }
+        };
+    }
 
     // 1. Candidates: the registered containers that are still strong, with the
     //    count read *before* this pass takes a reference of its own. A bounded
@@ -1168,6 +1234,7 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
         }
     });
 
+    lap!(0);
     if candidates.is_empty() {
         // The registry was pruned above: the snapshot is what a pass reports.
         COLLECTING.set(false);
@@ -1201,6 +1268,7 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
         edges.push(kept);
     }
     drop(index);
+    lap!(1);
 
     // 3. Roots: a candidate whose strong count is not exactly accounted for by
     //    the internal edges just counted has an external reference (a Rust
@@ -1223,6 +1291,7 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
             }
         }
     }
+    lap!(2);
 
     // 4. Sweep: clear the edges of everything unreachable from an external
     //    reference, so its `Rc` counts can reach zero.
@@ -1242,6 +1311,7 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
             Slot::Promise(rc) => sweep_promise(rc),
         }
     }
+    lap!(3);
 
     // Drop the pass's own references last, so a freed cluster does not pull a
     // container out from under the sweep.
@@ -1249,6 +1319,7 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
     drop(edges);
     drop(marked);
     drop(stack);
+    lap!(4);
 
     // Drop the handles of everything this pass freed: a full pass prunes the
     // registry, a bounded pass prunes as much as it examined, so the work stays
@@ -1274,6 +1345,27 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
     }
     if report_enabled() {
         eprintln!("SF_GC_STATS collect: {after} (reclaimed {reclaimed})");
+    }
+    if let Some(limit) = slow_log {
+        lap!(5);
+        let total = started.elapsed().as_nanos() as u64;
+        if total >= limit {
+            #[cfg(target_os = "macos")]
+            let cpu_ms = (cpuclock::now().saturating_sub(cpu_start)) as f64 / 1e6;
+            #[cfg(not(target_os = "macos"))]
+            let cpu_ms = 0.0f64;
+            eprintln!(
+                "SF_GC_PASS slow {:.2} ms cpu={cpu_ms:.2}: examined={examined} reclaimed={reclaimed} \
+                 snapshot={:.2} edges={:.2} mark={:.2} sweep={:.2} release={:.2} finish={:.2}",
+                total as f64 / 1e6,
+                phase_ms[0],
+                phase_ms[1],
+                phase_ms[2],
+                phase_ms[3],
+                phase_ms[4],
+                phase_ms[5]
+            );
+        }
     }
     after
 }
