@@ -65,6 +65,26 @@ impl Canvas {
         }
     }
 
+    /// Reset a device-pixel rect to the canvas's background.
+    ///
+    /// A damaged frame starts from the previous pixels and repaints only the
+    /// region that changed, so that region goes back to the background first —
+    /// otherwise a box that moved away keeps showing through. Unlike a paint op
+    /// this ignores `clip` and `damage`: it is the reset the ops then paint on.
+    pub fn clear_rect(&mut self, rect: Rect) {
+        let x0 = (rect.x.max(0.0) as usize).min(self.width);
+        let y0 = (rect.y.max(0.0) as usize).min(self.height);
+        let x1 = ((rect.x + rect.width).max(0.0) as usize).min(self.width);
+        let y1 = ((rect.y + rect.height).max(0.0) as usize).min(self.height);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        for y in y0..y1 {
+            let start = (y * self.width + x0) * 4;
+            self.pixels[start..start + (x1 - x0) * 4].fill(255);
+        }
+    }
+
     /// A canvas of `width` × `height` device pixels drawing CSS-pixel input at
     /// `scale` device pixels per CSS pixel.
     pub fn new_scaled(width: usize, height: usize, scale: f32) -> Self {

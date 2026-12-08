@@ -61,6 +61,151 @@ const MAX_FRAMES: usize = 16;
 const MAX_FRAME_DEPTH: usize = 4;
 
 /// An interactive page with a live DOM and JS runtime.
+/// The device-pixel region a mutation frame has to repaint, or `None` when the
+/// two lists are identical.
+///
+/// Every item that differs counts, old bounds and new: a box that moved has to
+/// erase where it was. Repainting the whole list clipped to this region then
+/// reproduces every pixel inside it — paint order is preserved and the region
+/// starts from the background, so an op that overlaps a changed box is replayed
+/// exactly as a full frame would replay it.
+fn changed_region(
+    previous: &DisplayList,
+    current: &DisplayList,
+    scale: f32,
+    width: usize,
+    height: usize,
+) -> Option<Rect> {
+    let shared = previous.items.len().min(current.items.len());
+    let mut first = None;
+    for i in 0..shared {
+        if previous.items[i] != current.items[i] {
+            first = Some(i);
+            break;
+        }
+    }
+    if first.is_none() && previous.items.len() == current.items.len() {
+        return None;
+    }
+    let start = first.unwrap_or(shared);
+    let mut union: Option<Rect> = None;
+    for item in previous.items[start..]
+        .iter()
+        .chain(current.items[start..].iter())
+    {
+        union = grow(union, paint_bounds(&item.paint));
+    }
+    let region = union?;
+    // A rounded corner and a blurred shadow are coverage, so the pixel just
+    // outside the box belongs to it: two device pixels of margin, clamped.
+    let x0 = (region.x * scale - 2.0).max(0.0);
+    let y0 = (region.y * scale - 2.0).max(0.0);
+    let x1 = ((region.x + region.width) * scale + 2.0).min(width as f32);
+    let y1 = ((region.y + region.height) * scale + 2.0).min(height as f32);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    Some(Rect {
+        x: x0,
+        y: y0,
+        width: x1 - x0,
+        height: y1 - y0,
+    })
+}
+
+/// The smallest rect containing both, for the union above.
+fn grow(union: Option<Rect>, r: Rect) -> Option<Rect> {
+    Some(match union {
+        None => r,
+        Some(u) => {
+            let x = u.x.min(r.x);
+            let y = u.y.min(r.y);
+            let x1 = (u.x + u.width).max(r.x + r.width);
+            let y1 = (u.y + u.height).max(r.y + r.height);
+            Rect {
+                x,
+                y,
+                width: x1 - x,
+                height: y1 - y,
+            }
+        }
+    })
+}
+
+/// The area a paint op can touch, in CSS pixels.
+fn paint_bounds(paint: &swiftforge_display::Paint) -> Rect {
+    use swiftforge_display::Paint;
+    match paint {
+        Paint::FillRect { rect, .. }
+        | Paint::Gradient { rect, .. }
+        | Paint::BorderRect { rect, .. }
+        | Paint::Image { rect, .. } => *rect,
+        Paint::BoxShadow {
+            rect,
+            dx,
+            dy,
+            blur,
+            spread,
+            inset,
+            ..
+        } => {
+            // An inset shadow is cast inwards and stays inside the box; an outer
+            // one reaches past it by its blur, its spread and its offset.
+            if *inset {
+                return *rect;
+            }
+            let reach = blur.abs() + spread.abs();
+            Rect {
+                x: rect.x - reach - dx.abs(),
+                y: rect.y - reach - dy.abs(),
+                width: rect.width + 2.0 * (reach + dx.abs()),
+                height: rect.height + 2.0 * (reach + dy.abs()),
+            }
+        }
+        // The canvas carries no text (the host shapes it), but a run that
+        // changed still widens the region, so the host redraws over fresh pixels.
+        Paint::TextRun {
+            x,
+            baseline_y,
+            font_size,
+            text,
+            ..
+        } => {
+            let width = font_size * text.chars().count() as f32;
+            Rect {
+                x: *x,
+                y: baseline_y - font_size,
+                width: width.max(*font_size),
+                height: font_size * 2.0,
+            }
+        }
+    }
+}
+
+/// What one `render` spent in each of its stages, in milliseconds.
+///
+/// Four clock reads per frame, always on: a page that renders in 0.08 ms pays
+/// about 0.1 % for them, which is cheaper than a switch a caller has to set and
+/// a parser that has to read a log line back.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FrameStages {
+    /// Collecting and parsing the CSS, then the cascade over every node.
+    pub cascade: f64,
+    /// Layout, the intrinsic `<img>` sizes, inline `<svg>` and the observer
+    /// snapshot.
+    pub layout: f64,
+    /// The display list, the images it carries and the content height.
+    pub display: f64,
+    /// Rasterising the frame: the whole canvas, or only the damaged region.
+    pub raster: f64,
+}
+
+impl FrameStages {
+    pub fn total(&self) -> f64 {
+        self.cascade + self.layout + self.display + self.raster
+    }
+}
+
 pub struct InteractivePage {
     dom: Rc<RefCell<Document>>,
     ctx: Rc<WebContext>,
@@ -70,6 +215,10 @@ pub struct InteractivePage {
     /// stays in CSS pixels; only the raster and the host's text runs scale.
     device_scale: f32,
     last_canvas: Option<Canvas>,
+    /// Scroll offset the pixels in `last_canvas` were painted for.
+    last_canvas_scroll: f32,
+    /// The four stage timings of the last render.
+    frame_stages: FrameStages,
     display_items: usize,
     /// Security: maximum DOM nodes allowed (resource limit).
     max_nodes: usize,
@@ -172,6 +321,8 @@ impl InteractivePage {
             viewport,
             device_scale: 1.0,
             last_canvas: None,
+            last_canvas_scroll: 0.0,
+            frame_stages: FrameStages::default(),
             display_items: 0,
             max_nodes: 100_000,
             text_runs: Vec::new(),
@@ -1467,22 +1618,18 @@ impl InteractivePage {
         out
     }
 
-    /// Report each render's four stages, one line on stderr, when
-    /// `SF_RENDER_STAGES` is set.
-    ///
-    /// Read once: a frame is a few milliseconds on a real page and 0.08 ms on a
-    /// trivial one, so the switch has to cost nothing in the second case.
-    fn render_stages_enabled() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("SF_RENDER_STAGES").is_some())
+    /// The four stages of the last render.
+    pub fn last_frame_stages(&self) -> FrameStages {
+        self.frame_stages
     }
 
     /// Recompute styles, layout, display list and pixels from the current DOM.
     pub fn render(&mut self) -> &Canvas {
-        let split = Self::render_stages_enabled();
-        // One clock read per frame even when the report is off (a few tens of
-        // nanoseconds), then a mark at each stage boundary only when it is on.
         let mut marks = [std::time::Instant::now(); 5];
+        // The frame this one replaces: a change that stays local is repainted
+        // over its pixels instead of starting from an empty canvas.
+        let previous_canvas = self.last_canvas.take();
+        let previous_list = self.display_list.take();
         // A frame ends the load's pumping: hand the document a fresh timer
         // allowance, so a page that stays up keeps its animations and handlers
         // instead of running dry once the load has spent its thousand fires.
@@ -1514,9 +1661,7 @@ impl InteractivePage {
         // Hosts re-run this (expensive) pipeline on a timer only while
         // something actually animates.
         self.has_animations = styles.values().any(|s| s.get("animation-name").is_some());
-        if split {
-            marks[1] = std::time::Instant::now();
-        }
+        marks[1] = std::time::Instant::now();
         // Give <img> elements their intrinsic decoded size when the author did
         // not specify width/height, so a small icon is not stretched to the
         // container width (which produced a large black square).
@@ -1576,9 +1721,7 @@ impl InteractivePage {
             }
         }
         self.layout = Some(root.clone());
-        if split {
-            marks[2] = std::time::Instant::now();
-        }
+        marks[2] = std::time::Instant::now();
         // Observers take their geometry from this frame and no other: publish
         // its boxes here, instead of letting the web API lay the document out a
         // second time (which would miss this cascade's CSP `style-src` policy,
@@ -1600,31 +1743,90 @@ impl InteractivePage {
         // can be re-rasterized without re-parsing CSS, re-running the cascade
         // or re-laying out (where nearly all of a real page's render time goes).
         self.list_viewport = (self.viewport.width as usize, self.viewport.height as usize);
-        self.display_list = Some(list);
         self.list_scroll = 0.0;
         self.sheet_cache = Some((css, sheet));
+        self.scroll_pending = 0.0;
+        let scale = self.device_scale;
+        let (pw, ph) = (
+            (self.viewport.width * scale).round() as usize,
+            (self.viewport.height * scale).round() as usize,
+        );
+        let ms = |a: std::time::Instant, b: std::time::Instant| {
+            b.duration_since(a).as_secs_f64() * 1000.0
+        };
+        // A frame that is the previous one plus a local change repaints only
+        // that change onto the previous pixels. Anything else — a first frame,
+        // a resize, a zoom, a scrolled document — keeps the full repaint below.
+        let mut damaged = None;
+        if self.scroll_y == 0.0 && self.last_canvas_scroll == 0.0 {
+            if let (Some(canvas), Some(old)) = (previous_canvas, previous_list) {
+                if canvas.width == pw && canvas.height == ph && canvas.scale == scale {
+                    damaged = Some((canvas, old));
+                }
+            }
+        }
+        if let Some((mut canvas, old)) = damaged {
+            marks[3] = std::time::Instant::now();
+            match changed_region(&old, &list, scale, pw, ph) {
+                // The same list: the pixels already on screen are the answer.
+                None => {}
+                Some(region) => {
+                    canvas.clear_rect(region);
+                    canvas.damage = Some(region);
+                    self.refresh_text_runs(&list);
+                    paint_without_text(&mut canvas, &list);
+                }
+            }
+            self.display_list = Some(list);
+            self.last_canvas = Some(canvas);
+            self.last_canvas_scroll = 0.0;
+            self.frame_stages = FrameStages {
+                cascade: ms(marks[0], marks[1]),
+                layout: ms(marks[1], marks[2]),
+                display: ms(marks[2], marks[3]),
+                raster: ms(marks[3], std::time::Instant::now()),
+            };
+            return self.last_canvas.as_ref().unwrap();
+        }
         // A full render is not a scroll: the content may have changed anywhere,
         // so the next frame must not be built by shifting the previous one.
+        self.display_list = Some(list);
         self.last_canvas = None;
-        self.scroll_pending = 0.0;
-        if split {
-            marks[3] = std::time::Instant::now();
+        marks[3] = std::time::Instant::now();
+        // `redraw` paints and leaves its own raster time in `frame_stages`; the
+        // reference it returns would keep `self` borrowed for the assignment.
+        self.redraw();
+        let raster = self.frame_stages.raster;
+        self.frame_stages = FrameStages {
+            cascade: ms(marks[0], marks[1]),
+            layout: ms(marks[1], marks[2]),
+            display: ms(marks[2], marks[3]),
+            raster,
+        };
+        self.last_canvas.as_ref().unwrap()
+    }
+
+    /// The text runs the host shapes for `list`, in device pixels.
+    fn refresh_text_runs(&mut self, list: &DisplayList) {
+        let scale = self.device_scale;
+        self.text_runs =
+            collect_text_runs_in_viewport(list, self.viewport.width, self.viewport.height);
+        if scale != 1.0 {
+            for run in &mut self.text_runs {
+                run.x *= scale;
+                run.baseline_y *= scale;
+                run.font_size *= scale;
+                run.letter_spacing *= scale;
+                run.word_spacing *= scale;
+                if let Some(clip) = &mut run.clip {
+                    clip.rect.x *= scale;
+                    clip.rect.y *= scale;
+                    clip.rect.width *= scale;
+                    clip.rect.height *= scale;
+                    clip.radius *= scale;
+                }
+            }
         }
-        let canvas = self.redraw();
-        if split {
-            let ms = |a: std::time::Instant, b: std::time::Instant| {
-                b.duration_since(a).as_secs_f64() * 1000.0
-            };
-            eprintln!(
-                "SF_RENDER_STAGES cascade={:.3} layout={:.3} display={:.3} raster={:.3} total={:.3} ms",
-                ms(marks[0], marks[1]),
-                ms(marks[1], marks[2]),
-                ms(marks[2], marks[3]),
-                ms(marks[3], std::time::Instant::now()),
-                ms(marks[0], std::time::Instant::now())
-            );
-        }
-        canvas
     }
 
     /// Re-rasterize the last layout at the current scroll offset.
@@ -1694,24 +1896,8 @@ impl InteractivePage {
         // device pixels (its text scale is `raster / viewport`).
         // Only the runs the frame can show: shaping and drawing the rest would
         // make a scroll frame cost grow with the document, not the viewport.
-        self.text_runs =
-            collect_text_runs_in_viewport(&list, self.viewport.width, self.viewport.height);
-        if scale != 1.0 {
-            for run in &mut self.text_runs {
-                run.x *= scale;
-                run.baseline_y *= scale;
-                run.font_size *= scale;
-                run.letter_spacing *= scale;
-                run.word_spacing *= scale;
-                if let Some(clip) = &mut run.clip {
-                    clip.rect.x *= scale;
-                    clip.rect.y *= scale;
-                    clip.rect.width *= scale;
-                    clip.rect.height *= scale;
-                    clip.radius *= scale;
-                }
-            }
-        }
+        self.refresh_text_runs(&list);
+        let raster_started = std::time::Instant::now();
         let mut canvas = Canvas::new_scaled(w, h, scale);
         // Scroll damage tracking: repainting the whole frame on every scroll is
         // what cost ~16 ms a frame at 2x on a loaded page, for content that did
@@ -1735,6 +1921,8 @@ impl InteractivePage {
         paint_without_text(&mut canvas, &list);
         self.display_list = Some(list);
         self.last_canvas = Some(canvas);
+        self.last_canvas_scroll = self.scroll_y;
+        self.frame_stages.raster = raster_started.elapsed().as_secs_f64() * 1000.0;
         self.last_canvas.as_ref().unwrap()
     }
 

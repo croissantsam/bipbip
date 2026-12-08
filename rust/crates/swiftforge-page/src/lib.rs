@@ -9,7 +9,7 @@ mod pipeline;
 pub use swiftforge_webapi::sourcemap;
 pub use swiftforge_webapi::NavigationRequest;
 
-pub use interactive::InteractivePage;
+pub use interactive::{FrameStages, InteractivePage};
 pub use navigation::{
     csp_header, load_module_graph, navigate, referrer_policy_header, NavigationReport,
 };
