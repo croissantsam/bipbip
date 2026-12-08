@@ -286,7 +286,7 @@ fn drop_all(live: usize) {
     println!(
         "scenario=drop live={live} handles={held} base_rss_kb={base} rss_after_drop_kb={after_drop}"
     );
-    println!("allocations,rss_kb,object_handles,ns_per_alloc,prune_max_us,prune_visited_max");
+    println!("allocations,rss_kb,object_handles,ns_per_alloc");
 
     // Allocation pressure that keeps nothing: only the collector's own schedule
     // decides when the shells go.
@@ -338,11 +338,9 @@ fn drop_all(live: usize) {
         }
         if allocations >= next_report {
             println!(
-                "{allocations},{},{handles},{:.0},{:.1},{}",
+                "{allocations},{},{handles},{:.0}",
                 rss_kb(),
-                batch_nanos as f64 / allocated as f64,
-                prune.max_us(),
-                prune.visited_max
+                batch_nanos as f64 / allocated as f64
             );
             next_report = allocations + 500_000;
         }

@@ -301,10 +301,10 @@ fn the_periodic_prune_keeps_up_with_a_churning_heap() {
 }
 
 /// The other half of the prune's job: containers dropped all at once leave only
-/// old handles, which the rotating sweep reaches at a fixed rate instead of the
-/// tail. The probe measures 1 M of them cleared in 8 M allocations with no pass
-/// and 4.7 M with the default policy, i.e. a few allocations per dropped handle;
-/// this pins the rate on a set small enough to run in a test.
+/// old handles, which the rotating sweep reaches instead of the tail. The probe
+/// measures 1 M of them cleared in 520 000 allocations with no pass and 440 000
+/// with the default policy, i.e. a couple of allocations per dropped handle; this
+/// pins the rate on a set small enough to run in a test.
 #[test]
 fn the_rotating_sweep_clears_handles_dropped_in_one_go() {
     gc::set_stress(false);
@@ -331,6 +331,49 @@ fn the_rotating_sweep_clears_handles_dropped_in_one_go() {
     assert!(
         left < held / 10,
         "40 000 allocations left {left} of {held} dropped handles in the registry"
+    );
+}
+
+/// The window is a bound, not a rate: however big the backlog gets, one
+/// allocation pays at most the sweep's ceiling plus the tail prune. That is what
+/// keeps the accelerated sweep of a mass drop from becoming a pause; `gc.md`
+/// ("What the window costs per allocation") has the measured tick times.
+#[test]
+fn the_prune_tick_never_visits_more_than_its_ceiling() {
+    gc::set_stress(false);
+    // No pass can prune: every shell below is the tick's work alone.
+    gc::set_threshold(1_000_000_000);
+    let mut interp = interpreter();
+    run(
+        &mut interp,
+        "var gone = []; for (let i = 0; i < 20000; i++) { gone.push({ i: i }); }",
+    );
+    run(&mut interp, "gone = null;");
+
+    // 40 000 allocations is where the backlog has sized the window to its
+    // ceiling; the counters start at zero so only these ticks count.
+    gc::reset_prune_stats();
+    for _ in 0..2 {
+        run(
+            &mut interp,
+            "for (let j = 0; j < 20000; j++) { let o = { j: j }; }",
+        );
+    }
+
+    let stats = gc::prune_stats();
+    assert!(stats.ticks > 0, "no prune tick ran");
+    // The tail can account for at most 4 096 positions, so anything above that
+    // proves the rotating window ran rather than the test measuring nothing.
+    assert!(
+        stats.visited_max > 4_096,
+        "a tick visited only {} positions: the sweep never ran",
+        stats.visited_max
+    );
+    let ceiling = gc::tick_ceiling();
+    assert!(
+        stats.visited_max <= ceiling,
+        "a prune tick visited {} positions, above the {ceiling} ceiling",
+        stats.visited_max
     );
 }
 

@@ -400,14 +400,12 @@ struct Registry {
     /// How long the last pass took, and the longest one on this thread.
     pass_nanos_last: u64,
     pass_nanos_max: u64,
-    /// Prune ticks run since the last reset, what the last one visited (and the
-    /// most any one visited), and how long it took. A tick runs inside the
-    /// allocation that triggers it, so `prune_nanos_max` is the worst an
-    /// allocation paid for the registry prune.
+    /// Prune ticks run since the last reset, the most positions any one visited,
+    /// and how long they took. A tick runs inside the allocation that triggers
+    /// it, so `prune_nanos_max` is the worst an allocation paid for the registry
+    /// prune.
     prune_ticks: u64,
-    prune_visited_last: usize,
     prune_visited_max: usize,
-    prune_nanos_last: u64,
     prune_nanos_max: u64,
     prune_nanos_total: u64,
 }
@@ -601,9 +599,7 @@ pub fn allocated() -> u64 {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PruneStats {
     pub ticks: u64,
-    pub visited_last: usize,
     pub visited_max: usize,
-    pub nanos_last: u64,
     pub nanos_max: u64,
     /// Time the prune spent in total since the reset: divided by the containers
     /// allocated over the same span, it is what the window costs per allocation.
@@ -622,9 +618,7 @@ pub fn prune_stats() -> PruneStats {
         let reg = cell.borrow();
         PruneStats {
             ticks: reg.prune_ticks,
-            visited_last: reg.prune_visited_last,
             visited_max: reg.prune_visited_max,
-            nanos_last: reg.prune_nanos_last,
             nanos_max: reg.prune_nanos_max,
             nanos_total: reg.prune_nanos_total,
         }
@@ -636,12 +630,20 @@ pub fn reset_prune_stats() {
     REGISTRY.with(|cell| {
         let mut reg = cell.borrow_mut();
         reg.prune_ticks = 0;
-        reg.prune_visited_last = 0;
         reg.prune_visited_max = 0;
-        reg.prune_nanos_last = 0;
         reg.prune_nanos_max = 0;
         reg.prune_nanos_total = 0;
     });
+}
+
+/// The most positions one prune tick can visit: the sweep's ceiling
+/// (`MAX_SWEEP_PER_TICK`, or the `SF_GC_SWEEP` override), the `PRUNE_EVERY`
+/// handles the tail prune visits, and the up to three extra positions the
+/// per-vector minimum can add when the budget is shared. The window is a bound,
+/// not a rate; `tests/gc.rs::the_prune_tick_never_visits_more_than_its_ceiling`
+/// pins it.
+pub fn tick_ceiling() -> usize {
+    sweep_cap() + PRUNE_EVERY as usize + 3
 }
 
 /// Collect at every safepoint instead of on the allocation threshold.
@@ -869,11 +871,10 @@ impl Registry {
         }
 
         self.prune_ticks += 1;
-        self.prune_visited_last = visited;
         self.prune_visited_max = self.prune_visited_max.max(visited);
-        self.prune_nanos_last = started.elapsed().as_nanos() as u64;
-        self.prune_nanos_max = self.prune_nanos_max.max(self.prune_nanos_last);
-        self.prune_nanos_total += self.prune_nanos_last;
+        let nanos = started.elapsed().as_nanos() as u64;
+        self.prune_nanos_max = self.prune_nanos_max.max(nanos);
+        self.prune_nanos_total += nanos;
     }
 
     /// Handles held, dead or alive: what [`Registry::snapshot`] counts.
