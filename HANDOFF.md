@@ -605,3 +605,33 @@ mimalloc, 4–8 % d'appels en plus à durée égale (runs appariés de 90 s). Le
 
 Note : la phrase « 5 211 allocations par passe » des docs/HANDOFF précédents était
 une estimation par candidat ; le compteur dit 8 490 avant, 1 731 après.
+
+### Les 1 695 allocations restantes : mesurées, puis supprimées (2026-12-08, suite)
+
+Attribution par la mesure, pas par lecture : sur la passe CSR, en ne changeant
+qu'une seule chose — sauter l'appel `proto::fn_entry_values` — le compte tombe de
+1 731 à 36 allocations par passe (split `[15, 10, 11, 0, 0, 0]`). Donc 1 695 des
+1 731 venaient de cet appel (97,9 %). Le chiffre 1 709 de la table précédente
+était la valeur du split `edges` d'un run au tas vivant différent : il est
+corrigé à 1 695, valeur obtenue par suppression de l'appel.
+
+`fn_entry_values` rendait un `Vec<Value>` neuf par candidat `Function` ; il pousse
+maintenant dans un tampon fourni par l'appelant (`push_fn_entry_values`), le même
+`Vec` réutilisé pour tous les candidats d'une passe.
+
+| | `Vec` par candidat | CSR | CSR + tampon |
+|---|---|---|---|
+| allocations par passe | 8 490 | 1 731 | **36** |
+| dont `fn_entry_values` | — | 1 695 | 0 |
+| passe, médiane / pire | 0,49 / 0,57 ms | 0,42 / 0,46 ms | **0,37 / 0,43 ms** |
+| phase `edges`, médiane / pire | 0,26 / 0,32 ms | 0,21 / 0,23 ms | **0,16 / 0,19 ms** |
+| `watch 90`, appels, mimalloc | 122,25 M | 126,03 M | **135,85 M** |
+| `watch 90`, appels, libmalloc | 97,83 M | 104,27 M | **114,53 M** |
+| `watch 90`, pire passe CPU, mimalloc | 3,00 ms | 2,02 ms | 2,47 ms |
+| `watch 90`, pire passe CPU, libmalloc | 3,33 ms | 3,45 ms | 2,76 ms |
+
+Le pire d'un run ne suit pas la même ligne — c'est l'hôte, comme montré plus haut
+— et ne doit pas être lu comme une régression ; les runs `watch 90` sont appariés
+un par configuration. Ce qui baisse sans ambiguïté : les allocations par passe
+(36, soit 8 454 en moins), la passe typique (0,37 ms), sa phase `edges` (0,16 ms)
+et les appels à durée égale (+10–16 %).

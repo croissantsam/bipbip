@@ -388,31 +388,42 @@ out of the collector rather than to accept it. The phases also named the lever:
 rather than guessed — see "Flat edges (CSR)"), and `sweep`/`release` free the
 5 001 containers the pass reclaimed.
 
-### Flat edges (CSR)
+### Flat edges (CSR), and the buffer behind them
 
 `edges` used to allocate a scratch `Vec` per candidate and then a filtered copy,
-and `--features count-alloc` (a pass-through global allocator in the crate, off by
-default) counts it: the `SF_GC_PASS_LOG` line now carries `allocs=` and the split
-by phase. `leak 100 000` at the default threshold, 60 passes, 5 211 candidates
-and 5 001 reclaimed per pass:
+and `proto::fn_entry_values` allocated a `Vec<Value>` per Function candidate.
+`--features count-alloc` (a pass-through global allocator in the crate, off by
+default) counts both: the `SF_GC_PASS_LOG` line carries `allocs=` and the split by
+phase. `leak 100 000` at the default threshold, 60 passes, 5 211 candidates and
+5 001 reclaimed per pass, three builds of the same probe:
 
-| | `Vec` per candidate | CSR |
-|---|---|---|
-| allocation calls per pass | 8 490 | **1 731** (−80 %) |
-| of which `proto::fn_entry_values` | — | 1 709 |
-| `edges` phase, worst of 60 | 0.32 ms | **0.23 ms** |
-| `watch 90`, calls, mimalloc | 122.25 M | **126.80 M** |
-| `watch 90`, worst pass CPU, mimalloc | 3.00 ms | **2.05 ms** |
-| `watch 90`, calls, libmalloc | 97.83 M | **105.34 M** |
-| `watch 90`, worst pass CPU, libmalloc | 3.33 ms | **2.99 ms** |
+| | `Vec` per candidate | CSR | CSR + caller buffer |
+|---|---|---|---|
+| allocation calls per pass | 8 490 | 1 731 | **36** |
+| of which `fn_entry_values` | — | 1 695 | 0 |
+| pass, median / worst | 0.49 / 0.57 ms | 0.42 / 0.46 ms | **0.37 / 0.43 ms** |
+| `edges` phase, median / worst | 0.26 / 0.32 ms | 0.21 / 0.23 ms | **0.16 / 0.19 ms** |
+| `watch 90`, calls, mimalloc | 122.25 M | 126.03 M | **135.85 M** |
+| `watch 90`, calls, libmalloc | 97.83 M | 104.27 M | **114.53 M** |
+| `watch 90`, worst pass wall, mimalloc | 4.71 ms | 5.33 ms | 3.70 ms |
+| `watch 90`, worst pass CPU, mimalloc | 3.00 ms | 2.02 ms | 2.47 ms |
+| `watch 90`, worst pass wall, libmalloc | 5.86 ms | 6.82 ms | 9.43 ms |
+| `watch 90`, worst pass CPU, libmalloc | 3.33 ms | 3.45 ms | 2.76 ms |
 
-The edges are now one flat buffer in CSR order plus an offsets array, with the
-scratch reused across candidates; the pass allocates 6 759 times less and its
-worst drops from 3.00 to 2.05 ms under mimalloc (3.33 to 2.99 under libmalloc),
-with the same 90 s `watch` runs reporting 4–8 % more calls. The remaining 1 731
-allocation calls are almost all `proto::fn_entry_values`, which builds a
-`Vec<Value>` per Function candidate: that is the next lever, one signature change
-(pushing into the caller's buffer) away, and it is not taken here.
+The 1 695 is measured, not read off the source: leaving the pass untouched and
+skipping that one call takes the count from 1 731 to 36, and after the fix the
+edges phase's split is `[15, 14, 7, 0, 0, 0]` (snapshot, edges, mark, sweep,
+release, finish). The edges are one flat buffer in CSR order plus an offsets
+array, with the scratch and the value buffer reused across candidates, so a pass
+now allocates only what its five vectors grow into.
+
+What the two changes buy is visible in the pass itself: 8 490 allocation calls
+become 36, the typical pass 0.49 ms becomes 0.37 ms, and its `edges` phase 0.26 ms
+becomes 0.16 ms. Across 90 s `watch` runs the same binary does 10–16 % more calls
+end to end. The worst pass of a run does **not** follow the same line — 3.00 /
+2.02 / 2.47 ms of CPU under mimalloc and 3.33 / 3.45 / 2.76 ms under libmalloc —
+because a single run's maximum is the host, as the section above shows; it is
+reported here so the noise is not mistaken for a regression.
 
 ### In the app binary
 
