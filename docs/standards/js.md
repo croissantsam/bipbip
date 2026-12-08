@@ -174,10 +174,10 @@ Implemented in `swiftforge-webapi`; see `docs/standards/html.md` and the
   handles the registry keeps between prunes stay within a few thousand. Dropping a
   large retained set is the inverse case: 1 M containers dropped in one statement
   leave their `Rc` boxes to the rotating sweep, which sizes its window by the
-  backlog it observed (440 000 allocations for the million, 10 times fewer than a
-  fixed rate, with the tick capped at 4 096 handles so its own work is ~0.1 ms;
-  during the sweep the prune costs 33 ns per container allocated against 8 ns
-  once the shells are gone), and RSS does not fall afterwards (the allocator keeps the pages) —
+  backlog it observed (60 000 allocations for the million, 78 times fewer than a
+  fixed rate, with the sweep capped at 4 096 positions and ticked every 512
+  allocations so its mean cost is ~0.1 ms; the stable prune is 7.7 ns per
+  container allocated), and RSS does not fall afterwards (the allocator keeps the pages) —
   the memory is released, but the heap only becomes reusable, not smaller. `SF_GC_THRESHOLD` pins the budget, `SF_GC_STRESS=1`
   collects at every safepoint, `SF_GC_STATS=1` prints the counters, and
   `Interpreter::collect_garbage()`/`gc_stats()` expose both to a host.

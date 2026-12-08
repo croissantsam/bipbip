@@ -425,3 +425,30 @@ l'instrumentation : `visited_last` et `nanos_last` étaient écrits et jamais lu
 supprimés ; les deux colonnes d'élagage des lignes tous les 500 000 (échantillon
 d'un seul lot, redondant avec `sweep_batch` et `PHASE`), aussi. 13 tests GC verts
 (normal et stress), 252 tests du crate verts, `cargo check --workspace` propre.
+
+### Le tick d'élagage : la queue était le plancher (2026-12-07, suite)
+
+Le tick visitait jusqu'à 4 096 handles fraîchement ajoutés d'un coup, et ce lot
+seul coûtait 0,12–0,14 ms — au-dessus de la cible de ~0,1 ms quel que soit le
+plafond. Le tick tourne maintenant toutes les **512 allocations** (`PRUNE_EVERY`
+4096 → 512), donc la queue est ≤ 512 handles, et le plancher du balayage passe de
+1 024 à 128 pour garder son taux (un quart de position par allocation).
+
+Le budget du balayage étant par tick, la récupération ne paie pas ces ticks plus
+fréquents en allocations, au contraire : 4 096 positions par 512 allocations = 8
+par allocation, 8× le taux précédent. `drop 1000000` :
+
+| | avant (tick 4 096) | après (tick 512) |
+|---|---|---|
+| défaut | 440 000 allocations | **60 000** |
+| passes coupées | 520 000 | **80 000** |
+| 300 k défaut | 140 000 | 20 000 |
+| tick moyen, balayage | 137 µs | 96 µs |
+| tick max, stable | 140 µs | 62 µs (moyenne 3,9 µs) |
+| phase de balayage | 178 ms | 53 ms |
+
+Non-régression du régime stable : 7,7 ns/conteneur contre 8,4. Churn 1 M/12 s
++4 976 KB (1 003 643 handles pour 1 000 023 vivants) ; 13 tests GC verts (normal
+et stress). Le tick de 7–11 ms par run ne bouge pas (indépendant de la fenêtre et
+de la fréquence) : documenté comme aléa de l'allocateur. Table des plafonds à
+tick 512 dans `gc.md` (8 192 / 4 096 / 3 072 / 2 048).
