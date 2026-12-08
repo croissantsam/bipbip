@@ -404,8 +404,10 @@ default) counts both: the `SF_GC_PASS_LOG` line carries the pass's `allocs=`. `l
 | `edges` phase, median of 60 | 0.26 ms | 0.21 ms | **0.16 ms** |
 | `watch 90`, calls, mimalloc | 122.25 M | 126.03 M | **135.85 M** |
 | `watch 90`, calls, libmalloc | 97.83 M | 104.27 M | **114.53 M** |
-| 300 s `watch`, p50 / p99 / p99.9, mimalloc | 0.35 / 0.37 / 0.43 ms | 0.32 / 0.34 / 0.38 ms | 0.32 / 0.34 / 0.59 ms |
-| 300 s `watch`, p50 / p99 / p99.9, libmalloc | 0.48 / 0.55 / 0.99 ms | 0.38 / 0.41 / 0.69 ms | 0.36 / 0.38 / 0.49 ms |
+| 300 s `watch`, p50 / p99 / p99.9, mimalloc | 0.35 / 0.50 / 1.47 ms | 0.32 / 0.34 / 0.55 ms | 0.32 / 0.54 / 1.39 ms |
+| the same three, spread over its 3 sessions | 0.35–0.36 / 0.38–0.69 / 1.36–1.88 | 0.31–0.33 / 0.34–0.74 / 0.48–2.11 | 0.32–0.34 / 0.42–0.63 / 1.33–1.73 |
+| 300 s `watch`, p50 / p99 / p99.9, libmalloc | 0.51 / 0.77 / 2.25 ms | 0.39 / 0.64 / 1.73 ms | 0.39 / 0.70 / 1.82 ms |
+| the same three, spread over its 3 sessions | 0.49–0.51 / 0.58–1.27 / 1.37–2.83 | 0.39 / 0.42–0.65 / 0.73–2.00 | 0.36–0.40 / 0.41–0.72 / 0.79–1.85 |
 
 The 1 695 is measured, not read off the source: leaving the pass untouched and
 skipping that one call takes the count from 1 731 to 36, which is what a pass
@@ -418,40 +420,46 @@ become 36, the typical pass 0.49 ms becomes 0.37 ms, and its `edges` phase 0.26 
 becomes 0.16 ms. Across 90 s `watch` runs the same binary does 10–16 % more calls
 end to end.
 
-The three percentile rows come from the same protocol (300 s of `watch`, every
-pass logged): 235 509 / 255 342 / 257 839 passes under mimalloc for the three
-builds, 190 249 / 219 036 / 205 017 under libmalloc. The body of the distribution
-follows the code — p50 0.35 → 0.32 → 0.32 ms and p99 0.37 → 0.34 → 0.34 ms under
-mimalloc, p50 0.48 → 0.38 → 0.36 ms and p99 0.55 → 0.41 → 0.38 ms under
-libmalloc. The p99.9 column does not: the final build's 0.59 ms under mimalloc is
-worse than CSR-only's 0.38 ms although their p50 and p99 are identical, and the
-counts over 1 ms of wall time swing the same way (139 against 86, from 4 sessions
-of 300 s). That is the session-level noise the section above documents, now on
-three builds; a p99.9 from one session is not a regression and not a gain.
+The four percentile rows are medians of three sessions per build and allocator —
+eighteen 300 s runs in all, 3.9 M passes — and the row under each pair is how far
+its three sessions went. Only p50 survives that repetition: 0.35 / 0.32 / 0.32 ms
+under mimalloc and 0.51 / 0.39 / 0.39 ms under libmalloc, each build's three
+sessions inside 0.02 ms of one another, CPU time agreeing with wall. p99 already
+moves with the host: the CSR build alone gives 0.34, 0.34 and 0.74 ms under
+mimalloc, a wider spread inside one build than the 0.20 ms that separates it from
+`Vec`. p99.9 ranks nothing — 0.48 to 2.11 ms for CSR against 1.33 to 1.73 for the
+final build under mimalloc, ranges that overlap end to end — and the counts of
+passes over 1 ms of wall say the same, 110 to 3 195 across the eighteen runs, 110
+to 1 167 for a single binary. In the body the edges are the whole gain: p50 0.35 →
+0.32 ms under mimalloc and 0.51 → 0.39 under libmalloc. The caller buffer moves
+allocation calls 1 731 → 36 and leaves p50 where it was, 0.32 / 0.39, so nothing
+in the table separates the last two builds, and nothing past p99 is a signal.
 
 ### Percentiles, not the maximum of one run
 
 A single maximum on a shared machine says more about the host than about the
-collector. A 300 s `watch` per allocator — six runs in all, the CSR table above
-carries the three builds' p50 / p99 / p99.9 — with `SF_GC_PASS_LOG=0.001` (every
-pass logged) and the CPU clock, gives the distribution. The final build's, 5 211
-candidates and 5 001 reclaimed per pass, 429.8 M calls under mimalloc and 341.8 M
-under libmalloc:
+collector. The CSR table above gives p50 / p99 / p99.9 as medians over three
+sessions per build; this is the final build's own three, same protocol, every
+pass logged, 5 211 candidates and 5 001 reclaimed per pass:
 
-| 300 s `watch` | passes | p50 | p90 | p99 | p99.9 | p99.99 | max |
-|---|---|---|---|---|---|---|---|
-| mimalloc, wall | 257 839 | 0.32 | 0.33 | 0.34 | 0.59 | 1.91 | 6.85 ms |
-| mimalloc, CPU | 257 839 | 0.32 | 0.33 | 0.34 | 0.54 | — | 2.70 ms |
-| libmalloc, wall | 205 017 | 0.36 | 0.37 | 0.38 | 0.49 | 1.78 | 5.80 ms |
-| libmalloc, CPU | 205 017 | 0.36 | 0.37 | 0.38 | 0.47 | — | 2.77 ms |
+| final build, 300 s `watch` | passes | p50 | p90 | p99 | p99.9 | p99.99 | max wall | max CPU | over 1 ms |
+|---|---|---|---|---|---|---|---|---|---|
+| mimalloc, session 1 | 243 105 | 0.32 | 0.33 | 0.42 | 1.33 | 3.06 | 6.40 ms | 3.04 | 439 |
+| mimalloc, session 2 | 234 018 | 0.32 | 0.38 | 0.54 | 1.39 | 3.56 | 13.38 ms | 3.15 | 368 |
+| mimalloc, session 3 | 227 379 | 0.34 | 0.39 | 0.63 | 1.73 | 3.46 | 10.42 ms | 3.05 | 446 |
+| libmalloc, session 1 | 205 712 | 0.36 | 0.37 | 0.41 | 0.79 | 2.22 | 12.01 ms | 3.07 | 145 |
+| libmalloc, session 2 | 196 354 | 0.39 | 0.48 | 0.72 | 1.82 | 4.04 | 16.66 ms | 3.18 | 689 |
+| libmalloc, session 3 | 198 808 | 0.40 | 0.45 | 0.70 | 1.85 | 3.51 | 4.53 ms | 2.79 | 358 |
 
-The tail is not the collector growing. Under mimalloc 139 of 257 839 passes came
-in over 1 ms of wall time and 22 over 2 ms (0.05 % and 0.009 %), 126 and 6 in CPU
-time, and **8 passes in 257 839 lost more than 1 ms to not being scheduled**;
-under libmalloc, 88 and 6 wall, 81 and 3 CPU, 2 descheduled. At p99 the pass is
-0.34 / 0.38 ms, at p99.9 it is still under 0.6 ms, and the pass that shows the
-multi-millisecond wall in this table spent at most 2.7 ms of CPU — the 11 ms
-story of the section above is the same tail seen once.
+The tail is not the collector growing. The wall maximum of one binary spans 6.40
+to 13.38 ms over its three sessions while its worst CPU pass stays between 3.04
+and 3.15 ms: the millisecond tail is time spent off the CPU, not a pass that took
+longer. The counts over 1 ms of wall go 439 / 368 / 446 under mimalloc and
+145 / 689 / 358 under libmalloc for the same code, a factor of three between
+sessions. In an earlier session this same build had 8 passes in 257 839 that lost
+more than 1 ms to not being scheduled; the 11 ms story of the section above is
+that tail seen once. What holds across all three sessions is the body — 0.32 to
+0.40 ms at p50 — and nothing past p99.
 
 ### In the app binary
 

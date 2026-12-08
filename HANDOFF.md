@@ -683,3 +683,26 @@ mimalloc contre 0,38 pour le CSR seul, à p50 et p99 identiques, et le compte de
 passes au-dessus d'1 ms va de 86 à 139 d'une session à l'autre. À lire comme du
 bruit d'hôte, pas comme une régression — c'est pourquoi le tableau CSR ne garde
 plus de maximum par run, et pourquoi le texte le dit au lieu de le masquer.
+
+### Percentiles sur trois sessions (2026-12-08)
+
+Refait à la demande : trois sessions de 300 s par build et par allocateur — 18
+runs, 3,9 M passes — avec les mêmes binaires et le même protocole
+(`SF_GC_PASS_LOG=0.001`, `watch 300`). Chaque log est résumé puis supprimé au
+passage ; `/tmp/q-summary.csv` garde une ligne par session.
+
+| médiane de 3 sessions, 300 s `watch` | `Vec` | CSR | CSR + tampon |
+|---|---|---|---|
+| p50 / p99 / p99.9, mimalloc | 0,35 / 0,50 / 1,47 ms | 0,32 / 0,34 / 0,55 ms | 0,32 / 0,54 / 1,39 ms |
+| étendue des 3 sessions | 0,35–0,36 / 0,38–0,69 / 1,36–1,88 | 0,31–0,33 / 0,34–0,74 / 0,48–2,11 | 0,32–0,34 / 0,42–0,63 / 1,33–1,73 |
+| p50 / p99 / p99.9, libmalloc | 0,51 / 0,77 / 2,25 ms | 0,39 / 0,64 / 1,73 ms | 0,39 / 0,70 / 1,82 ms |
+| étendue des 3 sessions | 0,49–0,51 / 0,58–1,27 / 1,37–2,83 | 0,39 / 0,42–0,65 / 0,73–2,00 | 0,36–0,40 / 0,41–0,72 / 0,79–1,85 |
+
+Résultat : seul le p50 est stable par build (±0,02 ms) ; le p99 va de 0,34 à
+0,74 ms pour un même binaire et le p99.9 ne classe rien, ses plages se recouvrant
+d'un bout à l'autre. Le gain du CSR est donc dans le corps (0,35 → 0,32 et
+0,51 → 0,39 ms) ; le tampon d'appelant ne bouge plus le p50, seulement les
+allocations par passe (1 731 → 36). Comptages au-dessus d'1 ms : 110 à 3 195
+selon la session, 110 à 1 167 pour un seul binaire — la charge de l'hôte, pas le
+collecteur. La mesure précédente, à une session par build, tirait donc ses p99 et
+p99.9 du hasard de la session ; `gc.md` ne les présente plus comme des résultats.
