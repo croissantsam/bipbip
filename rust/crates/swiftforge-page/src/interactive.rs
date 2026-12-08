@@ -1467,8 +1467,22 @@ impl InteractivePage {
         out
     }
 
+    /// Report each render's four stages, one line on stderr, when
+    /// `SF_RENDER_STAGES` is set.
+    ///
+    /// Read once: a frame is a few milliseconds on a real page and 0.08 ms on a
+    /// trivial one, so the switch has to cost nothing in the second case.
+    fn render_stages_enabled() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("SF_RENDER_STAGES").is_some())
+    }
+
     /// Recompute styles, layout, display list and pixels from the current DOM.
     pub fn render(&mut self) -> &Canvas {
+        let split = Self::render_stages_enabled();
+        // One clock read per frame even when the report is off (a few tens of
+        // nanoseconds), then a mark at each stage boundary only when it is on.
+        let mut marks = [std::time::Instant::now(); 5];
         // A frame ends the load's pumping: hand the document a fresh timer
         // allowance, so a page that stays up keeps its animations and handlers
         // instead of running dry once the load has spent its thousand fires.
@@ -1500,6 +1514,9 @@ impl InteractivePage {
         // Hosts re-run this (expensive) pipeline on a timer only while
         // something actually animates.
         self.has_animations = styles.values().any(|s| s.get("animation-name").is_some());
+        if split {
+            marks[1] = std::time::Instant::now();
+        }
         // Give <img> elements their intrinsic decoded size when the author did
         // not specify width/height, so a small icon is not stretched to the
         // container width (which produced a large black square).
@@ -1559,6 +1576,9 @@ impl InteractivePage {
             }
         }
         self.layout = Some(root.clone());
+        if split {
+            marks[2] = std::time::Instant::now();
+        }
         // Observers take their geometry from this frame and no other: publish
         // its boxes here, instead of letting the web API lay the document out a
         // second time (which would miss this cascade's CSP `style-src` policy,
@@ -1587,7 +1607,24 @@ impl InteractivePage {
         // so the next frame must not be built by shifting the previous one.
         self.last_canvas = None;
         self.scroll_pending = 0.0;
-        self.redraw()
+        if split {
+            marks[3] = std::time::Instant::now();
+        }
+        let canvas = self.redraw();
+        if split {
+            let ms = |a: std::time::Instant, b: std::time::Instant| {
+                b.duration_since(a).as_secs_f64() * 1000.0
+            };
+            eprintln!(
+                "SF_RENDER_STAGES cascade={:.3} layout={:.3} display={:.3} raster={:.3} total={:.3} ms",
+                ms(marks[0], marks[1]),
+                ms(marks[1], marks[2]),
+                ms(marks[2], marks[3]),
+                ms(marks[3], std::time::Instant::now()),
+                ms(marks[0], std::time::Instant::now())
+            );
+        }
+        canvas
     }
 
     /// Re-rasterize the last layout at the current scroll offset.
