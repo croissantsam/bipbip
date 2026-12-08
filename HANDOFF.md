@@ -512,3 +512,26 @@ Conclusion : le pic disparaît et le débit monte de 31 % — dépendance gardé
 feature optionnelle (le graphe par défaut du moteur ne bouge pas, seul le probe
 l'active). Reste à la charge de l'hôte de choisir son allocateur ; le pool de
 l'ADR 0042 reste le correctif qui ne dépend pas de ce choix.
+
+### mimalloc sur la durée (2026-12-08)
+
+`watch` (échec si le RSS dépasse de 64 MB sa première mesure) et `sustained`
+(programme de fuite à pleine vitesse) :
+
+| Run | libmalloc | mimalloc |
+|---|---|---|
+| `sustained 90`, appels | 85,29 M | 99,41 M (+16,6 %) |
+| `sustained 90`, RSS | 7 168 KB | 7 840 KB |
+| `watch 90`, appels | 98,20 M | 118,00 M (+20,2 %) |
+| `watch 90`, RSS pire / dernier delta | 2 544 / 1 792 KB | 3 072 / 1 728 KB |
+| `watch 180`, appels | 193,79 M | 226,92 M (+17,1 %) |
+| `watch 180`, RSS pire / dernier delta | 2 560 / 2 416 KB | 3 120 / 3 088 KB |
+| `watch 180`, résultat | ok | ok |
+| `watch 180`, plus longue passe | 2,54 ms | 5,70 ms |
+
+Les deux tas restent plats (580 M et 680 M de conteneurs récupérés), le ratio de
+débit ne se dégrade pas de 90 à 180 s. Seul chiffre à l'envers : la plus longue
+passe, 2,5–2,9 ms contre 5,7 ms (11,1 ms une fois sur 90 s), une passe et non le
+lâcher massif, qui ne grossit pas avec la durée ; RSS ~0,6 MB au-dessus pour
+l'allocateur, pas une croissance. Proposition au binaire de l'app : oui, avec ce
+caveat de passe.

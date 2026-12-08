@@ -303,10 +303,33 @@ keeps no allocator of its own), and the event disappears outright:
 | `churn 1000000 6`: allocations | 18.16 M | **23.88 M** (+31 %) |
 | `churn 1000000 6`: mean / longest tick | 5.2 / 88 µs | 2.2 / 109 µs |
 
+The gain holds over minutes, on the two long scenarios — `sustained`, the leak
+program at full speed, and `watch`, which fails if the RSS grows 64 MB over its
+first sample:
+
+| Run | libmalloc | mimalloc |
+|---|---|---|
+| `sustained 90`: calls | 85.29 M | 99.41 M (+16.6 %) |
+| `sustained 90`: RSS | 7 168 KB | 7 840 KB |
+| `watch 90`: calls | 98.20 M | 118.00 M (+20.2 %) |
+| `watch 90`: RSS, worst / last delta | 2 544 / 1 792 KB | 3 072 / 1 728 KB |
+| `watch 180`: calls | 193.79 M | 226.92 M (+17.1 %) |
+| `watch 180`: RSS, worst / last delta | 2 560 / 2 416 KB | 3 120 / 3 088 KB |
+| `watch 180`: result | ok | ok |
+| `watch 180`: longest pass | 2.54 ms | 5.70 ms |
+
+Both heaps stay flat while 580 M and 680 M containers are reclaimed, so the
+leak's containers go in both cases and the throughput ratio is the one the churn
+showed. The one number that goes the other way is the longest collection pass:
+2.5–2.9 ms against 5.7 ms, and 11.1 ms once in the 90 s run. That is a pass, not
+the mass-drop release, and it does not grow with the run; its RSS also sits
+~0.6 MB above libmalloc's at the same point, which is allocator overhead rather
+than growth.
+
 So the ~10 ms is not the registry's work by any reading, and the engine does not
 have to live with it: a host that links mimalloc as its global allocator gets the
-release spread over its own batches, 31 % more allocation throughput on the same
-program, and never holds the 31 MB libmalloc parks behind its cache. The cost is
+release spread over its own batches, 17–31 % more allocation throughput on the
+same programs, and never holds the 31 MB libmalloc parks behind its cache. The cost is
 one optional dependency in the probe build, not in the engine's default graph
 (`swiftforge-js`'s `mimalloc` feature). A slab or pooled `Rc` box (ADR 0042 step
 3's heap) would remove the allocation itself, and is the fix that does not depend
@@ -326,6 +349,7 @@ MallocLargeCache=0 SF_GC_STATS=1 SF_GC_THRESHOLD=1000000000 cargo run --release 
 SF_GC_THRESHOLD=1000000000 cargo run --release -p swiftforge-js --example gc_probe -- drain 1000000
 cargo run --release -p swiftforge-js --example gc_probe --features mimalloc -- drop 1000000
 cargo run --release -p swiftforge-js --example gc_probe --features mimalloc -- churn 1000000 6
+cargo run --release -p swiftforge-js --example gc_probe --features mimalloc -- watch 180 /tmp/gc-watch.csv
 ```
 
 ## Pause
