@@ -72,7 +72,9 @@ const MAX_FRAME_DEPTH: usize = 4;
 /// after a changed one costs nothing because it stays outside the region.
 fn changed_region(
     previous: &DisplayList,
+    previous_keys: &[u64],
     current: &DisplayList,
+    current_keys: &[u64],
     scale: f32,
     width: usize,
     height: usize,
@@ -81,7 +83,7 @@ fn changed_region(
     let (mut i, mut j) = (0usize, 0usize);
     while i < previous.items.len() || j < current.items.len() {
         match (previous.items.get(i), current.items.get(j)) {
-            (Some(a), Some(b)) if a == b => {
+            (Some(a), Some(b)) if same_op(a, key_at(previous_keys, i), b, key_at(current_keys, j)) => {
                 i += 1;
                 j += 1;
             }
@@ -91,7 +93,14 @@ fn changed_region(
                 // document changed. If the two tails line up after skipping a
                 // few items on exactly one side, only the skipped ones are new
                 // or gone.
-                if let Some((ni, nj)) = resync(previous, i, current, j) {
+                if let Some((ni, nj)) = resync(
+                    previous,
+                    previous_keys,
+                    i,
+                    current,
+                    current_keys,
+                    j,
+                ) {
                     for item in &previous.items[i..ni] {
                         union = grow(union, paint_bounds(&item.paint));
                     }
@@ -146,18 +155,20 @@ fn changed_region(
 /// to repainting both versions item by item.
 fn resync(
     previous: &DisplayList,
+    previous_keys: &[u64],
     i: usize,
     current: &DisplayList,
+    current_keys: &[u64],
     j: usize,
 ) -> Option<(usize, usize)> {
     /// A longer insertion than this is not worth realigning: it is not the
     /// "one box appeared" shape a frame usually has.
     const MAX_SKIP: usize = 4;
     for skip in 1..=MAX_SKIP {
-        if tails_match(previous, i, current, j + skip) {
+        if tails_match(previous, previous_keys, i, current, current_keys, j + skip) {
             return Some((i, j + skip));
         }
-        if tails_match(previous, i + skip, current, j) {
+        if tails_match(previous, previous_keys, i + skip, current, current_keys, j) {
             return Some((i + skip, j));
         }
     }
@@ -165,12 +176,88 @@ fn resync(
 }
 
 /// Whether both lists hold the same ops from these indices to their end.
-fn tails_match(previous: &DisplayList, i: usize, current: &DisplayList, j: usize) -> bool {
+fn tails_match(
+    previous: &DisplayList,
+    previous_keys: &[u64],
+    i: usize,
+    current: &DisplayList,
+    current_keys: &[u64],
+    j: usize,
+) -> bool {
     let (left, right) = (&previous.items, &current.items);
     i <= left.len()
         && j <= right.len()
         && left.len() - i == right.len() - j
-        && left[i..].iter().zip(&right[j..]).all(|(a, b)| a == b)
+        && (i..left.len()).zip(j..right.len()).all(|(a, b)| {
+            same_op(
+                &left[a],
+                key_at(previous_keys, a),
+                &right[b],
+                key_at(current_keys, b),
+            )
+        })
+}
+
+/// The pixel identity of an op, when the op carries pixels of its own.
+///
+/// Two images are the same picture when they come from the same decoded source
+/// at the same size and byte length; comparing the bytes themselves would walk
+/// every pixel of every image on every frame, which is what a diff must not do.
+/// An image re-fetched under the same source, size and length would go
+/// unnoticed — inline SVG and data URLs are keyed by their own markup, so they
+/// cannot hit that case.
+fn image_key(src: &str, width: u32, height: u32, len: usize) -> u64 {
+    // FNV-1a over the source, then the shape: both cheap and stable per frame.
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in src.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash ^ u64::from(width).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ u64::from(height).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
+        ^ u64::try_from(len).unwrap_or(u64::MAX)
+}
+
+/// Whether two ops paint the same pixels.
+///
+/// Images are compared by their key and their geometry instead of their bytes;
+/// every other op is plain data and compares directly.
+fn same_op(
+    a: &swiftforge_display::DisplayItem,
+    a_key: u64,
+    b: &swiftforge_display::DisplayItem,
+    b_key: u64,
+) -> bool {
+    use swiftforge_display::Paint;
+    match (&a.paint, &b.paint) {
+        (
+            Paint::Image {
+                rect: ra,
+                img_width: wa,
+                img_height: ha,
+                ..
+            },
+            Paint::Image {
+                rect: rb,
+                img_width: wb,
+                img_height: hb,
+                ..
+            },
+        ) => {
+            a.node == b.node
+                && a.clip == b.clip
+                && ra == rb
+                && wa == wb
+                && ha == hb
+                && a_key == b_key
+        }
+        _ => a == b,
+    }
+}
+
+/// The key of the item at `index`, with `0` for ops that carry none.
+fn key_at(keys: &[u64], index: usize) -> u64 {
+    keys.get(index).copied().unwrap_or(0)
 }
 
 /// The smallest rect containing both, for the union above.
@@ -291,6 +378,9 @@ pub struct InteractivePage {
     /// Scrolling re-translates and re-rasterizes this instead of re-running
     /// style and layout.
     display_list: Option<DisplayList>,
+    /// The pixel identity of each op of `display_list` (`0` when it carries no
+    /// pixels), so the frame diff never walks an image's bytes.
+    display_keys: Vec<u64>,
     /// Scroll offset currently baked into `display_list`.
     list_scroll: f32,
     /// Viewport size `display_list` was laid out for.
@@ -391,6 +481,7 @@ impl InteractivePage {
             max_nodes: 100_000,
             text_runs: Vec::new(),
             display_list: None,
+            display_keys: Vec::new(),
             list_scroll: 0.0,
             list_viewport: (0, 0),
             scroll_pending: 0.0,
@@ -1704,6 +1795,7 @@ impl InteractivePage {
         // over its pixels instead of starting from an empty canvas.
         let previous_canvas = self.last_canvas.take();
         let previous_list = self.display_list.take();
+        let previous_keys = std::mem::take(&mut self.display_keys);
         // A frame ends the load's pumping: hand the document a fresh timer
         // allowance, so a page that stays up keeps its animations and handlers
         // instead of running dry once the load has spent its thousand fires.
@@ -1807,8 +1899,14 @@ impl InteractivePage {
         // display list composites their pixels in tree order below.
         self.sync_frames(&root);
         let mut list = build_display_list_with(&root, &self.frame_paints());
+        let mut keys = vec![0u64; list.items.len()];
         // Emit images from <img> elements backed by cached decoded RGBA.
-        add_image_paints(&root, &mut list);
+        add_image_paints(&root, &mut list, &mut keys);
+        debug_assert_eq!(
+            keys.len(),
+            list.items.len(),
+            "every op needs its key: the diff reads them by index"
+        );
         self.display_items = list.items.len();
         // Full content height drives the host scroll range; never smaller than
         // the viewport (so there is nothing to scroll when content fits).
@@ -1841,7 +1939,8 @@ impl InteractivePage {
         }
         if let Some((mut canvas, old)) = damaged {
             marks[3] = std::time::Instant::now();
-            self.frame_damage = changed_region(&old, &list, scale, pw, ph);
+            self.frame_damage =
+                changed_region(&old, &previous_keys, &list, &keys, scale, pw, ph);
             if let Some(region) = self.frame_damage {
                 canvas.clear_rect(region);
                 canvas.damage = Some(region);
@@ -1849,6 +1948,7 @@ impl InteractivePage {
                 paint_without_text(&mut canvas, &list);
             }
             self.display_list = Some(list);
+            self.display_keys = keys;
             self.last_canvas = Some(canvas);
             self.last_canvas_scroll = 0.0;
             self.frame_stages = FrameStages {
@@ -1863,6 +1963,7 @@ impl InteractivePage {
         // so the next frame must not be built by shifting the previous one.
         self.frame_damage = None;
         self.display_list = Some(list);
+        self.display_keys = keys;
         self.last_canvas = None;
         marks[3] = std::time::Instant::now();
         // `redraw` paints and leaves its own raster time in `frame_stages`; the
@@ -2304,6 +2405,7 @@ fn retarget_image_src(b: &mut swiftforge_layout::LayoutBox, id: swiftforge_dom::
 fn add_image_paints(
     root: &swiftforge_layout::LayoutBox,
     list: &mut swiftforge_display::DisplayList,
+    keys: &mut Vec<u64>,
 ) {
     let mut stack = vec![root];
     while let Some(b) = stack.pop() {
@@ -2315,6 +2417,7 @@ fn add_image_paints(
                     if px.chunks(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0) {
                         continue;
                     }
+                    keys.push(image_key(&b.image_src, *w, *h, px.len()));
                     list.items.push(swiftforge_display::DisplayItem {
                         node: b.node.0,
                         clip: None,
