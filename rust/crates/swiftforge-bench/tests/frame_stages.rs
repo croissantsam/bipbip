@@ -53,6 +53,21 @@ d.setAttribute('style', window.__tick\
   : 'display:block;width:40px;height:20px;background:#0000ff');\
 'ok'";
 
+/// A box inserted and removed inside the first card: no layout outside that box
+/// moves, but every later op shifts by one index, which is what a diff that
+/// compares indices only would report as the whole document changing.
+const TICK_INSERT: &str = "\
+var c = document.getElementById('sf-ins');\
+if (c) {\
+  c.parentNode.removeChild(c);\
+} else {\
+  c = document.createElement('div');\
+  c.id = 'sf-ins';\
+  c.setAttribute('style', 'display:block;width:40px;height:20px;background:#ff0000');\
+  document.getElementById('card0').appendChild(c);\
+}\
+'ok'";
+
 /// The real Google home page (287 KB of markup), inline scripts off.
 fn google_page() -> InteractivePage {
     let mut page = InteractivePage::new(
@@ -75,8 +90,9 @@ fn cards_page(cards: usize) -> InteractivePage {
     for i in 0..cards {
         let c1 = format!("{:02x}{:02x}ff", (i * 37) % 200 + 30, (i * 91) % 200 + 30);
         let c2 = format!("ff{:02x}{:02x}", (i * 53) % 200 + 30, (i * 17) % 200 + 30);
+        let id = if i == 0 { " id=\"card0\"" } else { "" };
         html.push_str(&format!(
-            "<div style=\"display:inline-block;width:118px;height:150px;margin:4px;\
+            "<div{id} style=\"display:inline-block;width:118px;height:150px;margin:4px;\
              background:linear-gradient(160deg,#{c1},#{c2});border:1px solid #d0d0d5;\
              border-radius:12px;box-shadow:0 2px 6px rgba(0,0,0,0.18)\"></div>"
         ));
@@ -119,7 +135,18 @@ fn damaged_equals_full(page: &mut InteractivePage, label: &str, tick: &str) {
     );
 }
 
-fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, early: bool) {
+/// Where the changed op is expected to sit in paint order.
+#[derive(Clone, Copy)]
+enum Position {
+    /// The first ops of the list.
+    First,
+    /// Near the front, with the rest of the document after it.
+    FirstInserted,
+    /// The last op of the list.
+    Last,
+}
+
+fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, position: Position) {
     page.set_device_scale(scale);
     // Warm-up: the stylesheet cache and the image cache are cold on frame one.
     let _ = page.render();
@@ -153,16 +180,26 @@ fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, early
     );
     // Where the changed op sits in paint order, and how much of the canvas the
     // frame actually repainted.
-    if early {
-        assert!(
+    match position {
+        Position::First => assert!(
             last_diff <= 1,
-            "{label}: the changed box must be painted before the rest of the list, it is item {last_diff}"
-        );
-    } else {
-        assert!(
+            "{label}: the changed op must be painted before the rest of the list, it is item {last_diff}"
+        ),
+        Position::FirstInserted => {
+            assert!(
+                last_diff <= 8,
+                "{label}: the inserted op must be near the front, it is item {last_diff}"
+            );
+            assert!(
+                last_len - last_diff > 100,
+                "{label}: only {} ops follow the inserted one",
+                last_len - last_diff
+            );
+        }
+        Position::Last => assert!(
             last_diff + 1 >= last_len,
-            "{label}: the changed box must be the last op of the list, it is item {last_diff} of {last_len}"
-        );
+            "{label}: the changed op must be the last of the list, it is item {last_diff} of {last_len}"
+        ),
     }
     let canvas = page.canvas().expect("a rendered frame");
     let (cw, ch) = (canvas.width, canvas.height);
@@ -202,22 +239,22 @@ fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, early
 
 #[test]
 fn card_grid_frame_stages() {
-    measure(cards_page(360), "cards", 1.0, TICK_LAST_FIXED, false);
+    measure(cards_page(360), "cards", 1.0, TICK_LAST_FIXED, Position::Last);
 }
 
 #[test]
 fn card_grid_frame_stages_at_2x() {
-    measure(cards_page(360), "cards 2x", 2.0, TICK_LAST_FIXED, false);
+    measure(cards_page(360), "cards 2x", 2.0, TICK_LAST_FIXED, Position::Last);
 }
 
 #[test]
 fn card_grid_early_frame_stages() {
-    measure(cards_page(360), "cards early", 1.0, TICK_FIRST, true);
+    measure(cards_page(360), "cards early", 1.0, TICK_FIRST, Position::First);
 }
 
 #[test]
 fn card_grid_early_frame_stages_at_2x() {
-    measure(cards_page(360), "cards early 2x", 2.0, TICK_FIRST, true);
+    measure(cards_page(360), "cards early 2x", 2.0, TICK_FIRST, Position::First);
 }
 
 // The Google fixture runs past the fold, so a block appended at the end of it is
@@ -227,10 +264,20 @@ fn card_grid_early_frame_stages_at_2x() {
 
 #[test]
 fn google_early_frame_stages() {
-    measure(google_page(), "google early", 1.0, TICK_FIRST, true);
+    measure(google_page(), "google early", 1.0, TICK_FIRST, Position::First);
 }
 
 #[test]
 fn google_early_frame_stages_at_2x() {
-    measure(google_page(), "google early 2x", 2.0, TICK_FIRST, true);
+    measure(google_page(), "google early 2x", 2.0, TICK_FIRST, Position::First);
+}
+
+#[test]
+fn card_grid_insert_frame_stages() {
+    measure(cards_page(360), "cards insert", 1.0, TICK_INSERT, Position::FirstInserted);
+}
+
+#[test]
+fn card_grid_insert_frame_stages_at_2x() {
+    measure(cards_page(360), "cards insert 2x", 2.0, TICK_INSERT, Position::FirstInserted);
 }
