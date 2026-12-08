@@ -302,9 +302,9 @@ fn the_periodic_prune_keeps_up_with_a_churning_heap() {
 
 /// The other half of the prune's job: containers dropped all at once leave only
 /// old handles, which the rotating sweep reaches instead of the tail. The probe
-/// measures 1 M of them cleared in 520 000 allocations with no pass and 440 000
-/// with the default policy, i.e. a couple of allocations per dropped handle; this
-/// pins the rate on a set small enough to run in a test.
+/// measures 1 M of them cleared in 80 000 allocations with no pass and 60 000
+/// with the default policy, i.e. a few allocations per dropped handle; this pins
+/// the rate on a set small enough to run in a test.
 #[test]
 fn the_rotating_sweep_clears_handles_dropped_in_one_go() {
     gc::set_stress(false);

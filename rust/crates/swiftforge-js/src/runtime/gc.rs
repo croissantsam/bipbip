@@ -459,14 +459,17 @@ const MAX_EDGES_PER_NODE: usize = 16_384;
 /// handles behind is megabytes of RSS for nothing. Each tick visits the entries
 /// added since the previous one plus [`SWEEP_PER_TICK`] from the rotating cursor,
 /// so the cost is one `Weak::strong_count` per allocation at worst, whatever the
-/// size of the registry.
-const PRUNE_EVERY: u64 = 4_096;
+/// size of the registry. The tail batch is what a tick costs when nothing is
+/// dead, and at 4 096 it alone floored the tick at 0.12–0.14 ms — above the
+/// ~0.1 ms budget — so the tick is eight times more frequent and visits an eighth
+/// as many new handles each time.
+const PRUNE_EVERY: u64 = 512;
 
 /// Positions the periodic prune visits from the rotating cursor when it has no
 /// backlog, so a container that dies long after it was allocated is still reached.
-/// Small on purpose: the tail visits are what keep the shells of a churning heap
-/// from piling up.
-const SWEEP_PER_TICK: usize = 1_024;
+/// A quarter position per allocation divided into a tick, so making the tick more
+/// frequent does not multiply the sweep work a steady heap pays.
+const SWEEP_PER_TICK: usize = 128;
 
 /// The rotating window grows with `backlog / BACKLOG_DIVISOR`, i.e. it spends in
 /// proportion to what it is behind on. Four, so a backlog is cleared in a few
@@ -477,10 +480,10 @@ const BACKLOG_DIVISOR: usize = 4;
 /// [`PRUNE_EVERY`]. This runs inside an allocation, so the cap is what keeps a
 /// mass drop from turning into a pause. Measured with `gc_probe drop 1000000`
 /// (`SF_GC_THRESHOLD=1000000000`, no passes): the tick visits 4 096 sweep
-/// positions plus 4 096 tail ones and costs ~0.1 ms, and a million dropped
-/// handles clear in ~520 000 allocations. At 16 384 the tick cost ~250 µs; at
-/// 2 048 the window still cost ~80 µs because the tail dominates it, and
-/// clearing took twice the allocations. `SF_GC_SWEEP` overrides it.
+/// positions plus at most 512 tail ones and averages ~0.1 ms (stable: 3.9 µs),
+/// and a million dropped handles clear in ~80 000 allocations. At 8 192 the tick
+/// averages ~185 µs and clears in 40 000; at 2 048 it averages ~47 µs and needs
+/// 140 000. `SF_GC_SWEEP` overrides it.
 const MAX_SWEEP_PER_TICK: usize = 4_096;
 
 thread_local! {
