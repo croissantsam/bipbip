@@ -486,3 +486,29 @@ régime stable, 721 µs et 293 µs observés) sans coût de débit mesurable
 structurel : des `Rc` boxes en slab/pool (étape 3 de l'ADR 0042), donc plus rien
 à libérer. En attendant, le chiffre est publié dans `gc.md` : un pic de ~10 ms
 par drop de 1 M, tick du registre < 120 µs.
+
+### mimalloc et le drain par passes (2026-12-07, suite)
+
+Nouveau scénario `drain <n>` : le même drop, mais vidé par `gc::collect_slice`
+(48 passes, une ligne par passe). libmalloc : la pire passe est **7,8 ms**, la
+passe qui fait passer le cumul de handles libérés à ~320 000, là où le RSS tombe
+de 821 à 790 MB. Le pic ne dépend donc pas du code qui libère mais du volume
+déjà libéré — même seuil que le tick du balayage.
+
+mimalloc (feature optionnelle `mimalloc` du crate, `#[global_allocator]` dans
+l'exemple seulement) :
+
+| 1 M lâché, puis churn 1 M | libmalloc | mimalloc |
+|---|---|---|
+| pire tick de balayage | 8 898–10 035 µs | **152 µs** |
+| dont libération | 8 874–10 010 µs | 76 µs |
+| pire passe de drain | 7 800 µs | **500 µs** |
+| RSS après le drop | 821 MB puis 790 | 804 MB, plat |
+| phase drop, ns/allocation | 356 | 172 |
+| churn 1 M 6 s, allocations | 18,16 M | **23,88 M** (+31 %) |
+| churn, tick moyen / max | 5,2 / 88 µs | 2,2 / 109 µs |
+
+Conclusion : le pic disparaît et le débit monte de 31 % — dépendance gardée, en
+feature optionnelle (le graphe par défaut du moteur ne bouge pas, seul le probe
+l'active). Reste à la charge de l'hôte de choisir son allocateur ; le pool de
+l'ADR 0042 reste le correctif qui ne dépend pas de ce choix.

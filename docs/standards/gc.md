@@ -260,9 +260,13 @@ It follows the volume freed, not the window or the heap:
 | 1 000 000 | 8 944–10 035 µs | 8 543–10 010 µs |
 
 and it needs the mass drop rather than a big heap: `churn 1000000 6` runs 38 967
-ticks on a million live containers with a longest tick of 67 µs. It is also
-independent of the window — the same 7–10 ms at caps 1 024–16 384 and ticks
-512–4 096 — and of the setting of `MallocNanoZone` and `MallocScribble`:
+ticks on a million live containers with a longest tick of 67 µs. The same one-off
+lands in a `collect_slice` pass when the drop is drained by passes instead of the
+sweep — the longest of the 48 passes is 7.8 ms, at the pass that takes the
+cumulative count of released handles past ~320 000, where the RSS drops 821 →
+790 MB — so who frees the box does not matter, how much has been freed does. It
+is also independent of the window (the same 7–10 ms at caps 1 024–16 384 and
+ticks 512–4 096) and of `MallocNanoZone` and `MallocScribble`:
 
 | Setting | Longest sweep tick | of which release |
 |---|---|---|
@@ -272,18 +276,43 @@ independent of the window — the same 7–10 ms at caps 1 024–16 384 and tick
 | `MallocSpaceEfficient=1` | 4 445 µs | 4 370 µs |
 | **`MallocLargeCache=0`** | **259 µs** | **221 µs** |
 
-That identifies it: macOS libmalloc draining memory it had cached from the freed
-boxes, once enough of it has come back. It cannot be removed from inside the
-registry — the handle has to be released for the container's memory to come
-back, the release is the work, and the cost lands once whatever batches it is
-split into. What it can be is circumscribed: a host that sets
-`MallocLargeCache=0` in its process removes it (and the stable-phase outliers —
-721 µs and 293 µs in two of these runs — with it) at no measurable throughput
-cost: `churn 1000000 6` does 17.98 M allocations with the cache and 17.78 M
-without, inside run-to-run noise. A slab or pooled `Rc` box (ADR 0042 step 3's
-heap) is the structural fix — no allocation to free, no allocator event. Until
-then the number is published rather than claimed away: one ~10 ms release per
-million-handle mass drop, while the registry's own tick stays under 120 µs and
+That identifies it: macOS libmalloc returning memory it had cached from the freed
+boxes, once about 320 000 of them (~30 MB) have come back. It cannot be removed
+from inside the registry — the handle has to be released for the container's
+memory to come back, the release is the work, and the cost lands once, at that
+volume, whatever batches the release is split into. What it can be is
+circumscribed from outside the engine: a host that sets `MallocLargeCache=0` in
+its process removes it (and the stable-phase outliers — 721 µs and 293 µs in two
+of these runs — with it) at no measurable throughput cost, `churn 1000000 6`
+doing 17.98 M allocations with the cache and 17.78 M without, inside run-to-run
+noise.
+
+#### Another allocator removes it, and is faster
+
+The probe can be linked against mimalloc (`--features mimalloc` puts a
+`#[global_allocator] static ALLOC: mimalloc::MiMalloc` in the example; the engine
+keeps no allocator of its own), and the event disappears outright:
+
+| 1 M drop, then 1 M live churn | libmalloc | mimalloc |
+|---|---|---|
+| longest sweep tick | 8 898–10 035 µs | **152 µs** |
+| of which release | 8 874–10 010 µs | 76 µs |
+| longest `collect_slice` pass (drain) | 7 800 µs | **500 µs** |
+| RSS after the drop | 821 MB, 790 MB after the release | 804 MB, flat |
+| drop phase, ns per allocation | 356 | 172 |
+| `churn 1000000 6`: allocations | 18.16 M | **23.88 M** (+31 %) |
+| `churn 1000000 6`: mean / longest tick | 5.2 / 88 µs | 2.2 / 109 µs |
+
+So the ~10 ms is not the registry's work by any reading, and the engine does not
+have to live with it: a host that links mimalloc as its global allocator gets the
+release spread over its own batches, 31 % more allocation throughput on the same
+program, and never holds the 31 MB libmalloc parks behind its cache. The cost is
+one optional dependency in the probe build, not in the engine's default graph
+(`swiftforge-js`'s `mimalloc` feature). A slab or pooled `Rc` box (ADR 0042 step
+3's heap) would remove the allocation itself, and is the fix that does not depend
+on the host choosing an allocator. Until one of the two is in place the number is
+published rather than claimed away: one ~10 ms release per million-handle mass
+drop under libmalloc, while the registry's own tick stays under 120 µs and
 `gc::tick_ceiling()` still bounds what it visits.
 
 ```sh
@@ -293,6 +322,10 @@ SF_GC_THRESHOLD=1000000000 SF_GC_SWEEP=2048 cargo run --release -p swiftforge-js
 # split the longest tick into its walk and its release
 SF_GC_STATS=1 SF_GC_THRESHOLD=1000000000 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
 MallocLargeCache=0 SF_GC_STATS=1 SF_GC_THRESHOLD=1000000000 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
+# the same drop drained by bounded passes, and the same run under mimalloc
+SF_GC_THRESHOLD=1000000000 cargo run --release -p swiftforge-js --example gc_probe -- drain 1000000
+cargo run --release -p swiftforge-js --example gc_probe --features mimalloc -- drop 1000000
+cargo run --release -p swiftforge-js --example gc_probe --features mimalloc -- churn 1000000 6
 ```
 
 ## Pause
