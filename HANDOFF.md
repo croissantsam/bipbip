@@ -416,3 +416,12 @@ Non-régressions : churn 1 M / 12 s **+5 488 KB** (1 003 647 handles pour
 
 Knobs : `SF_GC_SWEEP` (plafond du balayage), `gc::prune_stats()`,
 `gc::reset_prune_stats()`, `gc::allocated()`.
+
+Suivi : la borne est maintenant figée par
+`tests/gc.rs::the_prune_tick_never_visits_more_than_its_ceiling` — après un drop,
+`prune_stats().visited_max` reste sous `gc::tick_ceiling()` (plafond + les
+4 096 de queue + les 3 positions du minimum par vecteur). Relecture de
+l'instrumentation : `visited_last` et `nanos_last` étaient écrits et jamais lus,
+supprimés ; les deux colonnes d'élagage des lignes tous les 500 000 (échantillon
+d'un seul lot, redondant avec `sweep_batch` et `PHASE`), aussi. 13 tests GC verts
+(normal et stress), 252 tests du crate verts, `cargo check --workspace` propre.

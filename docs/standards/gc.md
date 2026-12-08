@@ -206,7 +206,11 @@ What the cap buys, same run, `SF_GC_SWEEP=<n>`:
 Sweep phase wall time is the mean ns per container times the containers, i.e.
 what the churn-rate allocation spends before the shells are gone. The total prune
 work barely moves (25 ms at 16 384, 35 ms at 4 096, 53 ms at 1 024): what the
-smaller window changes is where it lands. 4 096 is the knee — the tick is the
+smaller window changes is where it lands. The bound is pinned rather than
+observed: `tests/gc.rs::the_prune_tick_never_visits_more_than_its_ceiling`
+asserts that after a mass drop no tick exceeds `gc::tick_ceiling()` — the sweep
+ceiling, the 4 096 tail handles, and the per-vector minimum's three extra
+positions. 4 096 is the knee — the tick is the
 sweep window plus the tail's up-to-4 096 handles, and the tail alone costs
 ~0.1 ms, so 2 048 halves the worst window and doubles the allocations the drop
 waits for with almost no tick gain; 1 024 doubles them again. Above it, 8 192 and
