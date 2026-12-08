@@ -68,6 +68,19 @@ if (c) {\
 }\
 'ok'";
 
+/// A box inserted and removed under a sticky header, in the strip just below it.
+const TICK_STICKY: &str = "\
+var c = document.getElementById('sf-sticky-tick');\
+if (c) {\
+  c.parentNode.removeChild(c);\
+} else {\
+  c = document.createElement('div');\
+  c.id = 'sf-sticky-tick';\
+  c.setAttribute('style', 'display:block;width:40px;height:20px;background:#ff0000');\
+  document.getElementById('host').appendChild(c);\
+}\
+'ok'";
+
 /// The real Google home page (287 KB of markup), inline scripts off.
 fn google_page() -> InteractivePage {
     let mut page = InteractivePage::new(
@@ -103,6 +116,31 @@ fn cards_page(cards: usize) -> InteractivePage {
         Viewport {
             width: 1280.0,
             height: 900.0,
+        },
+    )
+}
+
+/// A sticky header over a document taller than the viewport. The header's ops
+/// sit in the middle of the list and do not move with the content, so a damaged
+/// frame has to leave them exactly as a full repaint would.
+fn sticky_page() -> InteractivePage {
+    let mut html = String::from(
+        "<body style=\"margin:0;background:#f5f5f7\">\
+         <div style=\"position:sticky;top:0;height:40px;background:#333\"></div>\
+         <div id=\"host\" style=\"height:60px;background:#e8e8ee\"></div>",
+    );
+    for i in 0..80u32 {
+        let shade = 200 + (i * 7) % 55;
+        html.push_str(&format!(
+            "<div style=\"height:24px;background:#{shade:02x}{shade:02x}f0\"></div>"
+        ));
+    }
+    html.push_str("</body>");
+    InteractivePage::new(
+        &html,
+        Viewport {
+            width: 800.0,
+            height: 600.0,
         },
     )
 }
@@ -144,6 +182,8 @@ enum Position {
     FirstInserted,
     /// The last op of the list.
     Last,
+    /// Anywhere: only the pixels and the damage are asserted.
+    Anywhere,
 }
 
 fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, position: Position) {
@@ -200,6 +240,7 @@ fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, posit
             last_diff + 1 >= last_len,
             "{label}: the changed op must be the last of the list, it is item {last_diff} of {last_len}"
         ),
+        Position::Anywhere => {}
     }
     let canvas = page.canvas().expect("a rendered frame");
     let (cw, ch) = (canvas.width, canvas.height);
@@ -280,4 +321,14 @@ fn card_grid_insert_frame_stages() {
 #[test]
 fn card_grid_insert_frame_stages_at_2x() {
     measure(cards_page(360), "cards insert 2x", 2.0, TICK_INSERT, Position::FirstInserted);
+}
+
+#[test]
+fn sticky_header_frame_stages() {
+    measure(sticky_page(), "sticky", 1.0, TICK_STICKY, Position::Anywhere);
+}
+
+#[test]
+fn sticky_header_frame_stages_at_2x() {
+    measure(sticky_page(), "sticky 2x", 2.0, TICK_STICKY, Position::Anywhere);
 }
