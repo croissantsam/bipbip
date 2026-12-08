@@ -21,6 +21,12 @@ use std::time::{Duration, Instant};
 
 use swiftforge_js::{Context, GcStats, Interpreter, Value};
 
+// `--features mimalloc` swaps the system allocator for mimalloc, to measure the
+// one-off release of a mass drop against libmalloc.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 struct Ctx {
     _log: Rc<RefCell<Vec<String>>>,
 }
@@ -111,6 +117,7 @@ fn main() {
         "pause" => pause(n),
         "churn" => churn(n, args.get(3).and_then(|s| s.parse().ok()).unwrap_or(10.0)),
         "drop" => drop_all(n),
+        "drain" => drain(n),
         "leak" | "control" => run_program(&scenario, n, if scenario == "control" { CONTROL } else { LEAK }),
         other => {
             eprintln!(
@@ -403,6 +410,67 @@ fn drop_all(live: usize) {
     };
     report_phase("sweep", &sweep);
     report_phase("stable", &stable);
+    print_stats("stats", &interp.gc_stats());
+}
+
+/// The same mass drop, drained by bounded passes (`gc::collect_slice`) instead of
+/// the rotating sweep: every pass prunes its own window of the registry, so the
+/// `Rc` boxes are released there. One line per pass answers whether the allocator's
+/// one-off follows the volume freed or the code that frees it.
+fn drain(live: usize) {
+    use swiftforge_js::runtime::gc;
+
+    let mut interp = interp();
+    let build = format!("var live = []; for (let i = 0; i < {live}; i++) live.push({{ tag: i }});");
+    interp
+        .run(&swiftforge_js::parse(&build).expect("parse"))
+        .expect("build");
+    let _ = interp.gc_stats();
+    let held = gc::tracked()[0];
+    interp
+        .run(&swiftforge_js::parse("live = null;").expect("parse"))
+        .expect("drop");
+    println!("scenario=drain live={live} handles={held} base_rss_kb={}", rss_kb());
+    println!("pass,ms,examined,handles_before,handles_after,freed,rss_kb");
+
+    let mut worst_ms = 0.0f64;
+    let mut worst_pass = 0usize;
+    let mut worst_handles = 0usize;
+    let mut worst_freed = 0usize;
+    let mut freed = 0usize;
+    let mut stale = 0usize;
+    let mut pass = 0usize;
+    loop {
+        let before = gc::tracked()[0];
+        let started = Instant::now();
+        let stats = gc::collect_slice();
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let after = gc::tracked()[0];
+        freed += before - after;
+        println!(
+            "{pass},{ms:.1},{},{before},{after},{freed},{}",
+            stats.examined,
+            rss_kb()
+        );
+        if ms > worst_ms {
+            worst_ms = ms;
+            worst_pass = pass;
+            worst_handles = before;
+            worst_freed = freed;
+        }
+        pass += 1;
+        // Nothing left to prune: two windows in a row found no dead handle. The
+        // global built-ins stay live, so the count never reaches zero.
+        stale = if after == before { stale + 1 } else { 0 };
+        if stale >= 2 || pass > 2_000 {
+            break;
+        }
+    }
+    println!(
+        "FINAL passes={pass} worst_ms={worst_ms:.1} worst_pass={worst_pass} \
+         handles_before_worst={worst_handles} freed_before_worst={worst_freed} handles_left={}",
+        gc::tracked()[0]
+    );
     print_stats("stats", &interp.gc_stats());
 }
 

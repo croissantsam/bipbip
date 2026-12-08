@@ -8,9 +8,15 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# Opt-in, for the probe: the engine does not depend on an allocator.
+mimalloc = ["dep:mimalloc"]
+
 [dependencies]
 swiftforge-dom = { path = "../swiftforge-dom" }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
+mimalloc = { version = "0.1", optional = true }
 
 [dev-dependencies]
 swiftforge-html = { path = "../swiftforge-html" }
