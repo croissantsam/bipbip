@@ -19,15 +19,33 @@ use swiftforge_page::{FrameStages, InteractivePage, Viewport};
 const GOOGLE_HTML: &str = include_str!("google_home.html");
 const FRAMES: usize = 10;
 
-/// Add a small block once, then flip its colour: a local change that still has
-/// to repaint, without touching layout outside its own box.
-const TICK: &str = "\
-var d = document.getElementById('sf-tick');\
+/// The same box, appended last but pinned to the viewport corner: the card grid
+/// is taller than the viewport, and a block added at the end of it would be
+/// off-screen (the engine repaints nothing at all for that, correctly).
+const TICK_LAST_FIXED: &str = "\
+var d = document.getElementById('sf-tick-fixed');\
 if (!d) {\
   d = document.createElement('div');\
-  d.id = 'sf-tick';\
-  d.setAttribute('style', 'display:block;width:40px;height:20px;background:#ff0000');\
+  d.id = 'sf-tick-fixed';\
+  d.setAttribute('style', 'position:fixed;right:8px;bottom:8px;width:40px;height:20px;background:#ff0000');\
   document.body.appendChild(d);\
+}\
+window.__tick = !window.__tick;\
+d.setAttribute('style', window.__tick\
+  ? 'position:fixed;right:8px;bottom:8px;width:40px;height:20px;background:#ff0000'\
+  : 'position:fixed;right:8px;bottom:8px;width:40px;height:20px;background:#0000ff');\
+'ok'";
+
+/// The same box, inserted as the first child of `<body>`: every other op of the
+/// page is painted after it, so a rule that widened the damage to "all of what
+/// follows the first difference" would repaint the whole document.
+const TICK_FIRST: &str = "\
+var d = document.getElementById('sf-tick-early');\
+if (!d) {\
+  d = document.createElement('div');\
+  d.id = 'sf-tick-early';\
+  d.setAttribute('style', 'display:block;width:40px;height:20px;background:#ff0000');\
+  document.body.insertBefore(d, document.body.firstChild);\
 }\
 window.__tick = !window.__tick;\
 d.setAttribute('style', window.__tick\
@@ -77,8 +95,8 @@ fn cards_page(cards: usize) -> InteractivePage {
 /// empty canvas. The resize is how the test forces the full path: one pixel
 /// wider invalidates the previous canvas, and coming back re-lays out the same
 /// document at the same size.
-fn damaged_equals_full(page: &mut InteractivePage, label: &str) {
-    page.run_script(TICK).expect("toggle the tick box");
+fn damaged_equals_full(page: &mut InteractivePage, label: &str, tick: &str) {
+    page.run_script(tick).expect("toggle the tick box");
     let _ = page.render();
     let damaged = page.canvas().expect("a damaged frame").pixels.clone();
     let viewport = page.viewport();
@@ -101,28 +119,61 @@ fn damaged_equals_full(page: &mut InteractivePage, label: &str) {
     );
 }
 
-fn measure(mut page: InteractivePage, label: &str, scale: f32) {
+fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, early: bool) {
     page.set_device_scale(scale);
     // Warm-up: the stylesheet cache and the image cache are cold on frame one.
     let _ = page.render();
-    page.run_script(TICK).expect("the tick box");
+    page.run_script(tick).expect("the tick box");
     let _ = page.render();
     let mut before = page.display_list().cloned().expect("a display list");
     let mut stages: Vec<FrameStages> = Vec::with_capacity(FRAMES);
     let mut changed = 0;
+    let mut last_diff = 0;
+    let mut last_len = 0;
     for _ in 0..FRAMES {
-        page.run_script(TICK).expect("toggle the tick box");
+        page.run_script(tick).expect("toggle the tick box");
         let _ = page.render();
         let now = page.display_list().cloned().expect("a display list");
         if now.items != before.items {
             changed += 1;
         }
+        last_diff = now
+            .items
+            .iter()
+            .zip(before.items.iter())
+            .position(|(a, b)| a != b)
+            .unwrap_or(now.items.len().min(before.items.len()));
+        last_len = now.items.len();
         before = now;
         stages.push(page.last_frame_stages());
     }
     assert_eq!(
         changed, FRAMES,
         "{label}: every frame must change the display list, or the numbers measure nothing"
+    );
+    // Where the changed op sits in paint order, and how much of the canvas the
+    // frame actually repainted.
+    if early {
+        assert!(
+            last_diff <= 1,
+            "{label}: the changed box must be painted before the rest of the list, it is item {last_diff}"
+        );
+    } else {
+        assert!(
+            last_diff + 1 >= last_len,
+            "{label}: the changed box must be the last op of the list, it is item {last_diff} of {last_len}"
+        );
+    }
+    let canvas = page.canvas().expect("a rendered frame");
+    let (cw, ch) = (canvas.width, canvas.height);
+    let damage = page
+        .last_damage()
+        .expect("a mutation frame repaints a narrowed region");
+    let area = damage.width * damage.height;
+    assert!(
+        area < (cw * ch) as f32 * 0.01,
+        "{label}: repainted {area} of {} device pixels",
+        cw * ch
     );
     let median = |f: fn(&FrameStages) -> f64| {
         let mut values: Vec<f64> = stages.iter().map(f).collect();
@@ -136,32 +187,50 @@ fn measure(mut page: InteractivePage, label: &str, scale: f32) {
     let total = cascade + layout + display + raster;
     assert!(total > 0.0, "{label}: the stage marks must measure something");
     println!(
-        "{label:12} n={FRAMES} cascade {cascade:6.2} ms ({:3.0}%) | layout {layout:5.2} ms ({:3.0}%) | \
-         display {display:5.2} ms ({:3.0}%) | raster {raster:6.2} ms ({:3.0}%) | total {total:6.2} ms",
+        "{label:16} n={FRAMES} cascade {cascade:6.2} ms ({:3.0}%) | layout {layout:5.2} ms ({:3.0}%) | \
+         display {display:5.2} ms ({:3.0}%) | raster {raster:6.2} ms ({:3.0}%) | total {total:6.2} ms | \
+         damage {:.0}x{:.0} px",
         100.0 * cascade / total,
         100.0 * layout / total,
         100.0 * display / total,
         100.0 * raster / total,
+        damage.width,
+        damage.height,
     );
-    damaged_equals_full(&mut page, label);
+    damaged_equals_full(&mut page, label, tick);
 }
 
 #[test]
 fn card_grid_frame_stages() {
-    measure(cards_page(360), "cards", 1.0);
+    measure(cards_page(360), "cards", 1.0, TICK_LAST_FIXED, false);
 }
 
 #[test]
 fn card_grid_frame_stages_at_2x() {
-    measure(cards_page(360), "cards 2x", 2.0);
+    measure(cards_page(360), "cards 2x", 2.0, TICK_LAST_FIXED, false);
 }
 
 #[test]
-fn google_frame_stages() {
-    measure(google_page(), "google", 1.0);
+fn card_grid_early_frame_stages() {
+    measure(cards_page(360), "cards early", 1.0, TICK_FIRST, true);
 }
 
 #[test]
-fn google_frame_stages_at_2x() {
-    measure(google_page(), "google 2x", 2.0);
+fn card_grid_early_frame_stages_at_2x() {
+    measure(cards_page(360), "cards early 2x", 2.0, TICK_FIRST, true);
+}
+
+// The Google fixture runs past the fold, so a block appended at the end of it is
+// off-screen: the diff is real but the damage clamps away and the frame paints
+// nothing (`raster` 0.0, nothing to compare). Its mutation case is the box at
+// the top of the document, which is on screen.
+
+#[test]
+fn google_early_frame_stages() {
+    measure(google_page(), "google early", 1.0, TICK_FIRST, true);
+}
+
+#[test]
+fn google_early_frame_stages_at_2x() {
+    measure(google_page(), "google early 2x", 2.0, TICK_FIRST, true);
 }
