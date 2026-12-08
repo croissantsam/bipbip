@@ -321,10 +321,10 @@ first sample:
 Both heaps stay flat while 580 M and 680 M containers are reclaimed, so the
 leak's containers go in both cases and the throughput ratio is the one the churn
 showed. The one number that goes the other way is the longest collection pass:
-2.5–2.9 ms against 5.7 ms, and 11.1 ms once in the 90 s run. That is a pass, not
-the mass-drop release, and it does not grow with the run; its RSS also sits
-~0.6 MB above libmalloc's at the same point, which is allocator overhead rather
-than growth.
+2.5–2.9 ms against 5.7 ms, and 11.1 ms once in the 90 s run. The 11.1 ms turned
+out to be the host, not the collector ("The multi-millisecond pass is the
+host"); its RSS also sits ~0.6 MB above libmalloc's at the same point, which is
+allocator overhead rather than growth.
 
 So the ~10 ms is not the registry's work by any reading, and the engine does not
 have to live with it: a host that links mimalloc as its global allocator gets the
@@ -350,7 +350,60 @@ SF_GC_THRESHOLD=1000000000 cargo run --release -p swiftforge-js --example gc_pro
 cargo run --release -p swiftforge-js --example gc_probe --features mimalloc -- drop 1000000
 cargo run --release -p swiftforge-js --example gc_probe --features mimalloc -- churn 1000000 6
 cargo run --release -p swiftforge-js --example gc_probe --features mimalloc -- watch 180 /tmp/gc-watch.csv
+# every pass over 2 ms, with its phase split and (macOS) its CPU time
+SF_GC_PASS_LOG=2 cargo run --release -p swiftforge-js --example gc_probe --features mimalloc -- watch 90 /tmp/gc-watch.csv
 ```
+
+### The multi-millisecond pass is the host
+
+`pass_ms_max` cannot tell a pass that worked from a thread the OS did not run.
+`SF_GC_PASS_LOG=<ms>` prints every pass over the threshold with its phase split
+(snapshot, edges, mark, sweep, release, finish) and, on macOS, the thread's CPU
+time for it: the two clocks together say which one it was. `watch`, same 5 211
+candidates and 5 001 containers reclaimed per pass:
+
+| Run (90 s) | passes ≥ 2 ms | worst wall | worst CPU |
+|---|---|---|---|
+| mimalloc, machine busy | 37 / 40 / 37 | 7.46 ms | not measured |
+| libmalloc, machine busy | 65 | 8.39 ms | not measured |
+| mimalloc, machine quiet | 3 | 2.15 ms | 2.03 ms |
+| libmalloc, machine quiet | 24 | 42.30 ms | 3.55 ms |
+
+Over 120 s with the log at 1 ms: mimalloc 156 passes ≥ 1 ms (38 of them ≥ 2 ms),
+worst wall 5.25 ms for 2.17 ms of CPU, worst CPU 2.83 ms; libmalloc 287 (79 at
+≥ 2 ms), worst wall 7.43 ms for 1.80 ms of CPU, worst CPU 4.64 ms.
+
+The 11.10 ms never came back: its run had a compile and two shells on the same
+machine, and the same binary prints 37–40 passes over 2 ms while busy against 3
+while quiet. The giveaway is the 42.30 ms pass — 1.00 ms of CPU and 41 ms of wall
+is a thread that was not scheduled, and no allocator choice buys that back. What
+the collector itself spends, frees included, tops out at 2.83 ms under mimalloc
+and 4.64 ms under libmalloc, against the 0.4–0.5 ms of a typical pass. The frame
+budget at 60 fps is 16.7 ms, so 2.8 ms fits, and so would have the 11 ms; it
+would not fit a 120 Hz frame (8.3 ms), which is the reason to keep the outlier
+out of the collector rather than to accept it. The phases name the lever too:
+`edges` allocates one `Vec` per candidate (5 211 allocations a pass) plus the id
+map, and `sweep`/`release` free the 5 001 containers the pass reclaimed; a flat
+(CSR) edge buffer would remove the per-candidate `Vec`s if the 1–2 ms that phase
+costs ever needs to shrink.
+
+### In the app binary
+
+Production pages run in the bundled `swiftforge-renderer` child — `sf_page_create`
+always spawns one unless a debug shell allows `SF_RENDERER=in-process` — so that
+is where the allocator has to be chosen, not the shell's `swiftforge-ffi`
+staticlib. The switch is a `mimalloc` feature on `swiftforge-renderer` (optional
+dependency, `#[global_allocator]` in its `main.rs`, off by default), enabled
+where the binary is built:
+
+```sh
+cargo build --release -p swiftforge-renderer --features mimalloc --target aarch64-apple-darwin
+```
+
+That crate and `scripts/build-app.sh` belong to the renderer's owner, so the
+change is requested in `HANDOFF.md` rather than applied from this chantier. The
+engine keeps its allocator-free default: `swiftforge-js`'s `mimalloc` feature is
+opt-in and only the probe turns it on.
 
 ## Pause
 

@@ -535,3 +535,45 @@ passe, 2,5–2,9 ms contre 5,7 ms (11,1 ms une fois sur 90 s), une passe et non 
 lâcher massif, qui ne grossit pas avec la durée ; RSS ~0,6 MB au-dessus pour
 l'allocateur, pas une croissance. Proposition au binaire de l'app : oui, avec ce
 caveat de passe.
+
+### La passe de 11 ms sous mimalloc, c'est l'ordonnanceur (2026-12-08)
+
+Le caveat est levé : les 11,10 ms du `watch 90` sous mimalloc ne sont pas du
+travail. `SF_GC_PASS_LOG=<ms>` (nouveau, gaté par env) imprime pour chaque passe
+au-dessus du seuil son découpage (snapshot, edges, mark, sweep, release, finish)
+et, sur macOS, son temps CPU : les deux horloges séparent une passe qui a travaillé
+d'un thread que l'OS n'a pas exécuté. Même `watch`, 5 211 candidats et 5 001
+conteneurs récupérés par passe :
+
+| Run (90 s) | passes ≥ 2 ms | pire mur | pire CPU |
+|---|---|---|---|
+| mimalloc, machine chargée | 37 / 40 / 37 | 7,46 ms | non mesuré |
+| libmalloc, machine chargée | 65 | 8,39 ms | non mesuré |
+| mimalloc, machine calme | 3 | 2,15 ms | 2,03 ms |
+| libmalloc, machine calme | 24 | 42,30 ms | 3,55 ms |
+
+Sur 120 s avec le log à 1 ms : mimalloc 156 passes ≥ 1 ms (38 à ≥ 2 ms), pire mur
+5,25 ms pour 2,17 ms de CPU, pire CPU 2,83 ms ; libmalloc 287 (79 à ≥ 2 ms), pire
+mur 7,43 ms pour 1,80 ms de CPU, pire CPU 4,64 ms. La passe à 42,30 ms pour 1,00 ms
+de CPU est la preuve : 41 ms sans être exécuté, qu'aucun allocateur ne rachète.
+Les 11,10 ms venaient du même phénomène (ce run tournait avec un `cargo build` et
+deux shells sur la machine).
+
+Budget : 2,83 ms tient dans 16,7 ms (60 fps) et même dans 8,3 ms (120 fps) ; le
+pire CPU de libmalloc (4,64 ms) tient aussi, mais le pic de 1 M à 8,9–10 ms de
+libmalloc, non. Ce que le collecteur dépense réellement, frees compris, plafonne
+donc à 2,8 ms sous mimalloc. Les phases désignent le levier restant : `edges`
+alloue un `Vec` par candidat (5 211 allocations par passe) plus la table d'ids, et
+`sweep`/`release` libèrent les 5 001 conteneurs ; un tampon d'arêtes plat (CSR)
+enlèverait les `Vec` par candidat si ces 1–2 ms devaient diminuer.
+
+Proposition pour le binaire de l'app, hors de mon périmètre modifiable : les pages
+de production tournent dans l'enfant `swiftforge-renderer` (`sf_page_create` en
+spawn un sauf `SF_RENDERER=in-process`, réservé au debug), donc l'allocateur se
+choisit là, pas dans le staticlib `swiftforge-ffi`. Concrètement : feature
+`mimalloc` (dépendance optionnelle, défaut off) sur `swiftforge-renderer`,
+`#[global_allocator]` dans son `src/main.rs`, et `scripts/build-app.sh` qui passe
+la feature à la construction release. Ce sont les fichiers du chantier navigateur ;
+à l'arbitre de les confier à qui les possède. Gain attendu côté renderer :
+churn +17–31 %, pire passe CPU 2,8 ms au lieu de 4,6 ms, et le pic du drop de 1 M
+qui passe de 8,9–10 ms à 152 µs.
