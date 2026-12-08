@@ -77,23 +77,48 @@ fn changed_region(
     width: usize,
     height: usize,
 ) -> Option<Rect> {
-    let shared = previous.items.len().min(current.items.len());
     let mut union: Option<Rect> = None;
-    for i in 0..shared {
-        if previous.items[i] == current.items[i] {
-            continue;
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < previous.items.len() || j < current.items.len() {
+        match (previous.items.get(i), current.items.get(j)) {
+            (Some(a), Some(b)) if a == b => {
+                i += 1;
+                j += 1;
+            }
+            (Some(a), Some(b)) => {
+                // An item present on one side only shifts every later index, so
+                // a plain item-by-item walk would call the whole rest of the
+                // document changed. If the two tails line up after skipping a
+                // few items on exactly one side, only the skipped ones are new
+                // or gone.
+                if let Some((ni, nj)) = resync(previous, i, current, j) {
+                    for item in &previous.items[i..ni] {
+                        union = grow(union, paint_bounds(&item.paint));
+                    }
+                    for item in &current.items[j..nj] {
+                        union = grow(union, paint_bounds(&item.paint));
+                    }
+                    i = ni;
+                    j = nj;
+                } else {
+                    // A replaced op (or an edit too tangled to realign): both
+                    // versions are repainted.
+                    union = grow(union, paint_bounds(&a.paint));
+                    union = grow(union, paint_bounds(&b.paint));
+                    i += 1;
+                    j += 1;
+                }
+            }
+            (Some(a), None) => {
+                union = grow(union, paint_bounds(&a.paint));
+                i += 1;
+            }
+            (None, Some(b)) => {
+                union = grow(union, paint_bounds(&b.paint));
+                j += 1;
+            }
+            (None, None) => break,
         }
-        union = grow(union, paint_bounds(&previous.items[i].paint));
-        union = grow(union, paint_bounds(&current.items[i].paint));
-    }
-    // Beyond the shorter list there is no counterpart to compare with: an item
-    // that only the old list has must be erased, one only the new list has must
-    // be painted.
-    for item in previous.items[shared..].iter() {
-        union = grow(union, paint_bounds(&item.paint));
-    }
-    for item in current.items[shared..].iter() {
-        union = grow(union, paint_bounds(&item.paint));
     }
     let region = union?;
     // A rounded corner and a blurred shadow are coverage, so the pixel just
@@ -111,6 +136,41 @@ fn changed_region(
         width: x1 - x0,
         height: y1 - y0,
     })
+}
+
+/// Where the two lists line up again after one contiguous insertion or removal.
+///
+/// Accepted only when everything past that point is identical, so the guess can
+/// never hide a changed op: the common frame (a box appeared or went away and
+/// nothing else moved) realigns, anything more tangled does not and falls back
+/// to repainting both versions item by item.
+fn resync(
+    previous: &DisplayList,
+    i: usize,
+    current: &DisplayList,
+    j: usize,
+) -> Option<(usize, usize)> {
+    /// A longer insertion than this is not worth realigning: it is not the
+    /// "one box appeared" shape a frame usually has.
+    const MAX_SKIP: usize = 4;
+    for skip in 1..=MAX_SKIP {
+        if tails_match(previous, i, current, j + skip) {
+            return Some((i, j + skip));
+        }
+        if tails_match(previous, i + skip, current, j) {
+            return Some((i + skip, j));
+        }
+    }
+    None
+}
+
+/// Whether both lists hold the same ops from these indices to their end.
+fn tails_match(previous: &DisplayList, i: usize, current: &DisplayList, j: usize) -> bool {
+    let (left, right) = (&previous.items, &current.items);
+    i <= left.len()
+        && j <= right.len()
+        && left.len() - i == right.len() - j
+        && left[i..].iter().zip(&right[j..]).all(|(a, b)| a == b)
 }
 
 /// The smallest rect containing both, for the union above.
