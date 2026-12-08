@@ -1,26 +1,41 @@
-//! What a full frame costs, stage by stage.
+//! What a full frame costs, stage by stage — the test prints the medians.
 //!
 //! `InteractivePage::render` recomputes styles, layout, the display list and the
-//! pixels — the frame a page pays whenever its DOM changes (scroll has its own
-//! damaged path). `SF_RENDER_STAGES` makes every render print
-//! `cascade= layout= display= raster=` on stderr; this test only drives that and
-//! groups the lines per document, ten frames each, after one warm-up render so
-//! the stylesheet cache and the image cache are populated.
+//! pixels, and `last_frame_stages()` returns what each of those took. No log line
+//! and no parsing: the page keeps the four numbers and the test medians them.
+//!
+//! Each measured frame toggles the background of one small box, so the frame is
+//! a real mutation frame (a DOM change that has to repaint) rather than the
+//! "nothing changed" path, which now costs no rasterisation at all. After the
+//! ten frames the test repaints the same document from an empty canvas and
+//! compares the pixels: a damaged frame has to be identical to a full one.
 //!
 //! ```sh
-//! SF_RENDER_STAGES=1 cargo test -p swiftforge-bench --release --test frame_stages -- \
-//!   --nocapture --test-threads=1
+//! cargo test -p swiftforge-bench --release --test frame_stages -- --nocapture
 //! ```
-//!
-//! The tests assert nothing: the numbers are the result.
 
-use swiftforge_page::{InteractivePage, Viewport};
+use swiftforge_page::{FrameStages, InteractivePage, Viewport};
 
 const GOOGLE_HTML: &str = include_str!("google_home.html");
 const FRAMES: usize = 10;
 
-/// The real Google home page (287 KB of markup), inline scripts off: this is the
-/// 125 ms render the standard quotes.
+/// Add a small block once, then flip its colour: a local change that still has
+/// to repaint, without touching layout outside its own box.
+const TICK: &str = "\
+var d = document.getElementById('sf-tick');\
+if (!d) {\
+  d = document.createElement('div');\
+  d.id = 'sf-tick';\
+  d.setAttribute('style', 'display:block;width:40px;height:20px;background:#ff0000');\
+  document.body.appendChild(d);\
+}\
+window.__tick = !window.__tick;\
+d.setAttribute('style', window.__tick\
+  ? 'display:block;width:40px;height:20px;background:#ff0000'\
+  : 'display:block;width:40px;height:20px;background:#0000ff');\
+'ok'";
+
+/// The real Google home page (287 KB of markup), inline scripts off.
 fn google_page() -> InteractivePage {
     let mut page = InteractivePage::new(
         GOOGLE_HTML,
@@ -58,36 +73,95 @@ fn cards_page(cards: usize) -> InteractivePage {
     )
 }
 
-fn measure(page: &mut InteractivePage, label: &str) {
+/// A damaged frame must be pixel-identical to the same document painted from an
+/// empty canvas. The resize is how the test forces the full path: one pixel
+/// wider invalidates the previous canvas, and coming back re-lays out the same
+/// document at the same size.
+fn damaged_equals_full(page: &mut InteractivePage, label: &str) {
+    page.run_script(TICK).expect("toggle the tick box");
     let _ = page.render();
-    eprintln!("--- {label}");
+    let damaged = page.canvas().expect("a damaged frame").pixels.clone();
+    let viewport = page.viewport();
+    page.set_viewport(Viewport {
+        width: viewport.width + 1.0,
+        height: viewport.height,
+    });
+    let _ = page.render();
+    page.set_viewport(viewport);
+    let _ = page.render();
+    let full = page.canvas().expect("a full frame");
+    assert_eq!(
+        damaged.len(),
+        full.pixels.len(),
+        "{label}: the two frames must have the same size"
+    );
+    assert!(
+        damaged == full.pixels,
+        "{label}: a damaged frame repainted only the region it thought changed"
+    );
+}
+
+fn measure(mut page: InteractivePage, label: &str, scale: f32) {
+    page.set_device_scale(scale);
+    // Warm-up: the stylesheet cache and the image cache are cold on frame one.
+    let _ = page.render();
+    page.run_script(TICK).expect("the tick box");
+    let _ = page.render();
+    let mut before = page.display_list().cloned().expect("a display list");
+    let mut stages: Vec<FrameStages> = Vec::with_capacity(FRAMES);
+    let mut changed = 0;
     for _ in 0..FRAMES {
-        page.render();
+        page.run_script(TICK).expect("toggle the tick box");
+        let _ = page.render();
+        let now = page.display_list().cloned().expect("a display list");
+        if now.items != before.items {
+            changed += 1;
+        }
+        before = now;
+        stages.push(page.last_frame_stages());
     }
+    assert_eq!(
+        changed, FRAMES,
+        "{label}: every frame must change the display list, or the numbers measure nothing"
+    );
+    let median = |f: fn(&FrameStages) -> f64| {
+        let mut values: Vec<f64> = stages.iter().map(f).collect();
+        values.sort_by(|a, b| a.partial_cmp(b).expect("finite timings"));
+        values[values.len() / 2]
+    };
+    let cascade = median(|s| s.cascade);
+    let layout = median(|s| s.layout);
+    let display = median(|s| s.display);
+    let raster = median(|s| s.raster);
+    let total = cascade + layout + display + raster;
+    assert!(total > 0.0, "{label}: the stage marks must measure something");
+    println!(
+        "{label:12} n={FRAMES} cascade {cascade:6.2} ms ({:3.0}%) | layout {layout:5.2} ms ({:3.0}%) | \
+         display {display:5.2} ms ({:3.0}%) | raster {raster:6.2} ms ({:3.0}%) | total {total:6.2} ms",
+        100.0 * cascade / total,
+        100.0 * layout / total,
+        100.0 * display / total,
+        100.0 * raster / total,
+    );
+    damaged_equals_full(&mut page, label);
 }
 
 #[test]
 fn card_grid_frame_stages() {
-    let mut page = cards_page(360);
-    measure(&mut page, "cards (360 synthetic cards, 1280x900)");
+    measure(cards_page(360), "cards", 1.0);
 }
 
 #[test]
 fn card_grid_frame_stages_at_2x() {
-    let mut page = cards_page(360);
-    page.set_device_scale(2.0);
-    measure(&mut page, "cards 2x (360 synthetic cards, 1280x900)");
+    measure(cards_page(360), "cards 2x", 2.0);
 }
 
 #[test]
 fn google_frame_stages() {
-    let mut page = google_page();
-    measure(&mut page, "google (1024x768)");
+    measure(google_page(), "google", 1.0);
 }
 
 #[test]
 fn google_frame_stages_at_2x() {
-    let mut page = google_page();
-    page.set_device_scale(2.0);
-    measure(&mut page, "google 2x (1024x768)");
+    measure(google_page(), "google 2x", 2.0);
 }
