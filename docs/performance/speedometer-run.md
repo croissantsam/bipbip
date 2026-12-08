@@ -1,5 +1,36 @@
 # Speedometer 3.1 run report — SwiftForge
 
+## 2026-12-08 — a real TodoMVC-JavaScript-ES5 run, and a guard against empty ones
+
+Mirror: `git clone --depth 1 --branch release/3.1 https://github.com/WebKit/Speedometer
+/tmp/speedo` (69 MB). The harness is `resources/benchmark-runner.mjs`; the suite
+payload is `resources/todomvc/…` (the runner builds its frame URL as
+`resources/${suite.url}`). Both speedometer tests now read the suite URLs from
+`resources/tests.mjs` and **skip with a printed SKIP line** when a suite document
+is missing, instead of letting the runner report timings for a page that never
+loaded. Verified by renaming `…/javascript-es5/dist/index.html` away: the ES5 test
+prints the missing path and returns; removing it again before the fix produced a
+`TypeError` inside `prepare`.
+
+Three real runs (`cargo test -p swiftforge-bench --release --test speedometer_es5`,
+1 iteration each, medians below):
+
+| Subtest | Sync (ms) | Async (ms) | Total (ms) |
+|---|---:|---:|---:|
+| Adding100Items | 87.842 | 0.020 | 87.868 |
+| CompletingAllItems | 81.995 | 0.015 | 82.010 |
+| DeletingAllItems | 39.299 | 0.011 | 39.310 |
+
+Suite total 208.626 ms; official one-suite geomean = 208.626 ms; **score 4.793**
+(1000 / geomean). Spread across the three runs: 206.7–210.4 ms total, score
+4.752–4.837, so ±1 % run to run.
+
+Full suite (`--test speedometer_full`, same mirror): 1 suite reported OK with
+`tests=0` and `total=NaN`, the other 19 FAIL in 0.5–0.8 ms with an **empty** error
+string. That reporting is not yet trustworthy — no full-suite score is claimed,
+and the failures still need their error text surfaced before they can be read as
+engine gaps.
+
 ## Update: real BenchmarkRunner iteration path now executes (this turn)
 
 `cargo test -p swiftforge-bench --test speedometer_es5` **passes**. It drives the
