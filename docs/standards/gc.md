@@ -404,8 +404,8 @@ default) counts both: the `SF_GC_PASS_LOG` line carries the pass's `allocs=`. `l
 | `edges` phase, median of 60 | 0.26 ms | 0.21 ms | **0.16 ms** |
 | `watch 90`, calls, mimalloc | 122.25 M | 126.03 M | **135.85 M** |
 | `watch 90`, calls, libmalloc | 97.83 M | 104.27 M | **114.53 M** |
-| 300 s `watch`, p50 / p99 / p99.9, mimalloc | — | — | **0.32 / 0.34 / 0.59 ms** |
-| 300 s `watch`, p50 / p99 / p99.9, libmalloc | — | — | **0.36 / 0.38 / 0.49 ms** |
+| 300 s `watch`, p50 / p99 / p99.9, mimalloc | 0.35 / 0.37 / 0.43 ms | 0.32 / 0.34 / 0.38 ms | 0.32 / 0.34 / 0.59 ms |
+| 300 s `watch`, p50 / p99 / p99.9, libmalloc | 0.48 / 0.55 / 0.99 ms | 0.38 / 0.41 / 0.69 ms | 0.36 / 0.38 / 0.49 ms |
 
 The 1 695 is measured, not read off the source: leaving the pass untouched and
 skipping that one call takes the count from 1 731 to 36, which is what a pass
@@ -418,21 +418,25 @@ become 36, the typical pass 0.49 ms becomes 0.37 ms, and its `edges` phase 0.26 
 becomes 0.16 ms. Across 90 s `watch` runs the same binary does 10–16 % more calls
 end to end.
 
-The tail is not part of that, and the 90 s maxima of the two oldest builds (2.02
-to 3.45 ms of CPU) are not quoted here: a single run's maximum is the host (the
-section above), so those numbers said nothing about either change. What survives
-is the final build's distribution over 300 s — 0.32 / 0.34 / 0.59 ms at p50 / p99
-/ p99.9 under mimalloc, 0.36 / 0.38 / 0.49 ms under libmalloc — with its maxima
-(6.85 ms of wall for 2.70 ms of CPU, 5.80 for 2.77) measured over 257 839 and
-205 017 passes instead of one.
+The three percentile rows come from the same protocol (300 s of `watch`, every
+pass logged): 235 509 / 255 342 / 257 839 passes under mimalloc for the three
+builds, 190 249 / 219 036 / 205 017 under libmalloc. The body of the distribution
+follows the code — p50 0.35 → 0.32 → 0.32 ms and p99 0.37 → 0.34 → 0.34 ms under
+mimalloc, p50 0.48 → 0.38 → 0.36 ms and p99 0.55 → 0.41 → 0.38 ms under
+libmalloc. The p99.9 column does not: the final build's 0.59 ms under mimalloc is
+worse than CSR-only's 0.38 ms although their p50 and p99 are identical, and the
+counts over 1 ms of wall time swing the same way (139 against 86, from 4 sessions
+of 300 s). That is the session-level noise the section above documents, now on
+three builds; a p99.9 from one session is not a regression and not a gain.
 
 ### Percentiles, not the maximum of one run
 
 A single maximum on a shared machine says more about the host than about the
-collector. A 300 s `watch` under each allocator, with `SF_GC_PASS_LOG=0.001`
-(every pass logged) and the CPU clock, gives the distribution — 5 211 candidates
-and 5 001 reclaimed per pass, 429.8 M calls under mimalloc and 341.8 M under
-libmalloc:
+collector. A 300 s `watch` per allocator — six runs in all, the CSR table above
+carries the three builds' p50 / p99 / p99.9 — with `SF_GC_PASS_LOG=0.001` (every
+pass logged) and the CPU clock, gives the distribution. The final build's, 5 211
+candidates and 5 001 reclaimed per pass, 429.8 M calls under mimalloc and 341.8 M
+under libmalloc:
 
 | 300 s `watch` | passes | p50 | p90 | p99 | p99.9 | p99.99 | max |
 |---|---|---|---|---|---|---|---|

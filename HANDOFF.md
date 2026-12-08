@@ -663,3 +663,23 @@ Comptages sur les mêmes logs : mimalloc 139 passes > 1 ms et 22 > 2 ms en mur
 ordonnancées. p99 à 0,34 / 0,38 ms, p99.9 sous 0,6 ms : la queue multi-milliseconde
 est l'hôte (le run le plus long a consommé au plus 2,7 ms de CPU), pas une passe
 qui grossit. L'ancien « pire de 11 ms » est cette même queue vue une fois.
+
+### Percentiles des trois builds (2026-12-08, suite)
+
+Même protocole que le build final pour les deux précédents (worktrees sur
+`fd2f62a` pour le `Vec` par candidat, `2ffbd58` pour le CSR seul) : 300 s de
+`watch`, `SF_GC_PASS_LOG=0.001`, un run par build et par allocateur. Passes
+observées : 235 509 / 255 342 / 257 839 sous mimalloc, 190 249 / 219 036 /
+205 017 sous libmalloc.
+
+| 300 s `watch`, p50 / p99 / p99.9 | `Vec` par candidat | CSR | CSR + tampon |
+|---|---|---|---|
+| mimalloc | 0,35 / 0,37 / 0,43 ms | 0,32 / 0,34 / 0,38 ms | 0,32 / 0,34 / 0,59 ms |
+| libmalloc | 0,48 / 0,55 / 0,99 ms | 0,38 / 0,41 / 0,69 ms | 0,36 / 0,38 / 0,49 ms |
+
+Le corps suit le code : p50 et p99 baissent aux deux étapes, dans les deux
+allocateurs. Le p99.9 suit la session : le build final affiche 0,59 ms sous
+mimalloc contre 0,38 pour le CSR seul, à p50 et p99 identiques, et le compte de
+passes au-dessus d'1 ms va de 86 à 139 d'une session à l'autre. À lire comme du
+bruit d'hôte, pas comme une régression — c'est pourquoi le tableau CSR ne garde
+plus de maximum par run, et pourquoi le texte le dit au lieu de le masquer.
