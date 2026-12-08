@@ -173,7 +173,7 @@ impl Slot {
     /// caller as "no edges" (see `collect_inner`), which is the same safe
     /// direction: a container with thousands of slots contributes no edge and
     /// everything it points at stays rooted.
-    fn edges(&self, out: &mut Vec<NodeId>, limit: usize) {
+    fn edges(&self, out: &mut Vec<NodeId>, values: &mut Vec<Value>, limit: usize) {
         match self {
             Slot::Object(rc) => {
                 let Ok(o) = rc.try_borrow() else { return };
@@ -215,12 +215,19 @@ impl Slot {
                 // Statics, accessors and the prototype object live in the
                 // address-keyed table in `proto.rs`; they are owned by the
                 // function and die with it (`Drop for Function` removes the
-                // entry), so they are edges of this node.
-                for v in super::proto::fn_entry_values(rc) {
+                // entry), so they are edges of this node. They are pushed into
+                // the pass's reusable buffer: a `Vec` per function was 1 695 of
+                // the 1 731 allocation calls a pass made. The clones stay there
+                // until the next function clears it or the pass ends; every
+                // candidate is held alive by the pass anyway, so nothing can be
+                // freed early.
+                values.clear();
+                super::proto::push_fn_entry_values(rc, values);
+                for v in values.iter() {
                     if out.len() >= limit {
                         return;
                     }
-                    push_value(&v, out, limit);
+                    push_value(v, out, limit);
                 }
             }
             Slot::Scope(rc) => {
@@ -1265,9 +1272,10 @@ fn collect_inner(budget: Option<usize>) -> GcStats {
     let mut flat: Vec<u32> = Vec::with_capacity(candidates.len());
     let mut incoming: Vec<u32> = vec![0; candidates.len()];
     let mut scratch: Vec<NodeId> = Vec::new();
+    let mut values: Vec<Value> = Vec::new();
     for (_, _, slot) in &candidates {
         scratch.clear();
-        slot.edges(&mut scratch, MAX_EDGES_PER_NODE);
+        slot.edges(&mut scratch, &mut values, MAX_EDGES_PER_NODE);
         // A container with more slots than the cap contributes no edge at all:
         // everything it points at stays rooted, which is the safe direction.
         if scratch.len() < MAX_EDGES_PER_NODE {

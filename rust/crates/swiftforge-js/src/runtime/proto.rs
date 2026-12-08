@@ -153,16 +153,19 @@ pub(crate) fn fn_getter(f: &Rc<Function>, key: &str) -> Option<Value> {
     })
 }
 
-/// The values a function's table entry holds strongly: its prototype object, its
-/// statics and its accessors. The collector treats them as edges of the function
-/// — they live and die with it, because `Drop for Function` removes the entry —
-/// so a class whose prototype holds its methods is collectable as one cluster.
-/// Cloning them here is safe: the collector reads every strong count before it
-/// enumerates any edge.
-pub(crate) fn fn_entry_values(f: &Rc<Function>) -> Vec<Value> {
+/// Push the values a function's table entry holds strongly — its prototype
+/// object, its statics and its accessors — into `out`, which the caller owns.
+/// The collector treats them as edges of the function — they live and die with
+/// it, because `Drop for Function` removes the entry — so a class whose prototype
+/// holds its methods is collectable as one cluster. Cloning them here is safe:
+/// the collector reads every strong count before it enumerates any edge.
+///
+/// `out` is a caller buffer and is not cleared here: a collection pass reuses one
+/// `Vec` across every candidate, so enumerating a heap of functions costs no
+/// allocation at all.
+pub(crate) fn push_fn_entry_values(f: &Rc<Function>, out: &mut Vec<Value>) {
     drain_pending();
     let ptr = Rc::as_ptr(f) as usize;
-    let mut out = Vec::new();
     TABLES.with(|t| {
         let Ok(t) = t.try_borrow() else { return };
         let Some((owner, entry)) = t.get(&ptr) else { return };
@@ -180,7 +183,6 @@ pub(crate) fn fn_entry_values(f: &Rc<Function>) -> Vec<Value> {
             }
         }
     });
-    out
 }
 
 pub(crate) fn module_get(exports: &Value, name: &str) -> Value {
