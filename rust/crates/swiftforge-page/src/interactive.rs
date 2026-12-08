@@ -64,11 +64,12 @@ const MAX_FRAME_DEPTH: usize = 4;
 /// The device-pixel region a mutation frame has to repaint, or `None` when the
 /// two lists are identical.
 ///
-/// Every item that differs counts, old bounds and new: a box that moved has to
+/// Only the items that differ count, old bounds and new: a box that moved has to
 /// erase where it was. Repainting the whole list clipped to this region then
 /// reproduces every pixel inside it — paint order is preserved and the region
 /// starts from the background, so an op that overlaps a changed box is replayed
-/// exactly as a full frame would replay it.
+/// exactly as a full frame would replay it, and an unchanged op that comes
+/// after a changed one costs nothing because it stays outside the region.
 fn changed_region(
     previous: &DisplayList,
     current: &DisplayList,
@@ -77,22 +78,21 @@ fn changed_region(
     height: usize,
 ) -> Option<Rect> {
     let shared = previous.items.len().min(current.items.len());
-    let mut first = None;
-    for i in 0..shared {
-        if previous.items[i] != current.items[i] {
-            first = Some(i);
-            break;
-        }
-    }
-    if first.is_none() && previous.items.len() == current.items.len() {
-        return None;
-    }
-    let start = first.unwrap_or(shared);
     let mut union: Option<Rect> = None;
-    for item in previous.items[start..]
-        .iter()
-        .chain(current.items[start..].iter())
-    {
+    for i in 0..shared {
+        if previous.items[i] == current.items[i] {
+            continue;
+        }
+        union = grow(union, paint_bounds(&previous.items[i].paint));
+        union = grow(union, paint_bounds(&current.items[i].paint));
+    }
+    // Beyond the shorter list there is no counterpart to compare with: an item
+    // that only the old list has must be erased, one only the new list has must
+    // be painted.
+    for item in previous.items[shared..].iter() {
+        union = grow(union, paint_bounds(&item.paint));
+    }
+    for item in current.items[shared..].iter() {
         union = grow(union, paint_bounds(&item.paint));
     }
     let region = union?;
@@ -219,6 +219,9 @@ pub struct InteractivePage {
     last_canvas_scroll: f32,
     /// The four stage timings of the last render.
     frame_stages: FrameStages,
+    /// The device-pixel region the last render repainted, or `None` when it
+    /// painted the whole canvas (or nothing at all).
+    frame_damage: Option<Rect>,
     display_items: usize,
     /// Security: maximum DOM nodes allowed (resource limit).
     max_nodes: usize,
@@ -323,6 +326,7 @@ impl InteractivePage {
             last_canvas: None,
             last_canvas_scroll: 0.0,
             frame_stages: FrameStages::default(),
+            frame_damage: None,
             display_items: 0,
             max_nodes: 100_000,
             text_runs: Vec::new(),
@@ -1623,6 +1627,16 @@ impl InteractivePage {
         self.frame_stages
     }
 
+    /// The device-pixel region the last render actually repainted.
+    ///
+    /// `None` means the frame took the full path (first frame, resize, zoom, a
+    /// scrolled document) or that nothing changed at all. Anything else is the
+    /// region the display-list diff narrowed the work to, once `damage` clipped
+    /// it to the canvas.
+    pub fn last_damage(&self) -> Option<Rect> {
+        self.frame_damage
+    }
+
     /// Recompute styles, layout, display list and pixels from the current DOM.
     pub fn render(&mut self) -> &Canvas {
         let mut marks = [std::time::Instant::now(); 5];
@@ -1767,15 +1781,12 @@ impl InteractivePage {
         }
         if let Some((mut canvas, old)) = damaged {
             marks[3] = std::time::Instant::now();
-            match changed_region(&old, &list, scale, pw, ph) {
-                // The same list: the pixels already on screen are the answer.
-                None => {}
-                Some(region) => {
-                    canvas.clear_rect(region);
-                    canvas.damage = Some(region);
-                    self.refresh_text_runs(&list);
-                    paint_without_text(&mut canvas, &list);
-                }
+            self.frame_damage = changed_region(&old, &list, scale, pw, ph);
+            if let Some(region) = self.frame_damage {
+                canvas.clear_rect(region);
+                canvas.damage = Some(region);
+                self.refresh_text_runs(&list);
+                paint_without_text(&mut canvas, &list);
             }
             self.display_list = Some(list);
             self.last_canvas = Some(canvas);
@@ -1790,6 +1801,7 @@ impl InteractivePage {
         }
         // A full render is not a scroll: the content may have changed anywhere,
         // so the next frame must not be built by shifting the previous one.
+        self.frame_damage = None;
         self.display_list = Some(list);
         self.last_canvas = None;
         marks[3] = std::time::Instant::now();
