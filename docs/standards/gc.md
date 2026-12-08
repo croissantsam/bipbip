@@ -235,19 +235,64 @@ of 185 µs. The bound is pinned rather than observed:
 after a mass drop no tick exceeds `gc::tick_ceiling()` — the sweep ceiling, the
 512 tail handles and the per-vector minimum's three extra positions.
 
-One caveat the knobs cannot fix: every run has exactly one tick of **7–11 ms**, at
-a random point about a third of the way through the sweep, the same size at every
-cap and tick frequency tried (6.9 ms at a 1 024 tick, 9.7 at 512, 8.7 at a
-4 096 cap, 7.9 at 2 048) and a quarter of the positions visited. It does not scale
-with the window, so it is not the prune's work — most likely the allocator
-releasing the freed `Rc` boxes in one go — and it is reported here as the measured
-worst allocation rather than claimed away. The same noise appears once in a long
-stable run: a 300 000-container drop had one 293 µs tick against a 3.9 µs mean.
+#### The one-off tick is the allocator
+
+A tick has two halves, and `SF_GC_STATS=1` times them apart: it holds the removed
+handles until the end of the tick and releases them in one go
+(`Registry::flush_spares`), so `gc::prune_stats()` reports the walk and the
+release of the longest tick separately. The deferral touches each `Rc` box twice
+and costs 1–2 ns per released handle, so the default path releases each handle
+where it finds it; the probe prints zeros for the split unless it runs with
+`SF_GC_STATS=1`.
+
+On the 1 M drop the longest tick is **10 035 µs = 57.3 µs of walk + 10 009.5 µs
+of release**. 99.8 % of the spike is the allocator freeing the `Rc` boxes; no
+run's walk went above 120 µs, and the other 312 ticks of the same run release
+their 4 096 handles in tens of microseconds, so the spike is not proportional to
+what the tick frees.
+
+It follows the volume freed, not the window or the heap:
+
+| Dropped containers | Longest tick | of which release |
+|---|---|---|
+| 300 000 (two runs) | 102 / 156 µs | 77 / 122 µs |
+| 600 000 | 4 749 µs | 4 725 µs |
+| 1 000 000 | 8 944–10 035 µs | 8 543–10 010 µs |
+
+and it needs the mass drop rather than a big heap: `churn 1000000 6` runs 38 967
+ticks on a million live containers with a longest tick of 67 µs. It is also
+independent of the window — the same 7–10 ms at caps 1 024–16 384 and ticks
+512–4 096 — and of the setting of `MallocNanoZone` and `MallocScribble`:
+
+| Setting | Longest sweep tick | of which release |
+|---|---|---|
+| default | 10 035 µs | 10 010 µs |
+| `MallocNanoZone=0` | 9 206 µs | 9 182 µs |
+| `MallocScribble=1` | 8 541 µs | 8 516 µs |
+| `MallocSpaceEfficient=1` | 4 445 µs | 4 370 µs |
+| **`MallocLargeCache=0`** | **259 µs** | **221 µs** |
+
+That identifies it: macOS libmalloc draining memory it had cached from the freed
+boxes, once enough of it has come back. It cannot be removed from inside the
+registry — the handle has to be released for the container's memory to come
+back, the release is the work, and the cost lands once whatever batches it is
+split into. What it can be is circumscribed: a host that sets
+`MallocLargeCache=0` in its process removes it (and the stable-phase outliers —
+721 µs and 293 µs in two of these runs — with it) at no measurable throughput
+cost: `churn 1000000 6` does 17.98 M allocations with the cache and 17.78 M
+without, inside run-to-run noise. A slab or pooled `Rc` box (ADR 0042 step 3's
+heap) is the structural fix — no allocation to free, no allocator event. Until
+then the number is published rather than claimed away: one ~10 ms release per
+million-handle mass drop, while the registry's own tick stays under 120 µs and
+`gc::tick_ceiling()` still bounds what it visits.
 
 ```sh
 SF_GC_THRESHOLD=1000000000 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
 SF_GC_THRESHOLD=1000000000 SF_GC_SWEEP=8192 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
 SF_GC_THRESHOLD=1000000000 SF_GC_SWEEP=2048 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
+# split the longest tick into its walk and its release
+SF_GC_STATS=1 SF_GC_THRESHOLD=1000000000 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
+MallocLargeCache=0 SF_GC_STATS=1 SF_GC_THRESHOLD=1000000000 cargo run --release -p swiftforge-js --example gc_probe -- drop 1000000
 ```
 
 ## Pause

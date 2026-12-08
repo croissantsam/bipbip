@@ -452,3 +452,37 @@ Non-régression du régime stable : 7,7 ns/conteneur contre 8,4. Churn 1 M/12 s
 et stress). Le tick de 7–11 ms par run ne bouge pas (indépendant de la fenêtre et
 de la fréquence) : documenté comme aléa de l'allocateur. Table des plafonds à
 tick 512 dans `gc.md` (8 192 / 4 096 / 3 072 / 2 048).
+
+### Creusement du pic de 7–11 ms : c'est libmalloc (2026-12-07, suite)
+
+Instrumentation ajoutée : `prune_recent` peut séparer les deux moitiés d'un tick.
+Sous `SF_GC_STATS=1`, les handles retirés sont gardés dans des `spare_*` du
+`Registry` et relâchés en fin de tick (`flush_spares`), ce qui donne
+`PruneStats::scan_nanos_max` / `drop_nanos_max` (le split du tick le plus long).
+Coût du report : ~1–2 ns par handle libéré (la boîte est touchée deux fois),
+donc le chemin par défaut relâche sur place ; le probe affiche 0 sans
+`SF_GC_STATS=1`.
+
+Mesure sur 1 M lâché : tick le plus long **10 035 µs = 57,3 µs de balayage +
+10 009,5 µs de libération** (99,8 %). Aucun balayage au-dessus de 120 µs ; les
+autres ticks du même run libèrent leurs 4 096 handles en dizaines de µs.
+
+Le pic suit le volume lâché : 300 k → rien (102 / 156 µs), 600 k → 4 749 µs
+(dont 4 725 de libération), 1 M → 8 944–10 035 µs. Il faut le drop massif, pas
+un gros tas : `churn 1000000 6` (38 967 ticks, 1 M vivants) a un max de 67 µs.
+Indépendant de la fenêtre (mêmes 7–10 ms de 1 024 à 16 384, ticks 512–4 096).
+
+Réglages libmalloc sur le même run : défaut 10 035 (drop 10 010) ;
+`MallocNanoZone=0` 9 206 (9 182) ; `MallocScribble=1` 8 541 (8 516) ;
+`MallocSpaceEfficient=1` 4 445 (4 370) ; **`MallocLargeCache=0` 259 (221)**.
+
+Conclusion : c'est l'allocateur (cache de blocs que libmalloc draine quand assez
+de mémoire est revenue), pas le registre. On ne peut pas le supprimer de
+l'intérieur : libérer le handle est ce qui rend la mémoire, donc le coût existe
+et tombe une fois, quel que soit le découpage. On peut le circonscrire :
+`MallocLargeCache=0` dans le processus hôte le fait disparaître (et les aléas du
+régime stable, 721 µs et 293 µs observés) sans coût de débit mesurable
+(`churn 1000000 6` : 17,98 M allocations contre 17,78 M, ±1 %). Correctif
+structurel : des `Rc` boxes en slab/pool (étape 3 de l'ADR 0042), donc plus rien
+à libérer. En attendant, le chiffre est publié dans `gc.md` : un pic de ~10 ms
+par drop de 1 M, tick du registre < 120 µs.
