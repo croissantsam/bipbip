@@ -73,7 +73,21 @@ fn card_grid_frame_stages() {
 }
 
 #[test]
+fn card_grid_frame_stages_at_2x() {
+    let mut page = cards_page(360);
+    page.set_device_scale(2.0);
+    measure(&mut page, "cards 2x (360 synthetic cards, 1280x900)");
+}
+
+#[test]
 fn google_frame_stages() {
     let mut page = google_page();
     measure(&mut page, "google (1024x768)");
+}
+
+#[test]
+fn google_frame_stages_at_2x() {
+    let mut page = google_page();
+    page.set_device_scale(2.0);
+    measure(&mut page, "google 2x (1024x768)");
 }
