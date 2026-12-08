@@ -577,3 +577,31 @@ la feature à la construction release. Ce sont les fichiers du chantier navigate
 à l'arbitre de les confier à qui les possède. Gain attendu côté renderer :
 churn +17–31 %, pire passe CPU 2,8 ms au lieu de 4,6 ms, et le pic du drop de 1 M
 qui passe de 8,9–10 ms à 152 µs.
+
+### Arêtes plates (CSR) dans la passe (2026-12-08, suite)
+
+La passe construisait `edges: Vec<Vec<u32>>` — un `Vec` de travail par candidat
+plus une copie filtrée. Mesuré avec un allocateur compteur (`--features
+count-alloc`, off par défaut, remonte `allocs=` dans la ligne `SF_GC_PASS_LOG`) :
+`leak 100 000`, seuil par défaut, 60 passes de 5 211 candidats et 5 001
+conteneurs récupérés :
+
+| | `Vec` par candidat | CSR |
+|---|---|---|
+| appels d'allocation par passe | 8 490 | **1 731** (−80 %) |
+| dont `proto::fn_entry_values` | — | 1 709 |
+| phase `edges`, pire des 60 | 0,32 ms | **0,23 ms** |
+| `watch 90`, appels, mimalloc | 122,25 M | **126,80 M** |
+| `watch 90`, pire passe CPU, mimalloc | 3,00 ms | **2,05 ms** |
+| `watch 90`, appels, libmalloc | 97,83 M | **105,34 M** |
+| `watch 90`, pire passe CPU, libmalloc | 3,33 ms | **2,99 ms** |
+
+Un tampon plat + tableau d'offsets, `Slot::edges` remplissant un scratch réutilisé :
+6 759 allocations en moins par passe, pire passe CPU de 3,00 à 2,05 ms sous
+mimalloc, 4–8 % d'appels en plus à durée égale (runs appariés de 90 s). Le reste
+(1 731) est presque entièrement `proto::fn_entry_values`, qui construit un
+`Vec<Value>` par candidat Function : prochain levier, un changement de signature
+(pousser dans le tampon de l'appelant), non fait ici.
+
+Note : la phrase « 5 211 allocations par passe » des docs/HANDOFF précédents était
+une estimation par candidat ; le compteur dit 8 490 avant, 1 731 après.

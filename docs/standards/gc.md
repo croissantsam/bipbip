@@ -352,6 +352,8 @@ cargo run --release -p swiftforge-js --example gc_probe --features mimalloc -- c
 cargo run --release -p swiftforge-js --example gc_probe --features mimalloc -- watch 180 /tmp/gc-watch.csv
 # every pass over 2 ms, with its phase split and (macOS) its CPU time
 SF_GC_PASS_LOG=2 cargo run --release -p swiftforge-js --example gc_probe --features mimalloc -- watch 90 /tmp/gc-watch.csv
+# allocation calls per pass, counted by a pass-through global allocator
+SF_GC_PASS_LOG=0.05 cargo run --release -p swiftforge-js --example gc_probe --features count-alloc -- leak 100000
 ```
 
 ### The multi-millisecond pass is the host
@@ -381,11 +383,36 @@ the collector itself spends, frees included, tops out at 2.83 ms under mimalloc
 and 4.64 ms under libmalloc, against the 0.4–0.5 ms of a typical pass. The frame
 budget at 60 fps is 16.7 ms, so 2.8 ms fits, and so would have the 11 ms; it
 would not fit a 120 Hz frame (8.3 ms), which is the reason to keep the outlier
-out of the collector rather than to accept it. The phases name the lever too:
-`edges` allocates one `Vec` per candidate (5 211 allocations a pass) plus the id
-map, and `sweep`/`release` free the 5 001 containers the pass reclaimed; a flat
-(CSR) edge buffer would remove the per-candidate `Vec`s if the 1–2 ms that phase
-costs ever needs to shrink.
+out of the collector rather than to accept it. The phases also named the lever:
+`edges` allocated one `Vec` per candidate (8 490 allocation calls a pass, counted
+rather than guessed — see "Flat edges (CSR)"), and `sweep`/`release` free the
+5 001 containers the pass reclaimed.
+
+### Flat edges (CSR)
+
+`edges` used to allocate a scratch `Vec` per candidate and then a filtered copy,
+and `--features count-alloc` (a pass-through global allocator in the crate, off by
+default) counts it: the `SF_GC_PASS_LOG` line now carries `allocs=` and the split
+by phase. `leak 100 000` at the default threshold, 60 passes, 5 211 candidates
+and 5 001 reclaimed per pass:
+
+| | `Vec` per candidate | CSR |
+|---|---|---|
+| allocation calls per pass | 8 490 | **1 731** (−80 %) |
+| of which `proto::fn_entry_values` | — | 1 709 |
+| `edges` phase, worst of 60 | 0.32 ms | **0.23 ms** |
+| `watch 90`, calls, mimalloc | 122.25 M | **126.80 M** |
+| `watch 90`, worst pass CPU, mimalloc | 3.00 ms | **2.05 ms** |
+| `watch 90`, calls, libmalloc | 97.83 M | **105.34 M** |
+| `watch 90`, worst pass CPU, libmalloc | 3.33 ms | **2.99 ms** |
+
+The edges are now one flat buffer in CSR order plus an offsets array, with the
+scratch reused across candidates; the pass allocates 6 759 times less and its
+worst drops from 3.00 to 2.05 ms under mimalloc (3.33 to 2.99 under libmalloc),
+with the same 90 s `watch` runs reporting 4–8 % more calls. The remaining 1 731
+allocation calls are almost all `proto::fn_entry_values`, which builds a
+`Vec<Value>` per Function candidate: that is the next lever, one signature change
+(pushing into the caller's buffer) away, and it is not taken here.
 
 ### In the app binary
 
