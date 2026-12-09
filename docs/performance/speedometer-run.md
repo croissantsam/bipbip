@@ -350,3 +350,259 @@ Reproduce: `cargo run --release -p swiftforge-bench --bin swiftforge-speedo --
 - Run count: **5** full `swiftforge-speedo` runs; inner `iters=10`, `warm=3`.
 - Viewport: 850x650 for `index.html`; 1024x768 baseline historical.
 - No fabricated numbers.
+
+## 2026-12-08 — the full harness now measures, and four suites complete
+
+The full-suite test used to report `OK ... tests=0 total=NaN` for any suite
+whose run never recorded a test: `BenchmarkRunner._finishRunAllSuites` calls
+`didRunSuites` from its `finally`, so a suite that failed during `prepare` still
+delivered empty measurements, and `_finalize` then printed `geomean=1`,
+`score=1000` — a result-shaped value for a suite that never ran a test.
+`tests/speedometer_full.rs` now fails a suite that recorded no test, prints the
+20 last console lines and the runner phase it reached, and keeps the
+`SKIP`-when-the-mirror-is-missing guard.
+
+**Why every suite measured nothing in the full run** (while the dedicated
+`speedometer_es5` test measured fine): `swiftforge-js` kept its ES-module cache
+(`MODULE_CACHE`) in a thread-local, so the throwaway page that discovers the
+suite list evaluated `benchmark-runner.mjs`/`tests.mjs` once and the page under
+test got those module instances back — with the *first* page's `global`
+environment, and therefore its `document` and its timers. The awaited promise of
+`RAFTestInvoker.start()` could never settle there (`pump_event_loop` found no
+rAF), `await` gave up ("no events"), and the suite completed with zero tests.
+The cache is now a field of `Interpreter` (`tests/module_cache.rs`), so a second
+document on the same thread evaluates its own modules.
+
+Other engine fixes this run needed, all general (no benchmark special-casing):
+
+- **Named function expressions** bind their own name (`runtime/eval.rs`);
+  without it `rgb$1.gamma = rgbGamma` inside `function rgbGamma` threw a
+  `ReferenceError` and observable-plot never loaded.
+- **`F.prototype = obj`** writes the constructor's prototype slot, not a static
+  property (`runtime/member/set.rs`), so ES5-style inheritance works and
+  `instanceof` walks the assigned object (`tests/prototype.rs`). d3-color's
+  `Rgb.prototype = new Color` was the concrete blocker.
+- **`document.implementation.createHTMLDocument(title)`** is a real inert
+  document in the registry (`dom/handle.rs`); jQuery builds its HTML parser on
+  it.
+- **`history` is a global binding**, not only a `window` property
+  (`context/install.rs`); Vue's bundle starts with `history.replaceState = …`.
+- **A classic `<script src>` is not a module** (`context/frames.rs`): its top
+  level runs with `this === window` and its `var`s are globals, which is how UMD
+  bundles publish themselves; only `type="module"` gets module semantics.
+- **Bare identifiers fall back to the global object** (`get_global`), so
+  `window.X = …` is readable as `X`, as in a browser.
+- Top-level `this` for classic scripts is `window` (`Interpreter::run_with_this`,
+  `EventLoop::run`).
+- `content_document` computed a frame URL inside the `insert` statement that
+  already borrowed the frame map mutably; the borrow is now released first (this
+  panicked the whole run at suite 6).
+
+Result of `cargo test -p swiftforge-bench --release --test speedometer_full --
+--nocapture`, one iteration, mirror `/tmp/speedo` at Release/3.1 (`1386415`):
+
+| Suite | Total (ms) | Tests | Status |
+|---|---:|---:|---|
+| TodoMVC-JavaScript-ES5 | 217.869 | 3 | OK |
+| TodoMVC-JavaScript-ES6-Webpack-Complex-DOM | 278.282 | 3 | OK |
+| Editor-TipTap | 3.987 | 2 | OK |
+| Charts-observable-plot | 3.744 | 3 | OK |
+| TodoMVC-WebComponents, TodoMVC-jQuery, TodoMVC-Backbone, TodoMVC-Svelte-Complex-DOM | — | 1 each | fail in the second test step |
+| Editor-CodeMirror, Charts-chartjs | — | 2 / 3 | fail on a bundle error at load |
+| React-Complex, React-Redux, Angular-Complex, Vue, Preact-Complex, Lit-Complex, Perf-Dashboard | — | 0 | fail in `prepare` |
+| NewsSite-Next, NewsSite-Nuxt, React-Stockcharts-SVG | — | 0 | event-loop budget exhausted (20 000 pumps) |
+
+**4 of 20 suites complete; NO FULL OFFICIAL SCORE is claimed.** The remaining
+failures are app-level (framework event/DOM behaviour), not measurement gaps:
+the ones with one test recorded throw inside the second test's DOM work, and the
+`prepare` failures come from the bundles' own `TypeError`s during initialisation
+(each is listed with its module, line and offset in the run output).
+
+## 2026-12-08 (second pass) — frames get a real document lifecycle, and the 16 stay open
+
+Trying to get the other suites through turned up four engine gaps that a
+browser provides and this engine did not. Each is general (nothing about the
+benchmark is special-cased), and each is now implemented:
+
+- **A frame is a document with a lifecycle.** `DOMContentLoaded` was only ever
+  faked for `window` listeners on the top document: nothing dispatched it at
+  `document`, and a frame never got `DOMContentLoaded` or `load` at all. Pages
+  bootstrap from those (`document.addEventListener("DOMContentLoaded")` —
+  jQuery's ready, Angular's bootstrap, Vue's mount, Lit, Svelte, custom
+  elements), so a framework app inside the suite's `<iframe>` never started.
+  `swiftforge_webapi::fire_document_ready` now dispatches `DOMContentLoaded` at
+  the document (bubbling, `readyState` `loading → interactive → complete`), then
+  the window's `load`, and both the webapi frame loader and
+  `InteractivePage::run_frame_scripts` call it. Handler exceptions are recorded
+  instead of dropped.
+- **Frames share their embedder's pump.** A frame page has its own
+  `WebState`, so its timers and `requestAnimationFrame` never fired while the
+  parent awaited: `await` pumped the parent's queue only. `WebState.child_loops`
+  lists the frames an embedder drives and `pump_event_loop` walks them depth
+  first.
+- **Uncaught microtask errors are reported.** `drain_microtasks` used to return
+  the first error to a caller that usually discarded it (`let _ =`), so an app
+  that failed inside a promise reaction failed invisibly. The engine now tells
+  the host (`Context::report_error`) and keeps draining; `WebContext` pushes
+  `[uncaught] …` into the captured console, which the harness prints on failure.
+- **`location` is a URL record, not just a path.** `protocol`, `host`,
+  `hostname`, `port` and `origin` were missing, so React Router's own
+  `createURL` threw `No window.location.(origin|href) available …` before the
+  app mounted. They are now filled from the document URL in the top document and
+  in frames.
+- Frame scripts get the page's step budget (`set_step_budget` now also sets
+  `child_step_budget`); the 2 M engine default is spent by a framework bundle.
+
+The harness also records, per failing suite, the last 40 DOM calls the test made
+and the frame's node count/HTML after each step, which is what showed that the
+jQuery suite's document still has 31 nodes (the app shell, no list) after
+`Adding100Items`.
+
+**Result: still 4 of 20 suites complete** (ES5 225 ms, ES6-Webpack 299 ms,
+Editor-TipTap 3.8 ms, Charts-observable-plot 4.3 ms); **no full score is
+claimed.** What is now known about each remaining blocker:
+
+| Suite(s) | Where it stops now |
+|---|---|
+| TodoMVC-jQuery | app's `Handlebars.compile` of the list template fails inside the suite frame (`Parse error … Expecting , got 'OPEN_BLOCK'`) although the same bundle and template compile in a bare interpreter, in a page and in a frame in isolation; `App.init` aborts before `bindEvents`, so the list never fills |
+| TodoMVC-Backbone, -Svelte, -WebComponents | one test recorded, then the second test's `querySelector("… .toggle")` returns null (`TypeError`): same empty-list shape |
+| TodoMVC-React-Complex, -React-Redux, -Preact, -Angular, -Vue, -Lit, Perf-Dashboard | `prepare()`'s `waitForElement` gives up (its `await` has nothing left to pump) and the following `.focus()` throws; React-Complex now gets past its router and fails deeper in `app.bundle` (line 2, offset 140515) |
+| Editor-CodeMirror, Charts-chartjs | child script error while the bundle loads (CodeMirror: `theme`; chartjs: `RangeError: call stack exceeded`) |
+| NewsSite-Next, -Nuxt, React-Stockcharts-SVG | event-loop budget exhausted (20 000 pumps; Nuxt reports its own `[nuxt] error caught during app initialization` at `entry.30f4d108.js` line 1 offset 6620) |
+
+## 2026-12-08 (third pass) — the Handlebars/jison failure in the suite's real frame, fixed: 5 of 20
+
+The jQuery suite was first *reproduced*, not guessed at: a scratch harness loaded
+the suite's `resources/todomvc/architecture-examples/jquery/dist/index.html`
+through `iframe.src` exactly as the runner does, pumped the frame, and probed
+`Handlebars` inside it. The important finding: `Handlebars.compile` is **lazy** —
+it only parses at the first call — so every "compile works" probe taken earlier
+had proved nothing. Parsing runs jison, and jison is where the engine was wrong.
+
+Each cause below is a general engine defect, fixed in the engine (no
+Speedometer-specific code, no patched `handlebars.min.js`):
+
+- **`window` event-handler attributes and `hashchange`.** `"onhashchange" in
+  window` was false, so `director.min.js` (jQuery TodoMVC's router) took its
+  legacy branch and called `document.open()`. `WINDOW_EVENT_HANDLER_ATTRS` +
+  `install_window_event_handlers()` + `mark_location()` now provide the handler
+  attributes; `location.href`/`location.hash` assignment updates the URL and
+  queues an asynchronous `hashchange` with `oldURL`/`newURL` to listeners and
+  `window.onhashchange`.
+- **Regex escapes and lazy quantifiers.** `\xHH`, `\uHHHH`, `\u{…}`, `\0`,
+  `\f`, `\v` and `\b` inside a class were left undecoded (`[^\x00]` became
+  `[^x0]`, a character class that matches almost everything), and `*?`/`+?`
+  quantifiers were parsed as greedy. `regex.rs` now decodes both in and outside
+  classes, allows an escaped range endpoint, and tries a lazy quantifier from
+  its minimum upwards.
+- **`Array.prototype.slice` with negative indices.** jison pops its parse stack
+  with `stack.slice(0, -n * 2)`; the engine ignored the negative bound.
+- **Builtin methods ignored their call-time receiver.** `[].slice.call(arguments, 1)`,
+  `Array.prototype.push.apply(a, xs)` and `'  x  '.trim.call(s)` all ran on the
+  receiver they were *read* from. `get_member` now returns a re-dispatch
+  trampoline for array/string builtins, `Array.prototype` exposes the same
+  implementations generically, and a bounded depth guard turns a pathological
+  re-dispatch into a `RangeError` instead of a stack overflow.
+- **`Function(...)` stringified its arguments with `ToString`** (so jison's
+  compiled parser body became `[object Object]`): each argument now goes through
+  `ToPrimitive(string)` first, as the spec says.
+- **String and template literal escapes** only decoded `\n`, `\t`, `\r`; `\xHH`,
+  `\uHHHH`, `\u{…}`, `\b`, `\f`, `\v`, `\0` and line continuations now work,
+  which is what jison builds its action code and patterns from.
+- **`document.createEvent(type)`** ignored the interface name, so
+  `createEvent("CustomEvent").initCustomEvent(…)` (Svelte's event helpers,
+  `_dispatchSubmitEvent`) was missing; the object now carries the matching legacy
+  initialiser (`initEvent`, `initCustomEvent`, `initKeyboardEvent`,
+  `initMouseEvent`).
+
+**Result: 5 of 20 suites complete** — TodoMVC-JavaScript-ES5 219 ms,
+TodoMVC-JavaScript-ES6-Webpack-Complex-DOM 304 ms, **TodoMVC-jQuery 883 ms**
+(3 tests; was blocked on Handlebars), Editor-TipTap 3.8 ms,
+Charts-observable-plot 4.4 ms. No full score is claimed: a score needs all 20.
+
+### Remaining blockers, measured after these fixes
+
+| Suite | Where it stops now |
+|---|---|
+| TodoMVC-WebComponents | test 1 passes, the frame holds 6 627 nodes, but `page.querySelectorAll("todo-item", …)` answers an empty list: the items live in shadow roots and `shadowRoot` is not implemented |
+| TodoMVC-React-Complex | boots further than before and aborts in React itself: minified error #152, "Nothing was returned from render" (component `Component`) |
+| TodoMVC-React-Redux, -Vue | `prepare()`'s `waitForElement` never sees the element, then `.focus()` throws |
+| TodoMVC-Angular-Complex-DOM, -Preact-Complex-DOM | same `waitForElement` timeout (≈2.9 s) |
+| TodoMVC-Backbone, -Svelte-Complex-DOM | test 1 passes but the list is empty, so `checkboxes[i].click` is `undefined` — the Enter key never adds a todo in these apps |
+| TodoMVC-Lit-Complex-DOM | bundle load: `e.constructor.createProperty` is `undefined` (Lit needs static inheritance on the class) |
+| NewsSite-Next, NewsSite-Nuxt, React-Stockcharts-SVG | `event-loop budget exhausted (20000 pumps)`: the app never settles |
+| Editor-CodeMirror | child bundle error at load inside `theme` (CodeMirror's own function) |
+| Charts-chartjs | child bundle `RangeError: call stack exceeded` |
+| Perf-Dashboard | `page._frame.contentWindow[functionName]` is `undefined` in `prepare()` |
+
+The harness gained two diagnostics while chasing these: `SF_DUMP_DRIVER=1`
+writes the generated driver module to `/tmp/driver_<suite>.mjs` (so an error's
+line:offset can be read back), and `SF_DEBUG_SCRIPTS=1` prints each frame script
+before it runs. `SF_DEBUG_CALL=1` still prints the callee expression of a
+not-a-function call, which is how the shadow-DOM and checkbox failures above
+were named.
+
+## 2026-12-08 — Array identity, `Function.length`, `new Function`, `with`: Backbone is green
+
+Same mirror and 1 iteration. This pass did **not** obtain a valid 20/20 run:
+`TodoMVC-Vue` never finishes (still running after 120 s; killed with SIGKILL), so
+the full-suite test cannot reach its scoring code. The numbers below are
+per-suite runs (`SF_SPEEDO_ONLY=<name>`), in that order, so a hang in one suite
+no longer hides the others.
+
+Engine fixes (all in the engine; no benchmark special-casing):
+
+- **`Array.prototype` methods are generic again, but as one function per name.**
+  `[].push === Array.prototype.push`, `a.push === a.push`, and an extracted
+  method (`var push = arr.push`, which jQuery installs on `jQuery.fn`) applies to
+  whatever `this` it is called with. Array-like receivers are materialised and
+  the mutators are written back; a string receiver is re-dispatched on its
+  content. This is what ended the `RangeError: receiver re-dispatch recursion
+  (push)` loop that kept Backbone's collection empty. Typed arrays carry the
+  read-only subset (`slice`, `join`, `map`, …) on their own prototypes.
+- **`Function.prototype.length` / `name`** were missing. Underscore's
+  `restArguments` reads `func.length` to place its rest array, so every
+  `_.pick(options, viewOptions)` answered `{}` and `Backbone.View` lost
+  `this.model` (`this.model.toJSON()` was the first crash).
+- **`new Function(body)` returned an object, not a function**: the `[[Construct]]`
+  path only accepted a returned `Object`/`Promise`. A returned `Function` now
+  wins, as the spec says. Underscore compiles every template through it.
+- **`with (object) stmt`** is now parsed and executed (names the object has
+  resolve to its properties, other names resolve outward). Underscore's template
+  body is a `with` block, so `_.template` used to fail with `with is not
+  defined`.
+- **`element.click()`** is a real method now (it dispatches a trusted,
+  bubbling, cancelable `MouseEvent` at the node); before, only the host could
+  raise a click.
+- **`sort` was O(n²)** — a selection sort with one JS comparator call per
+  comparison. It now uses a native stable sort, keyed for the default
+  comparator and with the comparator's error recorded then rethrown.
+- `Set.prototype.clear` / `Map.prototype.clear` (the Svelte scheduler calls
+  them), microtasks are drained after an event dispatch, and a listener that
+  throws is reported instead of swallowed.
+
+Per-suite results (release, 1 iteration):
+
+| Suite | Result | Total |
+|---|---|---:|
+| TodoMVC-JavaScript-ES5 | OK | 270.268 ms |
+| TodoMVC-JavaScript-ES6-Webpack-Complex-DOM | OK | 332.201 ms |
+| TodoMVC-Backbone | OK | 381.744 ms |
+| TodoMVC-jQuery | OK | 807.417 ms |
+| Editor-TipTap | OK | 4.381 ms |
+| Charts-observable-plot | OK | see note below |
+| TodoMVC-Vue | hang | killed after 120 s |
+| TodoMVC-WebComponents, -Svelte-Complex-DOM | FAIL | list never fills (test then calls a method on `undefined`) |
+| TodoMVC-React-Complex-DOM | FAIL | `Method 'hasOwnProperty' not implemented` on a host object |
+| TodoMVC-React-Redux, -Angular-Complex-DOM, -Preact-Complex-DOM, -Lit-Complex-DOM | FAIL | `undefined is not a function` inside the framework bundle |
+| NewsSite-Next, NewsSite-Nuxt, Editor-CodeMirror, Charts-chartjs, React-Stockcharts-SVG, Perf-Dashboard | FAIL | `tests=0` (prepare) or partial |
+
+`Charts-observable-plot` is the one hard regression of this pass: 4.4 ms before
+it, 98.7 s, 116.2 s, and 100.4 s after (three runs; the last one with the native
+sort). Fixing the O(n²) sort did **not** move the total, so the remaining cost is
+elsewhere in the array/`member` path or in per-mutation layout; it needs its own
+profile before it can be called understood. The suite still passes (`tests=3`),
+it is just ~22 000× slower than the figure recorded earlier today.
+
+**No score is claimed**: 6 of 20 suites pass, Vue does not terminate, and the
+official geomean needs all 20.

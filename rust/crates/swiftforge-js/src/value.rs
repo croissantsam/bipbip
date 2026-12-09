@@ -459,7 +459,14 @@ impl Value {
                     "[object Object]".into()
                 }
             }
-            Value::Function(_) => "function".into(),
+            // `String(fn)` is the function's source text. A built-in has none,
+            // so it prints as `[native code]`, as every browser does: core-js
+            // reads it to decide whether the engine's Promise is native, and a
+            // bare `"function"` made it replace Promise with its polyfill.
+            Value::Function(f) => match f.as_ref() {
+                Function::Native(_) => "function () { [native code] }".into(),
+                Function::User { .. } => "function".into(),
+            },
             Value::Promise(_) => "[object Promise]".into(),
         }
     }

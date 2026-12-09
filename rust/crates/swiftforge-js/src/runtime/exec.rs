@@ -300,8 +300,18 @@ impl<'a> Interpreter<'a> {
                 // JS errors rather than aborting the whole script.
                 let mut result: Completion = Completion::Normal;
                 let mut thrown: Option<Value> = None;
+                // The try block is a block: a `let`/`const`/class in it is scoped
+                // to the block, not to the enclosing function. Without this, a
+                // `let` in a `try` overwrites an outer binding of the same name
+                // (Next's `let {component: t} = e` inside `try` replaced the
+                // outer `t` that the catch was meant to fill).
+                let try_env = if Self::block_needs_scope(try_block) {
+                    Scope::new(Some(env.clone()))
+                } else {
+                    env.clone()
+                };
                 for s in try_block {
-                    match self.exec_stmt(s, env) {
+                    match self.exec_stmt(s, &try_env) {
                         Ok(Completion::Normal) => {}
                         Ok(Completion::Return(v)) => { result = Completion::Return(v); break; }
                         Ok(Completion::Throw(v)) => { thrown = Some(v); break; }
@@ -353,8 +363,13 @@ impl<'a> Interpreter<'a> {
                 // `return`/`throw`) overrides whatever the try/catch produced;
                 // otherwise the pending completion is preserved.
                 if let Some(fb) = finally_block {
+                    let fin_env = if Self::block_needs_scope(fb) {
+                        Scope::new(Some(env.clone()))
+                    } else {
+                        env.clone()
+                    };
                     for s in fb {
-                        let step = match self.exec_stmt(s, env) {
+                        let step = match self.exec_stmt(s, &fin_env) {
                             Ok(c) => c,
                             Err(e) => Completion::Throw(self.take_error_value(&e)),
                         };
@@ -390,7 +405,8 @@ impl<'a> Interpreter<'a> {
                     guard += 1;
                     if guard > 1_000_000 {
                         if crate::debug_flag!("SF_DEBUG_LOOP") {
-                            eprintln!("LOOP-LIMIT while test={:?} line={}", test, self.last_call_line);
+                            let stack = self.stack_trace(12);
+                            eprintln!("LOOP-LIMIT while test={:?} line={} stack=[{}]", test, self.last_call_line, stack);
                         }
                         return Err(Error::new("loop limit exceeded"));
                     }

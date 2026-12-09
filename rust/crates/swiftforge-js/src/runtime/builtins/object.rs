@@ -10,6 +10,88 @@ fn reflect_args(arg: Option<&Value>) -> Vec<Value> {
     }
 }
 
+/// `Object('abc')`: a String wrapper with `length`, its characters and the
+/// string prototype, so protocol code can walk it. core-js's `Array.from`
+/// wraps its input this way and then reads both.
+fn boxed_string_object(it: &mut Interpreter<'_>, s: &str) -> Value {
+    let o = Value::object();
+    if let Value::Object(ob) = &o {
+        let mut b = ob.borrow_mut();
+        b.class = "String".to_string();
+        b.boxed = Some(Value::string(s));
+        for (i, ch) in s.chars().enumerate() {
+            b.set(&i.to_string(), Value::string(ch.to_string()));
+        }
+        b.set(
+            "length",
+            Value::Number(crate::runtime::strings::utf16_len(s) as f64),
+        );
+        if let Some(Value::Function(sf)) = it.global.borrow().get("String") {
+            b.proto = crate::runtime::proto::fn_proto_get(&Value::Function(sf));
+        }
+    }
+    o
+}
+
+/// Install one property from a descriptor object. Accessors go to the object's
+/// accessor slots, a data value to its property table (and to the global binding
+/// when the target is `window`), and a function target keeps its statics in the
+/// function tables.
+///
+/// `Object.defineProperty` and `Object.defineProperties` both use this. core-js
+/// installs whole interfaces with `defineProperties` (the URL polyfill's
+/// `pathname`/`search`/`hash` getters among them), so a gap here silently
+/// removes every accessor the bundle installs that way.
+fn define_one(it: &mut Interpreter<'_>, obj: &Value, key: &str, desc: &Value) {
+    if let Value::Object(o) = obj {
+        let mut window_value: Option<Value> = None;
+        {
+            let mut o = o.borrow_mut();
+            if let Value::Object(d) = desc {
+                let d = d.borrow();
+                let mut accessor = false;
+                if let Some(g) = d.get("get") {
+                    if matches!(g, Value::Function(_)) {
+                        o.set_accessor(key, g.clone());
+                        accessor = true;
+                    }
+                }
+                if let Some(s) = d.get("set") {
+                    if matches!(s, Value::Function(_)) {
+                        o.set_setter(key, s.clone());
+                        accessor = true;
+                    }
+                }
+                if !accessor {
+                    if let Some(v) = d.get("value") {
+                        o.set(key, v.clone());
+                        if matches!(o.get("__isWindow"), Some(Value::Bool(true))) {
+                            window_value = Some(v.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(v) = window_value {
+            it.global.borrow_mut().define(key.to_string(), v);
+        }
+    } else if let Value::Function(f) = obj {
+        // Function targets (`static get x(){}` on a class) keep their data
+        // properties and accessors in the function tables rather than in an
+        // `Object`.
+        if let Value::Object(d) = desc {
+            let d = d.borrow();
+            if let Some(g) = d.get("get") {
+                if matches!(g, Value::Function(_)) {
+                    set_fn_getter(f, key, g.clone());
+                }
+            } else if let Some(v) = d.get("value") {
+                set_fn_prop(f, key, v.clone());
+            }
+        }
+    }
+}
+
 impl<'a> Interpreter<'a> {
     pub(crate)     fn install_object(&mut self) {
         let object = Value::object();
@@ -220,9 +302,14 @@ impl<'a> Interpreter<'a> {
         }
         object.as_object().borrow_mut().set(
             "__call",
-            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
                 Ok(match a.first().cloned().unwrap_or(Value::Undefined) {
                     v @ Value::Object(_) | v @ Value::Function(_) | v @ Value::Promise(_) => v,
+                    // `Object('abc')` boxes the primitive, with `length`, the
+                    // indexed characters and the string prototype, as a browser
+                    // does: core-js's `Array.from` wraps its input this way and
+                    // then reads `length` and `[Symbol.iterator]`.
+                    Value::String(s) => boxed_string_object(it, &s),
                     v => {
                         let o = Value::object();
                         if let Value::Object(oo) = &o {
@@ -239,62 +326,27 @@ impl<'a> Interpreter<'a> {
                 let obj = a.first().cloned().unwrap_or_else(Value::object);
                 let key = it.arg_key(&a, 1)?;
                 let desc = a.get(2).cloned().unwrap_or(Value::Undefined);
-                if let Value::Object(o) = &obj {
-                    let mut o = o.borrow_mut();
-                    if let Value::Object(d) = &desc {
-                        let d = d.borrow();
-                        // An accessor descriptor may carry `get`, `set` or both;
-                        // `Object.defineProperty` writes them to the same slot.
-                        let mut accessor = false;
-                        if let Some(g) = d.get("get") {
-                            if matches!(g, Value::Function(_)) {
-                                o.set_accessor(&key, g.clone());
-                                accessor = true;
-                            }
-                        }
-                        if let Some(s) = d.get("set") {
-                            if matches!(s, Value::Function(_)) {
-                                o.set_setter(&key, s.clone());
-                                accessor = true;
-                            }
-                        }
-                        if !accessor {
-                            if let Some(v) = d.get("value") {
-                                o.set(&key, v.clone());
-                            }
-                        }
-                    }
-                } else if let Value::Function(f) = &obj {
-                    // Function targets (`static get x(){}` on a class) keep
-                    // their data properties and accessors in the function
-                    // tables rather than in an `Object`.
-                    if let Value::Object(d) = &desc {
-                        let d = d.borrow();
-                        if let Some(g) = d.get("get") {
-                            if matches!(g, Value::Function(_)) {
-                                set_fn_getter(f, &key, g.clone());
-                            }
-                        } else if let Some(v) = d.get("value") {
-                            set_fn_prop(f, &key, v.clone());
-                        }
-                    }
-                }
+                // A data property defined on the window object is also the
+                // global binding: core-js installs its replacements with
+                // `Object.defineProperty(globalThis, name, {value})`, and
+                // `new Set()` must then reach the replacement.
+                define_one(it, &obj, &key, &desc);
                 Ok(obj)
             })))),
         );
         object.as_object().borrow_mut().set(
             "defineProperties",
-            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
                 let obj = a.first().cloned().unwrap_or_else(Value::object);
                 let descs = a.get(1).cloned().unwrap_or(Value::Undefined);
-                if let (Value::Object(o), Value::Object(dmap)) = (&obj, &descs) {
-                    let dmap = dmap.borrow();
-                    for (k, desc) in dmap.ordered() {
-                        if let Value::Object(d) = desc {
-                            let d = d.borrow();
-                            if let Some(v) = d.get("value") { o.borrow_mut().set(&k, v.clone()); }
-                        }
-                    }
+                // Every descriptor goes through the same install path as
+                // `Object.defineProperty`, accessors included.
+                let entries = match &descs {
+                    Value::Object(dmap) => dmap.borrow().ordered(),
+                    _ => Vec::new(),
+                };
+                for (k, desc) in entries {
+                    define_one(it, &obj, &k, &desc);
                 }
                 Ok(obj)
             })))),
@@ -347,6 +399,32 @@ impl<'a> Interpreter<'a> {
                         return Ok(d);
                     }
                     drop(ob);
+                }
+                if let Value::Function(f) = &obj {
+                    // A function's statics and accessors live in the function
+                    // table: a descriptor must report them, or a wrapper that
+                    // copies the constructor (`Object.getOwnPropertyDescriptor`
+                    // then `defineProperty`) loses `Symbol.for`.
+                    if let Some(g) = crate::runtime::proto::fn_getter(f, &key) {
+                        let d = Value::object();
+                        let mut dm = d.as_object().borrow_mut();
+                        dm.set("get", g);
+                        dm.set("set", Value::Undefined);
+                        dm.set("enumerable", Value::Bool(false));
+                        dm.set("configurable", Value::Bool(true));
+                        drop(dm);
+                        return Ok(d);
+                    }
+                    if let Some(v) = crate::runtime::proto::fn_prop(f, &key) {
+                        let d = Value::object();
+                        let mut dm = d.as_object().borrow_mut();
+                        dm.set("value", v);
+                        dm.set("writable", Value::Bool(true));
+                        dm.set("enumerable", Value::Bool(true));
+                        dm.set("configurable", Value::Bool(true));
+                        drop(dm);
+                        return Ok(d);
+                    }
                 }
                 Ok(Value::Undefined)
             })))),

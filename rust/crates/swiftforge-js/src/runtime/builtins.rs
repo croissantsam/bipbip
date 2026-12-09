@@ -20,7 +20,7 @@ thread_local! {
 }
 use crate::runtime::{
     Env, Interpreter, Scope,
-    SYMBOL_CTOR, MUTATION_OBSERVERS, PENDING_MUTATION_OBSERVERS,
+    MUTATION_OBSERVERS, PENDING_MUTATION_OBSERVERS,
     make_symbol, object_symbols, uri_encode, uri_decode, b64_encode, b64_decode,
     structured_clone_value, uuid_random_u64,
     store_set_add, store_set_has, store_set_delete, store_set_size,

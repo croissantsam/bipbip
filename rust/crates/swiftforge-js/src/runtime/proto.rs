@@ -143,6 +143,28 @@ pub(crate) fn fn_prop(f: &Rc<Function>, key: &str) -> Option<Value> {
     })
 }
 
+/// The string names of a function's own statics and accessors, so
+/// `Object.getOwnPropertyNames(fn)` lists them. core-js copies a constructor's
+/// own properties onto a wrapper (`Object.getOwnPropertyNames(Symbol)`), and a
+/// static it cannot list is a static the wrapper loses.
+pub(crate) fn fn_prop_names(f: &Rc<Function>) -> Vec<String> {
+    drain_pending();
+    let ptr = Rc::as_ptr(f) as usize;
+    TABLES.with(|t| match t.borrow().get(&ptr) {
+        Some((w, e)) if w.strong_count() > 0 => {
+            let mut keys: Vec<String> = Vec::new();
+            if let Some(b) = e.props.as_ref() {
+                keys.extend(b.borrow().keys().cloned());
+            }
+            if let Some(b) = e.getters.as_ref() {
+                keys.extend(b.borrow().keys().cloned());
+            }
+            keys
+        }
+        _ => Vec::new(),
+    })
+}
+
 /// Link a class to its parent, so `Child.staticMember` resolves through it.
 /// `None` clears the link (`Object.setPrototypeOf(Child, null)`).
 pub(crate) fn set_fn_static_parent(f: &Rc<Function>, parent: Option<Value>) {

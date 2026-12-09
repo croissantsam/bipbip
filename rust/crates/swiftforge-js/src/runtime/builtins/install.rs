@@ -1,6 +1,20 @@
 use super::*;
 use std::rc::Rc;
 
+/// `Promise.prototype.then` and friends: the same behavior as the method an
+/// instance answers, reached through the prototype.
+fn promise_proto_method(name: &'static str) -> Value {
+    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
+        move |it, this, args| {
+            let Value::Promise(p) = &this else {
+                return Ok(Value::Undefined);
+            };
+            let method = it.promise_member(p, name)?;
+            it.call_with_this(this.clone(), method, args)
+        },
+    ))))
+}
+
 impl<'a> Interpreter<'a> {
 
     pub(crate)     fn install_builtins(&mut self) {
@@ -31,6 +45,23 @@ impl<'a> Interpreter<'a> {
                 Ok(Value::Promise(promise))
             },
         ))));
+        // `Promise.prototype` holds `then`/`catch`/`finally` and
+        // `constructor`, and it is what `instanceof` and member lookups reach:
+        // core-js inspects `Promise.prototype.constructor === Promise` and
+        // replaces the engine's Promise with its own polyfill when it fails,
+        // which turns every awaited value into a thenable the await cannot
+        // unwrap.
+        let promise_proto = match &promise_ctor {
+            Value::Function(f) => crate::runtime::proto::fn_proto_get_or_create(f),
+            _ => unreachable!("the Promise constructor is a function"),
+        };
+        if let Value::Object(p) = &promise_proto {
+            let mut b = p.borrow_mut();
+            b.set("constructor", promise_ctor.clone());
+            for name in ["then", "catch", "finally"] {
+                b.set(name, promise_proto_method(name));
+            }
+        }
         self.global
             .borrow_mut()
             .define("Promise".to_string(), promise_ctor);
@@ -104,7 +135,50 @@ impl<'a> Interpreter<'a> {
             Ok(make_symbol(desc))
         }))));
         if let Value::Function(f) = &symbol_ctor {
-            SYMBOL_CTOR.with(|c| c.set(Rc::as_ptr(f) as usize));
+            // The statics are real own properties. Synthesizing them on member
+            // access only worked while the global `Symbol` was this exact
+            // function. core-js's `Symbol.prototype.description` module wraps
+            // the constructor and copies its own properties onto the wrapper,
+            // so a virtual `for`/`keyFor`/well-known symbol reached the wrapper
+            // as `undefined` (`Symbol.for` then threw in every React bundle).
+            let sym_for = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
+                |_i, _t, a| {
+                    let desc = a
+                        .first()
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "undefined".to_string());
+                    Ok(crate::runtime::objects::symbol_for(&desc))
+                },
+            ))));
+            set_fn_prop(f, "for", sym_for);
+            let sym_key_for = Value::Function(crate::runtime::gc::function(Function::Native(
+                Box::new(|_i, _t, a| {
+                    let v = a.first().cloned().unwrap_or(Value::Undefined);
+                    Ok(crate::runtime::objects::symbol_key_for(&v))
+                }),
+            )));
+            set_fn_prop(f, "keyFor", sym_key_for);
+            for key in [
+                "iterator",
+                "asyncIterator",
+                "toStringTag",
+                "species",
+                "hasInstance",
+                "toPrimitive",
+                "unscopables",
+                "match",
+                "matchAll",
+                "replace",
+                "search",
+                "split",
+                "isConcatSpreadable",
+            ] {
+                set_fn_prop(
+                    f,
+                    key,
+                    crate::runtime::objects::well_known_symbol(&format!("Symbol.{key}")),
+                );
+            }
         }
         self.global.borrow_mut().define("Symbol".to_string(), symbol_ctor);
         // `RegExp`: the constructor regex literals and the string methods assume.

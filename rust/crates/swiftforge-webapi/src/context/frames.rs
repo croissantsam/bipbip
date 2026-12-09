@@ -323,28 +323,30 @@ pub fn load_frame(
         .set("defaultView", frame_window.clone());
     // location for nested doc
     let loc = Value::object();
-    let hash = src
-        .split_once('#')
-        .map(|(_, h)| format!("#{h}"))
-        .unwrap_or_default();
+    // A document's URL is absolute, and its `pathname` is the path alone: a
+    // frame whose `src` is relative and whose parent had no URL would otherwise
+    // expose a relative `href` and a `null` origin, and a router's
+    // `new URL(route, location.href)` then fails to parse.
+    let abs_url = crate::context::absolute_document_url(&url);
+    let (url_path, url_search, url_hash) = crate::context::split_url(&abs_url);
     loc.as_object()
         .borrow_mut()
-        .set("hash", Value::string(hash));
+        .set("hash", Value::string(url_hash));
     loc.as_object()
         .borrow_mut()
-        .set("href", Value::string(url.clone()));
+        .set("href", Value::string(abs_url.clone()));
     loc.as_object()
         .borrow_mut()
-        .set("pathname", Value::string(url.clone()));
+        .set("pathname", Value::string(url_path));
     loc.as_object()
         .borrow_mut()
-        .set("search", Value::string(""));
+        .set("search", Value::string(url_search));
     // The rest of the frame's URL record: routers resolve their first route
     // against `origin`/`href` and fail outright without them.
     {
-        let (scheme, rest) = match url.split_once("://") {
+        let (scheme, rest) = match abs_url.split_once("://") {
             Some((s, r)) => (s, r),
-            None => ("", url.as_str()),
+            None => ("", abs_url.as_str()),
         };
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
         let (hostname, port) = match authority.rsplit_once(':') {

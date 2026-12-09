@@ -216,6 +216,12 @@ impl<'a> Interpreter<'a> {
     /// string/regex methods.
     pub(crate) fn member_string(&mut self, o: &Value, key: &str) -> Result<Value> {
         let Value::String(s) = o else { return Ok(Value::Undefined) };
+            if is_iterator_key(key) {
+                // Strings are iterable by code point: `[...str]` and
+                // `Array.from(str)` through the protocol walk these.
+                let chars: Vec<Value> = s.chars().map(|c| Value::string(c.to_string())).collect();
+                return Ok(iterator_method(chars));
+            }
             if let Ok(idx) = key.parse::<usize>() {
                 // A unit inside a surrogate pair is a string of no character
                 // here (JS gives a lone surrogate); past the end, undefined.

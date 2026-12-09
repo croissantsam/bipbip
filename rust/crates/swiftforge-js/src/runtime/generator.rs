@@ -1341,7 +1341,14 @@ fn exec_try(
             h_c.clone(),
         ),
     });
-    exec_body(interp, try_block, 0, env.clone(), k_try, h_try)
+    // The try block is a block: a `let`/`const` in it is scoped to the block.
+    // A declaration sharing an outer name must shadow it, not overwrite it.
+    let try_env = if Interpreter::block_needs_scope(&try_block) {
+        Scope::new(Some(env.clone()))
+    } else {
+        env.clone()
+    };
+    exec_body(interp, try_block, 0, try_env, k_try, h_try)
 }
 
 /// Run a `finally` block, then deliver `pending` (None means the try completed
@@ -1368,7 +1375,12 @@ fn run_finally(
         Some(flow) => h_pending(it, flow),
     });
     let h_finally: GenH = Rc::new(move |it: &mut Interpreter, flow| h(it, flow));
-    exec_body(interp, fb, 0, env, k_finally, h_finally)
+    let fin_env = if Interpreter::block_needs_scope(&fb) {
+        Scope::new(Some(env.clone()))
+    } else {
+        env.clone()
+    };
+    exec_body(interp, fb, 0, fin_env, k_finally, h_finally)
 }
 
 // ----- Expression execution -----

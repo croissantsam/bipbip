@@ -87,7 +87,7 @@ fn console_arg(v: &Value) -> String {
 
 /// Split an absolute URL into (pathname, search, hash). `search` includes the
 /// leading `?` (or is empty); `hash` includes the leading `#` (or is empty).
-fn split_url(url: &str) -> (String, String, String) {
+pub(crate) fn split_url(url: &str) -> (String, String, String) {
     let (before_hash, hash) = match url.find('#') {
         Some(i) => (&url[..i], &url[i..]),
         None => (url, ""),
@@ -288,7 +288,35 @@ pub struct WebState {
 /// `history.pushState`/`replaceState` move the document URL without loading a
 /// document, so they go through this too — that is what keeps a client-side
 /// router's relative links, `fetch` and `location` reads consistent.
+/// The absolute form of a document URL. A browser's `location.href` is always
+/// absolute; an embedder that names a document with a relative path (a mirror's
+/// suite page, or a `location.href` written before the page URL is known) would
+/// otherwise leave `location.origin` at `null` and make every
+/// `new URL(route, location.href)` fail to parse.
+pub(crate) fn absolute_document_url(url: &str) -> String {
+    let relative = !url.is_empty()
+        && !url.contains("://")
+        && !url.starts_with("about:")
+        && !url.starts_with("data:")
+        && !url.starts_with("blob:");
+    if relative {
+        format!("http://localhost/{}", url.trim_start_matches('/'))
+    } else {
+        url.to_string()
+    }
+}
+
 pub(crate) fn set_document_url(state: &WebState, url: &str) {
+    if std::env::var("SF_DEBUG_URL").is_ok() {
+        eprintln!("SET-URL {url}");
+    }
+    // A document's URL is absolute in a browser. An embedder that names a
+    // document with a relative path (a mirror's suite page, or a frame whose
+    // parent had no URL) would otherwise leave `location.origin` at `null` and
+    // make every `new URL(route, location.href)` fail to parse, so resolve such
+    // a URL against a local origin first.
+    let absolute = absolute_document_url(url);
+    let url = absolute.as_str();
     *state.page_url.borrow_mut() = url.to_string();
     *state.document_origin.borrow_mut() = if url.is_empty() {
         None

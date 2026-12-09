@@ -349,7 +349,6 @@ thread_local! {
     static MUTATION_OBSERVERS: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
     static PENDING_MUTATION_OBSERVERS: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
     static SYMBOL_COUNTER: std::cell::Cell<u64> = std::cell::Cell::new(0);
-    static SYMBOL_CTOR: std::cell::Cell<usize> = std::cell::Cell::new(0);
     static SYMBOL_REGISTRY: std::cell::RefCell<std::collections::HashMap<String, (u64, Option<Rc<str>>)>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     static SYMBOL_KEY_FOR: std::cell::RefCell<std::collections::HashMap<u64, Rc<str>>> =

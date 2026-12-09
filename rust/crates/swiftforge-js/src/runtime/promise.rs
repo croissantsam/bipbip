@@ -320,7 +320,17 @@ impl<'a> Interpreter<'a> {
                     Ok(Value::Promise(chained))
                 },
             ))))),
-            _ => Ok(Value::Undefined),
+            // Everything else (`constructor`, symbols) lives on the intrinsic
+            // `Promise.prototype`.
+            _ => {
+                let Some(ctor) = self.global.borrow().get("Promise") else {
+                    return Ok(Value::Undefined);
+                };
+                match self.ctor_prototype(&ctor) {
+                    Some(proto) => self.get_member(&proto, key),
+                    None => Ok(Value::Undefined),
+                }
+            }
         }
     }
 

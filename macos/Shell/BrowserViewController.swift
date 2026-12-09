@@ -133,7 +133,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     private(set) lazy var overlay = LoadOverlayView()
 
     /// The document a new tab opens when nothing else names one.
-    static let homeURL = "https://www.croissantlabs.com/en"
+    static let homeURL = "https://browserbench.org/Speedometer3.1/"
 
     init(
         engine: Engine,

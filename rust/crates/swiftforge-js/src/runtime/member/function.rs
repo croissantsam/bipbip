@@ -30,9 +30,19 @@ impl<'a> Interpreter<'a> {
                 // Array.from(iterable)
                 Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                     let src = a.first().cloned().unwrap_or(Value::Undefined);
+                    if let Value::String(s) = &src {
+                        return Ok(Value::array(
+                            s.chars().map(|c| Value::string(c.to_string())).collect(),
+                        ));
+                    }
                     if let Value::Object(o) = &src {
                         let o = o.borrow();
                         if o.is_array { return Ok(Value::array(o.elements.clone())); }
+                        if let Some(Value::String(st)) = o.boxed.clone() {
+                            return Ok(Value::array(
+                                st.chars().map(|c| Value::string(c.to_string())).collect(),
+                            ));
+                        }
                         if !o.elements.is_empty() { return Ok(Value::array(o.elements.clone())); }
                     }
                     Ok(Value::array(Vec::new()))
@@ -63,24 +73,6 @@ impl<'a> Interpreter<'a> {
                     let _ = point;
                     Ok(Value::string(s))
                 })))))
-            }
-            Value::Function(f) if SYMBOL_CTOR.with(|c| c.get() == Rc::as_ptr(f) as usize) && key == "for" => {
-                Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
-                    let desc = a.first().map(|v| v.to_string()).unwrap_or_else(|| "undefined".to_string());
-                    Ok(symbol_for(&desc))
-                })))))
-            }
-            Value::Function(f) if SYMBOL_CTOR.with(|c| c.get() == Rc::as_ptr(f) as usize) && key == "keyFor" => {
-                Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
-                    let v = a.first().cloned().unwrap_or(Value::Undefined);
-                    Ok(symbol_key_for(&v))
-                })))))
-            }
-            Value::Function(f)
-                if SYMBOL_CTOR.with(|c| c.get() == Rc::as_ptr(f) as usize)
-                    && matches!(key, "iterator" | "asyncIterator" | "toStringTag" | "species" | "hasInstance" | "toPrimitive" | "unscopables" | "match" | "matchAll" | "replace" | "search" | "split" | "isConcatSpreadable") =>
-            {
-                Ok(well_known_symbol(&format!("Symbol.{key}")))
             }
             Value::Function(f) if key == "call" || key == "apply" => {
                 let f = f.clone();

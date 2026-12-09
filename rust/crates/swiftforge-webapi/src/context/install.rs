@@ -726,6 +726,10 @@ impl WebContext {
             "WheelEvent",
             "FocusEvent",
             "InputEvent",
+            // Feature detection reads `typeof PromiseRejectionEvent`: a page
+            // that cannot report an unhandled rejection is taken for an old
+            // engine, and core-js then replaces the native Promise.
+            "PromiseRejectionEvent",
         ] {
             global
                 .borrow_mut()
@@ -855,7 +859,17 @@ impl WebContext {
         navigator
             .as_object()
             .borrow_mut()
-            .set("userAgent", Value::string("SwiftForge"));
+            .set(
+                "userAgent",
+                // The UA a browser-like engine presents. Libraries parse it to
+                // decide which features exist (core-js, for one, reads the
+                // Chrome version before trusting the native Promise); a made-up
+                // name makes every such check take the oldest path.
+                Value::string(
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
+                     AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                ),
+            );
         navigator
             .as_object()
             .borrow_mut()

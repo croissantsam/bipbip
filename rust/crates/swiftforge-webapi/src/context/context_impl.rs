@@ -41,6 +41,18 @@ impl Context for WebContext {
         }
         let node = unwrap_node(object)?;
         let doc_key = unwrap_doc_key(object);
+        // Scroll methods exist on every element. The page's layout has no
+        // scroll position to move, so they act as no-ops, but a page calls them
+        // outright (`ref.current.scrollTo({top: 0})` on a route change) and a
+        // missing one is a crash, not a silent no-op.
+        if matches!(
+            key,
+            "scrollTo" | "scroll" | "scrollBy" | "scrollIntoView" | "scrollIntoViewIfNeeded"
+        ) {
+            return Some(Value::Function(Rc::new(Function::Native(Box::new(
+                |_i, _t, _a| Ok(Value::Undefined),
+            )))));
+        }
 
         // Every node is an EventTarget, the document included: these three are
         // properties (so `typeof document.addEventListener` is `"function"` and
@@ -301,12 +313,18 @@ impl Context for WebContext {
                 _ => String::new(),
             };
             if key == "href" {
+                if std::env::var("SF_DEBUG_URL").is_ok() {
+                    eprintln!("LOC-HREF-SET cur={current_href} value={}", value.to_string());
+                }
                 let base = if current_href.is_empty() {
                     self.state.page_url.borrow().clone()
                 } else {
                     current_href.clone()
                 };
-                let resolved = resolve_against(&base, &value.to_string());
+                let resolved = crate::context::absolute_document_url(&resolve_against(
+                    &base,
+                    &value.to_string(),
+                ));
                 // A browser shows the new URL straight away; the document itself
                 // moves when the embedder loads it.
                 if let Value::Object(obj) = object {

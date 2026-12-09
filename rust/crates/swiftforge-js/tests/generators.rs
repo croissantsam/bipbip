@@ -192,6 +192,17 @@ fn labeled_for_let_loops_keep_their_block_scope() {
 }
 
 #[test]
+fn a_try_block_in_a_generator_scopes_its_own_declarations() {
+    // Async functions use the same try executor: a `let` in the try block must
+    // shadow an outer binding, not overwrite it (see the async Next client).
+    let out = eval(
+        "function* g(){ let v = 'fn'; try { let v = 'try'; yield 1; } finally { let v = 'fin'; } return v; } \
+         var it = g(); var a = it.next(); var b = it.next(); [a.value, b.value].join('|')",
+    );
+    assert_eq!(out, "1|fn");
+}
+
+#[test]
 fn a_generator_is_not_a_constructor() {
     let out = eval(
         "function* g(){ yield 1; } \

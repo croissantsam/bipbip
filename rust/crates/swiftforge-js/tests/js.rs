@@ -1397,16 +1397,16 @@ fn map_and_set_store_values() {
     assert_eq!(eval_num("let m = new Map(); m.set('a', 1); m.delete('a'); m.size"), 0.0);
     assert_eq!(eval_num("let m = new Map([['a', 1], ['b', 2]]); m.size"), 2.0);
     assert_eq!(eval_num("let m = new Map(); m.set('a', 1).set('b', 2); m.size"), 2.0);
-    assert_eq!(eval("let m = new Map([['a', 1]]); m.keys()[0]").to_string(), "a");
-    assert_eq!(eval_num("let m = new Map([['a', 1], ['b', 2]]); m.values()[0]"), 1.0);
-    assert_eq!(eval_num("let m = new Map([['a', 1]]); m.entries()[0][1]"), 1.0);
+    assert_eq!(eval("let m = new Map([['a', 1]]); m.keys().next().value").to_string(), "a");
+    assert_eq!(eval_num("let m = new Map([['a', 1], ['b', 2]]); m.values().next().value"), 1.0);
+    assert_eq!(eval_num("let m = new Map([['a', 1]]); m.entries().next().value[1]"), 1.0);
     // Set: dedupes, has/delete, a live `size`, and chaining off `add`.
     assert_eq!(eval_num("let s = new Set([1, 1, 2]); s.size"), 2.0);
     assert_eq!(eval("let s = new Set([1, 1, 2]); s.has(2)").to_string(), "true");
     assert_eq!(eval_num("let s = new Set(); s.add(1).add(2); s.size"), 2.0);
     assert_eq!(eval("let s = new Set([1]); s.delete(1)").to_string(), "true");
     assert_eq!(eval("let s = new Set([1]); s.delete(2)").to_string(), "false");
-    assert_eq!(eval_num("let s = new Set([1, 2]); s.values()[1]"), 2.0);
+    assert_eq!(eval_num("let s = new Set([1, 2]); let it = s.values(); it.next(); it.next().value"), 2.0);
 }
 
 #[test]
@@ -2976,4 +2976,110 @@ fn proxy_array_methods_delete_removed_indices_and_push_does_not_copy() {
         ].join('|');
     "#;
     assert_eq!(eval(src).to_string(), "true|true|4|true|1/2/3:false|true|2/3:false");
+}
+
+
+
+#[test]
+fn try_and_finally_blocks_scope_their_own_declarations() {
+    // A `try` (or `finally`) block is a block: a `let`/`const` in it shadows an
+    // outer binding instead of overwriting it. Next's client does
+    // `let t = a.err; try { let {component: t} = e; ... }`; the inner `t`
+    // overwrote the outer one, so the route carried a component function as its
+    // error and the page showed "A client-side exception has occurred".
+    let src = r#"
+        function shadowTry() { let v = 'fn'; try { let v = 'try'; } catch (e) {} return v; }
+        function shadowFinally() { let v = 'fn'; try {} finally { let v = 'finally'; } return v; }
+        function shadowConst() { const v = 'fn'; try { const v = 'try'; } catch (e) {} return v; }
+        function closure() { try { let v = 'try'; return function () { return v; }; } catch (e) { return function () { return 'none'; }; } }
+        [shadowTry(), shadowFinally(), shadowConst(), closure()()].join('|');
+    "#;
+    assert_eq!(eval(src).to_string(), "fn|fn|fn|try");
+}
+
+#[test]
+fn symbol_statics_are_own_properties_a_wrapper_can_copy() {
+    // core-js's `Symbol.prototype.description` module builds a wrapper around
+    // `Symbol` and copies the constructor's own properties onto it. A virtual
+    // `for`/`keyFor`/well-known symbol would not be copied, so `Symbol.for`
+    // vanished and every React bundle threw at `Symbol.for("react.element")`.
+    let src = r#"
+        var names = Object.getOwnPropertyNames(Symbol);
+        var Wrapper = function Symbol() {};
+        names.forEach(function (k) {
+            Object.defineProperty(Wrapper, k, Object.getOwnPropertyDescriptor(Symbol, k));
+        });
+        [
+            names.indexOf('for') !== -1,
+            names.indexOf('iterator') !== -1,
+            typeof Object.getOwnPropertyDescriptor(Symbol, 'for').value,
+            typeof Wrapper.for,
+            Wrapper.for('k') === Symbol.for('k'),
+            Wrapper.keyFor(Symbol.for('k')),
+            Wrapper.iterator === Symbol.iterator,
+        ].join('|');
+    "#;
+    assert_eq!(
+        eval(src).to_string(),
+        "true|true|function|function|true|k|true"
+    );
+}
+
+#[test]
+fn promise_prototype_constructor_and_instanceof() {
+    let src = r#"
+        [
+            String(Promise.prototype.constructor === Promise),
+            String(Promise.resolve([]) instanceof Promise),
+            Object.prototype.toString.call(Promise.resolve()),
+            typeof Promise.resolve([]).then,
+        ].join('|');
+    "#;
+    assert_eq!(eval(src).to_string(), "true|true|[object Promise]|function");
+}
+
+#[test]
+fn strings_and_arrays_expose_the_iterator_protocol() {
+    // core-js walks a string with `obj[Symbol.iterator]` (its own `Array.from`),
+    // so the protocol must answer for a primitive string, an array and a wrapper.
+    let src = r#"
+        var it = "ab"[Symbol.iterator]();
+        var first = it.next();
+        var arr = [1, 2][Symbol.iterator]();
+        [
+            first.value, first.done, arr.next().value,
+            Array.from("abc").join("-"),
+            Array.from("abc").length,
+        ].join("|");
+    "#;
+    assert_eq!(eval(src).to_string(), "a|false|1|a-b-c|3");
+}
+
+#[test]
+fn object_wraps_a_string_with_length_and_characters() {
+    let src = r#"
+        var w = Object("abc");
+        [typeof w, w.length, w[1], w.valueOf(), [...w].join("-"), Array.from(w).join("-")].join("|");
+    "#;
+    assert_eq!(eval(src).to_string(), "object|3|b|abc|a-b-c|a-b-c");
+}
+
+
+#[test]
+fn sets_and_maps_iterate_through_the_protocol() {
+    let src = r#"
+        var s = new Set([1, 2]);
+        var it = s.values();
+        var m = new Map([["a", 1]]);
+        [
+            it.next().value, typeof s.keys, Array.from(s).join("-"), [...s].join("-"),
+            s.entries().next().value.join(":"),
+            Array.from(m).length, [...m][0][0],
+        ].join("|");
+    "#;
+    // `keys` is the iterator method, not an array.
+    assert_eq!(
+        eval(src).to_string(),
+        "1|function|1-2|1-2|1:1|1|a"
+    );
 }

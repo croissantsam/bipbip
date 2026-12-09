@@ -368,7 +368,26 @@ impl<'a> Interpreter<'a> {
                     if matches!(f, Value::Undefined) && crate::debug_flag!("SF_DEBUG_UNDEF") {
                         let stack = self.stack_trace(6);
                         let keys = if let Value::Object(o) = &this { o.borrow().keys().join(",") } else { String::new() };
-                        eprintln!("UNDEF-MEMBER key={} this={} keys=[{}] argc={} line={} stack=[{}]", key, this.to_string(), keys, argv.len(), self.last_call_line, stack);
+                        // The prototype's own keys name the kind of object:
+                        // `add,size,has` is a Set, `constructor,next,return` an
+                        // iterator, and so on.
+                        let mut chain = Vec::new();
+                        let mut cur = match &this {
+                            Value::Object(o) => o.borrow().proto.clone(),
+                            _ => None,
+                        };
+                        for _ in 0..3 {
+                            let Some(Value::Object(p)) = cur else { break };
+                            let b = p.borrow();
+                            let k = b.keys();
+                            if k.is_empty() {
+                                cur = b.proto.clone();
+                                continue;
+                            }
+                            chain.push(format!("[{}]", k.join(",")));
+                            cur = b.proto.clone();
+                        }
+                        eprintln!("UNDEF-MEMBER key={} this={} keys=[{}] proto={} argc={} line={} offset={} stack=[{}]", key, this.to_string(), keys, chain.join("<"), argv.len(), self.last_call_line, self.last_call_offset, stack);
                     }
                     return self.call_with_this(this, f, argv);
                 }
@@ -537,6 +556,17 @@ impl<'a> Interpreter<'a> {
         // throws NG0204 for every service with a constructor argument.
         let mut cur = match l {
             Value::Object(obj) => self.prototype_of(obj),
+            // A promise is not an object value in this engine, but it has the
+            // intrinsic `Promise.prototype` in its chain.
+            Value::Promise(_) => {
+                let Some(ctor) = self.global.borrow().get("Promise") else {
+                    return false;
+                };
+                match self.ctor_prototype(&ctor) {
+                    Some(p) => p,
+                    None => return false,
+                }
+            }
             Value::Function(f) => match super::proto::fn_static_parent(f) {
                 Some(parent) => parent,
                 None => match self.function_prototype() {

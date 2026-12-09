@@ -232,9 +232,42 @@ pub(crate) fn array_ctor() -> Value {
         // Array.from(iterable)
         set_fn_prop(fun, "from", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
             let src = a.first().cloned().unwrap_or(Value::Undefined);
+            // A string iterates by code point, and `Object('abc')` is a boxed
+            // string with its characters: core-js's URL parser calls
+            // `Array.from(url)` and an empty answer made every URL invalid.
+            if let Value::String(s) = &src {
+                return Ok(Value::array(
+                    s.chars().map(|c| Value::string(c.to_string())).collect(),
+                ));
+            }
             if let Value::Object(o) = &src {
                 let o = o.borrow();
                 if o.is_array { return Ok(Value::array(o.elements.clone())); }
+                if let Some(Value::String(st)) = o.boxed.clone() {
+                    return Ok(Value::array(
+                        st.chars().map(|c| Value::string(c.to_string())).collect(),
+                    ));
+                }
+                // A Set keeps its elements in its own store: `Array.from(set)`
+                // walks it through the iterator protocol in a browser.
+                if let Some(Value::Object(store)) = o.get("__store") {
+                    return Ok(Value::array(store.borrow().elements.clone()));
+                }
+                // A Map keeps parallel key/value stores: `Array.from(map)` is a
+                // list of `[key, value]` pairs.
+                if let (Some(Value::Object(ks)), Some(Value::Object(vs))) =
+                    (o.get("__keys"), o.get("__vals"))
+                {
+                    let out: Vec<Value> = ks
+                        .borrow()
+                        .elements
+                        .iter()
+                        .cloned()
+                        .zip(vs.borrow().elements.iter().cloned())
+                        .map(|(k, v)| Value::array(vec![k, v]))
+                        .collect();
+                    return Ok(Value::array(out));
+                }
                 // array-like / keys
                 if !o.elements.is_empty() { return Ok(Value::array(o.elements.clone())); }
             }
@@ -461,11 +494,97 @@ pub(crate) fn spread_values(v: &Value) -> Vec<Value> {
             if let Some(Value::Object(store)) = b.get("__store") {
                 return store.borrow().elements.clone();
             }
+            // A Map spreads as its `[key, value]` entries.
+            if let (Some(Value::Object(ks)), Some(Value::Object(vs))) =
+                (b.get("__keys"), b.get("__vals"))
+            {
+                return ks
+                    .borrow()
+                    .elements
+                    .iter()
+                    .cloned()
+                    .zip(vs.borrow().elements.iter().cloned())
+                    .map(|(k, v)| Value::array(vec![k, v]))
+                    .collect();
+            }
+            if let Some(Value::String(st)) = b.boxed.clone() {
+                return st.chars().map(|c| Value::string(c.to_string())).collect();
+            }
             drop(b);
             vec![v.clone()]
         }
         _ => vec![v.clone()],
     }
+}
+
+/// True for `[Symbol.iterator]`: the engine's own well-known symbol, or a symbol
+/// with the same description. A bundle that builds its own well-known symbols
+/// (core-js does when it decides to shim) holds a different symbol with the same
+/// description, and the iterator protocol must answer it too — otherwise
+/// `Array.from` takes a fallback path that never ends.
+pub(crate) fn is_iterator_key(key: &str) -> bool {
+    if key == to_property_key(&well_known_symbol("Symbol.iterator")) {
+        return true;
+    }
+    match crate::value::symbol_key_id(key) {
+        Some(id) => SYMBOL_META.with(|m| {
+            m.borrow()
+                .get(&id)
+                .cloned()
+                .flatten()
+                .map(|d| d.as_ref() == "Symbol.iterator")
+                .unwrap_or(false)
+        }),
+        None => false,
+    }
+}
+
+/// An iterator object over `items`: `next()` answers `{ value, done }`, and
+/// the iterator is itself iterable (`[Symbol.iterator]()` returns it). This is
+/// what `str[Symbol.iterator]` and `arr[Symbol.iterator]` hand out; a bundle
+/// that walks a string through the protocol (core-js's `Array.from`) needs it.
+pub(crate) fn value_iterator(items: Vec<Value>) -> Value {
+    let pos = Rc::new(std::cell::Cell::new(0usize));
+    let it_obj = Value::object();
+    let p = pos;
+    let next = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
+        move |_i, _t, _a| {
+            let i = p.get();
+            let out = Value::object();
+            if let Value::Object(o) = &out {
+                let mut o = o.borrow_mut();
+                if i < items.len() {
+                    p.set(i + 1);
+                    o.set("value", items[i].clone());
+                    o.set("done", Value::Bool(false));
+                } else {
+                    o.set("value", Value::Undefined);
+                    o.set("done", Value::Bool(true));
+                }
+            }
+            Ok(out)
+        },
+    ))));
+    if let Value::Object(o) = &it_obj {
+        let mut o = o.borrow_mut();
+        o.set("next", next);
+        let me = it_obj.clone();
+        let iter_key = to_property_key(&well_known_symbol("Symbol.iterator"));
+        o.set(
+            &iter_key,
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
+                move |_i, _t, _a| Ok(me.clone()),
+            )))),
+        );
+    }
+    it_obj
+}
+
+/// The `[Symbol.iterator]` method for `items`: calling it builds an iterator.
+pub(crate) fn iterator_method(items: Vec<Value>) -> Value {
+    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
+        move |_i, _t, _a| Ok(value_iterator(items.clone())),
+    ))))
 }
 
 fn array_from(items: Vec<Value>) -> Rc<RefCell<Object>> {
@@ -635,6 +754,14 @@ pub(crate) fn object_keys(v: &Value) -> Vec<Value> {
                     .collect()
             }
         }
+        // A function keeps its statics and accessors in the function table, not
+        // in an `Object`: list them so `Object.getOwnPropertyNames(Symbol)` and
+        // the copy a wrapper makes of it see `for`, `keyFor` and the well-known
+        // symbols.
+        Value::Function(f) => crate::runtime::proto::fn_prop_names(f)
+            .into_iter()
+            .map(Value::string)
+            .collect(),
         _ => Vec::new(),
     }
 }

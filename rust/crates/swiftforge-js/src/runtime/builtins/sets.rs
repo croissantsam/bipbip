@@ -1,4 +1,6 @@
 use super::*;
+use crate::runtime::objects::{value_iterator, well_known_symbol};
+use crate::value::to_property_key;
 
 impl<'a> Interpreter<'a> {
 /// Get the element list from a Set (its `__store`) or an array.
@@ -48,18 +50,23 @@ pub(crate) fn set_new(elements: Vec<Value>) -> Value {
         s.as_object().borrow_mut().elements.clear();
         Ok(Value::Undefined)
     })))));
+    // `values`, `keys` and `[Symbol.iterator]` are one iterator method over the
+    // elements, and `entries` yields `[value, value]` pairs — the iterator
+    // protocol, not a plain array: `Array.from(set)` and `for (const x of set)`
+    // read `next()` from it.
     let s = store.clone();
-    obj.as_object().borrow_mut().set("values", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
-        Ok(Value::array(s.as_object().borrow().elements.clone()))
-    })))));
-    let s = store.clone();
-    obj.as_object().borrow_mut().set("keys", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
-        Ok(Value::array(s.as_object().borrow().elements.clone()))
-    })))));
+    let values_fn = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
+        Ok(value_iterator(s.as_object().borrow().elements.clone()))
+    }))));
+    obj.as_object().borrow_mut().set("values", values_fn.clone());
+    obj.as_object().borrow_mut().set("keys", values_fn.clone());
+    obj.as_object()
+        .borrow_mut()
+        .set(&to_property_key(&well_known_symbol("Symbol.iterator")), values_fn);
     let s = store.clone();
     obj.as_object().borrow_mut().set("entries", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
         let out: Vec<Value> = s.as_object().borrow().elements.iter().map(|v| Value::array(vec![v.clone(), v.clone()])).collect();
-        Ok(Value::array(out))
+        Ok(value_iterator(out))
     })))));
     let s = store.clone();
     let obj_fe = obj.clone();

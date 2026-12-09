@@ -47,6 +47,22 @@ impl<'a> Interpreter<'a> {
     pub(crate) fn member_object(&mut self, o: &Value, key: &str) -> Result<Value> {
         let Value::Object(obj) = o else { return Ok(Value::Undefined) };
             let obj_ref = obj.borrow();
+            if is_iterator_key(key) {
+                // Arrays and boxed strings are iterable through the protocol, as
+                // are Set/Map below in their own paths. core-js's `Array.from`
+                // reads `obj[Symbol.iterator]`; without it a string became an
+                // empty array.
+                if obj_ref.is_array {
+                    let items = obj_ref.elements.clone();
+                    drop(obj_ref);
+                    return Ok(iterator_method(items));
+                }
+                if let Some(Value::String(st)) = obj_ref.boxed.clone() {
+                    let items: Vec<Value> = st.chars().map(|c| Value::string(c.to_string())).collect();
+                    drop(obj_ref);
+                    return Ok(iterator_method(items));
+                }
+            }
             if key == "forEach" && obj_ref.get(key).is_none() && obj_ref.get("__nodeId").is_none() {
                 let src = obj.clone();
                 drop(obj_ref);
@@ -162,12 +178,6 @@ impl<'a> Interpreter<'a> {
                 }
             }
             let is_window = obj_ref.get("__isWindow").map(|v| matches!(v, Value::Bool(true))).unwrap_or(false);
-            if is_window {
-                if let Some(v) = self.global.borrow().get(key) {
-                    drop(obj_ref);
-                    return Ok(v);
-                }
-            }
             let uid = obj_ref.uid;
             let version = obj_ref.version;
             // Fast path: monomorphic inline cache hit. The uid identifies the
@@ -219,6 +229,16 @@ impl<'a> Interpreter<'a> {
             if let Some(g) = getter {
                 drop(obj_ref);
                 return self.invoke_getter(o.clone(), g, key);
+            }
+            if found.is_none() && is_window {
+                // The global object and the interpreter's global scope are two
+                // stores. A binding that lives only in the scope (a top-level
+                // `var`, a host-installed global) still reads through
+                // `window.name`, but an own property the page wrote — or one
+                // `Object.defineProperty(window, …)` defined — wins. Reading the
+                // scope first made `Object.defineProperty(globalThis, 'Set', …)`
+                // invisible, so core-js kept calling the native Set.
+                found = self.global.borrow().get(key);
             }
             drop(obj_ref);
             let val = found.unwrap_or(Value::Undefined);

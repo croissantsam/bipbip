@@ -1,4 +1,6 @@
 use super::*;
+use crate::runtime::objects::{value_iterator, well_known_symbol};
+use crate::value::to_property_key;
 
 impl<'a> Interpreter<'a> {
     pub(crate)     fn install_set_map(&mut self) {
@@ -83,20 +85,27 @@ impl<'a> Interpreter<'a> {
                 v.as_object().borrow_mut().elements.clear();
                 Ok(Value::Undefined)
             })))));
+            // `keys`, `values`, `entries` and `[Symbol.iterator]` answer the
+            // iterator protocol (`next()`), not a plain array: spread and
+            // `Array.from` walk them through it.
             let k = keys.clone(); let v = vals.clone();
             obj.as_object().borrow_mut().set("keys", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
-                Ok(Value::array(k.as_object().borrow().elements.clone()))
+                Ok(value_iterator(k.as_object().borrow().elements.clone()))
             })))));
             let k = keys.clone(); let v = vals.clone();
             obj.as_object().borrow_mut().set("values", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
-                Ok(Value::array(v.as_object().borrow().elements.clone()))
+                Ok(value_iterator(v.as_object().borrow().elements.clone()))
             })))));
             let k = keys.clone(); let v = vals.clone();
-            obj.as_object().borrow_mut().set("entries", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
+            let entries_fn = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
                 let kb = k.as_object().borrow(); let vb = v.as_object().borrow();
                 let out: Vec<Value> = kb.elements.iter().cloned().zip(vb.elements.iter().cloned()).map(|(kk,vv)| Value::array(vec![kk,vv])).collect();
-                Ok(Value::array(out))
-            })))));
+                Ok(value_iterator(out))
+            }))));
+            obj.as_object().borrow_mut().set("entries", entries_fn.clone());
+            obj.as_object()
+                .borrow_mut()
+                .set(&to_property_key(&well_known_symbol("Symbol.iterator")), entries_fn);
             let k = keys.clone(); let v = vals.clone();
             let obj_fe = obj.clone();
             obj.as_object().borrow_mut().set("forEach", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it,_t,a| {

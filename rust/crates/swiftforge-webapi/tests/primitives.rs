@@ -316,6 +316,32 @@ fn global_aliases_are_the_window_object() {
 }
 
 #[test]
+fn a_property_defined_on_window_is_the_global_binding() {
+    // core-js replaces a built-in with
+    // `Object.defineProperty(globalThis, name, { value })`. The global object
+    // and the interpreter's global scope are two stores, so the define must
+    // reach the binding, and `window.name` must show the own property: reading
+    // the scope first left the native visible and core-js kept calling it.
+    let ctx = ctx_with("<div></div>");
+    let mut interp = swiftforge_js::Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    let prog = swiftforge_js::parse(
+        "let before = window.parseInt; \
+         Object.defineProperty(window, 'parseInt', { value: 42, configurable: true, writable: true }); \
+         let viaWindow = window.parseInt; \
+         let viaName = parseInt; \
+         let defined = Object.getOwnPropertyDescriptor(window, 'parseInt').value; \
+         Object.defineProperty(window, 'parseInt', { value: before, configurable: true, writable: true }); \
+         [viaWindow, viaName, defined, parseInt === before, window.parseInt === before].join('|')",
+    )
+    .unwrap();
+    assert_eq!(
+        interp.run(&prog).unwrap().to_string(),
+        "42|42|42|true|true"
+    );
+}
+
+#[test]
 fn navigator_exposes_user_agent_and_language() {
     let ctx = ctx_with("<div></div>");
     let mut interp = swiftforge_js::Interpreter::new(ctx);
