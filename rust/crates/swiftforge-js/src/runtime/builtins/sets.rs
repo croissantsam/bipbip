@@ -2,6 +2,58 @@ use super::*;
 use crate::runtime::objects::{value_iterator, well_known_symbol};
 use crate::value::to_property_key;
 
+thread_local! {
+    /// The engine's own `Set.prototype`, kept so instances keep it even after a
+    /// bundle replaces the global `Set` (core-js does, and then its branded
+    /// methods would run on engine sets and throw "Incompatible receiver").
+    static SET_PROTO: std::cell::RefCell<Option<Value>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A prototype method that forwards to the receiver's own method of the same
+/// name. Every collection instance carries the real implementations; the
+/// prototype has to answer too, because bundles feature-detect
+/// `Set.prototype.forEach` and `Map.prototype.forEach` before they decide to
+/// keep the engine's collection or replace it with their own.
+fn forwarding_method(name: &'static str) -> Value {
+    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
+        move |it, this, args| {
+            let m = it.get_member(&this, name)?;
+            it.invoke(this.clone(), m, args)
+        },
+    ))))
+}
+
+/// Give a collection constructor a real prototype object holding forwarding
+/// methods, remember it for new instances, and answer it.
+pub(crate) fn collection_proto(ctor: &Value, methods: &[&'static str], iterates: &'static str) -> Value {
+    let Value::Function(f) = ctor else {
+        return Value::Undefined;
+    };
+    let proto = crate::runtime::proto::fn_proto_get_or_create(f);
+    if let Value::Object(p) = &proto {
+        let mut p = p.borrow_mut();
+        for name in methods {
+            p.set(name, forwarding_method(name));
+        }
+        // `size` is an accessor, so it forwards through a getter.
+        p.set_accessor(
+            "size",
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
+                |it, this, _a| it.get_member(&this, "size"),
+            )))),
+        );
+        p.set(
+            &to_property_key(&well_known_symbol("Symbol.iterator")),
+            forwarding_method(iterates),
+        );
+    }
+    proto
+}
+
+pub(crate) fn remember_set_proto(proto: Value) {
+    SET_PROTO.with(|p| *p.borrow_mut() = Some(proto));
+}
+
 impl<'a> Interpreter<'a> {
 /// Get the element list from a Set (its `__store`) or an array.
 pub(crate) fn set_elements(v: &Value) -> Vec<Value> {
@@ -23,6 +75,11 @@ pub(crate) fn set_new(elements: Vec<Value>) -> Value {
     // Per-instance methods, constructor prototype for `instanceof` and
     // `Object.getPrototypeOf`.
     obj.as_object().borrow_mut().class = "Set".to_string();
+    // Keep the engine's own prototype even if a bundle has replaced the global
+    // `Set` with its own constructor and prototype.
+    if let Some(proto) = SET_PROTO.with(|p| p.borrow().clone()) {
+        obj.as_object().borrow_mut().proto = Some(proto);
+    }
     let store = Value::array(Vec::new());
     for v in elements { store_set_add(&store, v); }
     obj.as_object().borrow_mut().set("__store", store.clone());

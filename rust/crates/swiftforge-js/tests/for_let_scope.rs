@@ -48,6 +48,16 @@ fn let_for_body_can_use_loop_var() {
 }
 
 #[test]
+fn multi_declarator_let_for_init_does_not_shadow_param() {
+    // `for (let i = 0, j = 0; ...)` is a `NoScopeBlock` of declarations; it is
+    // still lexical, so it must not overwrite a parameter of the same name.
+    let v = run(
+        "function f(i){ for(let i=0,j=[1,2];i<j.length;i++){} return i; } f(7)",
+    );
+    assert_eq!(v.to_number(), 7.0, "multi-declarator let for-init leaked: {}", v.to_string());
+}
+
+#[test]
 fn var_for_init_still_function_scoped() {
     // `var` is function-scoped, so it DOES leak (and shadows) — that's correct.
     let v = run("function f(){ for(var i=0;i<3;i++){} return i; } f()");

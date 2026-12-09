@@ -1,5 +1,18 @@
 use super::*;
 
+/// True when `stmt` declares a `let`/`const` binding, including the
+/// `NoScopeBlock` that a multi-declarator declaration (`let a = 0, b = 1`)
+/// becomes. A `for` init that declares lexically has to sit in a block of its
+/// own, or its bindings land in the enclosing function scope and shadow a
+/// parameter or variable of the same name.
+fn declares_lexically(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::VarDecl { kind: VarKind::Let | VarKind::Const, .. } => true,
+        Stmt::Block(inner) | Stmt::NoScopeBlock(inner) => inner.iter().any(declares_lexically),
+        _ => false,
+    }
+}
+
 impl Parser {
     pub(crate) fn parse_if(&mut self) -> Result<Stmt> {
         self.advance(); // if
@@ -247,10 +260,7 @@ impl Parser {
         // of the same name (e.g. `for (let i = 0; ...; i++) i()` where `i` is
         // also a parameter holding a function). `var`/expression inits stay
         // function-scoped, so they keep the no-scope wrapper.
-        let init_is_lexical = matches!(
-            init.as_deref(),
-            Some(Stmt::VarDecl { kind: VarKind::Let | VarKind::Const, .. })
-        );
+        let init_is_lexical = init.as_deref().is_some_and(declares_lexically);
         if let Some(init) = init {
             prefix.push(*init);
         }

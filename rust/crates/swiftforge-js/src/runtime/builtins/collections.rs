@@ -12,6 +12,31 @@ impl<'a> Interpreter<'a> {
             };
             Ok(Self::set_new(seed))
         }))));
+        // A real prototype with forwarding methods: bundles feature-detect
+        // `Set.prototype.forEach`/`values` before they decide to replace the
+        // engine's Set, and instances keep this prototype afterwards.
+        let set_proto = crate::runtime::builtins::sets::collection_proto(
+            &set_ctor,
+            &[
+                "add",
+                "has",
+                "delete",
+                "clear",
+                "forEach",
+                "values",
+                "keys",
+                "entries",
+                "union",
+                "intersection",
+                "difference",
+                "symmetricDifference",
+                "isSubsetOf",
+                "isSupersetOf",
+                "isDisjointFrom",
+            ],
+            "values",
+        );
+        crate::runtime::builtins::sets::remember_set_proto(set_proto);
         self.global.borrow_mut().define("Set".to_string(), set_ctor);
 
         // Minimal Map
