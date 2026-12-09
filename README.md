@@ -36,6 +36,11 @@ The capability matrices are kept in step with the code:
 `docs/standards/css.md`, `js.md`, `layout.md`, `html.md`, `networking.md`,
 `compat.md`, `accessibility.md`.
 
+## Working on the code
+
+Read `AGENTS.md` first: build and test commands, the crate map, the rules a
+change must follow, and the traps. `docs/README.md` indexes the documentation.
+
 ## Requirements
 
 - macOS 14+ on Apple Silicon (Intel builds are possible via `ARCH=x86_64`)

@@ -1,0 +1,66 @@
+# Documentation index
+
+Read the page for the task, not the whole tree. `AGENTS.md` at the repository
+root has the build commands, the crate map and the rules.
+
+## Architecture
+
+- `architecture/overview.md` — how the Rust engine, the C ABI and the Swift
+  shell fit; threading; status codes. **Start here.**
+
+## Standards (capability matrices)
+
+Each row says what the engine does, how it is tested, and what is missing. Read
+the one for the layer you touch, then keep it true.
+
+- `standards/css.md` — selectors, cascade, box layout properties, borders,
+  shadows, animation.
+- `standards/layout.md` — block, inline, flex, grid, tables, positioning,
+  scroll, damage tracking.
+- `standards/js.md` — language features, builtins, modules, observers,
+  selection, limits. Large: search it.
+- `standards/html.md` — tokenizer and tree builder.
+- `standards/networking.md` — HTTP, cookies, cache, security posture.
+- `standards/eventloop.md` — task and microtask ordering, budgets, preemption.
+- `standards/gc.md` — reference counting plus the cycle collector, measurements
+  and knobs.
+- `standards/accessibility.md` — what exists and what is a documented gap.
+- `standards/compat.md` — how real frameworks and Speedometer fare today.
+
+## Decisions (ADRs)
+
+`docs/decisions/`, files `0001` to `0042`, numbered, oldest first. An accepted
+ADR is history: to change a decision, add a new ADR and a "Superseded by" line.
+`0010` (process isolation and origin model) is the longest; read its phase table
+first.
+
+## Security
+
+- `security/threat-model.md` — what is enforced, what is open, and the reporting
+  rule. Update it with any security-relevant change.
+
+## Performance
+
+- `performance/speedometer.md` — the measurement protocol and the anti-cheating
+  policy.
+- `performance/speedometer-run.md` — dated run reports, one section per pass.
+  That file is a log: read the newest section.
+
+## Plans
+
+- `plans/streaming-hydration.md` — React 19 / TanStack streaming hydration.
+- `plans/google-com.md` — the Google.com target and its phase checklist.
+
+## Ground truth outside `docs/`
+
+- `README.md` — requirements, build, run, environment variables.
+- `AGENTS.md` — the working contract for agents.
+- `HANDOFF.md` — append-only work log. Search it; do not read it end to end.
+- `instruction (3).md` — the original project brief and goals.
+
+## Updating docs
+
+- A behaviour change updates the matrix row in `docs/standards/` in the same
+  change, with the test name that proves it.
+- A structural decision gets a new ADR; numbers are never reused.
+- A measurement records its date, command and hardware. No number without a run.
