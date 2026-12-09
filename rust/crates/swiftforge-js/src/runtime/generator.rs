@@ -463,6 +463,11 @@ fn exec_stmt(interp: &mut Interpreter, stmt: &Stmt, env: &Env, k: GenSK, h: GenH
                         h,
                     )
                 }
+                None if kind == VarKind::Var => {
+                    // `var x;` does not assign; the hoisted binding keeps its
+                    // value (see `exec_stmt`).
+                    k(interp)
+                }
                 None => {
                     define_decl(env, name.as_str(), kind, Value::Undefined);
                     k(interp)

@@ -177,6 +177,13 @@ impl<'a> Interpreter<'a> {
                 Ok(Completion::Normal)
             }
             Stmt::VarDecl { name, init, kind } => {
+                // `var x;` without an initializer declares only: the binding
+                // is hoisted and keeps its value (`var a = 1; var a;` is 1).
+                // Writing undefined here wiped values assigned before the
+                // declaration, which webpack output routinely does.
+                if *kind == VarKind::Var && init.is_none() {
+                    return Ok(Completion::Normal);
+                }
                 let v = match init {
                     Some(e) => self.eval(e, env)?,
                     None => Value::Undefined,
