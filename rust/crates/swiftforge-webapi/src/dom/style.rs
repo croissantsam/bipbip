@@ -241,3 +241,54 @@ pub(crate) fn class_list_value(dom: &SharedDom, doc_key: usize, node: NodeId) ->
     });
     obj
 }
+
+/// The style a page reads through `getComputedStyle`.
+///
+/// The engine runs no cascade or layout of its own: the host's painted boxes
+/// are the one source of geometry (see `observers.rs`). A node with a painted
+/// box answers that box's size; anything else answers the viewport, which is
+/// what a block element with no explicit width fills. Padding is not modelled
+/// and answers `0px`, so `fitWidth`'s `width - padding` stays the box width.
+pub(crate) fn computed_style(state: &crate::context::WebState, element: &Value) -> Value {
+    let node = crate::dom::unwrap_node(element);
+    let doc_key = crate::dom::unwrap_doc_key(element);
+    let (w, h) = {
+        let layout = state.layout.borrow();
+        let from_box = node.and_then(|n| layout.as_ref().and_then(|s| s.box_size(doc_key, n)));
+        let fallback = state.viewport.get();
+        let viewport = layout.as_ref().map(|s| s.viewport).unwrap_or(fallback);
+        from_box.unwrap_or(viewport)
+    };
+    let values: Vec<(&'static str, String)> = vec![
+        ("width", format!("{}px", w)),
+        ("height", format!("{}px", h)),
+        ("padding-left", "0px".to_string()),
+        ("padding-right", "0px".to_string()),
+        ("padding-top", "0px".to_string()),
+        ("padding-bottom", "0px".to_string()),
+    ];
+    let obj = Value::Object(Rc::new(RefCell::new(Object::new("CSSStyleDeclaration"))));
+    if let Value::Object(o) = &obj {
+        let mut b = o.borrow_mut();
+        for (k, v) in &values {
+            b.set(*k, Value::string(v.clone()));
+        }
+        b.set("paddingLeft", Value::string("0px"));
+        b.set("paddingRight", Value::string("0px"));
+        b.set("paddingTop", Value::string("0px"));
+        b.set("paddingBottom", Value::string("0px"));
+    }
+    let lookup = values;
+    set_method(&obj, "getPropertyValue", move |_i, _t, args| {
+        let name = args.first().map(|v| v.to_string()).unwrap_or_default();
+        let name = css_property_name(&name);
+        Ok(lookup
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| Value::string(v.clone()))
+            .unwrap_or_else(|| Value::string("")))
+    });
+    set_method(&obj, "setProperty", move |_i, _t, _a| Ok(Value::Undefined));
+    set_method(&obj, "removeProperty", move |_i, _t, _a| Ok(Value::string("")));
+    obj
+}

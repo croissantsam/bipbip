@@ -440,7 +440,7 @@ impl<'a> Interpreter<'a> {
         );
         object.as_object().borrow_mut().set(
             "create",
-            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
+            Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
                 let obj = Value::object();
                 if let Value::Object(o) = &obj {
                     match a.first() {
@@ -450,7 +450,31 @@ impl<'a> Interpreter<'a> {
                         Some(Value::Object(proto)) => {
                             o.borrow_mut().proto = Some(Value::Object(proto.clone()))
                         }
-                        _ => {}
+                        // The spec allows only an object or `null`; anything
+                        // else is a TypeError, not a silently unlinked object.
+                        _ => {
+                            return Err(Error::new(
+                                "TypeError: Object prototype may only be an Object or null",
+                            ))
+                        }
+                    }
+                }
+                // The second argument installs its own properties on the new
+                // object: Babel's `_inherits` makes a class prototype this way
+                // (`Object.create(Super.prototype, {constructor: {value: C}})`),
+                // and a dropped descriptor leaves the class without the
+                // `constructor` that `new C().constructor` and React's class
+                // detection read.
+                if let Some(Value::Object(descs)) = a.get(1) {
+                    let pairs: Vec<(String, Value)> = {
+                        let d = descs.borrow();
+                        d.keys()
+                            .into_iter()
+                            .filter_map(|k| d.get(&k).map(|v| (k, v.clone())))
+                            .collect()
+                    };
+                    for (key, desc) in pairs {
+                        define_one(it, &obj, &key, &desc);
                     }
                 }
                 Ok(obj)
@@ -668,7 +692,8 @@ impl<'a> Interpreter<'a> {
         // holds and a constructor returning an object still wins.
         set("construct", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
             let f = a.first().cloned().unwrap_or(Value::Undefined);
-            it.construct(f, reflect_args(a.get(1)))
+            // The optional `newTarget` decides the instance's prototype.
+            it.construct_with_new_target(f, reflect_args(a.get(1)), a.get(2).cloned())
         })))));
 
         // Reflect.defineProperty delegates to `Object.defineProperty` so a

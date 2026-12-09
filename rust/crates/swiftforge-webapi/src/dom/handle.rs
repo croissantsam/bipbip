@@ -445,6 +445,18 @@ impl DOMHandle {
                 node,
                 "getBoundingClientRect".to_string(),
             )),
+            "getContext" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "getContext".to_string(),
+            )),
+            "toDataURL" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "toDataURL".to_string(),
+            )),
             "setAttribute" if is_element => Some(make_method(
                 dom.clone(),
                 doc_key,
@@ -967,6 +979,22 @@ impl DOMHandle {
                 drop(d);
                 return Ok(wrap_node_keyed(&dom2, doc_key, nid));
             }
+            "getContext" => {
+                // Only a `<canvas>` has a context. A page asks for "2d" (the
+                // one the engine answers) or for WebGL, which it does not have:
+                // `null` is the browser's answer for an unsupported type.
+                let tag = d.node(node).tag().unwrap_or("").to_string();
+                if tag != "canvas" {
+                    return Ok(Value::Null);
+                }
+                let kind = args.first().map(|v| v.to_string()).unwrap_or_default();
+                if kind != "2d" {
+                    return Ok(Value::Null);
+                }
+                let canvas = wrap_node_keyed(&dom, doc_key, node);
+                Ok(crate::dom::context_2d(canvas))
+            }
+            "toDataURL" => Ok(Value::string("data:,")),
             "getBoundingClientRect" => {
                 let rect = Value::object();
                 for (k, v) in [

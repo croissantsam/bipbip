@@ -54,8 +54,15 @@ impl<'a> Interpreter<'a> {
                     let is_test = key == "test";
                     let obj = obj.clone();
                     return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
-                        move |_it, _this, args| {
-                            let s = args.first().map(|v| v.to_string()).unwrap_or_default();
+                        move |it, _this, args| {
+                            // `RegExp.prototype.exec`/`test` run ToString on the
+                            // argument. A `String` object answers its boxed
+                            // primitive, not `[object Object]`: d3-format passes
+                            // a boxed specifier and the regex must still match.
+                            let s = match args.first() {
+                                Some(v) => it.to_primitive(v, true)?.to_string(),
+                                None => String::new(),
+                            };
                             Ok(crate::runtime::strings::regex_exec(
                                 &obj, &src, &flags, &s, is_test,
                             ))
@@ -133,6 +140,11 @@ impl<'a> Interpreter<'a> {
             Value::Number(n) => {
                 let num = *n;
                 match key {
+                    "valueOf" => {
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
+                            move |_i, _t, _a| Ok(Value::Number(num)),
+                        )))));
+                    }
                     "toString" => {
                         return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                             move |_i, _t, a| {
@@ -142,6 +154,34 @@ impl<'a> Interpreter<'a> {
                                 } else {
                                     Ok(Value::string(format_radix(num, radix)))
                                 }
+                            },
+                        )))));
+                    }
+                    "toExponential" => {
+                        return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
+                            move |_i, _t, a| {
+                                if num.is_nan() {
+                                    return Ok(Value::string("NaN".to_string()));
+                                }
+                                if num.is_infinite() {
+                                    let s = if num > 0.0 { "Infinity" } else { "-Infinity" };
+                                    return Ok(Value::string(s.to_string()));
+                                }
+                                let s = match a.first() {
+                                    Some(v) => {
+                                        let d = (v.to_number() as usize).min(20);
+                                        format!("{:.*e}", d, num)
+                                    }
+                                    None => format!("{:e}", num),
+                                };
+                                // Rust prints `1.588e3`; JS prints `1.588e+3`.
+                                let s = match s.split_once('e') {
+                                    Some((m, e)) if !e.starts_with('-') && !e.starts_with('+') => {
+                                        format!("{}e+{}", m, e)
+                                    }
+                                    _ => s,
+                                };
+                                Ok(Value::string(s))
                             },
                         )))));
                     }

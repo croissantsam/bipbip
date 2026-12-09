@@ -451,34 +451,13 @@ pub fn load_frame(
             Ok(Value::Undefined)
         })))),
     );
-    // getComputedStyle on frame window
+    // getComputedStyle on frame window: same computed style as the main window.
+    let st = state.clone();
     frame_window.as_object().borrow_mut().set(
         "getComputedStyle",
-        Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, args| {
-            let _element = args.first().cloned().unwrap_or(Value::Undefined);
-            let _pseudo = args.get(1).cloned().unwrap_or(Value::Undefined);
-            let style = Value::object();
-            if let Value::Object(o) = &style {
-                o.borrow_mut().set(
-                    "getPropertyValue",
-                    Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
-                        Ok(Value::string(""))
-                    })))),
-                );
-                o.borrow_mut().set(
-                    "setProperty",
-                    Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
-                        Ok(Value::Undefined)
-                    })))),
-                );
-                o.borrow_mut().set(
-                    "removeProperty",
-                    Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
-                        Ok(Value::string(""))
-                    })))),
-                );
-            }
-            Ok(style)
+        Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+            let element = args.first().cloned().unwrap_or(Value::Undefined);
+            Ok(crate::dom::computed_style(&st, &element))
         })))),
     );
 

@@ -93,6 +93,11 @@ impl LayoutSnapshot {
             boxes: Rc::new(boxes),
         }
     }
+
+    /// The painted size of a node's box, if the host laid it out.
+    pub(crate) fn box_size(&self, doc_key: usize, node: NodeId) -> Option<(f32, f32)> {
+        self.boxes.get(&(doc_key, node)).map(|b| (b.w, b.h))
+    }
 }
 
 /// Registered observers, drained by [`WebContext::flush_observers`].
@@ -146,6 +151,13 @@ impl WebContext {
     /// return after one comparison.
     pub fn set_layout_snapshot(&self, snapshot: LayoutSnapshot) {
         *self.state.layout.borrow_mut() = Some(snapshot);
+    }
+
+    /// The viewport the host lays the page out for. `getComputedStyle` answers
+    /// a block element's width from it while no boxes are published yet (a page
+    /// that renders in its first script, before the first redraw).
+    pub fn set_viewport(&self, width: f32, height: f32) {
+        self.state.viewport.set((width, height));
     }
 
     /// Deliver observer entries from the host's latest layout.

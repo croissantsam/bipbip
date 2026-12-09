@@ -276,6 +276,10 @@ pub struct WebState {
     /// The boxes the host last laid out and painted: observers take their
     /// geometry from here, never from a layout of their own.
     pub(crate) layout: RefCell<Option<crate::observers::LayoutSnapshot>>,
+    /// The viewport the host lays the page out for. `getComputedStyle` answers
+    /// a block element's width from it when no boxes are published yet (a page
+    /// that renders in its first script, before the first redraw).
+    pub(crate) viewport: std::cell::Cell<(f32, f32)>,
     /// Each document's `Selection`, built on first use and returned by both
     /// `document.getSelection()` and `window.getSelection()` of that document
     /// (see `selection.rs`).

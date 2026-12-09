@@ -638,6 +638,22 @@ fn exec_stmt(interp: &mut Interpreter, stmt: &Stmt, env: &Env, k: GenSK, h: GenH
             async_,
             generator,
         } => {
+            // Hoisting already instantiated this declaration: keep that one
+            // object, as `exec.rs` does for the plain path. The borrow of
+            // `env` ends with this expression, so the continuation below can
+            // take it again.
+            let already_hoisted = match env.borrow().get(name) {
+                Some(Value::Function(existing)) => match &*existing {
+                    Function::User { body: b, closure: c, .. } => {
+                        Rc::ptr_eq(b, body) && Rc::ptr_eq(c, env)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
+            if already_hoisted {
+                return k(interp);
+            }
             let f = Value::Function(crate::runtime::gc::function(Function::User {
                 name: Some(Rc::from(name.as_str())),
                 params: params.clone(),

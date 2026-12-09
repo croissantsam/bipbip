@@ -315,13 +315,27 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate)     fn construct(&mut self, f: Value, args: Vec<Value>) -> Result<Value> {
+        self.construct_with_new_target(f, args, None)
+    }
+
+    /// `Reflect.construct(target, args, newTarget)` builds the instance from
+    /// `newTarget.prototype`, not from `target.prototype`. Babel's
+    /// `_createSuper` re-enters the parent constructor this way, so ignoring
+    /// the third argument gave the instance the *parent's* prototype and the
+    /// subclass lost its own methods (`render` among them).
+    pub(crate)     fn construct_with_new_target(
+        &mut self,
+        f: Value,
+        args: Vec<Value>,
+        new_target: Option<Value>,
+    ) -> Result<Value> {
         // Proxy: the `construct` trap decides; with no trap, construct the
         // target with the same arguments.
         if let Some((target, handler)) = crate::runtime::proxy::proxy_of(&f) {
             if let Some(trap) = self.proxy_trap(&handler, "construct")? {
                 return self.invoke(Value::Undefined, trap, vec![target, Value::array(args)]);
             }
-            return self.construct(target, args);
+            return self.construct_with_new_target(target, args, new_target);
         }
         // `new` on a bound function constructs the target: the bound `this` is
         // ignored, and the instance's prototype is the target's.
@@ -330,7 +344,7 @@ impl<'a> Interpreter<'a> {
                 let mut all = bound_args.clone();
                 all.extend(args);
                 let t = target.clone();
-                return self.construct(t, all);
+                return self.construct_with_new_target(t, all, new_target);
             }
         }
         // `new` on a user function: fresh `this` object linked to the
@@ -342,8 +356,14 @@ impl<'a> Interpreter<'a> {
                 return Err(type_error("generator is not a constructor"));
             }
             if let Function::User { .. } = func.as_ref() {
-                let obj = match fn_proto_get_or_create(func) {
-                    Value::Object(proto) => match proto.borrow().get("__customTag") {
+                // The instance's prototype comes from `newTarget` when
+                // `Reflect.construct` gave one, else from the constructor.
+                let proto = match &new_target {
+                    Some(Value::Function(nt)) => fn_proto_get_or_create(nt),
+                    _ => fn_proto_get_or_create(func),
+                };
+                let obj = match &proto {
+                    Value::Object(p) => match p.borrow().get("__customTag") {
                         Some(Value::String(tag)) => {
                             self.ctx.create_element(&tag).unwrap_or_else(Value::object)
                         }
@@ -353,9 +373,8 @@ impl<'a> Interpreter<'a> {
                 };
                 // Ensure prototype exists so methods assigned inside the
                 // constructor body (and class methods) are visible on `this`.
-                let proto = fn_proto_get_or_create(func);
                 if let Value::Object(oo) = &obj {
-                    oo.borrow_mut().proto = Some(proto);
+                    oo.borrow_mut().proto = Some(proto.clone());
                 }
                 let r = self.call_with_this(obj.clone(), f, args)?;
                 // A constructor that returns any object wins over `this`; a
@@ -372,6 +391,9 @@ impl<'a> Interpreter<'a> {
         // result follows the [[Construct]] rule (use the returned object, else
         // the freshly created one).
         let obj = Value::object();
+        if let (Some(Value::Function(nt)), Value::Object(o)) = (&new_target, &obj) {
+            o.borrow_mut().proto = Some(fn_proto_get_or_create(nt));
+        }
         let wrapper = self.wrapper_kind(&f);
         let r = self.call_with_this(obj.clone(), f, args)?;
         Ok(match r {

@@ -526,6 +526,25 @@ impl<'a> Interpreter<'a> {
                 async_,
                 generator,
             } => {
+                // A declaration is instantiated once, when its scope is
+                // entered: `var a = f; function f(){}` has to see the same
+                // object in `a` and in `f`. When hoisting already put this
+                // exact function in the binding, the statement has nothing
+                // left to do — creating a second one would give the name a
+                // new identity (and a fresh, unlinked `prototype`) after the
+                // code that ran before the statement had used the first.
+                let already_hoisted = match env.borrow().get(name) {
+                    Some(Value::Function(existing)) => match &*existing {
+                        Function::User { body: b, closure: c, .. } => {
+                            Rc::ptr_eq(b, body) && Rc::ptr_eq(c, env)
+                        }
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if already_hoisted {
+                    return Ok(Completion::Normal);
+                }
                 let f = Value::Function(crate::runtime::gc::function(Function::User {
                     name: Some(Rc::from(name.as_str())),
                     params: params.clone(),

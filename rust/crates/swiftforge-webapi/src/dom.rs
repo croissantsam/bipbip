@@ -134,6 +134,7 @@ pub struct DOMHandle {
 }
 
 mod bind;
+mod canvas;
 mod handle;
 mod selector;
 mod serialize;
@@ -141,6 +142,7 @@ mod snapshot;
 mod style;
 
 pub use bind::*;
+pub(crate) use canvas::*;
 pub(crate) use selector::*;
 pub(crate) use serialize::*;
 pub(crate) use snapshot::*;

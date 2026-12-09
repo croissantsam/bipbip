@@ -464,6 +464,7 @@ impl InteractivePage {
         };
         let dom = Rc::new(RefCell::new(parse(src)));
         let ctx: &'static WebContext = Box::leak(Box::new(WebContext::new_with_dom(dom.clone())));
+        ctx.set_viewport(viewport.width, viewport.height);
         let ctx_rc = Rc::new(WebContext::from_state(ctx.state.clone()));
         let mut interp = Interpreter::new(ctx);
         ctx.install_globals(&mut interp);
@@ -1033,6 +1034,7 @@ impl InteractivePage {
 
     pub fn set_viewport(&mut self, viewport: Viewport) {
         self.viewport = viewport;
+        self.ctx.set_viewport(viewport.width, viewport.height);
     }
 
     pub fn dom(&self) -> Rc<RefCell<Document>> {

@@ -74,6 +74,7 @@ impl WebContext {
             window: RefCell::new(None),
             observers: RefCell::new(crate::observers::ObserverRegistry::default()),
             layout: RefCell::new(None),
+            viewport: std::cell::Cell::new((0.0, 0.0)),
             selection: RefCell::new(std::collections::HashMap::new()),
         });
         let ctx = WebContext {
@@ -1225,36 +1226,13 @@ impl WebContext {
         );
         global.borrow_mut().define("performance".to_string(), perf);
 
-        // window.getComputedStyle - returns a mock CSSStyleDeclaration
+        // window.getComputedStyle: the host's painted box is the geometry.
         let state = self.state.clone();
         global.borrow_mut().define(
             "getComputedStyle".to_string(),
             Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
-                let _element = args.first().cloned().unwrap_or(Value::Undefined);
-                let _pseudo = args.get(1).cloned().unwrap_or(Value::Undefined);
-                // Return a mock CSSStyleDeclaration with getPropertyValue
-                let style = Value::object();
-                if let Value::Object(o) = &style {
-                    o.borrow_mut().set(
-                        "getPropertyValue",
-                        Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
-                            Ok(Value::string(""))
-                        })))),
-                    );
-                    o.borrow_mut().set(
-                        "setProperty",
-                        Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
-                            Ok(Value::Undefined)
-                        })))),
-                    );
-                    o.borrow_mut().set(
-                        "removeProperty",
-                        Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
-                            Ok(Value::string(""))
-                        })))),
-                    );
-                }
-                Ok(style)
+                let element = args.first().cloned().unwrap_or(Value::Undefined);
+                Ok(crate::dom::computed_style(&state, &element))
             })))),
         );
 
