@@ -141,6 +141,24 @@ impl WebContext {
                 })))),
             );
         }
+        // `console.assert(cond, ...)`: pages carry these as debug checks and a
+        // missing method is a crash, not a silent no-op. A falsy condition
+        // records the failure in the same ring buffer as `console.error`.
+        let assert_state = self.state.clone();
+        console.as_object().borrow_mut().set(
+            "assert",
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+                if args.first().map(|v| !v.is_truthy()).unwrap_or(true) {
+                    let mut parts = vec!["Assertion failed".to_string()];
+                    parts.extend(args.iter().skip(1).map(console_arg));
+                    assert_state
+                        .console
+                        .borrow_mut()
+                        .push(format!("[assert] {}", parts.join(" ")));
+                }
+                Ok(Value::Undefined)
+            })))),
+        );
         global.borrow_mut().define("console".to_string(), console);
 
         // IntersectionObserver / ResizeObserver, flushed by the event loop
@@ -455,6 +473,9 @@ impl WebContext {
 
         // fetch: minimal synchronous fetch returning a resolved Promise.
         let state = self.state.clone();
+        // The document whose scripts get this `fetch`: a frame's relative
+        // requests resolve against the frame's own URL, not the top page's.
+        let fetch_doc = self.state.active_doc.get();
         let fetch_fn = Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, args| {
             let url = args.first().map(|v| v.to_string()).unwrap_or_default();
             let state = state.clone();
@@ -462,7 +483,19 @@ impl WebContext {
             // client-side RPCs (e.g. TanStack Start /_serverFn/...) hit the
             // real server that served the page.
             let resolved = {
-                let page = state.page_url.borrow().clone();
+                let page = if fetch_doc == 0 {
+                    state.page_url.borrow().clone()
+                } else {
+                    state
+                        .frames
+                        .borrow()
+                        .values()
+                        .find(|f| f.doc_key == fetch_doc)
+                        // The frame's normalized path (hash/query stripped,
+                        // trailing slash kept) is its base for relative fetch.
+                        .map(|f| f.src.clone())
+                        .unwrap_or_default()
+                };
                 resolve_against(&page, &url)
             };
             if std::env::var("SF_DEBUG_FETCH").is_ok() {
@@ -714,6 +747,20 @@ impl WebContext {
                 Ok(Value::Undefined)
             }))));
             global.borrow_mut().define(name.to_string(), ctor);
+        }
+        // `Element.prototype.attachShadow` must be a function: pages gate a
+        // Shadow DOM app on `!!Element.prototype.attachShadow`, and the native
+        // method is served per node, so the constructor's prototype has none.
+        // The shim delegates to the node's own method, which the interpreter
+        // resolves before it consults the prototype.
+        if let Ok(prog) = swiftforge_js::parse(
+            "Element.prototype.attachShadow=function(i){return this.attachShadow(i)};\
+             HTMLElement.prototype.attachShadow=Element.prototype.attachShadow;\
+             Node.prototype.__domNodeInterface=1;\
+             Element.prototype.__domElementInterface=1;\
+             HTMLElement.prototype.__domElementInterface=1;",
+        ) {
+            let _ = interp.run(&prog);
         }
 
         for name in [

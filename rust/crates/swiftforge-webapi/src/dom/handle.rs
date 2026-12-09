@@ -113,6 +113,9 @@ impl DOMHandle {
             })),
             "textContent" => Some(Value::string(d.text_content(node))),
             "tagName" => n.tag().map(|t| Value::string(t.to_ascii_uppercase())),
+            // `localName` is the tag in its own case, without a namespace
+            // prefix: custom-element upgrades match it against their registry.
+            "localName" => n.tag().map(|t| Value::string(t.to_ascii_lowercase())),
             "nodeValue" => n
                 .text()
                 .or_else(|| n.comment_text())
@@ -142,6 +145,46 @@ impl DOMHandle {
                 Some(Value::array(arr))
             }
             "classList" => Some(class_list_value(&dom, doc_key, node)),
+            // `NamedNodeMap`: `.length` plus indexed `Attr` entries
+            // (`{name, value}`), which is how a custom-element upgrade copies
+            // an element's attributes onto its replacement element.
+            "attributes" if is_element => {
+                let attrs: Vec<(String, String)> = n
+                    .attributes()
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect();
+                let map = Value::object();
+                for (i, (k, v)) in attrs.iter().enumerate() {
+                    let a = Value::object();
+                    {
+                        let mut b = a.as_object().borrow_mut();
+                        b.set("name", Value::string(k.clone()));
+                        b.set("value", Value::string(v.clone()));
+                        b.set("nodeName", Value::string(k.clone()));
+                        b.set("nodeValue", Value::string(v.clone()));
+                    }
+                    map.as_object().borrow_mut().set(&i.to_string(), a);
+                }
+                {
+                    let mut b = map.as_object().borrow_mut();
+                    b.set("length", Value::Number(attrs.len() as f64));
+                }
+                let captured = map.clone();
+                map.as_object().borrow_mut().set(
+                    "item",
+                    Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
+                        let idx = a.first().map(|v| v.to_number() as usize).unwrap_or(0);
+                        Ok(captured
+                            .as_object()
+                            .borrow()
+                            .get(&idx.to_string())
+                            .cloned()
+                            .unwrap_or(Value::Null))
+                    })))),
+                );
+                Some(map)
+            }
             "firstChild" => Some(match n.children().first() {
                 Some(&c) => wrap_node_keyed(&dom, doc_key, c),
                 None => Value::Null,
@@ -668,11 +711,61 @@ impl DOMHandle {
         node: NodeId,
         method: &str,
         args: Vec<Value>,
-        _interp: &mut swiftforge_js::Interpreter,
+        interp: &mut swiftforge_js::Interpreter,
     ) -> swiftforge_js::Result<Value> {
+        // The legacy mutation event WebKit's components listen for: a node
+        // inserted into a document fires it on itself, without bubbling
+        // (Element.prototype/DOMNodeInsertedIntoDocument). Components render
+        // lazily, so an insertion listener is what starts their first render.
+        let insertion = matches!(
+            method,
+            "appendChild" | "insertBefore" | "append" | "prepend" | "replaceChildren"
+        );
+        // Only a same-document node becomes a child as-is; a foreign node is
+        // deep-copied under a new id, so dispatching on its original id would
+        // hand JS a wrapper that points into the wrong document.
+        let inserted: Vec<NodeId> = if insertion {
+            args.iter()
+                .filter(|a| unwrap_doc_key(a) == doc_key)
+                .filter_map(unwrap_node)
+                .collect()
+        } else {
+            Vec::new()
+        };
         // Take ownership of the RefMut so we can drop it before wrapping nodes
         let d = dom.borrow_mut();
-        Self::call_impl(d, docs, doc_key, node, method, args, dom.clone())
+        let result = Self::call_impl(d, docs, doc_key, node, method, args, dom.clone());
+        if insertion {
+            let is_connected = |nid: NodeId| {
+                let d = dom.borrow();
+                let mut cur = nid;
+                for _ in 0..10_000 {
+                    if d.node(cur).kind() == NodeKind::Document {
+                        return true;
+                    }
+                    match d.node(cur).parent() {
+                        Some(p) => cur = p,
+                        None => return false,
+                    }
+                }
+                false
+            };
+            for nid in inserted {
+                if !is_connected(nid) {
+                    continue;
+                }
+                let ev = Value::object();
+                {
+                    let mut b = ev.as_object().borrow_mut();
+                    b.set("type", Value::string("DOMNodeInsertedIntoDocument"));
+                    b.set("bubbles", Value::Bool(false));
+                    b.set("cancelable", Value::Bool(false));
+                }
+                let target = wrap_node_keyed(dom, doc_key, nid);
+                let _ = interp.dispatch_event(target, ev);
+            }
+        }
+        result
     }
 
     /// Call a method on a DOM node wrapper. Routes to `doc_key`.
@@ -889,7 +982,14 @@ impl DOMHandle {
             // document methods
             "getElementById" => {
                 let id = args.first().map(|v| v.to_string()).unwrap_or_default();
-                let root = d.root();
+                // A shadow root (and any element) looks up its own subtree. Only
+                // the document searches from the document root; searching there
+                // for a shadow root's id missed every part inside a shadow tree.
+                let root = if d.node(node).kind() == NodeKind::Document {
+                    d.root()
+                } else {
+                    node
+                };
                 let found = d.get_element_by_id(root, &id);
                 let dom2 = dom.clone();
                 drop(d);
@@ -1066,7 +1166,19 @@ impl DOMHandle {
                     .unwrap_or(Value::Null));
             }
             "contains" => {
+                // A node of another document (or one left over from an earlier
+                // page) is not in this tree.
+                if args
+                    .first()
+                    .map(|a| unwrap_doc_key(a) != doc_key)
+                    .unwrap_or(false)
+                {
+                    return Ok(Value::Bool(false));
+                }
                 let other = args.first().and_then(unwrap_node);
+                if other.map(|o| (o.0 as usize) >= d.node_count()).unwrap_or(false) {
+                    return Ok(Value::Bool(false));
+                }
                 let mut current = other;
                 let mut result = false;
                 while let Some(cur) = current {

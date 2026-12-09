@@ -72,6 +72,19 @@ impl<'a> Interpreter<'a> {
             let max = a.get(2).map(|v| v.to_number()).unwrap_or(f64::INFINITY);
             Ok(Value::Number(v.clamp(min, max)))
         })))));
+        // Remaining single-argument Math functions the Speedometer bundles use
+        // (`Math.log1p` in the perf dashboard's segmentation, the rest in the
+        // charts' geometry).
+        math.as_object().borrow_mut().set("log1p", num1(f64::ln_1p));
+        math.as_object().borrow_mut().set("expm1", num1(f64::exp_m1));
+        math.as_object().borrow_mut().set("asin", num1(f64::asin));
+        math.as_object().borrow_mut().set("acos", num1(f64::acos));
+        math.as_object().borrow_mut().set("atan", num1(f64::atan));
+        math.as_object().borrow_mut().set("atan2", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
+            let y = a.first().map(|v| v.to_number()).unwrap_or(0.0);
+            let x = a.get(1).map(|v| v.to_number()).unwrap_or(0.0);
+            Ok(Value::Number(y.atan2(x)))
+        })))));
         math.as_object().borrow_mut().set("PI", Value::Number(std::f64::consts::PI));
         math.as_object().borrow_mut().set("E", Value::Number(std::f64::consts::E));
         math.as_object().borrow_mut().set("LN2", Value::Number(std::f64::consts::LN_2));

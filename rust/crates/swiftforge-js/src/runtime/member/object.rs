@@ -46,6 +46,15 @@ impl<'a> Interpreter<'a> {
     /// own and inherited properties, accessors and the inline cache.
     pub(crate) fn member_object(&mut self, o: &Value, key: &str) -> Result<Value> {
         let Value::Object(obj) = o else { return Ok(Value::Undefined) };
+        // `__proto__` is the prototype accessor `Object.prototype` carries:
+        // pages read `this.__proto__.constructor` to find their class.
+        if key == "__proto__" {
+            let own = obj.borrow().get(key).cloned();
+            if let Some(v) = own {
+                return Ok(v);
+            }
+            return Ok(self.prototype_of(obj));
+        }
             let obj_ref = obj.borrow();
             if is_iterator_key(key) {
                 // Arrays and boxed strings are iterable through the protocol, as
@@ -238,7 +247,11 @@ impl<'a> Interpreter<'a> {
                 // `Object.defineProperty(window, …)` defined — wins. Reading the
                 // scope first made `Object.defineProperty(globalThis, 'Set', …)`
                 // invisible, so core-js kept calling the native Set.
-                found = self.global.borrow().get(key);
+                let scope = self
+                    .ctx
+                    .global_scope_for(o)
+                    .unwrap_or_else(|| self.global.clone());
+                found = scope.borrow().get(key);
             }
             drop(obj_ref);
             let val = found.unwrap_or(Value::Undefined);

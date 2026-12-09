@@ -376,7 +376,13 @@ impl<'a> Interpreter<'a> {
                 if let Value::Object(oo) = &obj {
                     oo.borrow_mut().proto = Some(proto.clone());
                 }
-                let r = self.call_with_this(obj.clone(), f, args)?;
+                let prev_new_target = std::mem::replace(
+                    &mut self.new_target,
+                    Some(new_target.clone().unwrap_or_else(|| f.clone())),
+                );
+                let r = self.call_with_this(obj.clone(), f, args);
+                self.new_target = prev_new_target;
+                let r = r?;
                 // A constructor that returns any object wins over `this`; a
                 // function is an object too (`new Function(...)` answers the
                 // compiled function, not an instance of `Function`).

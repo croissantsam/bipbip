@@ -1687,14 +1687,32 @@ fn eval_yieldable(
                 interp,
                 expr,
                 env,
-                Rc::new(move |it: &mut Interpreter, v| match apply_unary(op, &match op {
-                    UnaryOp::Neg | UnaryOp::Plus | UnaryOp::BitNot => unboxed(&v),
-                    _ => v.clone(),
-                }) {
-                    Ok(v) => k(it, v),
-                    Err(e) => {
-                        let v = it.take_error_value(&e);
-                        h2(it, GenFlow::Throw(v))
+                Rc::new(move |it: &mut Interpreter, v| {
+                    let v = match op {
+                        UnaryOp::Neg | UnaryOp::Plus | UnaryOp::BitNot => unboxed(&v),
+                        _ => v.clone(),
+                    };
+                    // ToPrimitive with the number hint first, as `+date` needs.
+                    let v = match op {
+                        UnaryOp::Neg | UnaryOp::Plus | UnaryOp::BitNot
+                            if matches!(v, Value::Object(_) | Value::Function(_) | Value::Promise(_)) =>
+                        {
+                            match it.to_number_primitive(&v) {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    let v = it.take_error_value(&e);
+                                    return h2(it, GenFlow::Throw(v));
+                                }
+                            }
+                        }
+                        _ => v,
+                    };
+                    match apply_unary(op, &v) {
+                        Ok(v) => k(it, v),
+                        Err(e) => {
+                            let v = it.take_error_value(&e);
+                            h2(it, GenFlow::Throw(v))
+                        }
                     }
                 }),
                 h,

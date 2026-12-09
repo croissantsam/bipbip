@@ -207,7 +207,16 @@ impl<'a> Interpreter<'a> {
                 // `-new Number(2)` is `-2`: numeric unary operators unbox a
                 // wrapper, while `!`/`typeof` must still see the object.
                 if matches!(op, UnaryOp::Neg | UnaryOp::Plus | UnaryOp::BitNot) {
-                    apply_unary(*op, &unboxed(&v))
+                    let v = unboxed(&v);
+                    // Numeric unary operators run ToPrimitive with the number
+                    // hint first: `+new Date(...)` is its time value, not NaN.
+                    let v = match &v {
+                        Value::Object(_) | Value::Function(_) | Value::Promise(_) => {
+                            self.to_number_primitive(&v)?
+                        }
+                        _ => v,
+                    };
+                    apply_unary(*op, &v)
                 } else {
                     apply_unary(*op, &v)
                 }
@@ -489,6 +498,12 @@ impl<'a> Interpreter<'a> {
         if let Some(v) = env.borrow().get(name) {
             return Ok(v);
         }
+        // `new.target` is a meta-property, not a variable: the constructor of
+        // the `new` call in progress (the whole `super()` chain sees it), and
+        // `undefined` outside one.
+        if name == "new.target" {
+            return Ok(self.new_target.clone().unwrap_or(Value::Undefined));
+        }
         if let Some(v) = self.ctx.get_global(name) {
             return Ok(v);
         }
@@ -552,6 +567,39 @@ impl<'a> Interpreter<'a> {
 
     pub(crate)     fn instanceof_value(&self, l: &Value, r: &Value) -> bool {
         let target = self.ctor_prototype(r).unwrap_or_else(|| r.clone());
+        // An array is known by its class, not by the realm's `Array.prototype`:
+        // a callback defined in a frame may run on the parent interpreter,
+        // whose `Array.prototype` is a different object, and the identity walk
+        // below would then say an array is not an Array.
+        if let Value::Object(o) = l {
+            if o.borrow().is_array {
+                if let Value::Object(t) = &target {
+                    if t.borrow().get("__arrayInterface").is_some() {
+                        return true;
+                    }
+                }
+            }
+        }
+        // A DOM node wrapper's prototype chain is the engine's wrapper class,
+        // not `Element.prototype`, so `node instanceof Element`/`Node` would
+        // be false. The interface prototypes carry markers, so the answer does
+        // not depend on which realm's `Element` the script used.
+        if let Value::Object(o) = l {
+            let (is_node, is_element) = {
+                let b = o.borrow();
+                (b.get("__nodeId").is_some(), b.get("__tag").is_some())
+            };
+            if is_node {
+                if let Value::Object(t) = &target {
+                    let b = t.borrow();
+                    if b.get("__domNodeInterface").is_some()
+                        || (is_element && b.get("__domElementInterface").is_some())
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
         // A function value is an object too: its chain starts at its parent
         // class (when it has one) and continues through `Function.prototype`,
         // so `f instanceof Function` and `f instanceof Object` hold. Without

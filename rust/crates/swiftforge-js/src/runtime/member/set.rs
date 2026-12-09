@@ -169,7 +169,11 @@ impl<'a> Interpreter<'a> {
             obj_ref.set(key, v.clone());
             drop(obj_ref);
             if is_window {
-                self.global.borrow_mut().define(key.to_string(), v);
+                let scope = self
+                    .ctx
+                    .global_scope_for(o)
+                    .unwrap_or_else(|| self.global.clone());
+                scope.borrow_mut().define(key.to_string(), v);
             }
             return Ok(());
         }

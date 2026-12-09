@@ -131,6 +131,7 @@ impl WebContext {
                 url,
                 node,
                 parent_key: doc_key,
+                globals: None,
             },
         );
         Some(doc_val)
@@ -223,6 +224,51 @@ pub(crate) fn upgrade_custom_elements(it: &mut Interpreter, state: &WebState, do
             done.insert((doc_key, id));
             upgraded_any = true;
             let el = wrap_node_keyed(&dom, doc_key, id);
+            // An element the page's own constructor already bound a component
+            // to (`element.component = () => this`) runs with constructor
+            // arguments. Upgrading it again would build an argument-less
+            // instance and replace the real component — the chart would lose
+            // its sources and never draw. Keep the component and fire the
+            // element wrapper's connected callback once it is in the tree.
+            if matches!(it.host_get_member(&el, "component"), Ok(Value::Function(_))) {
+                let connected = {
+                    let d = dom.borrow();
+                    let mut cur = id;
+                    let mut found = false;
+                    for _ in 0..10_000 {
+                        if d.node(cur).kind() == swiftforge_dom::NodeKind::Document {
+                            found = true;
+                            break;
+                        }
+                        match d.node(cur).parent() {
+                            Some(p) => cur = p,
+                            None => break,
+                        }
+                    }
+                    found
+                };
+                if connected
+                    && !state
+                        .custom_instances
+                        .borrow()
+                        .contains_key(&(doc_key, id))
+                {
+                    state
+                        .custom_instances
+                        .borrow_mut()
+                        .insert((doc_key, id), el.clone());
+                    let proto = it
+                        .host_get_member(&ctor, "prototype")
+                        .unwrap_or(Value::Undefined);
+                    if let Ok(cb) = it.host_get_member(&proto, "connectedCallback") {
+                        if matches!(cb, Value::Function(_)) {
+                            let _ = it.invoke(el.clone(), cb, Vec::new());
+                        }
+                    }
+                }
+                done.insert((doc_key, id));
+                continue;
+            }
             state
                 .custom_instances
                 .borrow_mut()
@@ -473,12 +519,20 @@ pub fn load_frame(
             url: document_url,
             node,
             parent_key,
+            globals: None,
         },
     );
 
     // Build a child interpreter in the frame context sharing `state`.
     let ctx = WebContext::from_state(state.clone());
     let mut child = Interpreter::new(&ctx);
+    // Keep the frame's global scope with the frame: its top-level `var`s and
+    // function declarations belong to its window, and the parent realm reads
+    // them through `contentWindow`.
+    let frame_globals = child.global();
+    if let Some(f) = state.frames.borrow_mut().get_mut(&(parent_key, node)) {
+        f.globals = Some(frame_globals);
+    }
     child.set_step_budget(state.child_step_budget.get());
     ctx.install_globals(&mut child);
     // frame document + window + globalThis
@@ -514,6 +568,14 @@ pub fn load_frame(
             .filter(|&id| {
                 if d.node(id).tag() != Some("script") {
                     return false;
+                }
+                // A `<template>`'s content is inert: its scripts never run.
+                let mut cur = d.node(id).parent();
+                while let Some(p) = cur {
+                    if d.node(p).tag() == Some("template") {
+                        return false;
+                    }
+                    cur = d.node(p).parent();
                 }
                 // Template/data scripts (e.g. `text/template`) are not JS.
                 matches!(

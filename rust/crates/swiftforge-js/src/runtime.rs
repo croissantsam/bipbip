@@ -159,6 +159,11 @@ pub(crate) fn body_is_strict(body: &[crate::ast::Stmt]) -> bool {
 pub trait Context {
     /// Get a global by name (e.g. "document", "window", "console").
     fn get_global(&self, name: &str) -> Option<Value>;
+    /// The global scope behind a window object, when that window is another
+    /// realm's (a frame's). `None` means the interpreter's own global scope.
+    fn global_scope_for(&self, _window: &Value) -> Option<Env> {
+        None
+    }
     /// Get a property on a host object (DOM nodes, etc.).
     fn get_prop(&self, object: &Value, key: &str) -> Option<Value>;
     /// True when a host object has this property, even if `get_prop` cannot
@@ -324,6 +329,10 @@ pub struct Interpreter<'a> {
     /// callee against it: the built-in runs in the caller's scope, any other
     /// value bound to the name stays an ordinary function.
     builtin_eval: Option<Value>,
+    /// The constructor of the `new` call being run: `new.target` inside its
+    /// body (and the closures it creates) answers this, `undefined` in a plain
+    /// call. `call_with_this` moves it into the constructor's own frame.
+    pub(crate) new_target: Option<Value>,
     /// Original JS value for a thrown exception crossing Rust `Err(Error)`
     /// boundaries, keyed by its formatted error message so `try/catch` and
     /// promises preserve object identity (`t === SuspenseException`).
@@ -431,6 +440,7 @@ impl<'a> Interpreter<'a> {
             settling_host: false,
             pumping_async: false,
             pending_throw: None,
+            new_target: None,
             builtin_eval: None,
             thrown_values: Vec::new(),
         };

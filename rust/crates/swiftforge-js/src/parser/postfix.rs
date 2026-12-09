@@ -598,15 +598,16 @@ impl Parser {
                 })
             }
             TokenKind::New => {
-                // `new.target` is a meta-property (the constructor, or
-                // undefined when not called via `new`). Model it as
-                // undefined; member suffixes on it then yield undefined.
+                // `new.target` is a meta-property: the constructor for a `new`
+                // call, undefined in a plain call. The constructor frame binds
+                // it under this name; anywhere else the lookup answers
+                // undefined.
                 if *self.peek() == TokenKind::Dot
                     && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Identifier(s)) if s == "target")
                 {
                     self.advance(); // '.'
                     self.advance(); // 'target'
-                    return Ok(Expr::Undefined);
+                    return Ok(Expr::Ident("new.target".to_string()));
                 }
                 // `new C(args).prop` must parse as `(new C(args)).prop`.
                 // The callee chain is parsed in new-mode so that only the

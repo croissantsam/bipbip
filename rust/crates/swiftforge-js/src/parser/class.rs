@@ -83,6 +83,11 @@ impl Parser {
         let mut fields: Vec<(String, Option<Expr>, bool)> = Vec::new();
         let mut static_blocks: Vec<Stmt> = Vec::new();
         while *self.peek() != TokenKind::RBrace && *self.peek() != TokenKind::Eof {
+            // `;` is an empty class element (`class A { m() {}; n() {} }`),
+            // valid between methods and after the last one.
+            if self.eat(&TokenKind::Semicolon) {
+                continue;
+            }
             // `static { ... }` class static initializer block.
             if *self.peek() == TokenKind::Identifier("static".to_string())
                 && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::LBrace))

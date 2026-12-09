@@ -147,7 +147,7 @@ pub(crate) fn resolve_against(base: &str, spec: &str) -> String {
     if spec.starts_with("http://") || spec.starts_with("https://") || spec.starts_with("data:") {
         return spec.to_string();
     }
-    if !base.starts_with("http://") && !base.starts_with("https://") {
+    if base.is_empty() {
         return spec.to_string();
     }
     if let Some(rest) = spec.strip_prefix('/') {
@@ -450,6 +450,10 @@ pub struct Frame {
     pub node: NodeId,
     /// parent doc_key.
     pub parent_key: usize,
+    /// The frame's global scope: its top-level `var`s and function
+    /// declarations. A window read from another realm falls back to this
+    /// scope, not to the reader's own globals.
+    pub globals: Option<swiftforge_js::runtime::Env>,
 }
 
 /// The JS host context.

@@ -17,6 +17,15 @@ impl Context for WebContext {
         None
     }
 
+    fn global_scope_for(&self, window: &Value) -> Option<swiftforge_js::runtime::Env> {
+        for f in self.state.frames.borrow().values() {
+            if values_match(&f.window, window) {
+                return f.globals.clone();
+            }
+        }
+        None
+    }
+
     fn has_prop(&self, object: &Value, key: &str) -> bool {
         // Every HTML node (the document included) has the `on*` event handler
         // IDL attributes even when no handler is set: `"oninput" in document`

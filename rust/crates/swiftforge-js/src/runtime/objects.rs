@@ -183,6 +183,13 @@ impl<'a> Interpreter<'a> {
 /// `this` (so Array.prototype.indexOf.call(arr, x) works).
 pub(crate) fn array_ctor() -> Value {
     let proto = Value::object();
+    // Marker for `instanceof Array`: an array's class is "Array", but a frame
+    // callback can run on the parent interpreter, whose `Array.prototype` is a
+    // different object. The interface, not the realm's identity, decides.
+    proto
+        .as_object()
+        .borrow_mut()
+        .set("__arrayInterface", Value::Bool(true));
     proto.as_object().borrow_mut().set(
         "indexOf",
         Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, this, args| {

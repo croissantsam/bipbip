@@ -30,7 +30,15 @@ impl FileFetcher {
                 s => parts.push(s),
             }
         }
-        self.root.join(parts.join("/"))
+        let mut path = self.root.join(parts.join("/"));
+        // A URL that names a directory serves its `index.html`, as a static
+        // host does. An iframe `src` with a trailing slash (an app root such
+        // as `perf.webkit.org/public/v3/`) is a directory, not a file: reading
+        // it as a file fails and the frame would load empty.
+        if path.is_dir() {
+            path.push("index.html");
+        }
+        path
     }
 }
 
