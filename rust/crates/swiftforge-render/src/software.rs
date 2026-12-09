@@ -29,6 +29,10 @@ pub struct Canvas {
     /// if every paint op respects the strip, or unchanged pixels get redrawn
     /// over the copy. `None` = the whole canvas.
     pub damage: Option<Rect>,
+    /// The colour of everything no paint op covers: white by default, and the
+    /// root element's background when the document propagates one to the
+    /// canvas. A damaged region is reset to this colour before it is repainted.
+    pub background: [u8; 4],
 }
 
 impl Canvas {
@@ -40,6 +44,17 @@ impl Canvas {
             clip: None,
             scale: 1.0,
             damage: None,
+            background: [255, 255, 255, 255],
+        }
+    }
+
+    /// Make `rgba` the colour of every pixel no paint op covers, and fill the
+    /// canvas with it. The colour is kept, so a later [`Self::clear_rect`]
+    /// resets a damaged region to it rather than to white.
+    pub fn set_background(&mut self, rgba: [u8; 4]) {
+        self.background = rgba;
+        for pixel in self.pixels.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&rgba);
         }
     }
 
@@ -79,17 +94,34 @@ impl Canvas {
         if x1 <= x0 || y1 <= y0 {
             return;
         }
+        let background = self.background;
         for y in y0..y1 {
             let start = (y * self.width + x0) * 4;
-            self.pixels[start..start + (x1 - x0) * 4].fill(255);
+            for pixel in self.pixels[start..start + (x1 - x0) * 4].chunks_exact_mut(4) {
+                pixel.copy_from_slice(&background);
+            }
         }
     }
 
     /// A canvas of `width` × `height` device pixels drawing CSS-pixel input at
     /// `scale` device pixels per CSS pixel.
     pub fn new_scaled(width: usize, height: usize, scale: f32) -> Self {
+        Canvas::new_scaled_with_background(width, height, scale, [255, 255, 255, 255])
+    }
+
+    /// A scaled canvas whose uncovered pixels are `rgba`. One fill, not two:
+    /// a dark page repaints this often while scrolling.
+    pub fn new_scaled_with_background(
+        width: usize,
+        height: usize,
+        scale: f32,
+        rgba: [u8; 4],
+    ) -> Self {
         let mut canvas = Canvas::new(width, height);
         canvas.scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        if rgba != [255, 255, 255, 255] {
+            canvas.set_background(rgba);
+        }
         canvas
     }
 

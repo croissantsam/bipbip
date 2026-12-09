@@ -638,7 +638,13 @@ impl<'a> Builder<'a> {
         }
     }
 
-    pub(crate) fn spacing(&self, style: &ComputedStyle, name: &str, container: f32) -> Spacing {
+    pub(crate) fn spacing(
+        &self,
+        style: &ComputedStyle,
+        name: &str,
+        font_size: f32,
+        container: f32,
+    ) -> Spacing {
         let get = |side: &str| -> Option<Value> {
             style.get(&format!("{name}-{side}")).cloned()
         };
@@ -646,7 +652,9 @@ impl<'a> Builder<'a> {
         let pick = |side: &str| -> f32 {
             get(side)
                 .or_else(|| uniform.clone())
-                .map(|v| v.to_px(16.0, container))
+                // `em` is the element's own font size, so the user agent's
+                // `0.67em` heading margin scales with the heading.
+                .map(|v| v.to_px(font_size, container))
                 .unwrap_or(0.0)
         };
         Spacing {

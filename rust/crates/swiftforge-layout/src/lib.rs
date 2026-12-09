@@ -11,4 +11,4 @@ mod tree;
 
 pub use geometry::Rect;
 pub use layout_box::{BoxKind, LayoutBox, Shadow, TextPiece, TextRunSpec};
-pub use tree::{layout_document, layout_document_in_viewport};
+pub use tree::{background_color, layout_document, layout_document_in_viewport};

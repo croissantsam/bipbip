@@ -239,6 +239,10 @@ pub enum Message {
     /// Off by default: an embedder without a frame loader could not feed a
     /// child renderer, so isolation is opt-in.
     SetFrameIsolation { enabled: bool },
+    /// The host's colour scheme, so `prefers-color-scheme` and `matchMedia`
+    /// answer for the system theme. The renderer keeps it for documents loaded
+    /// after this message and repaints the one it has.
+    SetColorScheme { dark: bool },
     /// Answer to `Query`.
     QueryResult {
         request_id: RequestId,
@@ -368,6 +372,7 @@ impl Message {
             | Message::Attach { .. }
             | Message::Query { .. }
             | Message::SetFrameIsolation { .. }
+            | Message::SetColorScheme { .. }
             | Message::ToTarget { .. }
             | Message::CloseTarget { .. }
             | Message::Stop
@@ -417,6 +422,7 @@ impl Message {
             Message::QueryResult { .. } => "QueryResult",
             Message::QueryFailed { .. } => "QueryFailed",
             Message::SetFrameIsolation { .. } => "SetFrameIsolation",
+            Message::SetColorScheme { .. } => "SetColorScheme",
             Message::FrameBoxes { .. } => "FrameBoxes",
             Message::Stop => "Stop",
             Message::Shutdown => "Shutdown",
@@ -500,6 +506,7 @@ pub fn sample_messages() -> Vec<Message> {
             reason: "no document loaded".into(),
         },
         Message::SetFrameIsolation { enabled: true },
+        Message::SetColorScheme { dark: true },
         Message::FrameBoxes {
             boxes: vec![FrameBox {
                 node: 12,
@@ -630,8 +637,10 @@ mod tests {
         for msg in sample_messages() {
             let expected = match msg.name() {
                 "LoadDocument" | "Navigate" | "Commit" | "Resize" | "Input" | "ResourceReady"
-                | "ResourceFailed" | "Attach" | "Query" | "SetFrameIsolation" | "Stop"
-                | "Shutdown" | "ToTarget" | "CloseTarget" => Direction::BrowserToRenderer,
+                | "ResourceFailed" | "Attach" | "Query" | "SetFrameIsolation"
+                | "SetColorScheme" | "Stop" | "Shutdown" | "ToTarget" | "CloseTarget" => {
+                    Direction::BrowserToRenderer
+                }
                 _ => Direction::RendererToBrowser,
             };
             assert_eq!(msg.direction(), expected, "{}", msg.name());

@@ -1,0 +1,424 @@
+# Plan — Parité fonctionnelle avec Chrome (priorisé, tests d'abord)
+
+Date : 2026-12-09. Statut : **étape 1 faite** (2026-12-09) ; les étapes 2 à 7 ne
+sont pas commencées.
+
+Objectif : rendre SwiftForge utilisable sur une grande partie du web réel, puis
+comparable à Chrome sur trois axes mesurables — couverture, vitesse, sûreté. Ce
+n'est pas un objectif de parité totale : la liste des non-objectifs est en fin de
+document.
+
+Ce plan ne remplace pas `docs/plans/google-com.md` (une page cible) ni
+`docs/plans/streaming-hydration.md` (un framework cible). Il donne l'ordre de
+travail entre les deux.
+
+## Règles de lecture
+
+1. **Un test d'abord.** Chaque étape nomme le test qui la prouve. Le test est
+   écrit rouge, puis l'étape est finie quand il passe par le chemin normal du
+   moteur (`AGENTS.md`, règles 2 et 3).
+2. **Un test nommé, pas un test générique.** Le nom est une phrase en minuscules
+   séparée par `_`, et son commentaire dit pourquoi il existe.
+3. **La matrice suit.** La même change met à jour la ligne de
+   `docs/standards/*.md` avec le nom du test. Une étape sans ligne de matrice
+   n'est pas finie.
+4. **Aucun chiffre sans run.** Une étape de performance n'est finie qu'avec une
+   section datée dans `docs/performance/speedometer-run.md` (commande, matériel,
+   date). Une impression ne compte pas.
+5. **Aucune spécialisation.** Aucun cas particulier pour Speedometer, pour un
+   site, ou pour une URL de test. Si le moteur ne peut pas, on écrit l'échec.
+
+## Vue d'ensemble
+
+L'effort est donné en ordre de grandeur, pas en date : **S** (< 1 semaine),
+**M** (1–4 semaines), **L** (> 1 mois, plusieurs crates).
+
+| # | Étape | Débloque | Effort | Dépend de |
+|---|---|---|---|---|
+| 1 | Canvas 2D | graphiques, cartes, libs de chart | M | — |
+| 2 | Édition de texte + focus clavier | éditeurs, champs riches, formulaires | L | — |
+| 3 | CSS visible : transitions, webfonts, images | design systems, animations | L | — |
+| 4 | Réseau : HTTP/2, parallélisme, cache disque | vitesse de chargement, sites réels | L | — |
+| 5 | API de plateforme : WebSocket, Worker, IndexedDB | apps temps réel, hors-ligne | L | 4 (broker) |
+| 6 | Performance : bytecode, puis composition GPU | fluidité, Speedometer | L | 1–5 (couverture) |
+| 7 | Sûreté, accessibilité, coquille | usage quotidien | M–L | 1–6 |
+
+Ordre choisi : ce qui empêche une page de **fonctionner du tout** passe avant ce
+qui la rend **plus rapide**. Un JIT sur un moteur qui ne sait pas peindre un
+canvas optimise la mauvaise chose.
+
+## Étape 1 — Canvas 2D
+
+Pourquoi : `Canvas` absent bloque les libs de chart, les cartes, les jeux, et une
+partie des pubs et des vérifications anti-robot. C'est le manque le plus visible
+pour un utilisateur.
+
+Travail :
+
+- `swiftforge-dom` : élément `<canvas>` avec `width`/`height` par défaut 300×150.
+- `swiftforge-webapi` : `getContext('2d')` renvoie un contexte réel, ou `null`
+  pour un type non supporté (pas d'objet factice).
+- `swiftforge-render` : cible de raster par canvas, réutilise le raster logiciel
+  existant ; le canvas devient une image dans le display list.
+- `swiftforge-display` : opération de peinture d'image avec son rectangle.
+- Surface minimale visée : `fillRect`, `clearRect`, `strokeRect`, `beginPath` +
+  `moveTo`/`lineTo`/`arc`/`closePath`, `fill`, `stroke`, `fillStyle`,
+  `strokeStyle`, `lineWidth`, `save`/`restore`, `translate`/`scale`/`rotate`,
+  `drawImage`, `getImageData`, `putImageData`, `measureText`.
+- `toDataURL` et `getImageData` sont des chemins de lecture : ils doivent être
+  contrôlés par la politique d'origine avant d'exister (voir étape 7).
+
+Test de preuve (chemin normal, page → pixels) :
+
+- `swiftforge-page/tests/canvas.rs::a_filled_rect_reaches_the_page_pixels` —
+  un `fillStyle` bleu sur un `fillRect(10, 10, 40, 20)` peint du bleu à
+  l'intérieur du rectangle et rien à l'extérieur.
+- `swiftforge-webapi/tests/canvas_context.rs::get_context_2d_returns_a_context_and_an_unknown_type_returns_null` —
+  un contexte réel, pas un stub.
+- `swiftforge-page/tests/canvas.rs::draw_image_copies_the_source_pixels` —
+  `drawImage` d'une image `data:` place ses pixels dans le rectangle.
+
+Critère de fin : les trois tests passent ; `compat.md` gagne une ligne
+`Canvas 2D` avec le premier test ; `js.md` ligne 144 est corrigée (Canvas sort de
+la colonne ❌ ; WebGL y reste).
+
+**Fait le 2026-12-09.** Les quatre tests passent (`a_filled_rect_reaches_the_page_pixels`,
+`draw_image_copies_the_source_pixels`, `get_context_2d_returns_a_context_and_an_unknown_type_returns_null`,
+`a_drawn_rect_reads_back_through_get_image_data`), plus
+`a_canvas_without_a_script_stays_transparent`. Ce qui reste absent est écrit dans
+`compat.md` : `fillText`/`strokeText`, `measureText` (largeur 0), dégradés et
+`toDataURL`, `lineCap`/`lineJoin`/pointillés, et un côté limité à 4096 px. Un
+canvas dans une `<iframe>` n'est pas peint : seules les surfaces du document
+principal sont relevées.
+
+Note : WebGL n'est **pas** dans cette étape. Une surface OpenGL logicielle est un
+chantier séparé, à traiter après la composition GPU (étape 6b).
+
+## Étape 2 — Édition de texte et focus clavier
+
+Pourquoi : sans `contenteditable`, `selectionStart` et caret, aucun éditeur, aucun
+champ riche, aucun brouillon de mail. Le web interactif s'arrête là.
+
+Travail :
+
+- `swiftforge-webapi` : modèle d'édition par nœud (point d'insertion, sélection
+  de plage), `beforeinput` → mutation DOM → `input`, `contenteditable` hérité,
+  `isContentEditable`.
+- `swiftforge-webapi` : `selectionStart`, `selectionEnd`, `setSelectionRange`,
+  `selectionDirection` sur les contrôles de texte.
+- `swiftforge-page` : routage des touches vers l'élément focalisé, édition de la
+  zone `contenteditable`, `execCommand` limité (`bold`, `italic`, `insertText`,
+  `insertParagraph`) et dit comme limité.
+- `swiftforge-display` : caret et sélection peints dans le display list (donc
+  soumis au damage tracking, pas de repaint complet).
+- Focus système : `Tab`/`Shift-Tab` suivent l'ordre du document et sautent les
+  éléments non focalisables ; anneau de focus peint par le moteur.
+
+Tests de preuve :
+
+- `swiftforge-webapi/tests/contenteditable.rs::typing_into_a_contenteditable_inserts_a_character_at_the_caret` —
+  un caractère tapé apparaît au bon endroit, au milieu du texte et pas à la fin.
+- `swiftforge-webapi/tests/text_control_selection.rs::set_selection_range_selects_the_given_characters` —
+  `[2, 5]` sélectionne exactement trois caractères, et la lecture les rend.
+- `swiftforge-webapi/tests/input_events.rs::an_edit_fires_beforeinput_then_input` —
+  l'ordre des deux événements, et la mutation déjà visible dans le second.
+- `swiftforge-page/tests/caret.rs::the_caret_is_painted_where_the_document_says` —
+  quatre pixels de caret à la position attendue, et ailleurs intacts.
+- `swiftforge-page/tests/focus_order.rs::tab_moves_focus_to_the_next_focusable_element` —
+  deux champs, un `disabled`, dans l'ordre ; `Shift-Tab` revient.
+
+Critère de fin : les cinq tests passent, `accessibility.md` met à jour sa phrase
+« Tab / Shift-Tab do not move focus », `js.md` corrige la ligne
+`selectionStart`/`contenteditable`.
+
+Dette acceptée : pas d'IME, pas de composition de caractères asiatiques, pas de
+glisser-déposer de texte dans cette étape. À noter explicitement dans la matrice.
+
+## Étape 3 — CSS visible : transitions, webfonts, images
+
+Pourquoi : c'est la couche où une page « se voit » mal. Sans transitions, une
+interface paraît cassée ; sans `@font-face`, la typographie est fausse ; sans
+`object-fit`, les images sont déformées.
+
+Travail, dans cet ordre (du moins risqué au plus risqué) :
+
+1. `object-fit` / `object-position` (`swiftforge-layout`) : quatre valeurs.
+2. Radii par coin et elliptiques (`swiftforge-css`, `swiftforge-display`).
+3. `filter` et `backdrop-filter` : `blur`, `brightness`, `grayscale`, `opacity`
+   (`swiftforge-render`, filtre logiciel sur la région peinte).
+4. Pseudo-éléments `::placeholder`, `::marker`, `::selection`.
+5. `@font-face` (`swiftforge-text` + `swiftforge-net`) : charger le fichier,
+   l'enregistrer auprès du backend de métriques (ADR 0011), l'utiliser dans la
+   famille. Platform library autorisée (CoreText) et documentée comme telle.
+6. Transitions (`swiftforge-page`) : `transition-property`, `-duration`,
+   `-timing-function`, `-delay` ; interpolation par le clock des frames ; une
+   transition interrompue repart de la valeur courante.
+7. En dernier : `float` et fusion des marges (`swiftforge-layout`). Ce sont les
+   deux changements qui peuvent régresser tout le reste ; ils passent en dernier
+   et exigent `cargo test --workspace --no-fail-fast` vert.
+
+Tests de preuve :
+
+- `swiftforge-page/tests/object_fit.rs::a_contain_image_keeps_its_ratio_inside_the_box` —
+  une image 2:1 dans une boîte 1:1 est centrée avec des bandes vides.
+- `swiftforge-page/tests/transitions.rs::a_width_transition_reaches_the_end_value_after_its_duration` —
+  trois frames (début, milieu, fin) aux valeurs attendues, avec la tolérance
+  d'arrondi en pixels ; la fin ne bouge plus après la durée.
+- `swiftforge-page/tests/transitions.rs::an_interrupted_transition_starts_from_the_current_value` —
+  la frame suivante part de la valeur peinte, sans saut.
+- `swiftforge-text/tests/webfonts.rs::a_face_from_a_data_url_is_used_for_its_family` —
+  la même chaîne mesurée avec la police du système et avec la police chargée
+  donne deux largeurs différentes, et la largeur est stable entre deux frames.
+- `swiftforge-page/tests/filters.rs::a_blur_softens_the_edge_of_a_box` —
+  un bord net devient une rampe de valeurs sur quelques pixels.
+- `swiftforge-layout/tests/float.rs::a_floated_box_shifts_the_text_beside_it`.
+- `swiftforge-layout/tests/margin_collapsing.rs::adjacent_margins_collapse_to_the_larger`.
+
+Critère de fin : tous verts ; `css.md` « Not supported » perd cinq entrées ;
+`layout.md` perd `float` et « Margin collapsing ».
+
+## Étape 4 — Réseau : HTTP/2, parallélisme, cache disque
+
+Pourquoi : le chargement est séquentiel et en HTTP/1.1. Une page avec vingt
+images paie vingt allers-retours en série. Aucune optimisation du moteur ne
+compense ça.
+
+Travail :
+
+- **HTTP/2 sur ALPN** (`swiftforge-net`) : négociation TLS, multiplexage des flux.
+  Si ureq 3 ne le fait pas, ajouter une dépendance `h2` + `rustls` avec licence
+  `MIT OR Apache-2.0` notée dans `Cargo.toml`.
+- **Chargement parallèle et prioritaire** : plusieurs sous-ressources en vol
+  (un plafond par hôte), styles et scripts prioritaires, images après.
+- **Annulation** : une navigation ou une frame détruite annule les requêtes en
+  cours ; l'annulation n'est pas un timeout.
+- **Cache disque** : entrées sur disque par origine, ETag / `Last-Modified`,
+  revalidation `304` qui réutilise le corps stocké.
+- **Charsets** : décodage non UTF-8 (`windows-1252`, `iso-8859-1`) au minimum.
+- **Brotli** (et `zstd` si la dépendance est déjà là).
+- Chaque fetch reste brokerisé dans le processus navigateur (ADR 0010), donc le
+  parallélisme vit côté broker, pas dans le renderer sandboxé.
+
+Tests de preuve :
+
+- `swiftforge-net/tests/http2.rs::an_https_request_negotiates_http_2_by_alpn` —
+  un serveur local `h2` en dev-dependency répond, et deux requêtes partagent une
+  connexion (`conn_id` identique).
+- `swiftforge-page/tests/subresources.rs::four_images_are_in_flight_at_once` —
+  un `Fetcher` de test enregistre les fenêtres d'activité : au moins deux
+  requêtes se chevauchent, la première ne finit pas avant que la deuxième parte.
+- `swiftforge-page/tests/subresources.rs::a_navigation_cancels_the_pending_loads` —
+  une navigation pendant le chargement laisse le compteur de requêtes vivantes à
+  zéro, et le rapport ne compte pas l'annulation comme un échec.
+- `swiftforge-net/tests/cache_revalidation.rs::a_304_answers_with_the_stored_body` —
+  le serveur répond `304`, le corps servi vient du cache, et `If-None-Match`
+  porte bien l'ETag précédent.
+- `swiftforge-net/tests/charset.rs::a_windows_1252_document_decodes_to_accented_text` —
+  `0xE9` devient `é`, pas `�`.
+- `swiftforge-net/tests/compression.rs::a_brotli_body_is_decoded`.
+
+Critère de fin : les six tests passent ; `networking.md` passe trois lignes de ❌
+à ✅ et note ce qui reste (HTTP/3, SSE, proxy, OCSP).
+
+Risque : le cache disque touche le disque de l'utilisateur. Il doit vivre sous
+`SF_HOME`, être borné en taille, et ne jamais servir une entrée d'une autre
+origine. Test de non-régression dédié : `a_cached_entry_is_never_served_to_another_origin`.
+
+## Étape 5 — API de plateforme : WebSocket, Worker, IndexedDB
+
+Pourquoi : sans elles, pas de chat, pas de carte collaborative, pas de calcul
+hors du fil principal, pas de stockage structuré. Ce sont les trois API les plus
+demandées après Canvas.
+
+Travail, un par un, dans cet ordre :
+
+1. **WebSocket** : `new WebSocket`, `send`, messages, `close` ; la socket est
+   ouverte par le broker du processus navigateur, pas par le renderer sandboxé
+   (le renderer n'a pas de réseau). Cela demande un message IPC et une ligne de
+   politique d'origine dans le handshake.
+2. **Worker** : script dans un fil ou un processus séparé, `postMessage`,
+   `onmessage`, `terminate`, `importScripts` et modules. C'est une décision de
+   structure : nouvel ADR (processus ? fil ? partage de mémoire ?) avant le code.
+3. **IndexedDB** : `open`, `createObjectStore`, `transaction`, `put`, `get`,
+   `cursor`, `index`. Le stockage vit dans le processus navigateur, partitionné
+   par origine, avec un quota (comme Web Storage).
+
+Tests de preuve :
+
+- `swiftforge-webapi/tests/websocket.rs::a_sent_message_comes_back_through_the_socket` —
+  contre un serveur d'écho local en dev-dependency ; l'`onmessage` reçoit le même
+  texte.
+- `swiftforge-webapi/tests/websocket.rs::a_second_origin_cannot_connect_without_the_handshake_policy` —
+  la vérification d'origine du handshake refuse.
+- `swiftforge-webapi/tests/worker.rs::a_worker_posts_a_message_back_to_the_page` —
+  le worker calcule et renvoie ; la page reçoit, et la boucle principale n'a pas
+  été bloquée (le compteur de frames continue d'avancer).
+- `swiftforge-webapi/tests/worker.rs::a_worker_error_reaches_the_page`.
+- `swiftforge-webapi/tests/indexeddb.rs::a_stored_record_survives_a_new_document_of_the_same_origin` —
+  deux documents, même origine, la valeur relue est là ; une autre origine ne la
+  voit pas.
+- `swiftforge-webapi/tests/storage_quota.rs::an_indexeddb_write_past_the_quota_is_refused`.
+
+Critère de fin : les six tests passent ; `js.md` ligne 144 se réduit à ce qui
+reste absent ; `threat-model.md` décrit le broker WebSocket et le quota IndexedDB.
+
+Hors de cette étape : `ServiceWorker` et les éléments média (`<video>`,
+`<audio>`). Le premier suppose un cache d'origine et un contrôle de navigation
+qui n'existent pas ; le second suppose des codecs (platform library) et la
+composition GPU.
+
+## Étape 6 — Performance : bytecode, puis composition GPU
+
+Pourquoi : c'est l'écart que l'utilisateur sent en premier, mais il ne se traite
+qu'après la couverture. Deux sous-étapes, séparées parce qu'elles n'ont pas le
+même risque.
+
+### 6a — Bytecode VM (ADR 0042 étape 2)
+
+- Garder l'évaluateur d'arbre comme oracle : le bytecode doit produire le même
+  résultat sur le corpus de `fixtures/`.
+- Le collecteur actuel est conservé ; la VM ne change pas la sémantique, seulement
+  la représentation.
+- Nouvel ADR avant le code (structure du cadre, propriété des valeurs).
+
+Test de preuve :
+
+- `swiftforge-js/tests/bytecode.rs::the_bytecode_vm_agrees_with_the_tree_walker_on_the_corpus` —
+  chaque fixture s'exécute deux fois (arbre, puis bytecode) et les résultats et
+  les erreurs sont identiques, y compris la ligne et l'offset.
+- `swiftforge-js/tests/bytecode.rs::an_error_in_bytecode_carries_the_same_position_as_in_the_tree_walker`.
+
+Preuve de vitesse : une section datée dans `speedometer-run.md` avec la même
+suite et le même matériel qu'avant la change. Aucun pourcentage annoncé sans ce
+run.
+
+### 6b — Composition GPU et couches
+
+- Couches par `transform`, `opacity`, `position: fixed`, vidéo, canvas.
+- Le scroll déplace une couche au lieu de repeindre.
+- Backend Metal à côté du raster logiciel, pas à sa place : le logiciel reste la
+  référence de comparaison.
+
+Tests de preuve :
+
+- `swiftforge-display/tests/layers.rs::a_scrolling_layer_is_moved_not_repainted` —
+  le nombre d'opérations de peinture de la frame de scroll est nul pour la couche
+  déplacée.
+- `swiftforge-page/tests/compositor.rs::a_transform_animation_repaints_only_its_layer` —
+  la zone repeinte est celle de la couche, pas la page.
+- `swiftforge-oracle` : les pixels du backend Metal et du raster logiciel sont
+  comparés sur les fixtures ; une différence au-delà de la tolérance est un
+  échec (`swiftforge-oracle/tests/metal_matches_software.rs`).
+
+### 6c — Porte de sortie performance
+
+Aucune étape n'est finie sur une impression. La porte est un run réel :
+
+```
+cargo test -p swiftforge-bench --test speedometer_full -- --nocapture
+```
+
+Critère : **20 suites sur 20 complètent**, avec un score officiel publié et daté.
+Tant que ce n'est pas le cas, le plan ne dit pas « rapide » et le rapport écrit
+pourquoi chaque suite échoue, dans ses propres mots (pas « échec inconnu »).
+
+## Étape 7 — Sûreté, accessibilité, coquille
+
+Pourquoi : c'est ce qui sépare « ça marche sur mes pages » de « je peux l'ouvrir
+tous les jours ». Cette étape peut commencer en parallèle dès maintenant ; elle
+devient bloquante avant tout usage sur des sites non fiables.
+
+### 7a — Politique d'origine complète et permissions (ADR 0010 phase 5)
+
+- Policier complet (accès aux propriétés entre origines, `postMessage` avec
+  origine, `window.length`, `top`/`parent` selon l'origine).
+- Permissions : caméra, micro, géolocalisation, notifications, presse-papiers.
+  Une demande passe par le shell (prompt), jamais par le renderer seul.
+- CSP : nonces, hashes, `'strict-dynamic'`.
+- HSTS et `upgrade-insecure-requests`.
+- Fuzzing branché sur HTML, CSS, JS et URL (`cargo-fuzz`), avec limites de
+  ressources.
+
+Tests de preuve :
+
+- `swiftforge-webapi/tests/same_origin.rs::another_origin_cannot_read_a_property_of_a_frame_document` —
+  `TypeError` de sécurité, pas `undefined`.
+- `swiftforge-ffi` : nouvelle paire `sf_page_set_permission_handler` +
+  `sf_page_resolve_permission`, header régénéré par `./scripts/build-engine.sh`,
+  wrapper Swift dans `EngineBridge.swift`.
+  Test : `swiftforge-page/tests/permissions.rs::a_denied_camera_request_rejects_and_never_touches_the_device`.
+- `swiftforge-page/tests/csp.rs::a_script_carrying_the_document_nonce_runs_and_one_without_it_does_not`.
+- `swiftforge-net/tests/hsts.rs::a_plain_http_url_is_upgraded_after_the_header`.
+
+### 7b — Accessibilité
+
+- Arbre d'accessibilité depuis le layout + les rôles (bouton, lien, champ, titre,
+  liste), nom calculé (`aria-label`, `<label>`, contenu texte), états (coché,
+  désactivé, focalisé), cadre géométrique.
+- Exposition à VoiceOver via `NSAccessibility` côté shell, sur le modèle du C ABI.
+- ARIA de base : `role`, `aria-label`, `aria-hidden`, `aria-expanded`,
+  `aria-checked`, `aria-live`.
+
+Tests de preuve :
+
+- `swiftforge-page/tests/a11y.rs::a_button_exposes_its_role_its_name_and_its_frame` —
+  rôle `button`, nom du texte, cadre égal à celui du layout.
+- `swiftforge-page/tests/a11y.rs::a_live_region_announces_its_change` — la mutation
+  produit une annonce, pas un silence.
+- `macos/SwiftForgeAppTests/AccessibilityTreeTests.swift::testAButtonNodeKeepsItsRoleAndName`
+  (Swift, sans lancer l'UI).
+
+### 7c — Coquille : ce qui manque au navigateur
+
+État vérifié dans `macos/Shell/` : onglets, barre d'adresse, signets, précédent /
+suivant. Absents : vue d'historique, téléchargements, recherche dans la page,
+zoom de la page, outil de développement, gestionnaire de mots de passe, profils.
+
+Ordre : vue d'historique → recherche dans la page → téléchargements → zoom →
+outil de développement (lecture du DOM, de la console, du display list). Les
+extensions et les comptes synchronisés sont hors périmètre (voir non-objectifs).
+
+Tests de preuve :
+
+- `macos/SwiftForgeAppTests/HistoryStoreTests.swift::testAHistoryListsAPageOnceWithItsLastVisit` —
+  deux visites du même URL, une entrée, date la plus récente.
+- `swiftforge-page/tests/find_in_page.rs::find_highlights_every_match_and_wraps` —
+  côté moteur ; l'UI appelle un `sf_page_find`, header et wrapper compris.
+- `macos/SwiftForgeAppTests/DownloadsTests.swift::testADownloadStartsAndReportsProgress`
+  avec un `Fetcher` de test, et `testACancelledDownloadLeavesNoPartialFile`.
+- `swiftforge-page/tests/zoom.rs::a_zoomed_page_lays_out_at_the_new_viewport_width` —
+  le zoom change le layout, pas seulement les pixels.
+- `swiftforge-page/tests/console.rs::a_console_error_is_recorded_for_the_host` —
+  ce que l'outil de développement lira.
+
+## Ce qui prouve la parité (portes de sortie)
+
+Aucune de ces portes n'est franchie par une impression. Chacune a une commande.
+
+| Porte | Commande | Critère |
+|---|---|---|
+| Couverture framework | `cargo test -p swiftforge-test-support --test compat` | 100 % des capacités `[PASS]`, zéro `FAIL` |
+| Couverture Speedometer | `cargo test -p swiftforge-bench --test speedometer_full` | 20/20 suites complètent, score publié et daté |
+| Conformité JS | suite test262 (à brancher, ADR 0042 étape 7) | score publié, pas un sous-ensemble choisi à la main |
+| Conformité web | sous-ensemble WPT (DOM, CSS, réseau) | score publié, écarts listés |
+| Stabilité | un parcours de 20 sites réels, documenté dans `speedometer-run.md` | aucune page ne bloque le shell, aucun renderer ne dépasse son plafond |
+| Sûreté | `./scripts/smoke-release.sh` + tests de 7a | le binaire release échoue fermé, les tests de politique passent |
+
+## Non-objectifs (assumés, écrits pour ne pas les promettre)
+
+- Extensions (WebExtensions), comptes synchronisés, paiement intégré.
+- Visionneuse PDF intégrée, DRM (Widevine), `WebAssembly`, `BigInt`,
+  `SharedArrayBuffer`/`Atomics`.
+- HTTP/3, client certificate, `ServiceWorker` (dans un second temps seulement).
+- Parité visuelle avec Chrome pixel par pixel : le but est un rendu correct et
+  testé, pas identique.
+- Un JIT optimisant. Le bytecode de 6a est le premier palier ; un second palier
+  avec déoptimisation est une décision séparée, prise après un run.
+
+## Suivi
+
+- Une étape commencée met à jour la ligne de la matrice le même jour.
+- Une étape finie ajoute une ligne à `HANDOFF.md` (log en français, append-only)
+  avec le test qui la prouve.
+- Une étape abandonnée reste dans ce plan avec sa raison, plutôt que d'être
+  effacée : un manque écrit vaut mieux qu'un manque oublié.

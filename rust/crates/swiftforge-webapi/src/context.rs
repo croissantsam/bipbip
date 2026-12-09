@@ -280,10 +280,18 @@ pub struct WebState {
     /// a block element's width from it when no boxes are published yet (a page
     /// that renders in its first script, before the first redraw).
     pub(crate) viewport: std::cell::Cell<(f32, f32)>,
+    /// The host's colour scheme (`prefers-color-scheme: dark`). The embedder
+    /// sets it from the system setting; `matchMedia` reads it.
+    pub prefers_dark: std::cell::Cell<bool>,
     /// Each document's `Selection`, built on first use and returned by both
     /// `document.getSelection()` and `window.getSelection()` of that document
     /// (see `selection.rs`).
     pub(crate) selection: RefCell<std::collections::HashMap<usize, Value>>,
+    /// Canvas backing stores by (docKey, node), and the host's image decoder.
+    /// It lives here, not in a `DOMHandle`, because a page has more than one
+    /// context over the same state (`InteractivePage` keeps one for the host
+    /// and one for the interpreter) and they must see the same pixels.
+    pub(crate) canvases: crate::dom::SharedCanvases,
 }
 
 /// Record the document's URL: the origin it belongs to, and the `location`
@@ -460,6 +468,25 @@ pub struct Frame {
 pub struct WebContext {
     pub state: Rc<WebState>,
     dom_handle: DOMHandle,
+}
+
+impl WebContext {
+    /// Install the host's image decoder for `drawImage`: it answers straight
+    /// RGBA for a source the engine already has (`data:` URLs and responses the
+    /// host cached). The engine never fetches for a canvas itself.
+    pub fn set_canvas_image_decoder(
+        &self,
+        decoder: crate::dom::ImageDecoder,
+    ) {
+        self.dom_handle.set_image_decoder(decoder);
+    }
+
+    /// Straight-RGBA snapshots of the main document's canvases, keyed by node
+    /// and carrying the version the drawing state was at. The host paints them
+    /// inside the element's box; nothing here lays out.
+    pub fn canvas_snapshots(&self) -> Vec<(swiftforge_dom::NodeId, u32, u32, u64, Vec<u8>)> {
+        self.dom_handle.canvas_snapshots()
+    }
 }
 
 mod context_impl;

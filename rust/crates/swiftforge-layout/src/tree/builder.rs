@@ -176,7 +176,7 @@ impl<'a> Builder<'a> {
         }
         let border_radius = style.get("border-radius").map(|v| v.to_px(font_size, avail_width)).unwrap_or(0.0);
 
-        let margin = self.spacing(&style, "margin", avail_width);
+        let margin = self.spacing(&style, "margin", font_size, avail_width);
         // Detect `auto` margins (longhand or shorthand) so flex/block layout can
         // absorb free space with them.
         let is_auto = |v: Option<&swiftforge_css::Value>| matches!(v, Some(swiftforge_css::Value::Ident(s)) if s == "auto");
@@ -238,7 +238,7 @@ impl<'a> Builder<'a> {
             }
             _ => None,
         };
-        let padding = self.spacing(&style, "padding", avail_width);
+        let padding = self.spacing(&style, "padding", font_size, avail_width);
         // Borders need per-side width/style/color resolution: `border` is a
         // shorthand (`1px solid #ccc`), not a spacing value.
         let resolved_border = resolve_border(&style, font_size, avail_width, color);
@@ -595,6 +595,7 @@ impl<'a> Builder<'a> {
             layout.children.clear();
         }
         let is_image = node.tag() == Some("img") || node.tag() == Some("svg");
+        let is_canvas = node.tag() == Some("canvas");
         if is_image {
             layout.kind = BoxKind::Image;
             let attr_w = node.attributes().get("width").and_then(|w| w.parse::<f32>().ok());
@@ -610,6 +611,34 @@ impl<'a> Builder<'a> {
                 .filter(|h| *h > 0.0)
                 .or(Some(layout.rect.height).filter(|h| *h > 0.0))
                 .unwrap_or(16.0);
+            layout.children.clear();
+        }
+
+        // A `<canvas>` is a replaced box. Its backing store is the
+        // `width`/`height` attribute pair (300x150 by default), and a CSS size
+        // wins over that pair, as in a browser. Fallback content is never laid
+        // out: the engine always gives a canvas a context.
+        if is_canvas {
+            layout.kind = BoxKind::Canvas;
+            let attr = |name: &str| {
+                node.attributes()
+                    .get(name)
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .filter(|v| *v > 0.0)
+            };
+            let css_w = style.get("width").is_some() && layout.rect.width > 0.0;
+            let css_h = style.get("height").is_some() && layout.rect.height > 0.0;
+            layout.rect.width = if css_w {
+                layout.rect.width
+            } else {
+                attr("width").unwrap_or(300.0)
+            };
+            layout.rect.height = if css_h {
+                layout.rect.height
+            } else {
+                attr("height").unwrap_or(150.0)
+            };
+            layout.image_src.clear();
             layout.children.clear();
         }
 
@@ -702,11 +731,27 @@ impl<'a> Builder<'a> {
                 // Absolutely/fixed-positioned children are out of flow and must
                 // not contribute to the parent's content height.
                 if child_box.position != 2 && child_box.position != 3 {
-                    let child_outer_h = child_box.rect.height
+                    // Adjoining vertical margins collapse into one gap: the
+                    // previous in-flow child's bottom margin replaces this
+                    // one's top margin instead of adding to it.
+                    // `position_children` repeats the same rule when it places
+                    // the boxes, so the height and the positions agree.
+                    let prev_bottom = layout
+                        .children
+                        .iter()
+                        .rev()
+                        .find(|c| c.position != 2 && c.position != 3)
+                        .map(|c| c.margin.bottom);
+                    let gap = match prev_bottom {
+                        Some(bottom) => {
+                            crate::tree::collapse_vertical_margins(bottom, child_box.margin.top)
+                        }
+                        None => child_box.margin.top,
+                    };
+                    cursor_y += gap
+                        + child_box.rect.height
                         + child_box.padding.vertical()
-                        + child_box.border.vertical()
-                        + child_box.margin.vertical();
-                    cursor_y += child_outer_h;
+                        + child_box.border.vertical();
                 }
                 layout.children.push(child_box);
             } else {
@@ -762,12 +807,28 @@ impl<'a> Builder<'a> {
             layout.rect.width = child_w.max(text_w);
         }
 
+        // The last in-flow child's bottom margin still counts towards this
+        // box's height: a parent's own bottom margin does not collapse with it
+        // yet, so dropping it would under-size the box that holds it.
+        if declared_height.is_none() {
+            if let Some(last) = layout
+                .children
+                .iter()
+                .rev()
+                .find(|c| c.position != 2 && c.position != 3)
+            {
+                cursor_y += last.margin.bottom;
+            }
+        }
+
         // Explicit height overrides content height.
         // A width plus a ratio gives the height; the ratio also beats an image's
         // intrinsic height, as it does in CSS.
         let content_h = declared_height.unwrap_or_else(|| match aspect_ratio {
             Some(ratio) => width / ratio,
-            None if is_image || is_frame => layout.rect.height,
+            // Replaced boxes keep the height their content decided: an image its
+            // decoded size, a canvas its `height` attribute or CSS size.
+            None if is_image || is_frame || is_canvas => layout.rect.height,
             None => cursor_y,
         });
         layout.rect.height = content_h.min(max_height).max(min_height);

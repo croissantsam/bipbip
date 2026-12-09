@@ -1383,6 +1383,7 @@ dependencies = [
  "swiftforge-js",
  "swiftforge-net",
  "swiftforge-origin",
+ "tiny-skia",
  "tracing",
 ]
 

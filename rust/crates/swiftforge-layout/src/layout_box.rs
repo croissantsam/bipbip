@@ -23,6 +23,8 @@ pub enum BoxKind {
     TableRow,
     /// An image element.
     Image,
+    /// A `<canvas>`: a replaced box whose pixels come from its 2D context.
+    Canvas,
     /// An `<iframe>`: a nested document painted into the box.
     Frame,
 }

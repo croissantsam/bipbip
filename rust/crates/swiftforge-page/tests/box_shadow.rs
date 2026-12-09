@@ -19,6 +19,9 @@ impl Paint {
                 height: 400.0,
             },
         );
+    // The UA sheet gives `body` its 8px margin, as Chrome does; this fixture
+    // measures from the viewport edge.
+    page.add_author_css("body{margin:0}");
         page.render();
         let canvas = page.canvas().expect("canvas");
         let width = canvas.width as usize;
@@ -234,8 +237,12 @@ fn an_inset_blur_fades_inwards_from_the_edge() {
 fn the_padding_box_is_where_an_inset_shadow_lives() {
     // A 10px border, then a 10px inset ring: the ring is inside the padding box,
     // and the border paints above it.
-    let html = "<div style='width: 100px; height: 100px; margin: 100px; \
-                border: 10px solid #0000ff; box-shadow: inset 0 0 0 10px #ff0000'></div>";
+    // `body{margin:0}` keeps the box at the viewport corner: the samples below
+    // are absolute pixels, and the user agent's body gutter would move them.
+    let html = "<html><body style='margin: 0'>\
+                <div style='width: 100px; height: 100px; margin: 100px; \
+                border: 10px solid #0000ff; box-shadow: inset 0 0 0 10px #ff0000'></div>\
+                </body></html>";
     let paint = Paint::of(html);
     assert_eq!(
         paint.mass(),
@@ -251,6 +258,9 @@ fn the_padding_box_is_where_an_inset_shadow_lives() {
             height: 400.0,
         },
     );
+    // The UA sheet gives `body` its 8px margin, as Chrome does; this test
+    // measures from the viewport edge.
+    page.add_author_css("body{margin:0}");
     page.render();
     let canvas = page.canvas().expect("canvas");
     let at = |x: usize, y: usize| -> [u8; 3] {

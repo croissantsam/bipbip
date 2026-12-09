@@ -27,7 +27,7 @@ fn find<'a>(b: &'a LayoutBox, tag: &str, doc: &Document) -> Option<&'a LayoutBox
 
 fn layout(html: &str, css: &str) -> (Document, LayoutBox) {
     let doc = parse(html);
-    let sheet = parse_stylesheet(css);
+    let sheet = parse_stylesheet(&format!("body{{margin:0}}{css}"));
     let styles: HashMap<NodeId, swiftforge_css::ComputedStyle> = cascade(&doc, &sheet);
     let root = layout_document(&doc, &styles, 800.0);
     (doc, root)

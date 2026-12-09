@@ -45,6 +45,9 @@ pub struct SFPage {
     /// when none can start, every load fails with this message instead of
     /// running the document in the shell process.
     failure: Option<String>,
+    /// The host's colour scheme, for the documents this page loads. A remote
+    /// renderer keeps its own copy; an in-process page takes it at creation.
+    prefers_dark: bool,
 }
 
 /// Stored page source for re-rendering on resize.
@@ -205,6 +208,7 @@ pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
         history: Vec::new(),
         history_pos: 0,
         failure,
+        prefers_dark: false,
     }))
 }
 
@@ -351,6 +355,30 @@ pub extern "C" fn sf_page_render(page: *mut SFPage) {
     if let Some(ip) = &mut page.page {
         ip.render();
     }
+}
+
+/// Tell the page which colour scheme the host uses, so its
+/// `prefers-color-scheme` rules and `matchMedia` follow the system theme. A
+/// loaded document repaints under the new scheme; the preference stays for
+/// documents loaded later.
+#[no_mangle]
+pub extern "C" fn sf_page_set_color_scheme(page: *mut SFPage, dark: bool) -> SFStatus {
+    if page.is_null() {
+        return err(SF_ERR_INVALID_HANDLE, "null page");
+    }
+    let page = unsafe { &mut *page };
+    page.prefers_dark = dark;
+    if let Some(renderer) = &mut page.remote {
+        return match renderer.set_color_scheme(dark) {
+            Ok(()) => ok(),
+            Err(e) => err(SF_ERR_IO, &e),
+        };
+    }
+    if let Some(ip) = &mut page.page {
+        ip.set_prefers_dark(dark);
+        ip.render();
+    }
+    ok()
 }
 
 /// Whether the last render found a running CSS animation.
@@ -501,6 +529,7 @@ fn load_http(
             if let Some(first) = report.failed.into_iter().next() {
                 set_error(&format!("subresource error: {first}"));
             }
+            ip.set_prefers_dark(page.prefers_dark);
             ip.set_device_scale(scale);
             page.page = Some(ip);
             page.source = Some(Source::Url(url.to_string()));
@@ -561,6 +590,7 @@ fn load_file(page: &mut SFPage, path: &str) -> SFStatus {
         });
     let scale = page.page.as_ref().map(|p| p.device_scale()).unwrap_or(1.0);
     let mut ip = InteractivePage::new(&html, vp);
+    ip.set_prefers_dark(page.prefers_dark);
     ip.set_device_scale(scale);
     // Execute inline scripts, then render.
     let errors = ip.run_inline_scripts();

@@ -1,0 +1,289 @@
+//! `<canvas>` answers a real 2D context: the same object per element, `null`
+//! for a context type the engine does not have, and pixels a script can read
+//! back. The page-level pixels are proven by `swiftforge-page/tests/canvas.rs`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use swiftforge_html::parse;
+use swiftforge_js::Interpreter;
+use swiftforge_webapi::{EventLoop, WebContext};
+
+fn setup(html: &str) -> (WebContext, Interpreter<'static>) {
+    let parsed = parse(html);
+    let dom = Rc::new(RefCell::new(parsed));
+    let ctx = WebContext::new_with_dom(dom);
+    let ctx = Box::leak(Box::new(ctx));
+    let mut interp = Interpreter::new(ctx);
+    ctx.install_globals(&mut interp);
+    (WebContext::from_state(ctx.state.clone()), interp)
+}
+
+fn run(ctx: &WebContext, interp: &mut Interpreter<'static>, src: &str) {
+    let prog = swiftforge_js::parse(src).expect("script parses");
+    EventLoop::run(interp, ctx, &prog).expect("script runs");
+}
+
+#[test]
+fn get_context_2d_returns_a_context_and_an_unknown_type_returns_null() {
+    let (ctx, mut interp) = setup(
+        "<canvas id='c' width='6' height='4'></canvas><div id='d'></div>",
+    );
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var c = document.getElementById('c');
+var g = c.getContext('2d');
+if (!g) { throw new Error('getContext(\"2d\") answered ' + g); }
+if (typeof g.fillRect !== 'function') { throw new Error('fillRect is ' + typeof g.fillRect); }
+if (g.canvas !== c) { throw new Error('the context does not report its canvas'); }
+if (c.getContext('2d') !== g) { throw new Error('a second getContext built another context'); }
+if (c.getContext('webgl') !== null) { throw new Error('webgl must be null'); }
+if (document.getElementById('d').getContext('2d') !== null) {
+  throw new Error('a div answered a 2d context');
+}
+",
+    );
+}
+
+#[test]
+fn a_drawn_rect_reads_back_through_get_image_data() {
+    let (ctx, mut interp) = setup("<canvas id='c' width='6' height='4'></canvas>");
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var g = document.getElementById('c').getContext('2d');
+g.fillStyle = '#ff0000';
+g.fillRect(1, 1, 2, 1);
+var painted = g.getImageData(1, 1, 1, 1).data;
+if (painted.length !== 4) { throw new Error('data.length ' + painted.length); }
+if (painted[0] !== 255 || painted[1] !== 0 || painted[2] !== 0 || painted[3] !== 255) {
+  throw new Error('the filled pixel reads ' + painted[0] + ',' + painted[1] + ',' + painted[2] + ',' + painted[3]);
+}
+var untouched = g.getImageData(0, 0, 1, 1).data;
+if (untouched[3] !== 0) { throw new Error('an unpainted pixel is opaque'); }
+var outside = g.getImageData(4, 2, 1, 1).data;
+if (outside[0] !== 0 || outside[3] !== 0) {
+  throw new Error('fillRect painted outside its rectangle: ' + outside[0]);
+}
+",
+    );
+}
+
+// Everything below draws through the same normal path a page uses: a script, a
+// real 2D context, and pixels read back with `getImageData`. Each test names one
+// group of the drawing surface `docs/standards/compat.md` claims.
+
+/// An 8x8 canvas `c` and a 4x4 canvas `s`, and a script that throws on failure.
+fn draw(script: &str) {
+    let (ctx, mut interp) = setup(
+        "<canvas id='c' width='8' height='8'></canvas>\
+         <canvas id='s' width='4' height='4'></canvas>",
+    );
+    let prelude = "\
+function px(g, x, y) { return g.getImageData(x, y, 1, 1).data; }
+function alpha(g, x, y) { return px(g, x, y)[3]; }
+function expect(cond, what) { if (!cond) { throw new Error(what); } }
+";
+    run(&ctx, &mut interp, &format!("{prelude}{script}"));
+}
+
+#[test]
+fn a_stroked_rect_paints_its_outline_and_not_its_inside() {
+    // The stroke is centred on the path, so a half-pixel offset puts its edges
+    // on pixel boundaries and the outline is exactly one pixel wide.
+    draw("\
+var g = document.getElementById('c').getContext('2d');
+g.strokeStyle = '#ff0000';
+g.lineWidth = 1;
+g.strokeRect(0.5, 0.5, 4, 3);
+var edge = px(g, 0, 2);
+expect(edge[0] === 255 && edge[3] === 255, 'the left edge is red: ' + edge);
+var top = px(g, 2, 0);
+expect(top[0] === 255 && top[3] === 255, 'the top edge is red: ' + top);
+expect(alpha(g, 2, 2) === 0, 'the inside of a stroked rect stays empty');
+");
+}
+
+#[test]
+fn clear_rect_erases_what_was_drawn() {
+    draw("\
+var g = document.getElementById('c').getContext('2d');
+g.fillStyle = '#00ff00';
+g.fillRect(0, 0, 8, 8);
+expect(px(g, 2, 2)[1] === 255, 'the fill landed');
+g.clearRect(2, 2, 2, 2);
+expect(alpha(g, 2, 2) === 0, 'clearRect left a pixel behind');
+expect(alpha(g, 3, 3) === 0, 'clearRect left the far corner behind');
+expect(px(g, 5, 5)[1] === 255, 'clearRect erased outside its rectangle');
+");
+}
+
+#[test]
+fn a_filled_path_covers_its_polygon() {
+    draw("\
+var g = document.getElementById('c').getContext('2d');
+g.beginPath();
+g.moveTo(1, 1);
+g.lineTo(7, 1);
+g.lineTo(1, 7);
+g.closePath();
+g.fillStyle = '#ff0000';
+g.fill();
+expect(px(g, 2, 2)[0] === 255, 'the polygon is filled: ' + px(g, 2, 2));
+expect(alpha(g, 6, 6) === 0, 'nothing paints outside the polygon');
+");
+}
+
+#[test]
+fn a_stroked_path_paints_its_segments() {
+    draw("\
+var g = document.getElementById('c').getContext('2d');
+g.beginPath();
+g.moveTo(0.5, 4.5);
+g.lineTo(7.5, 4.5);
+g.strokeStyle = '#0000ff';
+g.lineWidth = 2;
+g.stroke();
+expect(px(g, 4, 4)[2] === 255, 'the segment is painted: ' + px(g, 4, 4));
+expect(alpha(g, 4, 1) === 0, 'the stroke is only as wide as lineWidth');
+");
+}
+
+#[test]
+fn a_closed_path_strokes_its_outline() {
+    draw("\
+var g = document.getElementById('c').getContext('2d');
+g.beginPath();
+g.rect(0.5, 0.5, 4, 4);
+g.closePath();
+g.strokeStyle = '#ff0000';
+g.lineWidth = 1;
+g.stroke();
+expect(px(g, 0, 2)[0] === 255, 'the outline is painted: ' + px(g, 0, 2));
+expect(alpha(g, 2, 2) === 0, 'a stroked path does not fill its inside');
+");
+}
+
+#[test]
+fn arc_and_ellipse_draw_curves() {
+    draw("\
+var g = document.getElementById('c').getContext('2d');
+g.beginPath();
+g.arc(4, 4, 3, 0, Math.PI * 2);
+g.fillStyle = '#ff0000';
+g.fill();
+expect(px(g, 4, 4)[0] === 255, 'the disc is filled: ' + px(g, 4, 4));
+expect(alpha(g, 0, 0) === 0, 'the arc stays inside its radius');
+g.clearRect(0, 0, 8, 8);
+g.beginPath();
+g.ellipse(4, 4, 3, 1, 0, 0, Math.PI * 2);
+g.fillStyle = '#0000ff';
+g.fill();
+expect(px(g, 4, 4)[2] === 255, 'the ellipse is filled: ' + px(g, 4, 4));
+expect(alpha(g, 4, 1) === 0, 'the ellipse is flat on its short axis');
+");
+}
+
+#[test]
+fn save_and_restore_put_the_style_back() {
+    draw("\
+var g = document.getElementById('c').getContext('2d');
+g.fillStyle = '#ff0000';
+g.save();
+g.fillStyle = '#0000ff';
+g.fillRect(0, 0, 2, 2);
+g.restore();
+g.fillRect(2, 0, 2, 2);
+expect(px(g, 0, 0)[2] === 255, 'the saved fill painted blue');
+expect(px(g, 2, 0)[0] === 255, 'the restored fill painted red: ' + px(g, 2, 0));
+expect(g.fillStyle === '#ff0000', 'restore left fillStyle at ' + g.fillStyle);
+");
+}
+
+#[test]
+fn translate_scale_and_rotate_move_the_drawing() {
+    draw("\
+var g = document.getElementById('c').getContext('2d');
+g.fillStyle = '#ff0000';
+g.translate(4, 0);
+g.fillRect(0, 0, 2, 2);
+expect(alpha(g, 4, 0) === 255, 'translate moved the fill');
+expect(alpha(g, 0, 0) === 0, 'translate left the origin empty');
+var s = document.getElementById('s').getContext('2d');
+s.fillStyle = '#ff0000';
+s.scale(2, 2);
+s.fillRect(1, 1, 1, 1);
+expect(alpha(s, 2, 2) === 255, 'scale doubled the rectangle');
+expect(alpha(s, 1, 1) === 0, 'scale did not move the rectangle');
+s.clearRect(0, 0, 4, 4);
+s.setTransform(1, 0, 0, 1, 0, 0);
+s.translate(3, 1);
+s.rotate(Math.PI / 2);
+s.fillRect(0, 0, 2, 1);
+expect(alpha(s, 2, 2) === 255, 'rotate turned the rectangle');
+expect(alpha(s, 0, 0) === 0, 'rotate left the origin empty');
+");
+}
+
+#[test]
+fn clip_keeps_the_next_fill_inside_the_path() {
+    draw("\
+var g = document.getElementById('c').getContext('2d');
+g.beginPath();
+g.rect(0, 0, 2, 2);
+g.clip();
+g.fillStyle = '#ff0000';
+g.fillRect(0, 0, 6, 6);
+expect(px(g, 1, 1)[0] === 255, 'the clip keeps what it covers');
+expect(alpha(g, 3, 3) === 0, 'the clip cuts what it does not cover');
+");
+}
+
+#[test]
+fn put_image_data_replaces_the_pixels_and_create_image_data_is_blank() {
+    draw("\
+var g = document.getElementById('c').getContext('2d');
+var d = g.createImageData(2, 2);
+expect(d.width === 2 && d.height === 2, 'createImageData size');
+expect(d.data.length === 16, 'createImageData data length ' + d.data.length);
+expect(d.data[0] === 0 && d.data[3] === 0, 'createImageData is not blank');
+d.data[0] = 255;
+d.data[3] = 255;
+g.putImageData(d, 1, 1);
+var p = px(g, 1, 1);
+expect(p[0] === 255 && p[3] === 255, 'putImageData wrote the pixel: ' + p);
+expect(alpha(g, 2, 1) === 0, 'putImageData wrote a transparent neighbour');
+");
+}
+
+#[test]
+fn draw_image_three_arguments_use_the_source_size() {
+    draw("\
+var s = document.getElementById('s').getContext('2d');
+s.fillStyle = '#ff0000';
+s.fillRect(0, 0, 2, 2);
+var g = document.getElementById('c').getContext('2d');
+g.drawImage(document.getElementById('s'), 0, 0);
+expect(px(g, 1, 1)[0] === 255, 'the source pixels landed: ' + px(g, 1, 1));
+expect(alpha(g, 2, 2) === 0, 'three arguments keep the source size');
+");
+}
+
+#[test]
+fn draw_image_nine_arguments_crop_the_source() {
+    draw("\
+var s = document.getElementById('s').getContext('2d');
+s.fillStyle = '#00ff00';
+s.fillRect(0, 0, 2, 4);
+s.fillStyle = '#ff0000';
+s.fillRect(2, 0, 2, 4);
+var g = document.getElementById('c').getContext('2d');
+g.drawImage(document.getElementById('s'), 2, 0, 2, 4, 0, 0, 2, 4);
+expect(px(g, 1, 1)[0] === 255, 'the cropped half is red: ' + px(g, 1, 1));
+expect(alpha(g, 1, 1) === 255, 'the crop is opaque');
+expect(alpha(g, 3, 1) === 0, 'the crop stops at its destination width');
+");
+}

@@ -10,7 +10,7 @@ use swiftforge_layout::{layout_document, BoxKind, LayoutBox};
 
 fn layout(html: &str, css: &str) -> LayoutBox {
     let doc = parse(html);
-    let sheet = parse_stylesheet(css);
+    let sheet = parse_stylesheet(&format!("body{{margin:0}}{css}"));
     let styles = cascade(&doc, &sheet);
     layout_document(&doc, &styles, 400.0)
 }

@@ -412,6 +412,14 @@ final class Page {
         return SFEngineThread.sync { sf_page_child_frames(handle) }
     }
 
+    /// Tell the engine which colour scheme the system is in. The page's
+    /// `prefers-color-scheme` rules and `matchMedia` follow it, and a loaded
+    /// page repaints under the new scheme.
+    func setColorScheme(dark: Bool) {
+        guard let handle else { return }
+        SFEngineThread.sync { _ = sf_page_set_color_scheme(handle, dark) }
+    }
+
     func setViewport(width: UInt32, height: UInt32, scale: Float) {
         guard let handle, let eng = engine.raw else { return }
         SFEngineThread.sync {

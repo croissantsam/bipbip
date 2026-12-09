@@ -39,10 +39,18 @@ final class PageSurfaceView: NSView {
     var onMouseMove: ((NSPoint) -> ())?
     /// Called when the pointer leaves the surface: any hover preview is over.
     var onMouseExit: (() -> Void)?
+    /// Called when the system appearance changes (light ↔ dark), so the page's
+    /// `prefers-color-scheme` rules can follow it.
+    var onAppearanceChange: (() -> Void)?
     private var trackingArea: NSTrackingArea?
 
     override var acceptsFirstResponder: Bool { true }
     override func keyDown(with event: NSEvent) { onKey?(event) }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChange?()
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

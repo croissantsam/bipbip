@@ -50,6 +50,8 @@ first.
 
 - `plans/streaming-hydration.md` — React 19 / TanStack streaming hydration.
 - `plans/google-com.md` — the Google.com target and its phase checklist.
+- `plans/chrome-parity.md` — ordered steps toward Chrome-level coverage,
+  with the test that proves each one. Proposed, not started.
 
 ## Ground truth outside `docs/`
 

@@ -106,6 +106,9 @@ pub struct Renderer {
     /// Whether cross-site frames run in another process and are reported as
     /// boxes for the browser to composite (ADR 0010, out-of-process iframes).
     isolate_frames: bool,
+    /// The host's colour scheme. Documents created after it was set inherit
+    /// it, and `matchMedia` in their scripts answers with it.
+    prefers_dark: bool,
 }
 
 impl Default for Renderer {
@@ -138,6 +141,7 @@ impl Renderer {
             link: None,
             target: 0,
             isolate_frames: false,
+            prefers_dark: false,
         }
     }
 
@@ -190,6 +194,13 @@ impl Renderer {
                 }
                 Vec::new()
             }
+            Message::SetColorScheme { dark } => {
+                self.prefers_dark = *dark;
+                if let Some(page) = self.page.as_mut() {
+                    page.set_prefers_dark(*dark);
+                }
+                Vec::new()
+            }
             Message::LoadDocument {
                 url,
                 body,
@@ -200,6 +211,7 @@ impl Renderer {
                 self.url = url.clone();
                 self.origin = Origin::from_page_url(url).header_value();
                 let mut page = InteractivePage::new(&html, self.viewport());
+                page.set_prefers_dark(self.prefers_dark);
                 // Give the page its URL: `document.URL`, `location.href`, script
                 // `fetch` and relative-link resolution all read it, and a page
                 // with an empty URL resolves everything against nothing.
@@ -248,6 +260,7 @@ impl Renderer {
                 // from the source and the stylesheets we already have.
                 if let Some(html) = &self.html {
                     let mut page = InteractivePage::new(html, self.viewport());
+                    page.set_prefers_dark(self.prefers_dark);
                     page.set_page_url(self.url.clone());
                     page.apply_meta_csp();
                     page.set_isolate_cross_site_frames(self.isolate_frames);
@@ -1353,6 +1366,7 @@ impl Documents {
             self.targets.insert(target, renderer);
             return Ok(());
         }
+        let scheme_changed = matches!(&msg, Message::SetColorScheme { .. });
         let mut out = renderer.handle(&msg);
         // The commit goes out before the subresources it governs: the browser
         // applies the document's referrer policy to them, and a script's `fetch`
@@ -1378,6 +1392,10 @@ impl Documents {
             if let Some(navigation) = renderer.take_navigation() {
                 out.push(navigation);
             }
+        } else if scheme_changed {
+            // A scheme change styles an already-running document: no script
+            // runs again, only the cascade and the pixels.
+            out.extend(renderer.render());
         }
         for reply in out {
             self.send(target, reply)?;
@@ -1819,5 +1837,34 @@ mod token_tests {
             .expect("shared buffer");
         assert_eq!(name, "/sf-0123456789abcdef-0-1");
         assert!(name.len() <= 31, "{name} is longer than a POSIX shm name");
+    }
+}
+
+#[cfg(test)]
+mod color_scheme_tests {
+    use super::*;
+
+    /// The browser's theme must reach the document's cascade: a renderer told
+    /// the host went dark repaints its page with the dark variant.
+    #[test]
+    fn a_dark_color_scheme_repaints_the_document() {
+        let mut renderer = Renderer::new();
+        renderer.handle(&Message::LoadDocument {
+            request_id: 1,
+            url: "https://site.test/".into(),
+            body: b"<html><head><style>div{width:100px;height:80px;background:#ffffff}\n@media (prefers-color-scheme: dark){div{background:#101010}}</style></head><body style='margin:0'><div></div></body></html>".to_vec(),
+            content_type: "text/html".into(),
+            headers: Vec::new(),
+        });
+        renderer.handle(&Message::SetColorScheme { dark: true });
+        let messages = renderer.render();
+        let pixel = messages
+            .iter()
+            .find_map(|m| match m {
+                Message::Frame { rgba, .. } => Some([rgba[0], rgba[1], rgba[2], rgba[3]]),
+                _ => None,
+            })
+            .expect("frame");
+        assert_eq!(pixel, [16, 16, 16, 255]);
     }
 }

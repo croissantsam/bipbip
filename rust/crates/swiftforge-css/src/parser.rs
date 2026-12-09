@@ -401,6 +401,27 @@ fn parse_media_query(prelude: &str) -> crate::stylesheet::MediaQuery {
     mq
 }
 
+/// Whether a `matchMedia` query list matches a device context.
+///
+/// This is the same parse the stylesheet cascade uses, so a page gets one
+/// answer from `@media` and from `matchMedia`. A query whose features this
+/// parser does not know never matches, as an unknown feature does not in a
+/// browser; a comma-separated list matches when any one query does.
+pub fn media_query_matches(query: &str, ctx: &crate::stylesheet::MediaContext) -> bool {
+    query.split(',').any(|part| {
+        let parsed = parse_media_query(part);
+        let known = parsed.media_type.is_some()
+            || parsed.min_width.is_some()
+            || parsed.max_width.is_some()
+            || parsed.min_height.is_some()
+            || parsed.max_height.is_some()
+            || parsed.orientation.is_some()
+            || parsed.prefers_color_scheme.is_some()
+            || parsed.prefers_reduced_motion.is_some();
+        known && parsed.matches_media(ctx)
+    })
+}
+
 /// Read `(feature: value)` from a whitespace-stripped media query.
 fn feature_length(normalized: &str, lower: &str, feature: &str) -> Option<f32> {
     let needle = format!("({feature}:");

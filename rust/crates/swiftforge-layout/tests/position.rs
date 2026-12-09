@@ -23,7 +23,7 @@ fn find<'a>(b: &'a LayoutBox, tag: &str, doc: &Document) -> Option<&'a LayoutBox
 
 fn layout(html: &str, css: &str, width: f32) -> (Document, LayoutBox) {
     let doc = parse(html);
-    let sheet = parse_stylesheet(css);
+    let sheet = parse_stylesheet(&format!("body{{margin:0}}{css}"));
     let styles: HashMap<NodeId, swiftforge_css::ComputedStyle> = cascade(&doc, &sheet);
     let root = layout_document(&doc, &styles, width);
     (doc, root)
@@ -99,7 +99,8 @@ fn a_fixed_box_offsets_from_the_viewport_not_the_containing_block() {
 fn the_plain_layout_api_anchors_fixed_bottom_to_the_document_height() {
     let doc = parse("<div class='f'>f</div><div class='tall'>t</div>");
     let sheet = parse_stylesheet(
-        ".f{position:fixed;bottom:20px;width:20px;height:20px}\
+        "body{margin:0}\
+         .f{position:fixed;bottom:20px;width:20px;height:20px}\
          .tall{height:200px}",
     );
     let styles: HashMap<NodeId, swiftforge_css::ComputedStyle> = cascade(&doc, &sheet);

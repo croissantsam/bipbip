@@ -15,6 +15,9 @@ swiftforge-dom = { path = "../swiftforge-dom" }
 swiftforge-js = { path = "../swiftforge-js" }
 swiftforge-css = { path = "../swiftforge-css" }
 swiftforge-origin = { path = "../swiftforge-origin" }
+# Canvas 2D rasterisation. Already in the workspace graph (swiftforge-render
+# draws with it); BSD-3-Clause, which the workspace's MIT OR Apache-2.0 allows.
+tiny-skia = "0.11"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]

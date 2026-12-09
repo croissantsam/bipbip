@@ -36,6 +36,10 @@ struct FrameDoc {
     page: InteractivePage,
     url: String,
     signature: u64,
+    /// Bumped every time the frame is painted again. The parent's display-list
+    /// diff compares image ops by key, so a frame without one would look
+    /// unchanged after a repaint and the page would keep the old pixels.
+    version: u64,
 }
 
 /// An `<iframe>` from another site, which this page must not render: the
@@ -419,6 +423,12 @@ pub struct InteractivePage {
     /// iframes). Off by default: an embedder must be able to feed a child
     /// renderer before this can help.
     isolate_cross_site_frames: bool,
+    /// The host's colour scheme, as `prefers-color-scheme` sees it. Frames
+    /// inherit it: a dark page embeds dark frames.
+    prefers_dark: bool,
+    /// The colour no paint op covers: the root element's background (or the
+    /// body's), which CSS propagates over the whole viewport.
+    canvas_background: Option<[u8; 4]>,
     /// The cross-site frames of the last render, to be composited elsewhere.
     isolated_frames: Vec<IsolatedFrame>,
     /// The element a click last focused. Keys go here: a form control takes
@@ -452,6 +462,36 @@ pub struct LinkHit {
     pub target: Option<String>,
 }
 
+/// The colour the canvas is painted with: the root element's background, or the
+/// body's when the root has none. CSS propagates either over the whole viewport,
+/// so a box shorter than the window does not leave white beneath it.
+fn canvas_background_color(
+    doc: &Document,
+    styles: &HashMap<NodeId, swiftforge_css::ComputedStyle>,
+) -> Option<[u8; 4]> {
+    let (mut root, mut body) = (None, None);
+    for id in doc.descendants(doc.root()) {
+        match doc.node(id).tag() {
+            Some("html") if root.is_none() => root = Some(id),
+            Some("body") if body.is_none() => body = Some(id),
+            _ => {}
+        }
+    }
+    for id in [root, body].into_iter().flatten() {
+        let Some((r, g, b, a)) = styles.get(&id).and_then(swiftforge_layout::background_color) else {
+            continue;
+        };
+        if a <= 0.0 {
+            continue;
+        }
+        // The canvas under the page is opaque white, so a translucent root
+        // background is composited over white, as a browser shows it.
+        let over = |c: u8| (c as f32 * a + 255.0 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+        return Some([over(r), over(g), over(b), 255]);
+    }
+    None
+}
+
 impl InteractivePage {
     /// Create a page from HTML, binding Web APIs. Scripts are not run yet.
     pub fn new(html: &str, viewport: Viewport) -> Self {
@@ -465,6 +505,10 @@ impl InteractivePage {
         let dom = Rc::new(RefCell::new(parse(src)));
         let ctx: &'static WebContext = Box::leak(Box::new(WebContext::new_with_dom(dom.clone())));
         ctx.set_viewport(viewport.width, viewport.height);
+        // Canvas `drawImage` reads pixels the engine already holds (the bytes of
+        // a `data:` URL, or a response the page decoded). It never fetches: a
+        // canvas draw is synchronous.
+        ctx.set_canvas_image_decoder(Rc::new(decode_canvas_source));
         let ctx_rc = Rc::new(WebContext::from_state(ctx.state.clone()));
         let mut interp = Interpreter::new(ctx);
         ctx.install_globals(&mut interp);
@@ -499,6 +543,8 @@ impl InteractivePage {
             ancestors: Vec::new(),
             step_budget: 0,
             isolate_cross_site_frames: false,
+            prefers_dark: false,
+            canvas_background: None,
             isolated_frames: Vec::new(),
             focus: None,
             hover_node: None,
@@ -1401,6 +1447,7 @@ impl InteractivePage {
         let final_url = resource.url;
         let mut page = InteractivePage::new(&html, viewport);
         page.frame_depth = self.frame_depth + 1;
+        page.set_prefers_dark(self.prefers_dark);
         page.set_ancestors(chain);
         page.set_page_url(final_url.clone());
         page.set_fetcher(fetcher.clone());
@@ -1411,12 +1458,16 @@ impl InteractivePage {
         }
         page.render();
         let signature = page.dom_signature();
+        // A new document is a new paint even when it lands on the same node:
+        // the version must move on, or the parent's diff keeps the old pixels.
+        let version = self.frames.get(&node).map_or(1, |f| f.version + 1);
         self.frames.insert(
             node,
             FrameDoc {
                 page,
                 url: final_url,
                 signature,
+                version,
             },
         );
         true
@@ -1525,6 +1576,18 @@ impl InteractivePage {
         self.isolate_cross_site_frames = on;
     }
 
+    /// Tell this document which colour scheme the host uses: the cascade reads
+    /// it for `prefers-color-scheme` and its `matchMedia` answers with it.
+    /// Frames follow the page, so an embedder sets it once per page. The next
+    /// `render` repaints with the new scheme.
+    pub fn set_prefers_dark(&mut self, dark: bool) {
+        self.prefers_dark = dark;
+        self.ctx.set_prefers_dark(dark);
+        for frame in self.frames.values_mut() {
+            frame.page.set_prefers_dark(dark);
+        }
+    }
+
     /// Cross-site frames of the last render, in viewport coordinates.
     pub fn isolated_frames(&self) -> &[IsolatedFrame] {
         &self.isolated_frames
@@ -1627,6 +1690,7 @@ impl InteractivePage {
                 if resized || frame.page.dom_signature() != frame.signature {
                     frame.page.render();
                     frame.signature = frame.page.dom_signature();
+                    frame.version += 1;
                 }
                 continue;
             }
@@ -1667,6 +1731,7 @@ impl InteractivePage {
             };
             let mut page = InteractivePage::new(&html, viewport);
             page.frame_depth = self.frame_depth + 1;
+            page.set_prefers_dark(self.prefers_dark);
             page.set_ancestors(self.ancestor_chain());
             page.set_page_url(url.clone());
             match fetcher.clone() {
@@ -1702,6 +1767,7 @@ impl InteractivePage {
                     page,
                     url,
                     signature,
+                    version: 1,
                 },
             );
         }
@@ -1839,14 +1905,17 @@ impl InteractivePage {
             Some((text, sheet)) if text == css => sheet,
             _ => parse_stylesheet(&css),
         };
+        let mut media =
+            swiftforge_css::MediaContext::screen(self.viewport.width, self.viewport.height);
+        media.prefers_dark = self.prefers_dark;
         let styles = {
             let d = self.dom.borrow();
-            swiftforge_css::cascade_with_media(
-                &d,
-                &sheet,
-                &swiftforge_css::MediaContext::screen(self.viewport.width, self.viewport.height),
-            )
+            swiftforge_css::cascade_with_media(&d, &sheet, &media)
         };
+        // The canvas takes the root element's background, or the body's when the
+        // root has none. A browser paints it over the whole viewport, so a body
+        // shorter than the window does not leave white under its content.
+        self.canvas_background = canvas_background_color(&self.dom.borrow(), &styles);
         // Hosts re-run this (expensive) pipeline on a timer only while
         // something actually animates.
         self.has_animations = styles.values().any(|s| s.get("animation-name").is_some());
@@ -1925,6 +1994,31 @@ impl InteractivePage {
         let mut keys = vec![0u64; list.items.len()];
         // Emit images from <img> elements backed by cached decoded RGBA.
         add_image_paints(&root, &mut list, &mut keys);
+        // Canvas pixels come from the document's own contexts, so each op is
+        // keyed by the version of the drawing state it was painted from.
+        let canvases = self.ctx.canvas_snapshots();
+        add_canvas_paints(&root, &mut list, &mut keys, &canvases);
+        // A frame's pixels are an image op like any other, and the diff compares
+        // image ops by key. Without one, a repaint inside a frame would compare
+        // equal to the previous frame and the page would keep the old pixels.
+        for (i, item) in list.items.iter().enumerate() {
+            if let swiftforge_display::Paint::Image {
+                img_width,
+                img_height,
+                pixels,
+                ..
+            } = &item.paint
+            {
+                if let Some(frame) = self.frames.get(&NodeId(item.node)) {
+                    keys[i] = image_key(
+                        &format!("__frame_{}:{}", item.node, frame.version),
+                        *img_width,
+                        *img_height,
+                        pixels.len(),
+                    );
+                }
+            }
+        }
         debug_assert_eq!(
             keys.len(),
             list.items.len(),
@@ -2094,7 +2188,10 @@ impl InteractivePage {
         // make a scroll frame cost grow with the document, not the viewport.
         self.refresh_text_runs(&list);
         let raster_started = std::time::Instant::now();
-        let mut canvas = Canvas::new_scaled(w, h, scale);
+        let mut canvas = match self.canvas_background {
+            Some(bg) => Canvas::new_scaled_with_background(w, h, scale, bg),
+            None => Canvas::new_scaled(w, h, scale),
+        };
         // Scroll damage tracking: repainting the whole frame on every scroll is
         // what cost ~16 ms a frame at 2x on a loaded page, for content that did
         // not change. A scroll only reveals a strip, so the previous frame is
@@ -2403,6 +2500,65 @@ fn retarget_image_src(b: &mut swiftforge_layout::LayoutBox, id: swiftforge_dom::
     }
     for c in &mut b.children {
         retarget_image_src(c, id, key);
+    }
+}
+
+/// Decode a source a canvas `drawImage` named, without fetching: pixels the
+/// engine already decoded, or the bytes a `data:` URL carries.
+fn decode_canvas_source(src: &str) -> Option<(u32, u32, Vec<u8>)> {
+    if let Ok(cache) = swiftforge_render::image_cache().lock() {
+        if let Some((w, h, px)) = cache.get(src) {
+            return Some((*w, *h, px.clone()));
+        }
+    }
+    let bytes = crate::navigation::decode_data_url(src)?;
+    swiftforge_render::decode_image(&bytes)
+}
+
+/// Emit one image op per canvas that has a surface: the element's own backing
+/// store, painted inside its box and clipped to it (`overflow: hidden` is the
+/// canvas default). `visible-size` scaling happens in the rasteriser, so a
+/// canvas whose CSS box is larger than its pixel grid is scaled, not stretched
+/// by layout.
+fn add_canvas_paints(
+    root: &swiftforge_layout::LayoutBox,
+    list: &mut swiftforge_display::DisplayList,
+    keys: &mut Vec<u64>,
+    canvases: &[(swiftforge_dom::NodeId, u32, u32, u64, Vec<u8>)],
+) {
+    let mut stack = vec![root];
+    while let Some(b) = stack.pop() {
+        if b.kind == swiftforge_layout::BoxKind::Canvas && !b.hidden {
+            if let Some((_, w, h, version, px)) = canvases.iter().find(|c| c.0 == b.node) {
+                if *w > 0 && *h > 0 && !px.is_empty() {
+                    let rect = swiftforge_display::Rect {
+                        x: b.rect.x,
+                        y: b.rect.y,
+                        width: b.rect.width,
+                        height: b.rect.height,
+                    };
+                    keys.push(image_key(
+                        &format!("__canvas_{}:{}", b.node.0, version),
+                        *w,
+                        *h,
+                        px.len(),
+                    ));
+                    list.items.push(swiftforge_display::DisplayItem {
+                        node: b.node.0,
+                        clip: Some(swiftforge_display::Clip { rect, radius: 0.0 }),
+                        paint: swiftforge_display::Paint::Image {
+                            rect,
+                            pixels: px.clone(),
+                            img_width: *w,
+                            img_height: *h,
+                        },
+                    });
+                }
+            }
+        }
+        for c in &b.children {
+            stack.push(c);
+        }
     }
 }
 

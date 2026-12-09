@@ -593,6 +593,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         tab.url = url
         refreshAddress()
         let page = tab.page
+        page.setColorScheme(dark: Self.prefersDark)
         performLoad(
             "Loading \(url)…",
             { done in
@@ -605,6 +606,19 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
             },
             retry: { [weak self] in self?.load(url, referrerPolicy: referrerPolicy) }
         )
+    }
+
+    /// The system theme as `prefers-color-scheme` sees it.
+    private static var prefersDark: Bool {
+        NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    /// Re-apply the system theme after it changed, then show the pixels the new
+    /// scheme painted. The page keeps its state: only its styles change.
+    private func applyColorScheme() {
+        guard !loading, let page = activeTab?.page else { return }
+        page.setColorScheme(dark: Self.prefersDark)
+        presentCurrentFrame()
     }
 
     /// The filesystem path behind a `file:` URL; nil for any other URL.
@@ -859,6 +873,9 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         middle.buttonMask = 1 << 2
         contentView.addGestureRecognizer(middle)
         contentView.onMouseExit = { [weak self] in self?.pointerExited() }
+
+        // The system switched between light and dark: the page follows.
+        contentView.onAppearanceChange = { [weak self] in self?.applyColorScheme() }
 
         // Scroll wheel -> engine scroll offset (the engine renders a
         // viewport-sized buffer; we translate the page by the scroll offset).

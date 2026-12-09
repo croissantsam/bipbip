@@ -123,6 +123,10 @@ where
     );
 }
 
+/// The backing stores and the source decoder canvas drawing shares with the
+/// host: one registry per `DOMHandle`, cloned into every binding.
+pub(crate) type SharedCanvases = Rc<RefCell<CanvasRegistry>>;
+
 /// Handle type for a DOM node in the web context. Holds the shared document
 /// registry keyed by `docKey`.
 #[derive(Clone)]
@@ -131,10 +135,12 @@ pub struct DOMHandle {
     pub dom: SharedDom,
     /// docKey -> document registry.
     pub docs: DocRegistry,
+    /// Canvas surfaces by (docKey, node), plus the host's image decoder.
+    pub(crate) canvases: SharedCanvases,
 }
 
 mod bind;
-mod canvas;
+pub(crate) mod canvas;
 mod handle;
 mod selector;
 mod serialize;
@@ -142,7 +148,7 @@ mod snapshot;
 mod style;
 
 pub use bind::*;
-pub(crate) use canvas::*;
+pub(crate) use canvas::{CanvasRegistry, CanvasSurface, ImageDecoder};
 pub(crate) use selector::*;
 pub(crate) use serialize::*;
 pub(crate) use snapshot::*;

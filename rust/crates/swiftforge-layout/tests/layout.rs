@@ -21,7 +21,7 @@ fn find<'a>(b: &'a LayoutBox, tag: &str, doc: &swiftforge_dom::Document) -> Opti
 
 fn layout(html: &str, css: &str, width: f32) -> (swiftforge_dom::Document, LayoutBox) {
     let doc = parse(html);
-    let sheet = parse_stylesheet(css);
+    let sheet = parse_stylesheet(&format!("body{{margin:0}}{css}"));
     let styles = cascade(&doc, &sheet);
     let root = layout_document(&doc, &styles, width);
     (doc, root)

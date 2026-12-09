@@ -20,7 +20,7 @@ pub use cascade::{
     ComputedStyle,
 };
 pub use gradient::{Gradient, GradientKind};
-pub use parser::{parse_inline_style, parse_selector, parse_stylesheet};
+pub use parser::{media_query_matches, parse_inline_style, parse_selector, parse_stylesheet};
 pub use selector::{
     matches_selector, set_active_chain, set_focus_chain, set_hover_chain, set_target, AnB,
     AttrOp, AttrSelector, Selector,

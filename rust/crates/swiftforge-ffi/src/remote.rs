@@ -239,6 +239,20 @@ impl RemotePage {
         }
     }
 
+    /// Tell the renderer the host's colour scheme. A page that has already
+    /// painted repaints under the new scheme, so its pixels are picked up
+    /// before the shell reads them; a page with no document yet only records
+    /// the preference for the load that follows.
+    pub fn set_color_scheme(&mut self, dark: bool) -> Result<(), String> {
+        self.session
+            .set_color_scheme(dark)
+            .map_err(|e| e.to_string())?;
+        if self.session.frame().is_some() {
+            self.wait_for_frame()?;
+        }
+        Ok(())
+    }
+
 
     pub fn eval(&mut self, src: &str) -> Result<(), String> {
         self.ask(QueryKind::Eval(src.to_string()))?;

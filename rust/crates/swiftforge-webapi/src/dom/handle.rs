@@ -46,12 +46,34 @@ fn insert_unwrapped_before(
 impl DOMHandle {
     pub fn new(dom: SharedDom) -> Self {
         let docs = Rc::new(RefCell::new(vec![dom.clone()]));
-        DOMHandle { dom, docs }
+        DOMHandle {
+            dom,
+            docs,
+            canvases: Rc::new(RefCell::new(CanvasRegistry::new())),
+        }
     }
 
     /// Build from a shared registry; `dom` is document 0.
     pub fn with_docs(docs: DocRegistry, dom: SharedDom) -> Self {
-        DOMHandle { dom, docs }
+        DOMHandle {
+            dom,
+            docs,
+            canvases: Rc::new(RefCell::new(CanvasRegistry::new())),
+        }
+    }
+
+    /// Build from a shared registry and the canvas registry of the state it
+    /// belongs to, so every context over that state shares the surfaces.
+    pub fn with_docs_and_canvases(
+        docs: DocRegistry,
+        dom: SharedDom,
+        canvases: SharedCanvases,
+    ) -> Self {
+        DOMHandle {
+            dom,
+            docs,
+            canvases,
+        }
     }
 
     /// Register a new document, returning its docKey.
@@ -84,6 +106,7 @@ impl DOMHandle {
 
         // Helper to create a native function Value capturing dom, doc_key, node
         let docs_for_method = self.docs.clone();
+        let canvases_for_method = self.canvases.clone();
         let make_method =
             |dom: SharedDom, doc_key: usize, node: NodeId, method_name: String| -> Value {
                 let dom2 = dom.clone();
@@ -91,9 +114,12 @@ impl DOMHandle {
                 let node_id = node;
                 let method = method_name;
                 let docs = docs_for_method.clone();
+                let canvases = canvases_for_method.clone();
                 Value::Function(Rc::new(Function::Native(Box::new(
                     move |interp, _this, args| {
-                        DOMHandle::call_static(&docs, &dom2, key, node_id, &method, args, interp)
+                        DOMHandle::call_static(
+                            &docs, &canvases, &dom2, key, node_id, &method, args, interp,
+                        )
                     },
                 ))))
             };
@@ -706,6 +732,7 @@ impl DOMHandle {
     /// Static call helper for use in native function closures.
     pub fn call_static(
         docs: &DocRegistry,
+        canvases: &SharedCanvases,
         dom: &SharedDom,
         doc_key: usize,
         node: NodeId,
@@ -734,7 +761,7 @@ impl DOMHandle {
         };
         // Take ownership of the RefMut so we can drop it before wrapping nodes
         let d = dom.borrow_mut();
-        let result = Self::call_impl(d, docs, doc_key, node, method, args, dom.clone());
+        let result = Self::call_impl(d, docs, canvases, doc_key, node, method, args, dom.clone());
         if insertion {
             let is_connected = |nid: NodeId| {
                 let d = dom.borrow();
@@ -779,7 +806,16 @@ impl DOMHandle {
         let dom = self.doc(doc_key);
         let dom_for_call = dom.clone();
         let d = dom.borrow_mut();
-        let result = Self::call_impl(d, &self.docs, doc_key, node, method, args, dom_for_call);
+        let result = Self::call_impl(
+            d,
+            &self.docs,
+            &self.canvases,
+            doc_key,
+            node,
+            method,
+            args,
+            dom_for_call,
+        );
         Some(result)
     }
 
@@ -787,6 +823,7 @@ impl DOMHandle {
     pub(crate) fn call_impl(
         mut d: std::cell::RefMut<'_, Document>,
         docs: &DocRegistry,
+        canvases: &SharedCanvases,
         doc_key: usize,
         node: NodeId,
         method: &str,
@@ -1092,7 +1129,29 @@ impl DOMHandle {
                     return Ok(Value::Null);
                 }
                 let canvas = wrap_node_keyed(&dom, doc_key, node);
-                Ok(crate::dom::context_2d(canvas))
+                // One context per element: a second `getContext("2d")` answers
+                // the same object, as a browser does.
+                if let Some(existing) = canvas.as_object().borrow().get("__ctx2d") {
+                    return Ok(existing.clone());
+                }
+                let attr = |name: &str| {
+                    d.node(node)
+                        .attributes()
+                        .get(name)
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .filter(|v| *v > 0.0)
+                };
+                let w = attr("width").unwrap_or(300.0) as u32;
+                let h = attr("height").unwrap_or(150.0) as u32;
+                let surface = canvases.borrow_mut().surface(doc_key, node, w, h);
+                let ctx = crate::dom::canvas::context_2d(
+                    canvas.clone(),
+                    surface,
+                    canvases.clone(),
+                    docs.clone(),
+                );
+                canvas.as_object().borrow_mut().set("__ctx2d", ctx.clone());
+                Ok(ctx)
             }
             "toDataURL" => Ok(Value::string("data:,")),
             "getBoundingClientRect" => {

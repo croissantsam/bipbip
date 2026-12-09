@@ -268,11 +268,20 @@ fn compute_subtree(
 ) {
     let mut style = ComputedStyle::default();
 
-    // Start from inherited properties.
+    // The user agent's presentation comes first: an author rule overrides it,
+    // and an inherited value fills whatever it leaves unset. The heading sizes
+    // must land here, before inheritance, or `font-size` is already inherited
+    // from the body and every heading renders at body size.
+    apply_tag_defaults(doc, id, &mut style);
+
+    // Start from inherited properties. Only a property nobody set yet inherits:
+    // overwriting would replace the user agent's heading size with the body's.
     if let Some(p) = parent {
         for prop in INHERITED {
-            if let Some(v) = p.get(prop) {
-                style.set(prop, v.clone());
+            if style.get(prop).is_none() {
+                if let Some(v) = p.get(prop) {
+                    style.set(prop, v.clone());
+                }
             }
         }
         // Custom properties (--*) inherit too.
@@ -408,8 +417,9 @@ fn compute_subtree(
     // Resolve var() references against custom properties on this element.
     style.resolve_vars();
 
-    // Tag-based presentational defaults (only if not set by CSS).
-    apply_tag_defaults(doc, id, &mut style);
+    // What text falls back to once neither the author nor the parent said
+    // anything. It waits until here because `color` and `font-size` inherit.
+    apply_text_fallback(&mut style);
 
     for &child in doc.node(id).children() {
         if doc.node(child).kind() == NodeKind::Element {
@@ -462,7 +472,7 @@ fn apply_declaration(
 fn expand_box_shorthand(style: &mut ComputedStyle, name: &str, value: &Value) {
     let text = value_to_css(value);
     let tokens: Vec<&str> = text.split_whitespace().collect();
-    if tokens.len() < 2 || tokens.len() > 4 {
+    if tokens.is_empty() || tokens.len() > 4 {
         return;
     }
     let mut sides = Vec::with_capacity(tokens.len());
@@ -473,6 +483,7 @@ fn expand_box_shorthand(style: &mut ComputedStyle, name: &str, value: &Value) {
         }
     }
     let (top, right, bottom, left) = match sides.as_slice() {
+        [a] => (a.clone(), a.clone(), a.clone(), a.clone()),
         [a, b] => (a.clone(), b.clone(), a.clone(), b.clone()),
         [a, b, c] => (a.clone(), b.clone(), c.clone(), b.clone()),
         [a, b, c, d] => (a.clone(), b.clone(), c.clone(), d.clone()),
@@ -507,23 +518,108 @@ fn apply_tag_defaults(doc: &Document, id: NodeId, style: &mut ComputedStyle) {
     if style.get("display").is_none() {
         style.set("display", Value::Ident(default_display.to_string()));
     }
+    // Heading sizes, as a multiple of the 16px root the engine resolves `em`
+    // against: 32px for an `h1` down to 10.72px for an `h6`.
     let default_font = match tag {
-        "h1" => 32.0,
-        "h2" => 24.0,
-        "h3" => 18.72,
-        "h4" => 16.0,
-        "h5" => 13.28,
-        "h6" => 10.72,
-        _ => 16.0,
+        "h1" => Some(2.0),
+        "h2" => Some(1.5),
+        "h3" => Some(1.17),
+        "h4" => Some(1.0),
+        "h5" => Some(0.83),
+        "h6" => Some(0.67),
+        _ => None,
     };
+    if let Some(scale) = default_font {
+        if style.get("font-size").is_none() {
+            style.set(
+                "font-size",
+                Value::Length(scale, crate::value::LengthUnit::Em),
+            );
+        }
+    }
+    apply_ua_margins(tag, style);
+}
+
+/// What text falls back to when neither the author nor the parent set it: black
+/// at 16px. This runs after the rules and after inheritance, because `color`
+/// and `font-size` inherit and an inherited value beats the fallback.
+fn apply_text_fallback(style: &mut ComputedStyle) {
     if style.get("font-size").is_none() {
         style.set(
             "font-size",
-            Value::Length(default_font, crate::value::LengthUnit::Px),
+            Value::Length(16.0, crate::value::LengthUnit::Px),
         );
     }
     if style.get("color").is_none() {
         style.set("color", Value::NamedColor(crate::value::NamedColor::Black));
+    }
+}
+
+/// The margins an unstyled document gets from the user agent. They are the
+/// vertical rhythm a page has before any author CSS: without them two
+/// paragraphs sit flush against each other, and every block on the page moves.
+/// A side the author set keeps the author's value. `em` is resolved in layout
+/// against the element's own font size, so a heading's margin scales with it.
+fn apply_ua_margins(tag: &str, style: &mut ComputedStyle) {
+    let em = |v: f32| Value::Length(v, crate::value::LengthUnit::Em);
+    let px = |v: f32| Value::Length(v, crate::value::LengthUnit::Px);
+    let auto = || Value::Ident("auto".to_string());
+    let (top, right, bottom, left) = match tag {
+        // The gutter a viewport keeps around the page.
+        "body" => (px(8.0), px(8.0), px(8.0), px(8.0)),
+        // One line of space above and below.
+        "p" | "dl" | "pre" | "figure" | "blockquote" | "fieldset" => {
+            (em(1.0), em(0.0), em(1.0), em(0.0))
+        }
+        // A heading's margin is a fraction of its own, larger font size.
+        "h1" => (em(0.67), em(0.0), em(0.67), em(0.0)),
+        "h2" => (em(0.83), em(0.0), em(0.83), em(0.0)),
+        "h3" => (em(1.0), em(0.0), em(1.0), em(0.0)),
+        "h4" => (em(1.33), em(0.0), em(1.33), em(0.0)),
+        "h5" => (em(1.67), em(0.0), em(1.67), em(0.0)),
+        "h6" => (em(2.33), em(0.0), em(2.33), em(0.0)),
+        // A list indents its markers with padding, and carries one line above
+        // and below like a paragraph.
+        "ul" | "ol" | "menu" => (em(1.0), em(0.0), em(1.0), em(0.0)),
+        // A description's value sits under its term.
+        "dd" => (em(0.0), em(0.0), em(0.0), px(40.0)),
+        // A rule is centred and takes half a line on each side.
+        "hr" => (em(0.5), auto(), em(0.5), auto()),
+        _ => return,
+    };
+    let author_set = |side: &str| {
+        style.get("margin").is_some()
+            || style.get(&format!("margin-{side}")).is_some()
+            || style.get("margin-block").is_some()
+            || style.get("margin-inline").is_some()
+            || style.get(&format!("margin-block-{}", if side == "top" { "start" } else { "end" })).is_some()
+    };
+    let authored = [
+        author_set("top"),
+        author_set("right"),
+        author_set("bottom"),
+        author_set("left"),
+    ];
+    for (i, (side, value)) in [
+        ("top", top),
+        ("right", right),
+        ("bottom", bottom),
+        ("left", left),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if !authored[i] {
+            style.set(&format!("margin-{side}"), value);
+        }
+    }
+    if matches!(tag, "ul" | "ol" | "menu")
+        && style.get("padding").is_none()
+        && style.get("padding-left").is_none()
+        && style.get("padding-inline").is_none()
+        && style.get("padding-inline-start").is_none()
+    {
+        style.set("padding-left", px(40.0));
     }
 }
 

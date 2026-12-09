@@ -47,7 +47,7 @@ are the evidence for the row.
 | Nested rules (CSS nesting) | ✅ | `cascade_extra.rs::nesting_descendant` |
 | `@supports (…)` | ✅ | `supports.rs` unit tests and `at_rules.rs::supports_applies_a_condition_the_engine_meets`, `supports_skips_a_property_the_engine_does_not_implement`, `supports_skips_a_function_the_engine_does_not_implement`, `supports_composes_with_not_and_and_and_or`, `supports_selector_asks_the_selector_parser`. The answer comes from the property and function lists the engine implements, not from an assumption |
 | `@layer` | ✅ | `at_rules.rs::a_later_layer_wins_at_equal_specificity`, `an_unlayered_rule_beats_every_layer`, `a_layer_statement_fixes_the_order_before_the_blocks_appear`, `important_reverses_the_layer_order`, `a_normal_layered_rule_does_not_beat_an_unlayered_important_one`. A named layer keeps one index for the whole sheet, `@layer a, b;` fixes the order, and `!important` reverses it. Nested layers and `revert-layer` are not implemented |
-| `@media` other features | ✅ | `at_rules.rs::orientation_follows_the_viewport_shape`, `a_medium_only_applies_to_its_own_output`, `screen_and_a_width_feature_both_have_to_hold`, `prefers_color_scheme_reads_the_context`, `prefers_reduced_motion_reads_the_context`, `height_features_are_evaluated`, `nested_media_blocks_must_both_match`: `orientation`, `prefers-color-scheme`, `prefers-reduced-motion`, `min`/`max-height`, the `screen`/`print`/`all` media types, and nested blocks |
+| `@media` other features | ✅ | `at_rules.rs::orientation_follows_the_viewport_shape`, `a_medium_only_applies_to_its_own_output`, `screen_and_a_width_feature_both_have_to_hold`, `prefers_color_scheme_reads_the_context`, `prefers_reduced_motion_reads_the_context`, `height_features_are_evaluated`, `nested_media_blocks_must_both_match`, `color_scheme.rs::a_dark_scheme_selects_the_dark_media_query`, `color_scheme.rs::match_media_reports_the_scheme_the_host_named`: `orientation`, `prefers-color-scheme`, `prefers-reduced-motion`, `min`/`max-height`, the `screen`/`print`/`all` media types, and nested blocks. `prefers-color-scheme` follows the host theme through `sf_page_set_color_scheme`, not only a hand-built `MediaContext` |
 | `@font-face` | ❌ | No web fonts: system fonts only |
 | `@container` | ❌ | |
 
@@ -86,7 +86,7 @@ are the evidence for the row.
 
 | Property | Status | Notes |
 |---|---|---|
-| `color`, `background-color` | ✅ | `css.rs::class_selector_and_specificity`, `color_parse.rs::hex_and_rgb`/`hsl_oklch`, `cascade_extra.rs::color_mix_blends`; hex (3/4/6/8), `rgb()`/`rgba()`, `hsl()`/`hsla()`, named subset, `transparent` |
+| `color`, `background-color` | ✅ | `css.rs::class_selector_and_specificity`, `color_parse.rs::hex_and_rgb`/`hsl_oklch`, `cascade_extra.rs::color_mix_blends`; hex (3/4/6/8), `rgb()`/`rgba()`, `hsl()`/`hsla()`, named subset, `transparent`. The `html` background (or `body`'s when `html` has none) fills the whole canvas, not only its box: `swiftforge-page/tests/canvas_background.rs::a_body_background_paints_the_whole_canvas`, `the_root_background_wins_over_the_body` |
 | `background` / `background-image`: `linear-gradient()` | ✅ | `layout.rs::gradient_background_builds_paint_layers` (one rule producing several paint layers) |
 | `radial-gradient()` | ✅ | `layout.rs::multi_layer_radial_gradient_keeps_every_layer` |
 | Repeating gradients | ⚠️ | `gradient.rs` parses `repeating-linear-gradient()`/`repeating-radial-gradient()`; no test |
@@ -158,9 +158,17 @@ are the evidence for the row.
 - `rem` is resolved against a fixed 16 px root size (`parser.rs:279`), not the
   real root font-size.
 
+### User agent defaults and margin collapsing
+
+| Feature | Status | Notes |
+|---|---|---|
+| Default margins (`body`, `p`, headings, lists) | ✅ | `ua_defaults.rs::the_body_keeps_an_eight_pixel_margin`, `a_paragraph_gets_one_line_of_vertical_margin`, `a_heading_margin_scales_with_its_own_font_size`, `a_list_is_indented_by_its_marker_gutter`, `an_author_margin_replaces_the_user_agent_one`. `body` keeps 8 px on every side; `p`/`dl`/`pre`/`figure`/`blockquote` get 1em above and below; `ul`/`ol`/`menu` add 40 px of inline padding for the markers; `hr` is centred with 0.5em margins but gets no default border. The defaults are applied before the author rules and before inheritance, so any author `margin` or `margin-*` wins. `em` resolves against the element's own font size |
+| Default heading sizes | ✅ | `ua_defaults.rs::a_heading_is_larger_than_body_text` (`h1` 2em, `h2` 1.5em). They must be applied before inheritance: an inherited `font-size` used to fill the property first, so every heading rendered at body size. The `em` basis is the fixed 16px root, so a heading inside a larger parent is not scaled by that parent |
+| Margin collapsing | ✅ | `swiftforge-layout/tests/margin_collapsing.rs::adjacent_margins_collapse_to_the_larger`, `a_negative_margin_reduces_the_collapsed_gap`, `two_paragraphs_keep_one_line_between_them`; the gap is the largest positive margin plus the most negative one. Flex items never collapse (`margins_between_column_flex_items_do_not_collapse`). Only in-flow block siblings: a parent's own top/bottom margin does not yet collapse with its first/last child, and an empty block does not collapse through to the next sibling |
+
 ## Not supported
 
-`float`, margin collapsing, transitions,
+`float`, transitions,
 per-corner and elliptical radii, web fonts (`@font-face`), `object-fit`,
 `filter`/`backdrop-filter`, blend modes, masks,
 `grid-template-areas`, `@container`, the `::first-line`/`::first-letter`/

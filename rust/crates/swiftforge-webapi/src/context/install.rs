@@ -1,5 +1,14 @@
 use super::*;
 
+/// Whether a `matchMedia` query matches this document's device context: the
+/// viewport it was laid out for and the host's colour-scheme preference.
+fn media_query_matches(state: &WebState, query: &str) -> bool {
+    let (width, height) = state.viewport.get();
+    let mut ctx = swiftforge_css::MediaContext::screen(width, height);
+    ctx.prefers_dark = state.prefers_dark.get();
+    swiftforge_css::media_query_matches(query, &ctx)
+}
+
 impl WebContext {
     /// Set the network fetcher used for on-demand module loading.
     pub fn set_fetcher(&self, f: Rc<dyn swiftforge_net::Fetcher>) {
@@ -11,6 +20,13 @@ impl WebContext {
     /// `window.location` (href/pathname/search/hash) from it.
     pub fn set_page_url(&self, url: String) {
         set_document_url(&self.state, &url);
+    }
+
+    /// Tell the document which colour scheme the host uses. The page's CSS
+    /// cascade reads the same value from its `InteractivePage`, so `@media`
+    /// and `matchMedia` answer alike.
+    pub fn set_prefers_dark(&self, dark: bool) {
+        self.state.prefers_dark.set(dark);
     }
 
     /// Adopt the document's `Referrer-Policy` for `fetch`. Without one the
@@ -37,8 +53,13 @@ impl WebContext {
 
     pub(crate) fn new_with_state(dom: Rc<RefCell<Document>>) -> (WebContext, Value) {
         let documents: DocRegistry = Rc::new(RefCell::new(vec![dom.clone()]));
+        // One canvas registry per document set: `from_state` hands the same one
+        // to every context built over this state, so a canvas the interpreter
+        // drew into is the one the host reads back.
+        let canvases = Rc::new(RefCell::new(crate::dom::CanvasRegistry::new()));
         let state = Rc::new(WebState {
             dom: dom.clone(),
+            canvases: canvases.clone(),
             timers: RefCell::new(TimerQueue::new()),
             handlers: RefCell::new(Vec::new()),
             custom_elements: RefCell::new(std::collections::HashMap::new()),
@@ -75,11 +96,12 @@ impl WebContext {
             observers: RefCell::new(crate::observers::ObserverRegistry::default()),
             layout: RefCell::new(None),
             viewport: std::cell::Cell::new((0.0, 0.0)),
+            prefers_dark: std::cell::Cell::new(false),
             selection: RefCell::new(std::collections::HashMap::new()),
         });
         let ctx = WebContext {
             state: state.clone(),
-            dom_handle: DOMHandle::with_docs(documents, dom),
+            dom_handle: DOMHandle::with_docs_and_canvases(documents, dom, canvases),
         };
         (ctx, Value::Undefined)
     }
@@ -87,7 +109,11 @@ impl WebContext {
     /// Build a context sharing an existing state.
     pub fn from_state(state: Rc<WebState>) -> WebContext {
         WebContext {
-            dom_handle: DOMHandle::with_docs(state.documents.clone(), state.dom.clone()),
+            dom_handle: DOMHandle::with_docs_and_canvases(
+                state.documents.clone(),
+                state.dom.clone(),
+                state.canvases.clone(),
+            ),
             state,
         }
     }
@@ -1302,12 +1328,14 @@ impl WebContext {
             window.as_object().borrow_mut().set(storage_name, s.clone());
             global.borrow_mut().define(storage_name.to_string(), s);
         }
-        let match_media = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, args| {
+        let media_state = self.state.clone();
+        let match_media = Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
             let query = args.first().map(|v| v.to_string()).unwrap_or_default();
+            let matches = media_query_matches(&media_state, &query);
             let mql = Value::object();
             if let Value::Object(o) = &mql {
                 let mut m = o.borrow_mut();
-                m.set("matches", Value::Bool(false));
+                m.set("matches", Value::Bool(matches));
                 m.set("media", Value::string(query));
                 m.set("onchange", Value::Null);
                 let noop = Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {

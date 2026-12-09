@@ -110,6 +110,14 @@ fn shift_subtree(plant: &mut LayoutBox, dx: f32, dy: f32) {
     }
 }
 
+/// Two adjoining vertical margins collapse into a single gap: the largest
+/// positive margin plus the most negative one. They never add, so two stacked
+/// paragraphs keep one line of space, and a negative margin pulls the next box
+/// up by however much it is larger than the positive side.
+pub(crate) fn collapse_vertical_margins(a: f32, b: f32) -> f32 {
+    a.max(0.0).max(b.max(0.0)) + a.min(0.0).min(b.min(0.0))
+}
+
 /// Assign absolute coordinates to a box's children given the box's content
 /// origin. Children stack vertically (block flow) with margins/padding/border.
 fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
@@ -142,6 +150,10 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         return;
     }
     let mut y = content_y;
+    // Bottom margin of the previous in-flow child, so the next child's top
+    // margin collapses with it instead of adding to it. An out-of-flow box
+    // breaks nothing: it is skipped and leaves the pending margin in place.
+    let mut prev_bottom: Option<f32> = None;
     for child in &mut plant.children {
         if child.position == 2 || child.position == 3 {
             // absolute/fixed: remove from flow
@@ -169,8 +181,12 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         } else {
             content_x + child.margin.left + child.padding.left + child.border.left
         };
+        let top_margin = match prev_bottom {
+            Some(bottom) => collapse_vertical_margins(bottom, child.margin.top),
+            None => child.margin.top,
+        };
         child.rect.x = child_x;
-        child.rect.y = y + child.margin.top + child.padding.top + child.border.top;
+        child.rect.y = y + top_margin + child.padding.top + child.border.top;
         let child_content_x = child.rect.x;
         let child_content_y = child.rect.y;
         position_children(child, child_content_x, child_content_y);
@@ -187,13 +203,13 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             if !child.off_top.is_nan() { child.rect.y += child.off_top; }
             if !child.off_left.is_nan() { child.rect.x += child.off_left; }
         }
-        y += child.margin.top
+        y += top_margin
             + child.border.top
             + child.padding.top
             + child.rect.height
             + child.padding.bottom
-            + child.border.bottom
-            + child.margin.bottom;
+            + child.border.bottom;
+        prev_bottom = Some(child.margin.bottom);
     }
 }
 
@@ -572,6 +588,12 @@ mod builder;
 mod flex;
 mod inline;
 mod values;
+
+/// The colour a style paints as its background (`background-color`, or the
+/// colour layer of the `background` shorthand), when it has one.
+pub fn background_color(style: &swiftforge_css::ComputedStyle) -> Option<(u8, u8, u8, f32)> {
+    values::resolve_background(style)
+}
 mod grid;
 mod table;
 

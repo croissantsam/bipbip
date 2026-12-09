@@ -715,6 +715,9 @@ pub struct Session {
     /// Loads frame documents for isolated frames. Its presence is what makes
     /// the renderer isolate cross-site frames at all.
     frame_loader: Option<SharedFrameLoader>,
+    /// The host's colour scheme, once it named one. Sent before every document
+    /// so a renderer recreated for a target still answers `prefers-color-scheme`.
+    color_scheme: Option<bool>,
     /// How many levels of isolated frames this document is nested in.
     frame_depth: usize,
     /// The documents embedding this one, outermost first (empty for a tab).
@@ -767,6 +770,7 @@ impl Session {
             referrer_policy: None,
             resource_handler: None,
             frame_loader: None,
+            color_scheme: None,
             frame_depth: 0,
             ancestors: Vec::new(),
         })
@@ -786,6 +790,15 @@ impl Session {
     /// renderer again. Applies to documents loaded after the call.
     pub fn clear_frame_loader(&mut self) {
         self.frame_loader = None;
+    }
+
+    /// Tell the renderer which colour scheme the host uses, so
+    /// `prefers-color-scheme` and `matchMedia` answer for the system theme. The
+    /// preference is kept and sent with every later document, because a target
+    /// may move to a renderer process that has not heard it.
+    pub fn set_color_scheme(&mut self, dark: bool) -> Result<(), SessionError> {
+        self.color_scheme = Some(dark);
+        self.send(Message::SetColorScheme { dark })
     }
 
     /// The processes rendering this document's isolated frames, so a test (or a
@@ -860,6 +873,11 @@ impl Session {
         // stays off and the frame is rendered in-process as before.
         let isolate = self.frame_loader.is_some() && self.frame_depth < MAX_ISOLATED_DEPTH;
         self.send(Message::SetFrameIsolation { enabled: isolate })?;
+        // The scheme goes first: the document's own scripts may read
+        // `matchMedia` while they run, before its first frame.
+        if let Some(dark) = self.color_scheme {
+            self.send(Message::SetColorScheme { dark })?;
+        }
         self.send(Message::LoadDocument {
             request_id: 1,
             url: url.to_string(),
@@ -1482,6 +1500,7 @@ impl Session {
         };
         session.resource_handler = self.resource_handler.clone();
         session.frame_loader = self.frame_loader.clone();
+        session.color_scheme = self.color_scheme;
         session.frame_depth = self.frame_depth + 1;
         session.ancestors = ancestors.clone();
         if let Err(err) = session.load_with_headers(&url, &reply.body, reply.headers.clone()) {

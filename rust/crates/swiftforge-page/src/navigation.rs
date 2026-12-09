@@ -482,6 +482,28 @@ fn extract_imports(src: &str) -> Vec<String> {
     out
 }
 
+/// Bytes of a `data:` URL, base64 or percent-encoded. `None` for any other URL,
+/// so a caller can tell "not inline" from "inline and empty".
+///
+/// `drawImage` needs it synchronously: a canvas draw cannot wait for a fetch, and
+/// a `data:` image carries its own bytes.
+pub(crate) fn decode_data_url(url: &str) -> Option<Vec<u8>> {
+    let rest = url.strip_prefix("data:")?;
+    let comma = rest.find(',')?;
+    let meta = &rest[..comma];
+    let payload = &rest[comma + 1..];
+    let bytes = if meta.contains(";base64") {
+        base64_decode(payload)
+    } else {
+        percent_decode_bytes(payload)
+    };
+    if bytes.is_empty() {
+        None
+    } else {
+        Some(bytes)
+    }
+}
+
 /// Decode standard base64 (with optional padding) into bytes.
 fn base64_decode(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len() / 4 * 3);

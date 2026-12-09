@@ -316,7 +316,7 @@ impl<'a> Builder<'a> {
             .get("font-size")
             .map(|v| v.to_px(font_size, avail))
             .unwrap_or(font_size);
-        let padding = self.spacing(&style, "padding", avail);
+        let padding = self.spacing(&style, "padding", font_size, avail);
         let border = resolve_border(&style, cell_size, avail, (0, 0, 0)).0;
         let edges = padding.horizontal() + border.horizontal();
         // An explicit width — the property or the old attribute — fixes the

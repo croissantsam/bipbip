@@ -13,6 +13,9 @@ fn span_of(html: &str, rgb: [u8; 3]) -> (usize, usize, usize, usize) {
             height: 300.0,
         },
     );
+    // The UA sheet gives `body` its 8px margin, as Chrome does; this fixture
+    // measures from the viewport edge.
+    page.add_author_css("body{margin:0}");
     page.render();
     let canvas = page.canvas().expect("canvas");
     let width = canvas.width as usize;
