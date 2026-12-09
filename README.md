@@ -21,10 +21,10 @@ resource-limit hardening, threat model and a11y foundations are in place.
 
 Security: the engine runs out of process, one renderer per site (ADR 0010), with
 a macOS seatbelt sandbox, brokered subresources and `fetch`, and a subset of
-SOP/CORS/CSP, mixed-content blocking, referrer policy and storage quotas. It is
-still **not** safe for untrusted browsing: permissions, the full same-origin
-policy and per-renderer resource limits are open (see
-`docs/security/threat-model.md`).
+SOP/CORS/CSP, mixed-content blocking, referrer policy and storage quotas, and
+per-renderer node, memory and CPU limits the browser enforces. It is still
+**not** safe for untrusted browsing: permissions and the full same-origin
+policy are open (see `docs/security/threat-model.md`).
 
 Recent: the engine renders the real **Croissant** app (React 19 + TanStack
 Start) — home, contact, explore and stack pages paint real content (see

@@ -41,14 +41,15 @@ Relative URLs resolve against the final document URL. Failures are collected in
 ## Security posture
 
 Enforced today: TLS errors are never ignored; only `http`, `https` and `file`
-are handled; mixed content is blocked; `fetch` applies CORS (including preflight
+are handled; mixed content is blocked; the browser kills a renderer that
+exceeds its node, memory or CPU limit (ADR 0010); `fetch` applies CORS
+(including preflight
 for non-simple methods/headers), CSP `connect-src`, and the page's
 `Referrer-Policy`; subresource loads honour `img-src`/`style-src`/`script-src`
 and `frame-src`; `frame-ancestors` is checked for every ancestor.
 
 Still open (ADR 0010 phase 5): the full same-origin policy, permission prompts,
-per-renderer resource limits, CSP nonces/hashes/`'strict-dynamic'`, HSTS, and
-download policy. This is a research browser: do not treat it as secure for
+CSP nonces/hashes/`'strict-dynamic'`, HSTS, and download policy. This is a research browser: do not treat it as secure for
 untrusted browsing.
 
 See `docs/security/threat-model.md` and

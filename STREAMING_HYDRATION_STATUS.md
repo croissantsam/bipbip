@@ -1,5 +1,8 @@
 # Streaming Hydration — Status Summary
 
+> Snapshot of the work finished 2026-12-02. Later engine work is in
+> `HANDOFF.md` and `docs/performance/speedometer-run.md`.
+
 ## TL;DR
 
 The Croissant app (React 19 + TanStack Start) now **renders real content** inside the

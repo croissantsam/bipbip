@@ -25,9 +25,11 @@ so it can be added without rearchitecting.
 
 - No accessibility tree yet, so nothing is exposed to VoiceOver.
 - No focus *system*: keyboard text entry into a focused form control works
-  (`swiftforge-page/tests/keyboard.rs`, `typed_text.rs`, `forms.rs`), but Tab /
-  Shift-Tab do not move focus, no focus ring is painted, and the selector engine
-  never matches `:focus`.
+  (`swiftforge-page/tests/keyboard.rs`, `typed_text.rs`, `forms.rs`), and the
+  selector engine matches `:focus`, `:focus-visible` and `:focus-within` from
+  the element the last click focused (`swiftforge-page/tests/focus_rules.rs`,
+  `docs/standards/css.md`). But Tab / Shift-Tab do not move focus, and the
+  engine paints no focus ring of its own.
 - No ARIA support beyond `aria-hidden`/`aria-label` being consulted when naming
   form controls; no role/name/state computation.
 

@@ -33,6 +33,9 @@ strategy) for a research browser that is explicitly not yet production-secure.
 - **Threat model** (`docs/security/threat-model.md`): single-process, no site
   isolation/sandbox, untrusted-input handling, planned multi-process isolation
   and fuzzing.
+  > Superseded by ADR 0010: the engine now runs out of process, one sandboxed
+  > renderer per site, with brokered networking and resource limits. "Single
+  > process" describes M10 only.
 - **Accessibility foundations** (`docs/standards/accessibility.md`): stable
   NodeIds, node kinds, layout geometry, and events enable a future a11y tree;
   no a11y tree / focus / ARIA yet (documented gaps).

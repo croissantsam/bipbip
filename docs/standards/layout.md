@@ -84,7 +84,8 @@ How to read the status column:
 | `outline` | ✅ | `an_outline_paints_a_ring_outside_the_box`, `a_rounded_outline_follows_the_border_radius`, `a_uniform_dashed_outline_runs_one_motif_around_the_ring` (`page/tests/outline.rs`) |
 | `border-radius` geometry | ✅ | `a_big_radius_border_is_a_smooth_ring`, `a_square_border_is_untouched` (`page/tests/rounded_border.rs`) |
 | `transform` (translate/scale) | ✅ | `transform_translate_offsets`, `transform_scale_scales_box` (`layout.rs`) — the offset/scale is baked into the box rect, so hit-testing sees it, but no test clicks a transformed box |
-| Compositing layers / damage tracking | ❌ | Whole-frame software raster |
+| Compositing layers | ❌ | One software raster target; no layers |
+| Damage tracking (mutation frames) | ✅ | The display-list diff repaints only the changed region, clipped to the canvas (`InteractivePage::last_damage`); measured in `swiftforge-bench/tests/frame_stages.rs`. A first frame, a resize, a scroll, or a frame with a sticky/fixed box still takes the full path |
 
 ## Not supported
 

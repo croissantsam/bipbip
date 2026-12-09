@@ -57,7 +57,7 @@ suite's OWN code (release, warm, 1024x768, mean of 10):
 | Real TodoMVC ES5 library modules (6 of 7 files) load+exec | ~0.43 ms/run |
 | Throughput | ~2300 module-set loads/sec |
 
-Compatibility work done to reach this (all with tests, 116 passing): optional
+Compatibility work done to reach this (all with tests): optional
 chaining `?.`, nullish `??`, for-of, for-in, bitwise `& | ^`, shorthand object
 properties, multi-var decls, comma in for-init, spread in calls, regex literals,
 `window`/`globalThis` with global-write propagation, `querySelector(All)`,
@@ -66,13 +66,14 @@ ES-module graph loading with relative-specifier resolution + a file:// fetcher.
 
 ### Why this is NOT an official Speedometer score
 
-The full interactive harness cannot run honestly yet: it requires **iframes**
+At M7 the full interactive harness could not run honestly: it needs **iframes**
 (loads each framework app in a frame), **requestAnimationFrame** (drives the
 timed interactions), and **real async suspension** (the runner `await`s rAF and
-timers). The engine has none of these, and the app.js bootstrap needs a fuller
-DOM (document.location, node addEventListener, DOMContentLoaded). Producing an
-official number would require faking workload execution, which the instruction
-forbids. So no official score is claimed — only the genuine measurements above.
+timers), and the engine had none of them then; the app.js bootstrap also needed
+a fuller DOM (document.location, node addEventListener, DOMContentLoaded).
+Those have since landed and the real harness now runs: 6 of the 20 suites
+complete with real timings, and no full score is claimed. See
+`docs/performance/speedometer-run.md`.
 
 ## Historical local baseline (pre-suite, M7)
 

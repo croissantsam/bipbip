@@ -3,16 +3,21 @@
 Objectif : rendre `https://www.google.com` de manière visuellement et fonctionnellement correcte,
 sans contournement ni score falsifié, en respectant `instruction (3).md`.
 
-## État actuel (résumé)
+## État actuel (résumé, mis à jour le 2026-12-09)
 
-- Moteur Rust : HTML/CSS/JS subset, layout block-flow, rendu logiciel.
-- Réseau : HTTP/HTTPS via ureq, redirects, cookies/cache basiques.
-- JS : interpréteur tree-walking, promises, modules subset, built-ins partiels.
-- CSS : subset (flex simple, variables, media queries), pas de grid/transforms/animations.
-- Layout : block + inline simple, pas de flex wrap/grow/shrink, pas de grid, pas de tables.
-- Texte : shaper déterministe, pas de CoreText côté moteur.
-- Rendu : logiciel RGBA + CoreText côté Swift pour les glyphes.
-- UI : shell minimal, pas d'onglets/downloads/préférences.
+- Moteur Rust : HTML/CSS/JS, layout block/inline/flex/grid/tables, rendu logiciel.
+- Réseau : HTTP/HTTPS via ureq, redirects, cookies, cache mémoire, CSP/CORS subset.
+- JS : interpréteur tree-walking, promises, modules ES + `import()` dynamique,
+  async/await, collecteur de cycles (ADR 0042).
+- CSS : flex (wrap/grow/shrink), grid (pistes explicites), tables, position
+  (absolute/fixed/sticky), bordures/ombres/outline, `@media`, `@keyframes`,
+  `transform: translate/scale`, `@supports` ; pas de transitions, de `rotate`
+  ni de `skew`.
+- Layout : block, inline, flex, grid, tables ; pas de floats ni de margin collapsing.
+- Texte : métriques de la plateforme (ADR 0011) et shaper déterministe en headless ;
+  pas de shaping CoreText dans le moteur.
+- Rendu : logiciel RGBA, damage tracking sur les frames de mutation ; pas de backend Metal.
+- UI : onglets, historique, signets ; pas de downloads ni de préférences.
 
 Google.com requiert : JS avancé (fetch, DOM, événements, async), CSS moderne (flex/grid,
 animations, transforms), layout complexe, images/SVG, fonts, réseau robuste, performance.
@@ -21,54 +26,55 @@ animations, transforms), layout complexe, images/SVG, fonts, réseau robuste, pe
 
 - [x] `navigate` HTTP/HTTPS + subresources.
 - [x] `Fetcher` trait + UreqFetcher.
-- [ ] Gestion robuste des erreurs réseau et timeouts.
+- [x] Gestion robuste des erreurs réseau et timeouts (une échéance pour toute la chaîne).
 - [ ] Support des charsets non UTF-8.
-- [ ] Compression (gzip déjà via ureq).
+- [x] Compression gzip.
 - [ ] Cache disque persistant.
 
 ## Phase 1 — HTML/DOM compatibilité
 
 - [ ] Parsing robuste des tables, forms, select, template.
-- [ ] `querySelector`/`querySelectorAll` complets (descendant, enfant, frère, attributs).
-- [ ] Shadow DOM (`attachShadow`, shadowRoot) fonctionnel.
-- [ ] Custom Elements (`customElements.define`, upgrade).
-- [ ] MutationObserver.
-- [ ] `innerHTML`/`outerHTML` fiables.
-- [ ] iframes réels.
+- [x] `querySelector`/`querySelectorAll` complets (descendant, enfant, frère, attributs).
+- [x] Shadow DOM (`attachShadow`, shadowRoot) fonctionnel.
+- [x] Custom Elements (`customElements.define`, upgrade).
+- [x] MutationObserver.
+- [x] `innerHTML`/`outerHTML` fiables.
+- [x] iframes réels.
 
 ## Phase 2 — JavaScript moderne
 
-- [ ] `fetch` robuste (déjà minimal) + Response (headers, json, blob, arrayBuffer).
-- [ ] `URL`/`URLSearchParams` (fait partiel).
-- [ ] `Promise` complet (microtasks, rejection handling).
-- [ ] async/await avec suspension réelle.
-- [ ] ES modules (résolution relative, dynamic import).
-- [ ] Proxy, Reflect, Symbol, WeakMap, WeakSet.
-- [ ] Typed arrays / ArrayBuffer.
-- [ ] `requestAnimationFrame`.
-- [ ] `setTimeout`/`setInterval` robustes.
-- [ ] `Event`, `CustomEvent`, `EventTarget`.
-- [ ] `console`, `performance`, `navigator`, `location`.
-- [ ] `localStorage`/`sessionStorage` (partitionné).
-- [ ] GC tracing ou stratégie mémoire robuste.
+- [x] `fetch` + Response (headers, json, blob, arrayBuffer).
+- [x] `URL`/`URLSearchParams`.
+- [x] `Promise` (microtâches, rejets).
+- [ ] async/await avec suspension réelle (la boucle est pompée jusqu'au règlement).
+- [x] ES modules (résolution relative, dynamic import).
+- [x] Proxy, Reflect, Symbol, WeakMap, WeakSet.
+- [x] Typed arrays / ArrayBuffer.
+- [x] `requestAnimationFrame`.
+- [x] `setTimeout`/`setInterval` robustes.
+- [x] `Event`, `CustomEvent`, `EventTarget`.
+- [x] `console`, `performance`, `navigator`, `location`.
+- [x] `localStorage`/`sessionStorage` (partitionné).
+- [x] Collecteur de cycles (ADR 0042) ; pas de heap traçant.
 
 ## Phase 3 — CSS moderne
 
-- [ ] Cascade complète (combinators, pseudo-classes, pseudo-elements).
-- [ ] Flexbox complet (wrap, grow, shrink, alignment, gap).
-- [ ] Grid.
-- [ ] Positioning (absolute, fixed, sticky).
-- [ ] Transforms, transitions, animations.
-- [ ] Media queries avancées.
-- [ ] Custom properties dynamiques.
-- [ ] `@keyframes`, `@supports`.
-- [ ] SVG styling.
+- [x] Cascade complète (combinators, pseudo-classes, pseudo-elements).
+- [x] Flexbox (wrap, grow, shrink, alignment, gap).
+- [x] Grid (pistes explicites et `span` ; pas de `grid-template-areas` ni de `minmax()`).
+- [x] Positioning (absolute, fixed, sticky).
+- [ ] Transitions ; `transform` limité à `translate`/`scale`.
+- [x] Media queries.
+- [x] Custom properties.
+- [x] `@keyframes`, `@supports`.
+- [ ] SVG styling (les `<svg>` inline sont rendus).
 
 ## Phase 4 — Layout et texte
 
 - [ ] Inline formatting complet (inline-block, inline-flex).
-- [ ] Floats, tables.
-- [ ] Intrinsic sizing (min/max-content).
+- [ ] Floats.
+- [x] Tables.
+- [x] Intrinsic sizing (min/max-content).
 - [ ] Margin collapsing.
 - [ ] Writing modes, bidi.
 - [ ] CoreText shaping côté moteur.
@@ -87,12 +93,12 @@ animations, transforms), layout complexe, images/SVG, fonts, réseau robuste, pe
 
 ## Phase 6 — UI et sécurité
 
-- [ ] Onglets, historique, bookmarks, downloads.
+- [x] Onglets, historique, signets ; downloads non faits.
 - [ ] Préférences.
 - [ ] Inspector/diagnostics.
 - [ ] Accessibilité (a11y tree, focus, ARIA).
-- [ ] Threat model et hardening (CSP, origin, isolation).
-- [ ] Multi-process/site isolation (long terme).
+- [x] Threat model et hardening (CSP, origin, isolation).
+- [x] Isolation par site : un renderer sandboxé par site (ADR 0010).
 
 ## Critères de succès pour Google.com
 
