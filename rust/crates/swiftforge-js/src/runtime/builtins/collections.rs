@@ -24,9 +24,32 @@ impl<'a> Interpreter<'a> {
             obj.as_object().borrow_mut().set("__keys", keys.clone());
             obj.as_object().borrow_mut().set("__vals", vals.clone());
             if let Some(Value::Object(o)) = args.first() {
-                // assume array of [k,v]
-                for pair in o.borrow().elements.clone() {
-                    if let Value::Object(p)=&pair { let p=p.borrow(); if p.elements.len()>=2 { map_set(&keys,&vals,p.elements[0].clone(),p.elements[1].clone()); } }
+                // `new Map(otherMap)` copies it; anything else is read as an
+                // array of [k, v] pairs.
+                let from_map = {
+                    let b = o.borrow();
+                    if b.class == "Map" {
+                        let read = |name: &str| match b.get(name) {
+                            Some(Value::Object(a)) => Some(a.borrow().elements.clone()),
+                            _ => None,
+                        };
+                        match (read("__keys"), read("__vals")) {
+                            (Some(k), Some(v)) => Some((k, v)),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                };
+                if let Some((sk, sv)) = from_map {
+                    for (kk, vv) in sk.into_iter().zip(sv.into_iter()) {
+                        map_set(&keys, &vals, kk, vv);
+                    }
+                } else {
+                    // assume array of [k,v]
+                    for pair in o.borrow().elements.clone() {
+                        if let Value::Object(p)=&pair { let p=p.borrow(); if p.elements.len()>=2 { map_set(&keys,&vals,p.elements[0].clone(),p.elements[1].clone()); } }
+                    }
                 }
             }
             let k = keys.clone(); let v = vals.clone();
@@ -52,6 +75,13 @@ impl<'a> Interpreter<'a> {
                 let pos = map_pos(&k,&key);
                 if let Some(i)=pos { k.as_object().borrow_mut().elements.remove(i); v.as_object().borrow_mut().elements.remove(i); }
                 Ok(Value::Bool(pos.is_some()))
+            })))));
+            let k = keys.clone(); let v = vals.clone();
+            // `Map.prototype.clear` drops both parallel stores.
+            obj.as_object().borrow_mut().set("clear", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
+                k.as_object().borrow_mut().elements.clear();
+                v.as_object().borrow_mut().elements.clear();
+                Ok(Value::Undefined)
             })))));
             let k = keys.clone(); let v = vals.clone();
             obj.as_object().borrow_mut().set("keys", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {

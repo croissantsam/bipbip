@@ -518,6 +518,10 @@ impl InteractivePage {
     pub fn set_step_budget(&mut self, budget: u64) {
         self.step_budget = budget;
         self.interp.set_step_budget(budget);
+        // A frame runs the page's scripts and deserves the page's allowance:
+        // the engine default (2 M steps) is spent by a framework bundle alone,
+        // and a script that runs out mid-call leaves its library's state broken.
+        self.ctx.state.child_step_budget.set(budget);
     }
 
     /// Bound event-loop pumping for this page (timer/rAF watchdog).
@@ -1678,6 +1682,18 @@ impl InteractivePage {
             }
             page.render();
             let signature = page.dom_signature();
+            // The frame shares this page's thread, so this page's pump drives
+            // the frame's timers and animation frames. A reloaded frame replaces
+            // its predecessor's loop.
+            let child_state = page.ctx.state.clone();
+            {
+                let mut children = self.ctx.state.child_loops.borrow_mut();
+                if let Some(old) = self.frames.get(&node) {
+                    let stale = old.page.ctx.state.clone();
+                    children.retain(|c| !Rc::ptr_eq(c, &stale));
+                }
+                children.push(child_state);
+            }
             self.frames.insert(
                 node,
                 FrameDoc {
@@ -1750,6 +1766,11 @@ impl InteractivePage {
             }
         }
         let errors = self.run_scripts(&bodies, base);
+        // A frame document is a document like any other: its scripts have run,
+        // so it now gets `DOMContentLoaded` (at the document, bubbling) and the
+        // window's `load`. Pages bootstrap from these; a frame that never fires
+        // them leaves framework apps unstarted.
+        self.fire_load_events();
         if std::env::var("SF_DEBUG_FRAMES").is_ok() {
             eprintln!("frame {}: {} scripts, errors={errors:?}", base, plan.len());
         }
@@ -2266,41 +2287,22 @@ impl InteractivePage {
         out
     }
 
-    /// Fire window "DOMContentLoaded" then "load" handlers (after load).
+    /// Fire the page's `DOMContentLoaded` (at the document, bubbling) then the
+    /// window's `load` handlers, moving `document.readyState` along with them.
     pub fn fire_load_events(&mut self) {
-        // Update document.readyState.
-        if let Some(doc) = self.interp.global().borrow().get("document") {
-            doc.as_object()
-                .borrow_mut()
-                .set("readyState", swiftforge_js::Value::string("complete"));
-        }
-        for ty in ["DOMContentLoaded", "load"] {
-            if ty == "DOMContentLoaded" {
-                if let Some(doc) = self.interp.global().borrow().get("document") {
-                    doc.as_object()
-                        .borrow_mut()
-                        .set("readyState", swiftforge_js::Value::string("interactive"));
-                }
-            }
-            let handlers: Vec<swiftforge_js::Value> = self
-                .ctx
-                .state
-                .window_handlers
-                .borrow()
-                .iter()
-                .filter(|(t, _)| t == ty)
-                .map(|(_, cb)| cb.clone())
-                .collect();
-            for h in handlers {
-                let _ = self
-                    .interp
-                    .invoke(swiftforge_js::Value::Undefined, h, Vec::new());
-            }
-        }
-        if let Some(doc) = self.interp.global().borrow().get("document") {
-            doc.as_object()
-                .borrow_mut()
-                .set("readyState", swiftforge_js::Value::string("complete"));
+        let handlers: Vec<(String, swiftforge_js::Value)> =
+            self.ctx.state.window_handlers.borrow().clone();
+        let doc = self
+            .interp
+            .global()
+            .borrow()
+            .get("document")
+            .unwrap_or(swiftforge_js::Value::Undefined);
+        let window = self.ctx.window_value();
+        let errors =
+            swiftforge_webapi::fire_document_ready(&mut self.interp, &doc, &handlers, Some(&window));
+        for e in errors {
+            self.ctx.state.console.borrow_mut().push(e);
         }
         let _ = self.interp.drain_microtasks();
     }

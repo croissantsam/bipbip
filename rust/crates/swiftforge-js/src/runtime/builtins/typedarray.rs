@@ -11,6 +11,15 @@ use super::*;
 
 const RANGE_ERR: &str = "RangeError: Offset is outside the bounds of the DataView";
 
+/// Array methods a typed array really has (`%TypedArray%.prototype`): the
+/// generic ones that only read their receiver. Mutators such as `push` and
+/// `concat` are deliberately absent, as on a real typed array.
+const TYPED_ARRAY_METHODS: &[&str] = &[
+    "slice", "join", "toString", "map", "filter", "forEach", "indexOf",
+    "lastIndexOf", "includes", "reduce", "reduceRight", "some", "every",
+    "find", "findIndex", "at", "flat", "flatMap",
+];
+
 /// Width in bytes of one element of `class`, or `None` when `class` is not a
 /// typed-array class.
 fn bytes_per_element(class: &str) -> Option<usize> {
@@ -235,6 +244,14 @@ impl<'a> Interpreter<'a> {
             }))));
             if let Value::Function(f) = &ctor {
                 set_fn_prop(f, "BYTES_PER_ELEMENT", Value::Number(bytes_per_element(kind).unwrap_or(1) as f64));
+                // Typed arrays are dense arrays with a typed class, so the
+                // generic array methods that only read their receiver belong on
+                // their prototype (they lost the array branch when Array's
+                // methods moved to one generic function per name).
+                let canonical = fn_proto_get_or_create(f);
+                for name in TYPED_ARRAY_METHODS {
+                    canonical.as_object().borrow_mut().set(name, proto_array_method(*name));
+                }
             }
             self.global.borrow_mut().define(kind.to_string(), ctor);
         }

@@ -44,6 +44,8 @@ impl WebContext {
             custom_elements: RefCell::new(std::collections::HashMap::new()),
             shadow_roots: RefCell::new(std::collections::HashMap::new()),
             custom_instances: RefCell::new(std::collections::HashMap::new()),
+            upgrade_pending: std::cell::Cell::new(false),
+            upgrade_queue: RefCell::new(Vec::new()),
             active_doc: std::cell::Cell::new(0),
             console: RefCell::new(Vec::new()),
             modules: RefCell::new(std::collections::HashMap::new()),
@@ -52,6 +54,7 @@ impl WebContext {
             window_handlers: RefCell::new(Vec::new()),
             documents: documents.clone(),
             frames: RefCell::new(std::collections::HashMap::new()),
+            child_loops: RefCell::new(Vec::new()),
             mirror_root: RefCell::new(".".to_string()),
             page_url: RefCell::new(String::new()),
             connect_policy: RefCell::new(None),
@@ -166,6 +169,20 @@ impl WebContext {
             .as_object()
             .borrow_mut()
             .set("search", Value::string(""));
+        // Present from the start, as in a browser, so code that reads them
+        // before the URL is known does not see `undefined`.
+        for (k, v) in [
+            ("protocol", ""),
+            ("host", ""),
+            ("hostname", ""),
+            ("port", ""),
+            ("origin", "null"),
+        ] {
+            win_loc
+                .as_object()
+                .borrow_mut()
+                .set(k, Value::string(v));
+        }
         // `location.assign`/`replace`/`reload`: the document asks to navigate,
         // and the embedder (the browser's frame loader) loads the new document.
         // `location.href = …` goes through `set_prop`, which recognises this very
@@ -192,8 +209,12 @@ impl WebContext {
                 Ok(Value::Undefined)
             })))),
         );
+        mark_location(&win_loc, &window);
         *self.state.location_obj.borrow_mut() = Some(win_loc.clone());
         window.as_object().borrow_mut().set("location", win_loc);
+        // Handler attributes exist before the page assigns them; feature
+        // detection (`'onhashchange' in window`) depends on it.
+        install_window_event_handlers(&window);
         window
             .as_object()
             .borrow_mut()
@@ -246,7 +267,15 @@ impl WebContext {
             .set("length", Value::Number(1.0));
         history.as_object().borrow_mut().set("state", Value::Null);
         *self.state.history_obj.borrow_mut() = Some(history.clone());
-        window.as_object().borrow_mut().set("history", history);
+        window
+            .as_object()
+            .borrow_mut()
+            .set("history", history.clone());
+        // Bundles address `history` bare (`history.replaceState = …`), so the
+        // object has to be a global binding as well as a `window` property.
+        global
+            .borrow_mut()
+            .define("history".to_string(), history);
         // window.addEventListener
         let state = self.state.clone();
         window.as_object().borrow_mut().set(

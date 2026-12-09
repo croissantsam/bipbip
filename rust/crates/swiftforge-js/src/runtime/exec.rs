@@ -26,6 +26,21 @@ impl<'a> Interpreter<'a> {
     }
 
     pub fn run(&mut self, program: &Program) -> Result<Value> {
+        self.run_with_this(program, Value::Undefined)
+    }
+
+    /// Run a program with `this` bound, restoring the previous binding when it
+    /// returns. A classic `<script>`'s top level is `this === window`, and UMD
+    /// bundles (`}(this, function (exports) { … })`) hand that value to the
+    /// factory that publishes their global.
+    pub fn run_with_this(&mut self, program: &Program, this: Value) -> Result<Value> {
+        let prev = self.this.replace(this);
+        let r = self.run_program(program);
+        self.this = prev;
+        r
+    }
+
+    fn run_program(&mut self, program: &Program) -> Result<Value> {
         self.thrown_values.clear();
         let env = self.global.clone();
         let value = self.run_in(program, &env)?;
@@ -435,6 +450,21 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(Completion::Normal)
             }
+            Stmt::With { object, body } => {
+                let obj = self.eval(object, env)?;
+                // Copy the object's own names into a block scope that sits in
+                // front of the enclosing one: a template body only reads its
+                // data, and a name the object lacks still resolves outward.
+                let scope = Scope::new(Some(env.clone()));
+                if matches!(obj, Value::Object(_) | Value::Function(_)) {
+                    for key in crate::runtime::object_keys(&obj) {
+                        let name = key.to_string();
+                        let v = self.get_member(&obj, &name)?;
+                        scope.borrow_mut().define(name, v);
+                    }
+                }
+                self.exec_stmt(body, &scope)
+            }
             Stmt::Switch { discriminant, cases } => {
                 let value = self.eval(discriminant, env)?;
                 // The switch block is its own scope: a `let`/`const` in a case
@@ -494,11 +524,7 @@ impl<'a> Interpreter<'a> {
             }
             Stmt::ForOf { var, kind, iterable, body } => {
                 let it = self.eval(iterable, env)?;
-                let items: Vec<Value> = match &it {
-                    Value::Object(o) if o.borrow().is_array => o.borrow().elements.clone(),
-                    Value::String(s) => s.chars().map(|c| Value::string(c.to_string())).collect(),
-                    _ => Vec::new(),
-                };
+                let items = crate::runtime::objects::spread_values(&it);
                 let my_label = self.bound_label.take();
                 let is_lexical = matches!(kind, Some(VarKind::Let | VarKind::Const));
                 for item in items {
@@ -662,7 +688,9 @@ impl<'a> Interpreter<'a> {
                     self.hoist_stmt(a, env);
                 }
             }
-            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => self.hoist_stmt(body, env),
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::With { body, .. } => {
+                self.hoist_stmt(body, env)
+            }
             Stmt::ForOf { var, kind, body, .. } | Stmt::ForIn { var, kind, body, .. } => {
                 if matches!(kind, Some(VarKind::Var)) && !env.borrow().has_own(var) {
                     env.borrow_mut().define(var.clone(), Value::Undefined);

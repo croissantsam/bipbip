@@ -15,7 +15,7 @@ mod timers;
 
 pub use context::{NavigationRequest, WebContext, WebState};
 pub use dom::{bind_dom, unwrap_doc_key, unwrap_node, DOMHandle};
-pub use event::dispatch_dom_event_with;
+pub use event::{dispatch_dom_event_with, fire_document_ready};
 pub use eventloop::{default_pump_budget, EventLoop, PUMP_BUDGET, PUMP_MS};
 pub use observers::{LayoutBoxRect, LayoutSnapshot};
 pub use timers::TimerQueue;

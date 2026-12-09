@@ -2,29 +2,34 @@ use super::*;
 
 impl Parser {
     pub(crate) fn binop(kind: &TokenKind) -> Option<(u8, BinaryOp)> {
+        // Binding power, tightest last, as the operator table gives it:
+        // `\u0026` binds tighter than `^`, which binds tighter than `|`, and all
+        // three sit between `&&` (2) and equality. Shifts bind tighter than the
+        // relational operators. One level per operator class, so
+        // `2 | 1 \u0026 r` is `2 | (1 \u0026 r)`.
         Some(match kind {
-            TokenKind::EqEq => (3, BinaryOp::EqEq),
-            TokenKind::EqEqEq => (3, BinaryOp::EqEqEq),
-            TokenKind::NotEq => (3, BinaryOp::NotEq),
-            TokenKind::NotEqEq => (3, BinaryOp::NotEqEq),
-            TokenKind::Lt => (4, BinaryOp::Lt),
-            TokenKind::Gt => (4, BinaryOp::Gt),
-            TokenKind::LtEq => (4, BinaryOp::LtEq),
-            TokenKind::GtEq => (4, BinaryOp::GtEq),
-            TokenKind::Plus => (5, BinaryOp::Add),
-            TokenKind::Minus => (5, BinaryOp::Sub),
-            TokenKind::Star => (6, BinaryOp::Mul),
-            TokenKind::Slash => (6, BinaryOp::Div),
-            TokenKind::Percent => (6, BinaryOp::Mod),
-            TokenKind::BitAnd => (2, BinaryOp::BitAnd),
-            TokenKind::BitXor => (2, BinaryOp::BitXor),
-            TokenKind::BitOr => (2, BinaryOp::BitOr),
-            TokenKind::GtGtGt => (4, BinaryOp::UShr),
-            TokenKind::GtGt => (4, BinaryOp::Shr),
-            TokenKind::LtLt => (4, BinaryOp::Shl),
-            TokenKind::StarStar => (7, BinaryOp::Pow),
-            TokenKind::Identifier(s) if s == "in" => (4, BinaryOp::In),
-            TokenKind::Identifier(s) if s == "instanceof" => (4, BinaryOp::InstanceOf),
+            TokenKind::BitOr => (3, BinaryOp::BitOr),
+            TokenKind::BitXor => (4, BinaryOp::BitXor),
+            TokenKind::BitAnd => (5, BinaryOp::BitAnd),
+            TokenKind::EqEq => (6, BinaryOp::EqEq),
+            TokenKind::EqEqEq => (6, BinaryOp::EqEqEq),
+            TokenKind::NotEq => (6, BinaryOp::NotEq),
+            TokenKind::NotEqEq => (6, BinaryOp::NotEqEq),
+            TokenKind::Lt => (7, BinaryOp::Lt),
+            TokenKind::Gt => (7, BinaryOp::Gt),
+            TokenKind::LtEq => (7, BinaryOp::LtEq),
+            TokenKind::GtEq => (7, BinaryOp::GtEq),
+            TokenKind::Identifier(s) if s == "in" => (7, BinaryOp::In),
+            TokenKind::Identifier(s) if s == "instanceof" => (7, BinaryOp::InstanceOf),
+            TokenKind::GtGtGt => (8, BinaryOp::UShr),
+            TokenKind::GtGt => (8, BinaryOp::Shr),
+            TokenKind::LtLt => (8, BinaryOp::Shl),
+            TokenKind::Plus => (9, BinaryOp::Add),
+            TokenKind::Minus => (9, BinaryOp::Sub),
+            TokenKind::Star => (10, BinaryOp::Mul),
+            TokenKind::Slash => (10, BinaryOp::Div),
+            TokenKind::Percent => (10, BinaryOp::Mod),
+            TokenKind::StarStar => (11, BinaryOp::Pow),
             _ => return None,
         })
     }
@@ -205,12 +210,44 @@ impl Parser {
                     };
                 }
                 TokenKind::Template(raw) => {
-                    // Tagged template: `tag`...`` — model as tag(template).
+                    // Tagged template: `tag`a${x}b`` is
+                    // `tag(strings, x)` where `strings` is the cooked-literal
+                    // array with its own `raw` array, as the spec says.
+                    // lit-html refuses anything else (`strings.hasOwnProperty`
+                    // of `raw` must be true). Built here from existing nodes:
+                    // `Object.assign(["a", "b"], { raw: ["a", "b"] })`.
                     self.advance();
-                    let tmpl = parse_template(&raw)?;
+                    let parts = match parse_template(&raw)? {
+                        Expr::Template(parts) => parts,
+                        other => vec![TemplatePart::Expr(other)],
+                    };
+                    let mut literals: Vec<Option<Expr>> = Vec::new();
+                    let mut values: Vec<Expr> = Vec::new();
+                    for part in parts {
+                        match part {
+                            TemplatePart::Literal(text) => literals.push(Some(Expr::String(text))),
+                            TemplatePart::Expr(value) => values.push(value),
+                        }
+                    }
+                    let raw_literals = literals.clone();
+                    let raw_prop = Expr::Object(vec![(
+                        "raw".to_string(),
+                        Expr::Array(raw_literals),
+                    )]);
+                    let strings = Expr::Call {
+                        callee: Box::new(Expr::Member {
+                            object: Box::new(Expr::Ident("Object".to_string())),
+                            property: Box::new(Expr::String("assign".to_string())),
+                            computed: false,
+                        }),
+                        args: vec![Expr::Array(literals), raw_prop],
+                        line: self.line(),
+                    };
+                    let mut args = vec![strings];
+                    args.extend(values);
                     e = Expr::Call {
                         callee: Box::new(e),
-                        args: vec![tmpl],
+                        args,
                         line: self.line(),
                     };
                 }
@@ -470,6 +507,7 @@ impl Parser {
                         let k = key.clone();
                         let f = Expr::Function {
                             name: Some(k.clone()),
+                            is_method: true,
                             params,
                             body,
                             async_: async_,
@@ -530,6 +568,7 @@ impl Parser {
                     body.extend(self.parse_block_body()?);
                     Ok(Expr::Function {
                         name,
+                        is_method: false,
                         params,
                         body,
                         async_: true,
@@ -551,6 +590,7 @@ impl Parser {
                 body.extend(self.parse_block_body()?);
                 Ok(Expr::Function {
                     name,
+                    is_method: false,
                     params,
                     body,
                     async_: false,

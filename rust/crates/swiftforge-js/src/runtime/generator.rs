@@ -61,6 +61,9 @@ pub(crate) struct GeneratorState {
     done: bool,
     running: bool,
     resume: Option<GenResume>,
+    /// This body is an async function driven as a coroutine: each `await`
+    /// suspends it instead of blocking the whole interpreter.
+    async_driver: bool,
 }
 
 thread_local! {
@@ -77,6 +80,127 @@ thread_local! {
 /// Parameters are bound and the body's `var`/function declarations are hoisted
 /// now — calling a generator does run that much, as the spec requires — but no
 /// statement of the body is executed until the first `.next()`.
+/// Drive an async function body as a coroutine: each `await` suspends it and a
+/// microtask resumes it when the awaited promise settles. This is what a real
+/// `await` on a promise that only settles later needs — blocking the
+/// interpreter there deadlocks, because the resolver runs after the call
+/// returns.
+pub(crate) fn create_coroutine(
+    interp: &mut Interpreter,
+    name: Option<Rc<str>>,
+    params: Rc<Vec<String>>,
+    body: Rc<Vec<Stmt>>,
+    closure: Env,
+    this: Value,
+    args: Vec<Value>,
+) -> Result<Value> {
+    let gen = create_generator(interp, name, params, body, closure, this, args)?;
+    if let Some(state) = state_for(&gen) {
+        state.borrow_mut().async_driver = true;
+    }
+    let promise = interp.new_promise();
+    let step = generator_method(interp, &gen, Method::Next, Vec::new());
+    drive_coroutine(interp, gen, promise, step)
+}
+
+/// Resume a coroutine after each suspension until its body completes, then
+/// settle the promise it returned.
+fn drive_coroutine(
+    interp: &mut Interpreter,
+    gen: Value,
+    promise: Rc<RefCell<Promise>>,
+    step: Result<Value>,
+) -> Result<Value> {
+    let result = match step {
+        Err(e) => {
+            let value = interp.take_error_value(&e);
+            let _ = interp.reject_promise(promise.clone(), value);
+            return Ok(Value::Promise(promise));
+        }
+        Ok(result) => result,
+    };
+    let (done, value) = {
+        let b = result.as_object().borrow();
+        (
+            matches!(b.get("done"), Some(Value::Bool(true))),
+            b.get("value").cloned().unwrap_or(Value::Undefined),
+        )
+    };
+    if done {
+        let _ = interp.resolve_promise(promise.clone(), value);
+        return Ok(Value::Promise(promise));
+    }
+    // A suspension carries the awaited value in `__await`.
+    let awaited = match &value {
+        Value::Object(o) => o.borrow().get("__await").cloned().unwrap_or(Value::Undefined),
+        _ => Value::Undefined,
+    };
+    let awaited_promise = match awaited {
+        Value::Promise(p) => p,
+        other => {
+            let p = interp.new_promise();
+            let _ = interp.resolve_promise(p.clone(), other);
+            p
+        }
+    };
+    let g_ok = gen.clone();
+    let p_ok = promise.clone();
+    let on_ok = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
+        move |it: &mut Interpreter, _t, a| {
+            let v = a.first().cloned().unwrap_or(Value::Undefined);
+            let step = generator_method(it, &g_ok, Method::Next, vec![v]);
+            drive_coroutine(it, g_ok.clone(), p_ok.clone(), step)
+        },
+    ))));
+    let g_err = gen.clone();
+    let p_err = promise.clone();
+    let on_err = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
+        move |it: &mut Interpreter, _t, a| {
+            let v = a.first().cloned().unwrap_or(Value::Undefined);
+            let step = generator_method(it, &g_err, Method::Throw, vec![v]);
+            drive_coroutine(it, g_err.clone(), p_err.clone(), step)
+        },
+    ))));
+    let chained = interp.new_promise();
+    interp.promise_then_chain(awaited_promise, on_ok, on_err, chained);
+    // The body suspends and the interpreter has no job queue of its own, so a
+    // promise that a timer or an animation frame settles would never resume it
+    // here. Pump the host loop between suspensions, as the blocking `await`
+    // path always did: `pump_event_loop` answers `None` when nothing is due or
+    // the document's allowance is spent, which ends the wait. The guard stops a
+    // nested async call inside a pumped callback from pumping a second loop.
+    if !interp.pumping_async {
+        interp.pumping_async = true;
+        let mut guard = 0u32;
+        loop {
+            if promise.borrow().state != PromiseState::Pending {
+                break;
+            }
+            let _ = interp.drain_microtasks();
+            if promise.borrow().state != PromiseState::Pending {
+                break;
+            }
+            match interp.ctx.pump_event_loop() {
+                Some(cb) => {
+                    if let Err(e) = interp.invoke(Value::Undefined, cb, Vec::new()) {
+                        if interp.pending_throw.is_none() {
+                            interp.pending_throw = Some(Value::string(e.to_string()));
+                        }
+                    }
+                    let _ = interp.drain_microtasks();
+                }
+                None => break,
+            }
+            guard += 1;
+            if guard > 100_000 {
+                break;
+            }
+        }
+        interp.pumping_async = false;
+    }
+    Ok(Value::Promise(promise))
+}
+
 pub(crate) fn create_generator(
     interp: &mut Interpreter,
     name: Option<Rc<str>>,
@@ -105,6 +229,7 @@ pub(crate) fn create_generator(
         done: false,
         running: false,
         resume: None,
+        async_driver: false,
     };
     let obj = Value::Object(crate::runtime::gc::object(Object::new("Generator")));
     let uid = obj.as_object().borrow().uid;
@@ -174,7 +299,7 @@ fn generator_method(
     let state = state_for(this)
         .ok_or_else(|| type_error("generator method called on a non-generator"))?;
     let arg = args.into_iter().next().unwrap_or(Value::Undefined);
-    let (body, env, this_v, name, module, resume, start) = {
+    let (body, env, this_v, name, module, resume, start, async_driver) = {
         let mut s = state.borrow_mut();
         if s.running {
             return Err(type_error("generator is already running"));
@@ -216,13 +341,16 @@ fn generator_method(
             s.module.clone(),
             s.resume.take(),
             start,
+            s.async_driver,
         )
     };
 
     let prev_this = interp.this.replace(this_v.unwrap_or(Value::Undefined));
+    let prev_async = interp.await_suspends;
+    interp.await_suspends = async_driver;
     interp.call_stack.push((name, module));
     let flow = if start {
-        if body_has_yield(&body) {
+        if async_driver || body_has_yield(&body) {
             let k: GenSK = Rc::new(|_i| GenFlow::Return(Value::Undefined));
             let h: GenH = Rc::new(|_i, f| f);
             exec_body(interp, body, 0, env, k, h)
@@ -251,6 +379,7 @@ fn generator_method(
     };
     interp.call_stack.pop();
     interp.this = prev_this;
+    interp.await_suspends = prev_async;
 
     let mut s = state.borrow_mut();
     s.running = false;
@@ -424,6 +553,9 @@ fn exec_stmt(interp: &mut Interpreter, stmt: &Stmt, env: &Env, k: GenSK, h: GenH
             let guard = Rc::new(Cell::new(0));
             exec_loop(interp, stmt, env, None, guard, k, h)
         }
+        // A `with` body in a generator runs against the enclosing scope (the
+        // template compiler's output never yields).
+        Stmt::With { body, .. } => exec_stmt(interp, body, env, k, h),
         Stmt::Switch { discriminant, cases } => {
             let cases = Rc::new(cases.clone());
             let env_for_switch = env.clone();
@@ -637,13 +769,7 @@ fn exec_loop(
             let k2 = k.clone();
             let h2 = h.clone();
             let k_iter: GenK = Rc::new(move |it: &mut Interpreter, value| {
-                let items: Vec<Value> = match &value {
-                    Value::Object(o) if o.borrow().is_array => o.borrow().elements.clone(),
-                    Value::String(s) => {
-                        s.chars().map(|c| Value::string(c.to_string())).collect()
-                    }
-                    _ => Vec::new(),
-                };
+                let items = crate::runtime::objects::spread_values(&value);
                 forof_next(
                     it,
                     items,
@@ -1308,10 +1434,13 @@ fn eval_yieldable(
                                 return h_right(it, GenFlow::Throw(v));
                             }
                         },
-                        _ => {
-                            let (l, r) = operator_operands(op, &l, &r);
-                            apply_binary(op, &l, &r)
-                        }
+                        _ => match it.binary_values(op, &l, &r) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                let v = it.take_error_value(&e);
+                                return h_right(it, GenFlow::Throw(v));
+                            }
+                        },
                     };
                     k3(it, v)
                 });
@@ -1544,6 +1673,39 @@ fn eval_yieldable(
         }
         Expr::Await(inner) => {
             let h2 = h.clone();
+            // In an async function driven as a coroutine the awaited value
+            // leaves as a suspension; the driver resumes with the settled
+            // value (or throws the rejection here). Anywhere else `await`
+            // keeps the blocking behavior.
+            if interp.await_suspends {
+                let k2 = k.clone();
+                let h3 = h2.clone();
+                return eval_yieldable(
+                    interp,
+                    inner,
+                    env,
+                    Rc::new(move |_it: &mut Interpreter, awaited| {
+                        let k3 = k2.clone();
+                        let h4 = h3.clone();
+                        let marker = Value::object();
+                        marker
+                            .as_object()
+                            .borrow_mut()
+                            .set("__await", awaited);
+                        // The generator machinery stores the resume closure;
+                        // this is the same shape `yield` uses.
+                        GenFlow::Yield(
+                            marker,
+                            Box::new(move |it: &mut Interpreter, mode| match mode {
+                                ResumeMode::Next(v) => k3(it, v),
+                                ResumeMode::Throw(v) => h4(it, GenFlow::Throw(v)),
+                                ResumeMode::Return(v) => h4(it, GenFlow::Return(v)),
+                            }),
+                        )
+                    }),
+                    h2,
+                );
+            }
             eval_yieldable(
                 interp,
                 inner,
@@ -1623,15 +1785,7 @@ fn eval_args(
     let k_arg: GenK = Rc::new(move |it: &mut Interpreter, v| {
         let mut acc2 = acc.clone();
         if let Expr::Spread(_) = arg {
-            if let Value::Object(o) = &v {
-                if o.borrow().is_array {
-                    acc2.extend(o.borrow().elements.iter().cloned());
-                } else {
-                    acc2.push(v);
-                }
-            } else {
-                acc2.push(v);
-            }
+            acc2.extend(crate::runtime::objects::spread_values(&v));
         } else {
             acc2.push(v);
         }
@@ -1788,15 +1942,7 @@ fn eval_array(
         let mut acc2 = acc.clone();
         match &elem {
             Some(Expr::Spread(_)) => {
-                if let Value::Object(o) = &v {
-                    if o.borrow().is_array {
-                        acc2.extend(o.borrow().elements.iter().cloned());
-                    } else {
-                        acc2.push(v);
-                    }
-                } else {
-                    acc2.push(v);
-                }
+                acc2.extend(crate::runtime::objects::spread_values(&v));
             }
             Some(_) => acc2.push(v),
             None => acc2.push(Value::Undefined),
@@ -2108,8 +2254,7 @@ fn exec_assign_yieldable(
                     let computed = if bop == BinaryOp::Add {
                         it.add_values(&cur, &rhs)
                     } else {
-                        let (cur, rhs) = operator_operands(bop, &cur, &rhs);
-                        Ok(apply_binary(bop, &cur, &rhs))
+                        it.binary_values(bop, &cur, &rhs)
                     };
                     let v = match computed {
                         Ok(v) => v,
@@ -2173,7 +2318,10 @@ fn expr_has_yield(e: &Expr) -> bool {
             object, property, ..
         } => expr_has_yield(object) || expr_has_yield(property),
         Expr::New { callee, args } => expr_has_yield(callee) || args.iter().any(expr_has_yield),
-        Expr::Await(inner) | Expr::Spread(inner) => expr_has_yield(inner),
+        // `await` is a suspension point too: the coroutine driver must see it,
+        // so an expression that contains one goes through this executor.
+        Expr::Await(_) => true,
+        Expr::Spread(inner) => expr_has_yield(inner),
         Expr::Template(parts) => parts.iter().any(|p| match p {
             TemplatePart::Literal(_) => false,
             TemplatePart::Expr(e) => expr_has_yield(e),
@@ -2204,6 +2352,7 @@ fn stmt_has_yield(s: &Stmt) -> bool {
         Stmt::While { test, body } | Stmt::DoWhile { body, test } => {
             expr_has_yield(test) || stmt_has_yield(body)
         }
+        Stmt::With { object, body } => expr_has_yield(object) || stmt_has_yield(body),
         Stmt::Switch { discriminant, cases } => {
             expr_has_yield(discriminant)
                 || cases.iter().any(|(label, body)| {

@@ -33,6 +33,12 @@ struct Piece {
     atom: Atom,
     min: usize,
     max: Option<usize>,
+    /// A trailing `?` (`*?`, `+?`, `??`, `{n,m}?`): the repetition tries its
+    /// fewest occurrences first and gives the rest of the pattern the longest
+    /// chance. Lexers are built on this (`/[^]*?(?=\{\{)/` stops at the next
+    /// `{{` only when the quantifier is lazy), so it has to backtrack in the
+    /// other order from a greedy piece.
+    lazy: bool,
 }
 
 /// Capture spans, indexed by capture number minus one.
@@ -139,8 +145,8 @@ impl Parser {
                 self.pos += 1;
                 self.atom(c)
             };
-            let (min, max) = self.quantifier();
-            out.push(Piece { atom, min, max });
+            let (min, max, lazy) = self.quantifier();
+            out.push(Piece { atom, min, max, lazy });
         }
         out
     }
@@ -226,10 +232,74 @@ impl Parser {
         }
     }
 
+    /// A `\xHH`, `\uHHHH`, `\u{H…}` or `\0` escape: the character it names.
+    /// `kind` is the letter just consumed; the position is left after the
+    /// digits. A missing digit answers `None`, and the caller keeps the letter
+    /// as a literal, which is what JS does for an incomplete escape.
+    fn code_escape(&mut self, kind: char) -> Option<char> {
+        let mut digits = String::new();
+        if kind == 'u' && self.peek() == Some('{') {
+            self.pos += 1;
+            while let Some(c) = self.peek() {
+                self.pos += 1;
+                if c == '}' {
+                    break;
+                }
+                digits.push(c);
+            }
+        } else {
+            let want = if kind == 'x' { 2 } else { 4 };
+            for _ in 0..want {
+                match self.peek() {
+                    Some(c) if c.is_ascii_hexdigit() => {
+                        digits.push(c);
+                        self.pos += 1;
+                    }
+                    _ => break,
+                }
+            }
+            if digits.len() != want {
+                return None;
+            }
+        }
+        u32::from_str_radix(&digits, 16)
+            .ok()
+            .and_then(char::from_u32)
+    }
+
+    /// One escape inside `[…]`. A single character stays a possible range
+    /// endpoint (`[\x00-\x1f]`); a set (`\d`, `\W`, …) is kept whole.
+    fn class_escape(&mut self) -> ClassItem {
+        let c = self.peek().unwrap_or('\\');
+        self.pos += 1;
+        match c {
+            'x' | 'u' => match self.code_escape(c) {
+                Some(ch) => ClassItem::Ch(ch),
+                None => ClassItem::Ch(c),
+            },
+            '0' => ClassItem::Ch('\u{0}'),
+            // Inside a class `\b` is a backspace, not a word boundary.
+            'b' => ClassItem::Ch('\u{8}'),
+            'n' => ClassItem::Ch('\n'),
+            't' => ClassItem::Ch('\t'),
+            'r' => ClassItem::Ch('\r'),
+            'f' => ClassItem::Ch('\u{c}'),
+            'v' => ClassItem::Ch('\u{b}'),
+            other => escaped(other),
+        }
+    }
+
     fn escape(&mut self) -> Atom {
         let c = self.peek().unwrap_or('\\');
         self.pos += 1;
         match c {
+            'x' | 'u' => match self.code_escape(c) {
+                Some(ch) => Atom::Lit(ch),
+                None => Atom::Lit(c),
+            },
+            '0' => Atom::Lit('\u{0}'),
+            'f' => Atom::Lit('\u{c}'),
+            'v' => Atom::Lit('\u{b}'),
             'd' | 'w' | 's' | 'D' | 'W' | 'S' => {
                 Atom::Class { neg: false, items: vec![escaped(c)] }
             }
@@ -252,10 +322,8 @@ impl Parser {
             }
             let first = if c == '\\' {
                 self.pos += 1;
-                let e = escaped(self.peek().unwrap_or('\\'));
-                self.pos += 1;
                 // `\d`/`\w`/… is a set, not a range endpoint: keep it whole.
-                match e {
+                match self.class_escape() {
                     ClassItem::Ch(ch) => ch,
                     set => {
                         items.push(set);
@@ -268,8 +336,18 @@ impl Parser {
             };
             if self.peek() == Some('-') && self.chars.get(self.pos + 1).copied() != Some(']') {
                 self.pos += 1;
-                let last = self.peek().unwrap_or(first);
-                self.pos += 1;
+                // The endpoint may be an escape too (`[\x00-\x1f]`).
+                let last = if self.peek() == Some('\\') {
+                    self.pos += 1;
+                    match self.class_escape() {
+                        ClassItem::Ch(ch) => ch,
+                        _ => first,
+                    }
+                } else {
+                    let c = self.peek().unwrap_or(first);
+                    self.pos += 1;
+                    c
+                };
                 items.push(ClassItem::Range(first, last));
             } else {
                 items.push(ClassItem::Ch(first));
@@ -278,7 +356,7 @@ impl Parser {
         Atom::Class { neg, items }
     }
 
-    fn quantifier(&mut self) -> (usize, Option<usize>) {
+    fn quantifier(&mut self) -> (usize, Option<usize>, bool) {
         let q = match self.peek() {
             Some('*') => {
                 self.pos += 1;
@@ -325,12 +403,10 @@ impl Parser {
             }
             _ => (1, Some(1)),
         };
-        // Consume the non-greedy marker so it is not parsed as a quantifier on
-        // its own. Matching itself stays greedy.
-        if q != (1, Some(1)) {
-            self.eat('?');
-        }
-        q
+        // A trailing `?` after a quantifier is the non-greedy marker; on its
+        // own (`a?`) it is the quantifier itself and is greedy.
+        let lazy = q != (1, Some(1)) && self.eat('?');
+        (q.0, q.1, lazy)
     }
 }
 
@@ -450,8 +526,11 @@ fn match_pieces(pieces: &[Piece], text: &[char], pos: usize, ctx: Flags, caps: &
         }
         _ => {}
     }
+    // A quantifier can consume at most every remaining character, so that is
+    // the bound of an unbounded one. A lazy piece walks the same counts in the
+    // opposite order: fewest first, then one more while the rest fails.
     let limit = piece.max.unwrap_or(text.len().saturating_sub(pos)).max(piece.min);
-    let mut count = limit;
+    let mut count = if piece.lazy { piece.min } else { limit };
     loop {
         let saved = caps.clone();
         let mut p = pos;
@@ -471,10 +550,17 @@ fn match_pieces(pieces: &[Piece], text: &[char], pos: usize, ctx: Flags, caps: &
             }
         }
         *caps = saved;
-        if count == piece.min {
-            return None;
+        if piece.lazy {
+            if count == limit {
+                return None;
+            }
+            count += 1;
+        } else {
+            if count == piece.min {
+                return None;
+            }
+            count -= 1;
         }
-        count -= 1;
     }
 }
 

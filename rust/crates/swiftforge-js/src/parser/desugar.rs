@@ -8,10 +8,10 @@ pub(crate) fn parse_template(raw: &str) -> Result<Expr> {
     let mut i = 0;
     while i < chars.len() {
         if i + 1 < chars.len() && chars[i] == '$' && chars[i + 1] == '{' {
-            // Flush literal.
-            if !literal.is_empty() {
-                parts.push(TemplatePart::Literal(std::mem::take(&mut literal)));
-            }
+            // Flush literal. An empty one is still a real chunk: the parts
+            // alternate literal, expression, literal, …, and a tag such as
+            // lit-html counts `strings.length - 1` parts from them.
+            parts.push(TemplatePart::Literal(std::mem::take(&mut literal)));
             // Find matching '}'.
             let start = i + 2;
             let mut depth = 1;
@@ -41,9 +41,9 @@ pub(crate) fn parse_template(raw: &str) -> Result<Expr> {
             i += 1;
         }
     }
-    if !literal.is_empty() || parts.is_empty() {
-        parts.push(TemplatePart::Literal(literal));
-    }
+    // The last chunk is always present, even when the template ends with an
+    // interpolation: `\`a${x}\`` has the strings `["a", ""]`.
+    parts.push(TemplatePart::Literal(literal));
     Ok(Expr::Template(parts))
 }
 /// Desugar `super(...)` calls in a derived class body to
@@ -85,6 +85,10 @@ pub(crate) fn desugar_super_stmt(stmt: &mut Stmt, parent: &str) {
         }
         Stmt::DoWhile { body, test } => {
             *test = desugar_super_expr(std::mem::replace(test, Expr::Undefined), parent);
+            desugar_super_stmt(body, parent);
+        }
+        Stmt::With { object, body } => {
+            *object = desugar_super_expr(std::mem::replace(object, Expr::Undefined), parent);
             desugar_super_stmt(body, parent);
         }
         Stmt::Switch { discriminant, cases } => {
@@ -287,11 +291,12 @@ pub(crate) fn desugar_super_expr(e: Expr, parent: &str) -> Expr {
                 .map(|(k, v)| (k, desugar_super_expr(v, parent)))
                 .collect(),
         ),
-        Expr::Function { name, params, body, async_, generator } => {
+        Expr::Function { name, is_method, params, body, async_, generator } => {
             let mut body = body;
             desugar_super_stmts(&mut body, parent);
             Expr::Function {
                 name,
+                is_method,
                 params,
                 body,
                 async_,

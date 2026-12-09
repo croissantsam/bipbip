@@ -6,12 +6,22 @@ use std::fmt;
 #[derive(Debug, Clone)]
 pub struct Error {
     pub message: String,
+    /// Set by a host that does not implement a member name, so the caller can
+    /// fall back to the JS member of the same name instead of treating it as a
+    /// real failure. An explicit flag, not a message match.
+    pub missing_member: bool,
 }
 
 impl Error {
     pub fn new(msg: impl Into<String>) -> Self {
         let m: String = msg.into();
-        Error { message: m }
+        Error { message: m, missing_member: false }
+    }
+
+    /// The host has no implementation for this member name.
+    pub fn missing_member(msg: impl Into<String>) -> Self {
+        let m: String = msg.into();
+        Error { message: m, missing_member: true }
     }
 }
 

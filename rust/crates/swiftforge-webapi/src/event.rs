@@ -73,6 +73,74 @@ pub fn dispatch_dom_event_with(
     dispatch_event_value(interp, dom, target, event);
 }
 
+/// Fire a document's `DOMContentLoaded` as a real event, then the handlers the
+/// window registered for `load`.
+///
+/// `DOMContentLoaded` is dispatched *at the document* and bubbles, because that
+/// is where pages listen for it: `document.addEventListener(...)` (jQuery's
+/// ready, Angular's bootstrap, Vue's mount, Lit, Svelte, custom elements) relies
+/// on the document listener running, and a window listener sees it through the
+/// bubble path. `load` itself is fired on the window, whose listeners live in the
+/// context's `window_handlers` list rather than on a DOM node.
+pub fn fire_document_ready(
+    interp: &mut Interpreter,
+    doc_val: &Value,
+    window_handlers: &[(String, Value)],
+    window: Option<&Value>,
+) -> Vec<String> {
+    // A load handler that throws must not vanish: the page's own bootstrap is
+    // usually the only place an app can report that it failed to start.
+    let mut errors = Vec::new();
+    let set_state = |s: &str| {
+        if let Value::Object(o) = doc_val {
+            o.borrow_mut().set("readyState", Value::string(s));
+        }
+    };
+    set_state("interactive");
+    for ty in ["DOMContentLoaded", "load"] {
+        if ty == "load" {
+            set_state("complete");
+        }
+        if ty == "DOMContentLoaded" {
+            let ev = crate::context::make_event(ty, &Value::Undefined, "Event");
+            ev_set(&ev, "bubbles", Value::Bool(true));
+            ev_set(&ev, "isTrusted", Value::Bool(true));
+            if let Err(e) = interp.dispatch_event(doc_val.clone(), ev) {
+                errors.push(format!("DOMContentLoaded listener: {e}"));
+            }
+        }
+        let handlers: Vec<Value> = window_handlers
+            .iter()
+            .filter(|(t, _)| t == ty)
+            .map(|(_, cb)| cb.clone())
+            .collect();
+        for h in handlers {
+            if let Err(e) = interp.invoke(Value::Undefined, h, Vec::new()) {
+                errors.push(format!("{ty} listener: {e}"));
+            }
+        }
+        // `window.onload = …` is the other half of the same event: a handler
+        // attribute fires alongside the listeners `addEventListener` added.
+        if ty == "load" {
+            if let Some(w) = window {
+                let attr = match w {
+                    Value::Object(o) => o.borrow().get("onload").cloned(),
+                    _ => None,
+                };
+                if let Some(h) = attr {
+                    if !matches!(h, Value::Undefined | Value::Null) {
+                        if let Err(e) = interp.invoke(w.clone(), h, Vec::new()) {
+                            errors.push(format!("onload handler: {e}"));
+                        }
+                    }
+                }
+            }
+        }
+        let _ = interp.drain_microtasks();
+    }
+    errors
+}
+
 fn ev_set(e: &Value, k: &str, v: Value) {
     if let Value::Object(o) = e {
         o.borrow_mut().set(k, v);
@@ -89,5 +157,14 @@ pub fn dispatch_event_value(
     event: Value,
 ) {
     let target_val = wrap_node(dom, target);
-    let _ = interp.dispatch_event(target_val, event);
+    // A listener that throws must be visible (the page's own failure to update
+    // is otherwise silent), and the microtask checkpoint follows every task:
+    // Svelte schedules its `flush` with `Promise.resolve().then(flush)`, so a
+    // dispatched `keydown`/`click` only produces DOM changes once this runs.
+    if let Err(e) = interp.dispatch_event(target_val, event) {
+        interp.ctx.report_error(&format!("event listener: {e}"));
+    }
+    if let Err(e) = interp.drain_microtasks() {
+        interp.ctx.report_error(&format!("microtask: {e}"));
+    }
 }

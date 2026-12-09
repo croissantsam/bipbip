@@ -73,6 +73,11 @@ impl<'a> Tokenizer<'a> {
         while self.pos < self.input.len() {
             if self.starts_with("<!--") {
                 self.consume_comment();
+            } else if self.starts_with("<?") {
+                // A bogus comment, as in the HTML spec: `<?` is not a tag, it
+                // starts a comment whose data keeps the `?`. lit-html writes its
+                // template markers as `<?lit$…$>`, which is exactly this form.
+                self.consume_bogus_comment();
             } else if self.starts_with("<!") {
                 self.consume_doctype();
             } else if self.starts_with("</") {
@@ -119,6 +124,22 @@ impl<'a> Tokenizer<'a> {
         // Skip "-->"
         if self.starts_with("-->") {
             self.pos += 3;
+        }
+        self.tokens.push(Token {
+            kind: TokenKind::Comment(body),
+        });
+    }
+
+    /// `<?…>`: a comment whose data starts at the `?`, up to the closing `>`.
+    fn consume_bogus_comment(&mut self) {
+        self.pos += 1; // skip '<'
+        let start = self.pos;
+        while self.pos < self.input.len() && !self.starts_with(">") {
+            self.bump();
+        }
+        let body = self.input[start..self.pos].to_string();
+        if self.starts_with(">") {
+            self.pos += 1;
         }
         self.tokens.push(Token {
             kind: TokenKind::Comment(body),

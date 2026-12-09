@@ -181,9 +181,33 @@ fn object_define_property_defines_values_and_accessors() {
 
 #[test]
 fn tagged_templates_call_the_tag_once() {
-    assert_eq!(eval("function tag(s) { return s; } tag`hi`").to_string(), "hi");
-    assert_eq!(eval("function tag(s) { return typeof s; } tag`hi`").to_string(), "string");
-    assert_eq!(eval("function tag(s) { return s; } tag`a${1}b`").to_string(), "a1b");
+    // A tag gets the string parts as an array, with its own `raw` array, and
+    // the substitutions as later arguments, as the spec says.
+    assert_eq!(eval("function tag(s) { return s.join('|'); } tag`hi`").to_string(), "hi");
+    assert_eq!(eval("function tag(s) { return Array.isArray(s); } tag`hi`").to_string(), "true");
+    assert_eq!(
+        eval("function tag(s) { return s.hasOwnProperty('raw') && s.raw[0]; } tag`hi`").to_string(),
+        "hi"
+    );
+    assert_eq!(
+        eval("function tag(s, a, b) { return s.join('|') + '/' + a + b; } tag`x${1}y${2}z`")
+            .to_string(),
+        "x|y|z/12"
+    );
+    // A chunk at the start or the end that holds no text is still a chunk: the
+    // strings array always has one more entry than there are values. lit-html
+    // reads `strings.length - 1` to know how many parts a template has, and a
+    // dropped empty chunk moves every marker to the wrong place.
+    assert_eq!(
+        eval("function tag(s) { return s.length + ':' + s.join('|'); } tag`${1}<ul></ul>${2}`")
+            .to_string(),
+        "3:|<ul></ul>|"
+    );
+    assert_eq!(
+        eval("function tag(s) { return s.raw.length + ':' + s.raw.join('|'); } tag`${1}a`")
+            .to_string(),
+        "2:|a"
+    );
 }
 
 #[test]
@@ -2064,7 +2088,26 @@ fn eval_in_a_module_top_level_stays_in_the_module() {
 fn documented_regex_limits_match_the_engine() {
     assert_eq!(eval("/(a)\\1/.test('aa')").to_string(), "false");
     assert_eq!(eval("/\\p{L}/u.test('a')").to_string(), "false");
-    assert_eq!(eval("'<a><b>'.match(/<.+?>/)[0]").to_string(), "<a><b>");
+    // Lazy quantifiers (`*?`, `+?`, `{n,m}?`) backtrack from their minimum, as
+    // the spec says: a lexer's `/[^]*?(?=\{\{)/` (jison, Handlebars) only
+    // stops at the next `{{` because the repetition is lazy. `\xHH`/`\uHHHH`
+    // escapes are characters, in literals and in classes (and as range ends).
+    assert_eq!(eval("'<a><b>'.match(/<.+?>/)[0]").to_string(), "<a>");
+    // …so a lazy piece inside a group serves the rest of *its own* group and
+    // stops there: `(a+?)b` answers the shortest `a…b` window, not the leftmost
+    // longest one a browser would grow the group to.
+    assert_eq!(eval("String('aab'.match(/(a+?)b/)[0])").to_string(), "ab");
+    assert_eq!(
+        eval("'\\x41\\u0042' + '|' + /[\\x00-\\x1f]/.test(String.fromCharCode(9))").to_string(),
+        "AB|true"
+    );
+    // The limit that remains: a lazy repetition expands inside its own group,
+    // but the group is not re-entered when the rest of the pattern fails after
+    // it, so a lazy group followed by `$` does not grow to fit.
+    assert_eq!(
+        eval("String('abc'.match(/^([\\s\\S]+?)$/))").to_string(),
+        "null"
+    );
     assert_eq!(eval("String(/(?=(a))/.exec('a')[1])").to_string(), "undefined");
     assert_eq!(
         eval("var re = /a.b/s; String(re.test('a' + String.fromCharCode(10) + 'b'))").to_string(),
@@ -2448,15 +2491,41 @@ fn unboxing_only_touches_wrapper_objects() {
         eval("String(({}) * 2) + '|' + String(({}) < 2) + '|' + String(({}) == 1)").to_string(),
         "NaN|false|false"
     );
-    assert_eq!(eval("String([5] * 2) + '|' + ([5] + 1)").to_string(), "NaN|51");
-    assert_eq!(eval("String(new Date(0) - 0)").to_string(), "NaN");
-    // A plain object's own `valueOf` is not consulted by the operators either.
+    // An operator converts an object operand with `ToPrimitive` (number hint),
+    // as JS does: `[5] * 2` is `10` and a `Date` answers `valueOf`.
+    assert_eq!(eval("String([5] * 2) + '|' + ([5] + 1)").to_string(), "10|51");
+    assert_eq!(eval("String(new Date(0) - 0)").to_string(), "0");
+    // A plain object's own `valueOf` is consulted, and a number object unboxes.
     assert_eq!(
         eval("class A { valueOf() { return 2; } } String(new A() * 3)").to_string(),
-        "NaN"
+        "6"
     );
-    // A proxy of a wrapper copies the class but not the box.
-    assert_eq!(eval("String(new Proxy(new Number(2), {}) * 3)").to_string(), "NaN");
+    // Svelte keeps component dirty bits in an array and tests them with `&`.
+    assert_eq!(eval("String(2 & [-1]) + '|' + String(16 & [-1])").to_string(), "2|16");
+    // A proxy of a wrapper copies the class but not the box, so `ToPrimitive`
+    // reaches `Number.prototype.valueOf` with an incompatible receiver and
+    // throws, as in Node.
+    assert!(std::panic::catch_unwind(|| eval("new Proxy(new Number(2), {}) * 3")).is_err());
+}
+
+/// A method has a name but no self-binding: `{ c() { return c } }` and a class
+/// method see the enclosing `c`, as in JS. Binding the method name in a scope
+/// of its own made Svelte's minified fragment read its module function `c`
+/// instead of its own `let c` node, so its todo list never rendered.
+#[test]
+fn method_name_does_not_shadow_an_outer_binding() {
+    assert_eq!(eval("let c = 3; let o = { c() { return c } }; String(o.c())").to_string(), "3");
+    assert_eq!(
+        eval("let v = 7; class A { v() { return v } } String(new A().v())").to_string(),
+        "7"
+    );
+    // The method still carries its own name, and a named function expression
+    // still binds its name for recursion.
+    assert_eq!(eval("let c = 3; let o = { c() {} }; o.c.name").to_string(), "c");
+    assert_eq!(
+        eval("let f = function g(n) { return n ? g(n - 1) : 'done' }; String(f(3))").to_string(),
+        "done"
+    );
 }
 
 #[test]
@@ -2565,4 +2634,346 @@ fn a_new_interpreter_does_not_inherit_a_dead_ones_prototypes() {
             "true|true|true|function|true"
         );
     }
+}
+
+/// `a?.b?.(x)` is still a method call: `a` must be `this`. A direct call was
+/// always right; the optional form used to drop the receiver, which made
+/// `el?.addEventListener?.(…)` a silent no-op.
+#[test]
+fn optional_call_keeps_its_receiver() {
+    let v = eval(
+        "let obj = { n: 3, double: function(){ return this.n * 2; }, gone: undefined }; \
+         let a = obj.double?.(); \
+         let b = obj.gone?.(); \
+         String(a) + '|' + String(b)",
+    );
+    assert_eq!(v.to_string(), "6|undefined");
+}
+
+/// A `set` function from `Object.defineProperty` runs on assignment, with the
+/// object as `this`, and the `get` half answers the read.
+#[test]
+fn accessor_setter_runs_on_assignment() {
+    let v = eval(
+        "let seen = [], o = {}; \
+         Object.defineProperty(o, 'x', { \
+             get: function(){ return this._v; }, \
+             set: function(v){ seen.push(v); this._v = v * 2; } \
+         }); \
+         o.x = 3; \
+         seen.join(',') + '|' + o.x",
+    );
+    assert_eq!(v.to_string(), "3|6");
+}
+
+/// The same setter is found through the prototype chain, as a class accessor
+/// is: an own data property must not shadow it.
+#[test]
+fn accessor_setter_is_found_on_the_prototype() {
+    let v = eval(
+        "function P(){} \
+         Object.defineProperty(P.prototype, 'x', { set: function(v){ this._v = v + 1; } }); \
+         let o = new P(); \
+         o.x = 4; \
+         String(o._v) + '|' + String(o.hasOwnProperty('x'))",
+    );
+    assert_eq!(v.to_string(), "5|false");
+}
+
+/// A descriptor reports both halves of an accessor.
+#[test]
+fn property_descriptor_reports_the_setter() {
+    let v = eval(
+        "let o = {}; \
+         Object.defineProperty(o, 'x', { get: function(){ return 1; }, set: function(v){} }); \
+         let d = Object.getOwnPropertyDescriptor(o, 'x'); \
+         typeof d.get + '|' + typeof d.set",
+    );
+    assert_eq!(v.to_string(), "function|function");
+}
+
+#[test]
+fn a_subclass_of_error_keeps_its_message_and_stack() {
+    // Angular's `RuntimeError extends Error` passes the text to `super()` and
+    // keeps a `code` of its own. `super(...)` desugars to a call with the
+    // derived instance as `this`, so the parent constructor must put
+    // `message`/`stack` there; otherwise only `code` survives and a logged
+    // error reads `{ code: 204 }` with no text.
+    let v = eval(
+        "class RuntimeError extends Error { constructor(code, message){ super('NG' + code + ': ' + message); this.code = code; } } let e = new RuntimeError(204, 'no provider'); [e.message, e.code, typeof e.stack, e instanceof Error, e instanceof RuntimeError, e.name].join('|')",
+    );
+    assert_eq!(
+        v.to_string(),
+        "NG204: no provider|204|string|true|true|Error"
+    );
+}
+
+#[test]
+fn an_escaped_identifier_is_the_same_name_as_the_plain_one() {
+    // Minified bundles spell `ɵprov` as `\\u0275prov`, and Angular looks a
+    // class's metadata up by the plain name. Before the escapted name was
+    // decoded, `sd.\\u0275prov` and `sd.ɵprov` were two different properties, so
+    // every Angular class looked "undecorated" and DI threw NG0204.
+    let v = eval(
+        r"let o={}; o.\u0275prov=7; String(o.hasOwnProperty('ɵprov'))+o['ɵprov']",
+    );
+    assert_eq!(v.to_string(), "true7");
+}
+
+#[test]
+fn an_escape_inside_a_name_joins_it() {
+    let v = eval(r"var \u0061bc=5; let q={}; q.a\u0062c=3; String(abc)+q.abc");
+    assert_eq!(v.to_string(), "53");
+}
+
+#[test]
+fn a_spread_argument_reaches_a_constructor() {
+    // Angular builds every service with `new Klass(...ju(deps))`. The spread
+    // was read as one argument, so the constructor received nothing: the
+    // renderer factory had no shared styles host and bootstrap threw
+    // "undefined is not a function" at `addStyles`.
+    let v = eval(
+        "class A{constructor(a,b,c){this.n=[a,b,c].join(',')}}; let d=[1,2,3]; new A(...d).n",
+    );
+    assert_eq!(v.to_string(), "1,2,3");
+}
+
+#[test]
+fn bitwise_operators_keep_their_precedence() {
+    // `&` binds tighter than `^`, and `^` tighter than `|`; all three sit
+    // below `+` and above equality. Angular's directive matcher runs
+    // `r = 2 | 1 & r`: with one level for all three that is `(2 | 1) & r`, so
+    // every attribute selector failed and `ngModel`/`formControl` never got a
+    // value accessor.
+    let v = eval("[2|1&4, 6&3|8, 1|2^3, 2**3**2, (5-1)&3].join(',')");
+    assert_eq!(v.to_string(), "2,10,1,512,0");
+}
+
+#[test]
+fn array_constructor_uses_its_arguments() {
+    // `new Array(3)` makes three holes; any other argument list becomes the
+    // elements. Angular builds each view with `new Array(host, true, false,
+    // parent, ...)`, so returning an empty array here broke its rendering.
+    assert_eq!(
+        eval("[new Array(3).length, new Array(1, 2, 3).join(','), Array('a', 'b').length, new Array('5').length, new Array(0).length].join('|')").to_string(),
+        "3|1,2,3|2|1|0"
+    );
+    assert_eq!(
+        eval("var a = new Array(7); a.length + ':' + String(a[0] === undefined) + ':' + String(a[6] === undefined)").to_string(),
+        "7:true:true"
+    );
+    assert_eq!(
+        eval("var a = new Array('x', 'y'); a.length + ':' + a[0] + a[1]").to_string(),
+        "2:xy"
+    );
+}
+
+#[test]
+fn loose_equality_does_not_convert_an_object_against_null() {
+    // `null == object` is decided without ToPrimitive, so a self-referencing
+    // array answers at once instead of recursing through `toString`.
+    assert_eq!(
+        eval("var a = []; a.push(a); String(null == a) + '|' + String(null != a) + '|' + String(a == null)").to_string(),
+        "false|true|false"
+    );
+    assert_eq!(
+        eval("var a = [1]; String(undefined == a) + '|' + String(a == undefined) + '|' + String(null == undefined)").to_string(),
+        "false|false|true"
+    );
+    assert_eq!(
+        eval("String(null == 0) + '|' + String(0 == null) + '|' + String(undefined == 0)").to_string(),
+        "false|false|false"
+    );
+}
+
+#[test]
+fn function_prototype_call_apply_and_bind_are_values() {
+    // Core-js builds its call helper as `Function.prototype.call.bind(...)`,
+    // and Vue's bundle runs that at startup. The prototype object must answer
+    // `call`, `apply` and `bind` as function values, where `this` is the
+    // target, not only as members of one function value.
+    assert_eq!(
+        eval("function f(a, b) { return this.base + a + b; } var o = { base: 10 }; \
+              typeof Function.prototype.call + '|' + \
+              Function.prototype.call.call(f, o, 1, 2) + '|' + \
+              Function.prototype.apply.call(f, o, [3, 4]) + '|' + \
+              Function.prototype.call.bind(Function.prototype.call)(f, o, 5, 6)").to_string(),
+        "function|13|17|21"
+    );
+    assert_eq!(
+        eval("Function.prototype.bind.call(function (x) { return this.k + x; }, { k: 1 }, 2)()").to_number(),
+        3.0
+    );
+}
+
+#[test]
+fn push_on_an_array_like_appends_at_its_length() {
+    // `push` appends at index `length`; it must not walk the holes first.
+    // Core-js probes `[].push.call({length: 4294967296}, 1)`, and a browser
+    // answers at once instead of building four billion entries.
+    assert_eq!(
+        eval("var o = { length: 4294967296 }; String([].push.call(o, 1)) + '|' + String(o[4294967296]) + '|' + String(o.length)").to_string(),
+        "4294967297|1|4294967297"
+    );
+    assert_eq!(
+        eval("var a = { 0: 'x', length: 1 }; [].push.call(a, 'y'); a[0] + a[1] + a.length").to_string(),
+        "xy2"
+    );
+    assert_eq!(
+        eval("var h = { length: 2 }; [].push.call(h, 'z'); String(h[2]) + h.length").to_string(),
+        "z3"
+    );
+}
+
+#[test]
+fn has_own_property_works_through_a_proxy_and_on_arrays() {
+    // Vue reads its data through a reactive proxy and checks it with
+    // `hasOwnProperty`. The proxy object stores no properties itself, so the
+    // check must reach its target.
+    assert_eq!(
+        eval("var raw = { todos: [] }; var p = new Proxy(raw, { get: function (t, k) { return t[k]; } }); String(Object.prototype.hasOwnProperty.call(p, 'todos')) + '|' + String(p.hasOwnProperty('nope'))").to_string(),
+        "true|false"
+    );
+    assert_eq!(
+        eval("var a = [1, 2]; String(a.hasOwnProperty(0)) + '|' + String(a.hasOwnProperty(2)) + '|' + String(a.hasOwnProperty('length'))").to_string(),
+        "true|false|true"
+    );
+}
+
+#[test]
+fn computed_chain_effect_replica() {
+    // The shape Vue's reactivity uses: a ref, computed over computed, and a
+    // render effect that subscribes to the outermost computed through a
+    // scheduler.
+    let src = r#"
+        var active = null;
+        function track(o) { if (active) { if (!o.dep) o.dep = new Set(); o.dep.add(active); } }
+        function trigger(o) { if (!o.dep) return; var effects = [...o.dep];
+            for (var i = 0; i < effects.length; i++) if (effects[i].computed) run(effects[i]);
+            for (var j = 0; j < effects.length; j++) if (!effects[j].computed) run(effects[j]); }
+        function run(e) { if (e.scheduler) e.scheduler(); else e.run(); }
+        function Effect(fn, scheduler) { this.fn = fn; this.scheduler = scheduler; this.computed = false; }
+        Effect.prototype.run = function () { var prev = active; active = this; try { return this.fn(); } finally { active = prev; } };
+        function Computed(getter) { this._dirty = true; this.dep = undefined;
+            this.effect = new Effect(getter, () => { if (!this._dirty) { this._dirty = true; trigger(this); } });
+            this.effect.computed = this; }
+        Object.defineProperty(Computed.prototype, "value", { get: function () {
+            track(this); if (this._dirty) { this._dirty = false; this._value = this.effect.run(); } return this._value; } });
+        function Ref(v) { this._v = v; }
+        Object.defineProperty(Ref.prototype, "value", { get: function () { track(this); return this._v; },
+            set: function (n) { this._v = n; trigger(this); } });
+        var r = new Ref(0);
+        var c1 = new Computed(() => r.value + 1);
+        var c2 = new Computed(() => c1.value * 10);
+        var seen = -1;
+        var render = new Effect(() => { seen = c2.value; }, () => { render.run(); });
+        render.run();
+        var first = seen;
+        r.value = 1;
+        String(first) + '|' + String(c2.value) + '|' + String(seen);
+    "#;
+    assert_eq!(eval(src).to_string(), "10|20|20");
+}
+
+#[test]
+fn spread_of_a_set_gives_its_elements() {
+    assert_eq!(eval("[...new Set([1, 2, 3])].join(',')").to_string(), "1,2,3");
+    assert_eq!(eval("var s = new Set(['a']); var a = [...s]; a.length + ':' + a[0] + ':' + (a[0] !== s)").to_string(), "1:a:true");
+}
+
+#[test]
+fn array_includes_compares_objects_by_identity() {
+    assert_eq!(
+        eval("function f() {}; function g() {}; var a = [f]; String(a.includes(g)) + '|' + String(a.includes(f)) + '|' + String([1, 2, 3].includes(2, 2)) + '|' + String([1, 2, 3].includes(2))").to_string(),
+        "false|true|false|true"
+    );
+}
+
+#[test]
+fn array_includes_uses_same_value_zero() {
+    assert_eq!(
+        eval("String([NaN].includes(NaN)) + '|' + String([1, 2, 3].includes(2, -3)) + '|' + String([1, 2, 3].includes(2, 3))").to_string(),
+        "true|true|false"
+    );
+}
+
+
+
+
+#[test]
+fn array_push_through_reflect_apply_and_a_proxy() {
+    // Vue's reactivity calls `Reflect.apply(Array.prototype.push, raw, args)`
+    // on the raw array and reaches array methods through a Proxy.
+    assert_eq!(
+        eval(
+            r#"
+            var a = [1];
+            Reflect.apply(Array.prototype.push, a, [2]);
+            var p = new Proxy(a, {});
+            p.push(3);
+            Array.prototype.push.call(p, 4);
+            String(a.length) + ',' + String(p.length) + ',' + a.join('/');
+        "#
+        )
+        .to_string(),
+        "4,4,1/2/3/4"
+    );
+}
+
+#[test]
+fn array_push_through_a_proxy_runs_the_set_trap() {
+    // Vue's array instrumentation applies `push` to the reactive Proxy and
+    // expects the `set` trap for the new index and `length`: that trap is what
+    // queues the component update.
+    assert_eq!(
+        eval(
+            r#"
+            var raw = [1];
+            var log = [];
+            var p = new Proxy(raw, {
+                set: function (t, k, v) { log.push(k); t[k] = v; return true; },
+            });
+            var len = p.push(2, 3);
+            log.join(',') + '|' + String(len) + '|' + raw.join('/');
+        "#
+        )
+        .to_string(),
+        "1,2,length|3|1/2/3"
+    );
+}
+
+#[test]
+fn proxy_array_methods_delete_removed_indices_and_push_does_not_copy() {
+    // `pop`, `shift` and `splice` remove indices from the target, and `push`
+    // appends without reading the elements first. A copy made every push O(n),
+    // and left the removed indices behind on a shorter array.
+    let src = r#"
+        var raw = [1, 2, 3];
+        var log = [];
+        var p = new Proxy(raw, {
+            get: function (t, k) { log.push('get ' + String(k)); return t[k]; },
+            set: function (t, k, v) { log.push('set ' + String(k)); t[k] = v; return true; },
+            deleteProperty: function (t, k) { log.push('del ' + String(k)); delete t[k]; return true; },
+        });
+        log.length = 0;
+        p.push(4);
+        var pushLog = log.join(';');
+        log.length = 0;
+        var popped = p.pop();
+        var popLog = log.join(';');
+        var afterPop = raw.join('/') + ':' + ('3' in raw);
+        log.length = 0;
+        p.splice(0, 1);
+        var spliceLog = log.join(';');
+        [
+            pushLog.indexOf('get 0') === -1,
+            pushLog.indexOf('set length') !== -1,
+            popped,
+            popLog.indexOf('del 3') !== -1,
+            afterPop,
+            spliceLog.indexOf('del 2') !== -1,
+            raw.join('/') + ':' + ('2' in raw),
+        ].join('|');
+    "#;
+    assert_eq!(eval(src).to_string(), "true|true|4|true|1/2/3:false|true|2/3:false");
 }

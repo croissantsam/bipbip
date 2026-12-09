@@ -45,6 +45,16 @@ impl<'a> Interpreter<'a> {
 
     pub(crate)     fn set_member(&mut self, o: &Value, key: &str, v: Value) -> Result<()> {
         self.profile.member_sets += 1;
+        // A render inserts its children, then writes their properties. A
+        // browser upgrades a custom element as it is inserted, so the write
+        // reaches the class's accessor instead of leaving a plain property
+        // behind; do the same before this write lands.
+        if !self.settling_host {
+            self.settling_host = true;
+            let ctx = self.ctx;
+            ctx.settle_host(self);
+            self.settling_host = false;
+        }
         // Proxy: the `set` trap decides; with no trap, forward to the target.
         // A trap may write the target, so cached reads are invalidated first.
         if let Some((target, handler)) = crate::runtime::proxy::proxy_of(o) {
@@ -73,6 +83,19 @@ impl<'a> Interpreter<'a> {
             return Ok(());
         }
         if let Value::Function(f) = o {
+            // `F.prototype = obj` is the one write that is not a static
+            // property: `new F()` builds the instance from that object, so
+            // the assignment has to land in the same slot the constructor and
+            // `instanceof` read. ES5-style inheritance (`Rgb.prototype = new
+            // Color`) depends on it; a primitive value is ignored, as the
+            // spec says.
+            if key == "prototype" {
+                if matches!(v, Value::Object(_) | Value::Function(_)) {
+                    crate::runtime::fn_proto_set(f, v);
+                    self.ic = None;
+                }
+                return Ok(());
+            }
             crate::runtime::set_fn_prop(f, key, v);
             return Ok(());
         }
@@ -108,6 +131,38 @@ impl<'a> Interpreter<'a> {
             }
             if key == "__proto__" {
                 obj_ref.proto = if matches!(v, Value::Null | Value::Undefined) { None } else { Some(v.clone()) };
+                return Ok(());
+            }
+            // An accessor setter wins over a data write: `el.todoList = x` must
+            // run the class's setter (a reactive property lives there), not
+            // leave an own data property behind.
+            let setter = {
+                let own = obj_ref.get_setter(key).cloned();
+                if own.is_some() {
+                    own
+                } else {
+                    let mut found = None;
+                    let mut cur = obj_ref.proto.clone();
+                    for _ in 0..100 {
+                        let Some(Value::Object(p)) = cur else { break };
+                        let pb = p.borrow();
+                        if let Some(s) = pb.get_setter(key).cloned() {
+                            found = Some(s);
+                            break;
+                        }
+                        // A getter-only accessor shadows data but has no setter:
+                        // the write is ignored, as in a browser (sloppy mode).
+                        if pb.get_accessor(key).is_some() {
+                            break;
+                        }
+                        cur = pb.proto.clone();
+                    }
+                    found
+                }
+            };
+            if let Some(setter) = setter {
+                drop(obj_ref);
+                self.invoke(o.clone(), setter, vec![v])?;
                 return Ok(());
             }
             let is_window = obj_ref.get("__isWindow").map(|w| matches!(w, Value::Bool(true))).unwrap_or(false);

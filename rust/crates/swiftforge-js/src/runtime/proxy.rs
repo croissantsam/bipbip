@@ -63,7 +63,39 @@ impl<'a> Interpreter<'a> {
                 }
             }
         }
+        if self.ctx.has_prop(target, key) {
+            return Ok(true);
+        }
         Ok(false)
+    }
+
+    /// `[[GetOwnProperty]](key) !== undefined`, with the
+    /// `getOwnPropertyDescriptor` trap. A proxy with no such trap answers from
+    /// its target, which is what `Object.prototype.hasOwnProperty` must see:
+    /// the proxy object itself stores no properties.
+    pub(crate) fn own_property(&mut self, target: &Value, key: &str) -> Result<bool> {
+        if let Some((t, handler)) = proxy_of(target) {
+            if let Some(trap) = self.proxy_trap(&handler, "getOwnPropertyDescriptor")? {
+                let d = self.invoke(Value::Undefined, trap, vec![t, Value::string(key)])?;
+                return Ok(!matches!(d, Value::Undefined | Value::Null));
+            }
+            return self.own_property(&t, key);
+        }
+        if let Value::Object(o) = target {
+            let b = o.borrow();
+            if b.is_array {
+                if key == "length" {
+                    return Ok(true);
+                }
+                if let Ok(i) = key.parse::<usize>() {
+                    return Ok(i < b.elements.len());
+                }
+            }
+            if b.get(key).is_some() || b.get_accessor(key).is_some() || b.get_setter(key).is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(self.ctx.has_prop(target, key))
     }
 
     /// `delete target[key]`, with the `deleteProperty` trap.

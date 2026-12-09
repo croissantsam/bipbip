@@ -104,6 +104,14 @@ impl Node {
         }
     }
 
+    /// Text for comment nodes, otherwise `None`.
+    pub fn comment_text(&self) -> Option<&str> {
+        match &self.data {
+            NodeData::Comment { text } => Some(text),
+            _ => None,
+        }
+    }
+
     /// Text for text nodes, otherwise `None`.
     pub fn text(&self) -> Option<&str> {
         match &self.data {

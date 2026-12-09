@@ -1,4 +1,5 @@
 use super::*;
+use std::rc::Rc;
 
 impl<'a> Interpreter<'a> {
 
@@ -425,7 +426,13 @@ impl<'a> Interpreter<'a> {
         // The last argument is the function body; preceding arguments are param names.
         // `Function()` (no args) yields an empty body.
         let function_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it, _this, args| {
-            let src_args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            // Each argument is ToString()d, as the spec says: a compiler hands
+            // the generated body as an object with its own `toString` (a
+            // SourceNode), and `[object Object]` is not a body.
+            let mut src_args: Vec<String> = Vec::with_capacity(args.len());
+            for a in &args {
+                src_args.push(it.to_primitive(a, true)?.to_string());
+            }
             let (params, body) = if src_args.is_empty() {
                 (Vec::new(), String::new())
             } else {
@@ -434,8 +441,13 @@ impl<'a> Interpreter<'a> {
             };
             let params_src = params.join(", ");
             let source = format!("function __fn__({params_src}) {{ {body} }}");
-            let program = crate::parse(&source)
-                .map_err(|e| Error::new(format!("Function: {e}")))?;
+            let program = crate::parse(&source).map_err(|e| Error::new(
+                if crate::debug_str!("SF_DEBUG_FUNCTION").is_some() {
+                    format!("Function: {e}\n--- source ---\n{source}\n--- end ---")
+                } else {
+                    format!("Function: {e}")
+                },
+            ))?;
             let (params, body) = match program.body.into_iter().next() {
                 Some(Stmt::FunctionDecl { params, body, .. }) => (params, body),
                 _ => return Err(Error::new("Function: failed to parse body")),
@@ -451,7 +463,52 @@ impl<'a> Interpreter<'a> {
             }));
             Ok(f)
         }))));
-        self.global.borrow_mut().define("Function".to_string(), function_ctor);
+        self.global.borrow_mut().define("Function".to_string(), function_ctor.clone());
+        // `Function.prototype.call`/`apply`/`bind` are function values on the
+        // prototype object, not only members of one function value. Core-js
+        // builds its call helper as `Function.prototype.call.bind(...)`
+        // (Vue's bundle runs that at startup), so a read on the prototype
+        // object must answer the generic form, where `this` is the target.
+        if let Value::Function(f) = &function_ctor {
+            let proto = crate::runtime::proto::fn_proto_get_or_create(f);
+            let set = |name: &str, v: Value| proto.as_object().borrow_mut().set(name, v);
+            set("call", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, target, a| {
+                let this_arg = a.first().cloned().unwrap_or(Value::Undefined);
+                let rest: Vec<Value> = a.iter().skip(1).cloned().collect();
+                it.invoke(this_arg, target, rest)
+            })))));
+            set("apply", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, target, a| {
+                let this_arg = a.first().cloned().unwrap_or(Value::Undefined);
+                it.invoke(this_arg, target, apply_args(a.get(1)))
+            })))));
+            set("bind", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_it, target, a| {
+                let bound_this = a.first().cloned().unwrap_or(Value::Undefined);
+                let bound_args: Vec<Value> = a.iter().skip(1).cloned().collect();
+                Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it2, _t2, rest| {
+                    let mut all = bound_args.clone();
+                    all.extend(rest.iter().cloned());
+                    it2.invoke(bound_this.clone(), target.clone(), all)
+                })))))
+            }))))); 
+        }
+    }
+}
+
+/// The list `Function.prototype.apply` spreads: an array's elements, or an
+/// array-like object's indexed properties up to `length`.
+fn apply_args(arg: Option<&Value>) -> Vec<Value> {
+    match arg {
+        Some(Value::Object(o)) => {
+            let o = o.borrow();
+            if o.is_array {
+                return o.elements.clone();
+            }
+            let len = o.get("length").map(|v| v.to_number()).unwrap_or(0.0).max(0.0) as usize;
+            (0..len)
+                .map(|i| o.get(&i.to_string()).cloned().unwrap_or(Value::Undefined))
+                .collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -461,7 +518,7 @@ impl<'a> Interpreter<'a> {
 /// for `Error`, a subclass prototype that inherits from it otherwise).
 fn error_ctor_value(kind: &str, proto: Value) -> Value {
     let kind = kind.to_string();
-    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it, _t, a| {
+    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it, this, a| {
         let message = a.first().map(|v| v.to_string()).unwrap_or_default();
         let errstack = crate::debug_str!("SF_DEBUG_ERRSTACK");
         let dump = errstack.is_some()
@@ -473,11 +530,41 @@ fn error_ctor_value(kind: &str, proto: Value) -> Value {
             let stack = it.stack_frames(20).join("\n    ");
             eprintln!("ERRSTACK [{}] msg={:?}\n    {}", kind, message, stack);
         }
-        let obj = Value::object();
+        // `class X extends Error { constructor(m){ super(m) } }` desugars to
+        // `Error.apply(this, [m])`, so the constructor must also install its
+        // state on the receiver: the derived instance is what the program reads
+        // `message` and `stack` from (Angular's `RuntimeError` keeps a `code`
+        // and loses the text otherwise). Only a fresh object that already sits
+        // on this kind's prototype chain is filled in place; a plain
+        // `Error(msg)` and `Error.call(someOtherObject, msg)` still build a new
+        // error.
+        let derived = match (&this, &proto) {
+            (Value::Object(o), Value::Object(p)) if o.borrow().keys().is_empty() => {
+                let mut cur = o.borrow().proto.clone();
+                let mut found = false;
+                let mut hops = 0;
+                while let Some(Value::Object(node)) = cur {
+                    if Rc::ptr_eq(&node, p) {
+                        found = true;
+                        break;
+                    }
+                    cur = node.borrow().proto.clone();
+                    hops += 1;
+                    if hops > 64 {
+                        break;
+                    }
+                }
+                found
+            }
+            _ => false,
+        };
+        let obj = if derived { this.clone() } else { Value::object() };
         if let Value::Object(o) = &obj {
             let mut o = o.borrow_mut();
-            o.class = "Error".to_string();
-            o.proto = Some(proto.clone());
+            if !derived {
+                o.class = "Error".to_string();
+                o.proto = Some(proto.clone());
+            }
             o.set("name", Value::string(kind.clone()));
             o.set("message", Value::string(message.clone()));
             // V8-style `stack` string (React's error formatter reads

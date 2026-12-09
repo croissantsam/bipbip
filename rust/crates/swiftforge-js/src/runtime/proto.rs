@@ -12,6 +12,9 @@ struct FnEntry {
     proto: Option<Value>,
     props: Option<Bucket>,
     getters: Option<Bucket>,
+    /// `Object.setPrototypeOf(Child, Parent)` on a class: the function whose
+    /// statics `Child` inherits, as a browser's `[[Prototype]]` link gives it.
+    static_parent: Option<Value>,
 }
 
 thread_local! {
@@ -140,6 +143,18 @@ pub(crate) fn fn_prop(f: &Rc<Function>, key: &str) -> Option<Value> {
     })
 }
 
+/// Link a class to its parent, so `Child.staticMember` resolves through it.
+/// `None` clears the link (`Object.setPrototypeOf(Child, null)`).
+pub(crate) fn set_fn_static_parent(f: &Rc<Function>, parent: Option<Value>) {
+    with_entry_mut(f, |e| e.static_parent = parent);
+}
+
+/// The class `f` inherits its statics from, if any.
+pub(crate) fn fn_static_parent(f: &Rc<Function>) -> Option<Value> {
+    drain_pending();
+    entry_value(Rc::as_ptr(f) as usize, |e| e.static_parent.clone())
+}
+
 /// Set an accessor on a function value (`static get x(){}` on a class).
 pub(crate) fn set_fn_getter(f: &Rc<Function>, key: &str, getter: Value) {
     bucket(f, |e| &mut e.getters).borrow_mut().insert(key.to_string(), getter);
@@ -174,6 +189,9 @@ pub(crate) fn push_fn_entry_values(f: &Rc<Function>, out: &mut Vec<Value>) {
         }
         if let Some(proto) = &entry.proto {
             out.push(proto.clone());
+        }
+        if let Some(parent) = &entry.static_parent {
+            out.push(parent.clone());
         }
         for bucket in [&entry.props, &entry.getters].into_iter().flatten() {
             if let Ok(bucket) = bucket.try_borrow() {

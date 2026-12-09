@@ -54,7 +54,7 @@
 //! so an edge is only subtracted when it is read out of a container that is
 //! itself a candidate and is stored in one of that container's own slots. Every
 //! unreadable or opaque field (a native closure's captures, the function tables
-//! keyed by address, generator states, `MODULE_CACHE`) is simply not
+//! keyed by address, generator states, the interpreter's module cache) is simply not
 //! enumerated, which keeps it a root.
 //!
 //! ## Known limits (documented in `docs/standards/gc.md`)
@@ -183,6 +183,12 @@ impl Slot {
                     }
                     push_value(v, out, limit);
                 }
+                for v in o.setters.values() {
+                    if out.len() >= limit {
+                        return;
+                    }
+                    push_value(v, out, limit);
+                }
                 for v in o.getters.values() {
                     if out.len() >= limit {
                         return;
@@ -277,6 +283,7 @@ fn sweep_object(rc: &Rc<RefCell<Object>>) {
     let Ok(mut o) = rc.try_borrow_mut() else { return };
     let props = std::mem::take(&mut o.props);
     let getters = std::mem::take(&mut o.getters);
+    let setters = std::mem::take(&mut o.setters);
     let elements = std::mem::take(&mut o.elements);
     o.order.clear();
     o.proto = None;
@@ -286,6 +293,7 @@ fn sweep_object(rc: &Rc<RefCell<Object>>) {
     drop(o);
     drop(props);
     drop(getters);
+    drop(setters);
     drop(elements);
 }
 

@@ -2,7 +2,7 @@ use super::*;
 
 /// Set innerHTML: parse `html` as a fragment and rebuild children in `d`.
 pub fn set_inner_html(d: &mut Document, node: NodeId, html: &str) {
-    let frag = swiftforge_html::parse(html);
+    let frag = swiftforge_html::parse_fragment(html);
     if let Some(body) = find_by_tag_doc(&frag, "body") {
         let kids: Vec<NodeId> = frag.node(body).children().to_vec();
         for k in kids {
@@ -33,7 +33,9 @@ pub fn copy_node_to(src: &Document, src_id: NodeId, dst: &mut Document) -> NodeI
             dst.create_text(&t)
         }
         NodeKind::Comment => {
-            let t = src.node(src_id).text().unwrap_or("").to_string();
+            // Comment text lives in its own slot: `text()` is for text nodes,
+            // and reading it here is what keeps a marker comment's payload.
+            let t = src.node(src_id).comment_text().unwrap_or("").to_string();
             dst.create_comment(&t)
         }
         NodeKind::Document => {

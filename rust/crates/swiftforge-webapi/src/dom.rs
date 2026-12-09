@@ -29,8 +29,41 @@ pub fn wrap_node(dom: &SharedDom, id: NodeId) -> Value {
     wrap_node_keyed(dom, dom.borrow().doc_key, id)
 }
 
+/// Upper bound on the wrapper cache. A page that detaches many nodes would
+/// otherwise leave one dead entry per node for the life of the thread.
+const NODE_WRAPPER_CAPACITY: usize = 65_536;
+
+thread_local! {
+    /// One wrapper per node, so a JS property set through one reference is
+    /// visible through every other (`el === document.querySelector(sel)`, and
+    /// React's `__reactFiber$…` markers). A weak entry: the wrapper lives as
+    /// long as JS holds it, and a collected one is simply built again.
+    static NODE_WRAPPERS: RefCell<std::collections::HashMap<(usize, NodeId), std::rc::Weak<RefCell<Object>>>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Store one wrapper, keeping the map bounded. At the limit, entries whose
+/// wrapper JS no longer holds are dropped first. If none are dead, the map is
+/// cleared: a fresh wrapper is always correct, only its JS properties are lost.
+fn cache_wrapper(key: (usize, NodeId), o: &Rc<RefCell<Object>>) {
+    NODE_WRAPPERS.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= NODE_WRAPPER_CAPACITY {
+            map.retain(|_, w| w.strong_count() > 0);
+            if map.len() >= NODE_WRAPPER_CAPACITY {
+                map.clear();
+            }
+        }
+        map.insert(key, Rc::downgrade(o));
+    });
+}
+
 /// Wrap a NodeId with an explicit docKey.
 pub fn wrap_node_keyed(dom: &SharedDom, doc_key: usize, id: NodeId) -> Value {
+    let key = (doc_key, id);
+    if let Some(existing) = NODE_WRAPPERS.with(|c| c.borrow().get(&key).and_then(|w| w.upgrade())) {
+        return Value::Object(existing);
+    }
     let obj = Value::Object(Rc::new(RefCell::new(Object::new(DOM_NODE_CLASS))));
     obj.as_object()
         .borrow_mut()
@@ -43,6 +76,9 @@ pub fn wrap_node_keyed(dom: &SharedDom, doc_key: usize, id: NodeId) -> Value {
         obj.as_object()
             .borrow_mut()
             .set("__tag", Value::string(tag));
+    }
+    if let Value::Object(o) = &obj {
+        cache_wrapper(key, o);
     }
     obj
 }

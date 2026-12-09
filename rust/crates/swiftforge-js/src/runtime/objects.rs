@@ -12,6 +12,13 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    /// The `Function.prototype` object: the prototype of every function value,
+    /// so `f instanceof Function` and, through it, `f instanceof Object` hold.
+    pub(crate) fn function_prototype(&self) -> Option<Value> {
+        let ctor = self.global.borrow().get("Function")?;
+        self.ctor_prototype(&ctor)
+    }
+
     /// An object's prototype — what `Object.getPrototypeOf` reports and what
     /// `instanceof` walks: its own `proto` when one is set (`Some(Value::Null)`
     /// is an explicit null), otherwise the prototype its class global carries,
@@ -59,8 +66,24 @@ impl<'a> Interpreter<'a> {
     /// default hint (`valueOf` first, a `Date` still `toString` first, as in
     /// JS).
     pub(crate) fn to_primitive(&mut self, v: &Value, prefer_string: bool) -> Result<Value> {
+        self.to_primitive_hint(v, prefer_string, true)
+    }
+
+    /// `ToPrimitive` with the *number* hint, which every arithmetic, bitwise and
+    /// relational operator uses: a `Date` answers `valueOf` there, so
+    /// `new Date(0) - 0` is `0`, while `+` keeps the string form.
+    pub(crate) fn to_number_primitive(&mut self, v: &Value) -> Result<Value> {
+        self.to_primitive_hint(v, false, false)
+    }
+
+    fn to_primitive_hint(
+        &mut self,
+        v: &Value,
+        prefer_string: bool,
+        date_as_string: bool,
+    ) -> Result<Value> {
         let Value::Object(o) = v else { return Ok(v.clone()) };
-        let is_date = o.borrow().get("__timeValue").is_some();
+        let is_date = date_as_string && o.borrow().get("__timeValue").is_some();
         let order: [&str; 2] = if prefer_string || is_date {
             ["toString", "valueOf"]
         } else {
@@ -95,7 +118,43 @@ impl<'a> Interpreter<'a> {
         self.property_key(&v)
     }
 
-/// `l + r`, with the `ToPrimitive` step JS requires (`'' + date` is the
+    /// Every operator except `+` (which is `add_values`), with the
+    /// `ToPrimitive` step JS requires on an object operand.
+    ///
+    /// Without it an object operand reached `to_number`, which answers `NaN`
+    /// for anything that is not a primitive — so `2 & [-1]` was `0` instead of
+    /// `2 & "-1"`, i.e. 2. Svelte keeps a component's dirty bits in an array
+    /// and tests them with `2 & $$.dirty`, so every such test was false and no
+    /// component ever re-rendered: that is why its todo list stayed empty.
+    pub(crate) fn binary_values(&mut self, op: BinaryOp, l: &Value, r: &Value) -> Result<Value> {
+        let (l, r) = operator_operands(op, l, r);
+        // Identity comparisons never convert: `[] === []` is false, and two
+        // distinct objects are never equal.
+        let identity = matches!(op, BinaryOp::EqEqEq | BinaryOp::NotEqEq)
+            || (matches!(op, BinaryOp::EqEq | BinaryOp::NotEq)
+                && matches!((&l, &r), (Value::Object(_), Value::Object(_))));
+        if identity {
+            return Ok(apply_binary(op, &l, &r));
+        }
+        // `==`/`!=` never convert an object when the other side is `null` or
+        // `undefined`: the answer is decided without ToPrimitive. Converting
+        // there is not only wrong, it can recurse forever on a self-referencing
+        // array (Angular asks `null != lView` in its projection walk, and an
+        // lView's element links back to the view).
+        if matches!(op, BinaryOp::EqEq | BinaryOp::NotEq) {
+            let nullish = |v: &Value| matches!(v, Value::Undefined | Value::Null);
+            let object_like =
+                |v: &Value| matches!(v, Value::Object(_) | Value::Function(_) | Value::Promise(_));
+            if (nullish(&l) && object_like(&r)) || (nullish(&r) && object_like(&l)) {
+                return Ok(apply_binary(op, &l, &r));
+            }
+        }
+        let l = self.to_number_primitive(&l)?;
+        let r = self.to_number_primitive(&r)?;
+        Ok(apply_binary(op, &l, &r))
+    }
+
+    /// `l + r`, with the `ToPrimitive` step JS requires (`'' + date` is the
     /// date string, not `[object Object]`).
     pub(crate) fn add_values(&mut self, l: &Value, r: &Value) -> Result<Value> {
         let l = self.to_primitive(l, false)?;
@@ -149,7 +208,22 @@ pub(crate) fn array_ctor() -> Value {
             Ok(Value::Undefined)
         })))),
     );
-    let f = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, _a| Ok(Value::array(Vec::new()))))));
+    let f = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
+        // `new Array(3)` makes three holes. `new Array(1, 2)` and `Array(1, 2)`
+        // use the arguments as elements. Angular builds its views with
+        // `new Array(host, true, false, parent, null, ...)`, so dropping the
+        // arguments here gave an empty view and broke change detection.
+        if let Some(Value::Number(n)) = a.first() {
+            if a.len() == 1 {
+                let n = *n;
+                if n < 0.0 || n.fract() != 0.0 || n > 4_294_967_295.0 {
+                    return Err(Error::new("RangeError: Invalid array length".to_string()));
+                }
+                return Ok(Value::array(vec![Value::Undefined; n as usize]));
+            }
+        }
+        Ok(Value::array(a))
+    }))));
     if let Value::Function(fun) = &f {
         // No ``prototype`` static: `get_member` serves the canonical prototype
         // object, which is the one the methods are copied into below and the one
@@ -185,8 +259,234 @@ pub(crate) fn array_ctor() -> Value {
             let methods: Vec<(String, Value)> = src.borrow().ordered();
             for (k, v) in methods { dst.borrow_mut().set(&k, v); }
         }
+        // The rest of `Array.prototype`'s methods exist generically: reading
+        // `Array.prototype.push` and applying it to an array
+        // (`Array.prototype.push.apply(a, xs)`) has to reach the same
+        // implementation the instance path serves, with `a` as the receiver.
+        // A reader of the prototype answers a re-dispatch, not a method bound
+        // to the empty prototype.
+        if let Value::Object(dst) = &canonical {
+            dst.borrow_mut()
+                .set("__isArrayPrototype", Value::Bool(true));
+            // Every method is the one generic function of that name: the same
+            // value here, on `[].push` and on `Array.prototype.push`, reading
+            // its receiver from `this`. A method is never bound to the array it
+            // was read from, so extracting it (`var push = arr.push`) is safe.
+            for name in ARRAY_METHOD_NAMES {
+                dst.borrow_mut().set(name, proto_array_method(*name));
+            }
+        }
     }
     f
+}
+
+/// The names `Array.prototype` serves generically. One function object per
+/// name is installed on the prototype; instances read that same value, so
+/// `[].push === Array.prototype.push` and an extracted method (`var push =
+/// arr.push`, as jQuery does) still works on whatever `this` it is called with.
+pub(crate) const ARRAY_METHOD_NAMES: &[&str] = &[
+    "push", "pop", "shift", "unshift", "slice", "splice", "concat", "join",
+    "toString", "lastIndexOf", "map", "filter", "reduce", "reduceRight", "some",
+    "every", "includes", "indexOf", "forEach", "reverse", "sort", "fill", "flat",
+    "flatMap", "find", "findIndex", "findLast", "findLastIndex", "at", "toReversed",
+    "toSorted", "with", "keys", "values", "entries",
+];
+
+/// Which methods mutate their receiver, so a materialised array-like receiver
+/// is written back after the call.
+fn array_method_mutates(name: &str) -> bool {
+    matches!(
+        name,
+        "push" | "pop" | "shift" | "unshift" | "splice" | "sort" | "reverse" | "fill"
+    )
+}
+
+/// One `Array.prototype` method, served generically: it works on the receiver
+/// it is called with, whoever that is.
+///
+/// An array receiver is used as it is. Anything else — an array-like object
+/// (`arguments`, a DOM collection, a jQuery object, `{0:…, length:1}`) or a
+/// string — is read into a real array first, because that is what the generic
+/// algorithm iterates; a mutating method then writes the result back to the
+/// receiver's indexed properties and `length`. That is what makes
+/// `var push = [].push; push.call(jQueryObject, x)` append to the jQuery
+/// object instead of to the array the method was read from.
+pub(crate) fn proto_array_method(name: &'static str) -> Value {
+    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
+        move |it, this, args| {
+            // A Proxy receiver goes through its traps for every [[Get]] and
+            // [[Set]], as the spec's generic algorithm does. Vue's array
+            // instrumentation runs `Array.prototype.push.apply(reactiveProxy,
+            // args)` and relies on the proxy's `set` trap to trigger the
+            // component update; reading or writing the target directly would
+            // append the item and never re-render. The proxy object stores no
+            // elements of its own, so the array-like path below cannot serve
+            // it either.
+            if let Some((_target, _handler)) = crate::runtime::proxy::proxy_of(&this) {
+                let len = it.get_member(&this, "length")?.to_number();
+                let n = if len > 9007199254740991.0 {
+                    9007199254740991usize
+                } else if len > 0.0 {
+                    len as usize
+                } else {
+                    0
+                };
+                // `push` only appends: it reads `length` and writes the new
+                // indices. Copying the array first would make every push O(n),
+                // and a reactive array is pushed to on each keystroke.
+                if name == "push" {
+                    let mut n = n;
+                    for a in args {
+                        it.set_member(&this, &n.to_string(), a)?;
+                        n += 1;
+                    }
+                    it.set_member(&this, "length", Value::Number(n as f64))?;
+                    return Ok(Value::Number(n as f64));
+                }
+                let mut items = Vec::new();
+                for i in 0..n {
+                    items.push(it.get_member(&this, &i.to_string())?);
+                }
+                let before = items.clone();
+                let target = array_from(items);
+                let Some(result) = crate::runtime::member::array_methods::apply(it, &target, name, &args)
+                else {
+                    return Ok(Value::Undefined);
+                };
+                let out = result?;
+                if array_method_mutates(name) {
+                    // Write back only what the method changed, so the traps see
+                    // the same writes a real `push`/`splice` makes: the new
+                    // indices and the new `length`.
+                    let items = target.borrow().elements.clone();
+                    for (i, v) in items.iter().enumerate() {
+                        let same = before.get(i).map(|old| old.strict_eq(v)).unwrap_or(false);
+                        if !same {
+                            it.set_member(&this, &i.to_string(), v.clone())?;
+                        }
+                    }
+                    // `pop`, `shift` and `splice` shorten the array: the
+                    // indices they removed must be deleted, or they stay in
+                    // the target behind a shorter `length`.
+                    for i in items.len()..before.len() {
+                        it.delete_property(&this, &i.to_string())?;
+                    }
+                    if items.len() != before.len() {
+                        it.set_member(&this, "length", Value::Number(items.len() as f64))?;
+                    }
+                }
+                return Ok(out);
+            }
+            // `push` on an array-like appends at index `length`; it must not
+            // materialize the range 0..length first. Core-js probes
+            // `[].push.call({length: 4294967296}, 1)` and expects the new
+            // length, and no browser walks the holes to answer it.
+            if name == "push" {
+                if let Value::Object(o) = &this {
+                    let b = o.borrow();
+                    if !b.is_array && b.get("__isArrayPrototype").is_none() {
+                        let len = b.get("length").map(|v| v.to_number()).unwrap_or(0.0);
+                        drop(b);
+                        // ToLength: clamp to 2^53 - 1.
+                        let mut n = if len > 9007199254740991.0 {
+                            9007199254740991usize
+                        } else if len > 0.0 {
+                            len as usize
+                        } else {
+                            0
+                        };
+                        let mut r = o.borrow_mut();
+                        for a in args {
+                            r.set(&n.to_string(), a);
+                            n += 1;
+                        }
+                        r.set("length", Value::Number(n as f64));
+                        return Ok(Value::Number(n as f64));
+                    }
+                }
+            }
+            let (target, write_back) = match &this {
+                Value::Object(o) => {
+                    let b = o.borrow();
+                    if b.is_array {
+                        (o.clone(), false)
+                    } else if b.get("__isArrayPrototype").is_some() {
+                        // Called on the prototype itself: there is no receiver
+                        // to work on.
+                        return Ok(Value::Undefined);
+                    } else {
+                        drop(b);
+                        (array_from(array_like_items(o)), true)
+                    }
+                }
+                Value::String(s) => (
+                    array_from(s.chars().map(|c| Value::string(c.to_string())).collect()),
+                    false,
+                ),
+                _ => return Ok(Value::Undefined),
+            };
+            let Some(result) =
+                crate::runtime::member::array_methods::apply(it, &target, name, &args)
+            else {
+                return Ok(Value::Undefined);
+            };
+            let out = result?;
+            if write_back && array_method_mutates(name) {
+                let items = target.borrow().elements.clone();
+                if let Value::Object(receiver) = &this {
+                    let mut r = receiver.borrow_mut();
+                    for (i, v) in items.iter().enumerate() {
+                        r.set(&i.to_string(), v.clone());
+                    }
+                    r.set("length", Value::Number(items.len() as f64));
+                }
+            }
+            Ok(out)
+        },
+    ))))
+}
+
+/// The values `...x` spreads and `for (const v of x)` walks: an array's
+/// elements, a string's characters, a Set's members (its `__store` array),
+/// and any other value as a single item. Vue's reactivity copies a dependency
+/// set with `[...dep]`; answering the Set itself broke every computed update.
+pub(crate) fn spread_values(v: &Value) -> Vec<Value> {
+    match v {
+        Value::String(s) => s.chars().map(|c| Value::string(c.to_string())).collect(),
+        Value::Object(o) => {
+            let b = o.borrow();
+            if b.is_array {
+                return b.elements.clone();
+            }
+            if let Some(Value::Object(store)) = b.get("__store") {
+                return store.borrow().elements.clone();
+            }
+            drop(b);
+            vec![v.clone()]
+        }
+        _ => vec![v.clone()],
+    }
+}
+
+fn array_from(items: Vec<Value>) -> Rc<RefCell<Object>> {
+    match Value::array(items) {
+        Value::Object(o) => o,
+        _ => unreachable!("Value::array builds an object"),
+    }
+}
+
+/// The elements an array-like object exposes: `length` indexed properties, in
+/// order, as the generic array methods read them.
+fn array_like_items(o: &std::rc::Rc<std::cell::RefCell<Object>>) -> Vec<Value> {
+    let b = o.borrow();
+    let len = b
+        .get("length")
+        .map(|v| v.to_number())
+        .unwrap_or(0.0)
+        .max(0.0) as usize;
+    (0..len)
+        .map(|i| b.get(&i.to_string()).cloned().unwrap_or(Value::Undefined))
+        .collect()
 }
 
 /// `[[PrimitiveValue]]` of a wrapper: the boxed primitive, or a primitive

@@ -83,6 +83,15 @@ impl Parser {
             }
             TokenKind::Switch => self.parse_switch(),
             TokenKind::Identifier(s) if s == "try" => self.parse_try(),
+            TokenKind::Identifier(s)
+                if s == "with"
+                    && matches!(
+                        self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                        Some(TokenKind::LParen)
+                    ) =>
+            {
+                self.parse_with()
+            }
             TokenKind::For => self.parse_for(),
             TokenKind::Throw => {
                 self.advance();

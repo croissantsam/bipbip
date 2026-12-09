@@ -26,32 +26,61 @@ use crate::timers::TimerQueue;
 fn console_arg(v: &Value) -> String {
     if let Value::Object(o) = v {
         let b = o.borrow();
-        if let Some(m) = b.get("message") {
-            let mut s = console_arg(m);
-            if let Some(st) = b.get("stack") {
-                let st = console_arg(st);
+        // A value reached through a prototype counts too: a framework error
+        // class can put `message`/`stack` on its prototype, not the instance.
+        let find = |key: &str| -> Option<Value> {
+            if let Some(x) = b.get(key) {
+                return Some(x.clone());
+            }
+            let mut cur = b.proto.clone();
+            let mut hops = 0;
+            while let Some(Value::Object(node)) = cur {
+                let nb = node.borrow();
+                if let Some(x) = nb.get(key) {
+                    return Some(x.clone());
+                }
+                cur = nb.proto.clone();
+                hops += 1;
+                if hops > 64 {
+                    break;
+                }
+            }
+            None
+        };
+        // Own properties besides the error fields still show, so an error that
+        // carries `{ code: 204 }` prints the code next to its message.
+        let extra: Vec<String> = b
+            .keys()
+            .iter()
+            .filter(|k| !matches!(k.as_str(), "name" | "message" | "stack"))
+            .filter_map(|k| b.get(k).map(|val| format!("{k}: {}", console_arg(val))))
+            .collect();
+        let suffix = if extra.is_empty() {
+            String::new()
+        } else {
+            format!(" {{{}}}", extra.join(", "))
+        };
+        if let Some(m) = find("message") {
+            let mut s = console_arg(&m);
+            if let Some(st) = find("stack") {
+                let st = console_arg(&st);
                 if !st.is_empty() && st != s {
                     s.push('\n');
                     s.push_str(&st);
                 }
             }
-            return s;
+            return format!("{s}{suffix}");
         }
-        if let Some(st) = b.get("stack") {
-            let st = console_arg(st);
+        if let Some(st) = find("stack") {
+            let st = console_arg(&st);
             if !st.is_empty() {
-                return st;
+                return format!("{st}{suffix}");
             }
         }
-        let keys = b.keys();
-        if keys.is_empty() {
+        if extra.is_empty() {
             return "{}".to_string();
         }
-        let parts: Vec<String> = keys
-            .iter()
-            .filter_map(|k| b.get(k).map(|val| format!("{k}: {}", console_arg(val))))
-            .collect();
-        return format!("{{ {} }}", parts.join(", "));
+        return format!("{{ {} }}", extra.join(", "));
     }
     v.to_string()
 }
@@ -166,6 +195,12 @@ pub struct WebState {
     pub shadow_roots: RefCell<std::collections::HashMap<(usize, NodeId), Value>>,
     /// Upgraded custom-element instances by (docKey, host NodeId).
     pub custom_instances: RefCell<std::collections::HashMap<(usize, NodeId), Value>>,
+    /// A render inserted nodes: newly created custom elements still need their
+    /// constructor and `connectedCallback` (Lit creates its children this way).
+    pub upgrade_pending: std::cell::Cell<bool>,
+    /// Elements made by `createElement` for a registered tag: their constructor
+    /// runs before the next property write, as in a browser.
+    pub upgrade_queue: RefCell<Vec<(usize, NodeId)>>,
     /// Document currently executing scripts (for custom element creation).
     pub active_doc: std::cell::Cell<usize>,
     /// Captured console output.
@@ -182,6 +217,11 @@ pub struct WebState {
     pub documents: DocRegistry,
     /// Nested iframe frames keyed by (doc_key, iframe NodeId).
     pub frames: RefCell<std::collections::HashMap<(usize, NodeId), Frame>>,
+    /// Event loops of the documents this one frames. Same-thread frames share
+    /// the embedder's thread, so one pump advances them too; without this an
+    /// app inside an iframe never runs its timers or `requestAnimationFrame`.
+    /// Nested entries are walked recursively by [`crate::WebContext`]'s pump.
+    pub child_loops: RefCell<Vec<Rc<WebState>>>,
     /// Resource root for loading `iframe.src` through a `Fetcher`.
     pub mirror_root: RefCell<String>,
     /// Absolute URL of the loaded document. Used to resolve relative
@@ -262,6 +302,104 @@ pub(crate) fn set_document_url(state: &WebState, url: &str) {
         b.set("pathname", Value::string(path));
         b.set("search", Value::string(search));
         b.set("hash", Value::string(hash));
+        // The rest of the URL record. Routers resolve their first route against
+        // `location.origin`/`href`; a `location` with only `pathname` leaves them
+        // unable to build a URL at all.
+        let (scheme, rest) = match url.split_once("://") {
+            Some((s, r)) => (s, r),
+            None => ("", url),
+        };
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let (hostname, port) = match authority.rsplit_once(':') {
+            Some((h, p)) if !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()) => (h, p),
+            _ => (authority, ""),
+        };
+        b.set(
+            "protocol",
+            Value::string(if scheme.is_empty() {
+                String::new()
+            } else {
+                format!("{scheme}:")
+            }),
+        );
+        b.set("host", Value::string(authority));
+        b.set("hostname", Value::string(hostname));
+        b.set("port", Value::string(port));
+        b.set(
+            "origin",
+            Value::string(if scheme.is_empty() || authority.is_empty() {
+                "null".to_string()
+            } else {
+                format!("{scheme}://{authority}")
+            }),
+        );
+    }
+}
+
+/// The event handler IDL attributes a browser's `window` exposes.
+///
+/// They are present *before* a page assigns one (`'onhashchange' in window` is
+/// `true` in every browser), and feature detection reads exactly that: a router
+/// that finds no `onhashchange` falls back to a legacy polling path. The value
+/// starts `null`, as in a browser, and an assigned handler is invoked when the
+/// engine dispatches the matching event.
+pub(crate) const WINDOW_EVENT_HANDLER_ATTRS: &[&str] = &[
+    "onabort",
+    "onbeforeunload",
+    "onblur",
+    "onchange",
+    "onclick",
+    "oncontextmenu",
+    "ondblclick",
+    "onerror",
+    "onfocus",
+    "onhashchange",
+    "oninput",
+    "onkeydown",
+    "onkeypress",
+    "onkeyup",
+    "onload",
+    "onmessage",
+    "onmousedown",
+    "onmousemove",
+    "onmouseup",
+    "onoffline",
+    "ononline",
+    "onpagehide",
+    "onpageshow",
+    "onpopstate",
+    "onresize",
+    "onscroll",
+    "onstorage",
+    "onsubmit",
+    "ontouchcancel",
+    "ontouchend",
+    "ontouchmove",
+    "ontouchstart",
+    "onunload",
+    "onwheel",
+];
+
+/// Give a `window` object the handler attributes a browser exposes.
+pub(crate) fn install_window_event_handlers(window: &Value) {
+    if let Value::Object(o) = window {
+        let mut b = o.borrow_mut();
+        for name in WINDOW_EVENT_HANDLER_ATTRS {
+            if b.get(name).is_none() {
+                b.set(*name, Value::Null);
+            }
+        }
+    }
+}
+
+/// Mark a `location` object as the document's URL record and remember the
+/// window it belongs to: a write to `hash`/`href` is a URL change, not a plain
+/// property write, and the `hashchange` it queues fires on that window.
+pub(crate) fn mark_location(loc: &Value, window: &Value) {
+    if let Value::Object(o) = loc {
+        let mut b = o.borrow_mut();
+        b.set("__isLocation", Value::Bool(true));
+        b.set("__window", window.clone());
     }
 }
 

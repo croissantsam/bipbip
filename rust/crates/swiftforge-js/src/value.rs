@@ -78,6 +78,10 @@ pub struct Promise {
     pub reactions: Vec<(Value, Value, Option<Value>)>,
     /// Own properties attached to the promise object (e.g. React 19 `status`/`value`/`reason`).
     pub props: PropMap,
+    /// The rejection already reached the host as an uncaught error. A promise
+    /// reported once is not reported again, and one that gains a handler
+    /// before the queue drains is never reported at all.
+    pub reported: bool,
 }
 
 impl Promise {
@@ -87,6 +91,7 @@ impl Promise {
             value: Value::Undefined,
             reactions: Vec::new(),
             props: PropMap::default(),
+            reported: false,
         }
     }
 }
@@ -97,6 +102,9 @@ pub struct Object {
     /// Accessor properties: an own `get` function keyed by property name.
     /// Populated by `Object.defineProperty(obj, k, { get: fn })`.
     pub getters: PropMap,
+    /// The `set` half of an accessor, keyed the same way. An assignment to
+    /// such a key calls it instead of writing a data property.
+    pub setters: PropMap,
     /// Property keys in insertion order (the order `Object.keys` /
     /// `for..in` / `JSON.stringify` must enumerate them in).
     pub order: Vec<PropertyKey>,
@@ -176,6 +184,7 @@ impl Object {
         Object {
             props: PropMap::default(),
             getters: PropMap::default(),
+            setters: PropMap::default(),
             order: Vec::new(),
             class: class.to_string(),
             proto: None,
@@ -207,6 +216,7 @@ impl Object {
         Object {
             props: PropMap::default(),
             getters: PropMap::default(),
+            setters: PropMap::default(),
             order: Vec::new(),
             class: "Array".to_string(),
             proto: None,
@@ -219,6 +229,11 @@ impl Object {
             boxed: None,
             proxy: None,
         }
+    }
+
+    /// The own accessor (setter) function for `key`, if any.
+    pub fn get_setter(&self, key: &str) -> Option<&Value> {
+        self.setters.get(key)
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {
@@ -237,6 +252,7 @@ impl Object {
         self.version = self.version.wrapping_add(1);
         // A data assignment overrides any existing accessor.
         self.getters.remove(key);
+        self.setters.remove(key);
         if let Some(hook) = &self.assign_hook {
             hook(key, &v);
         }
@@ -261,6 +277,15 @@ impl Object {
         self.getters.insert(key.to_string(), getter);
     }
 
+    /// Define the `set` half of an own accessor property.
+    pub fn set_setter(&mut self, key: &str, setter: Value) {
+        self.version = self.version.wrapping_add(1);
+        if !self.has_own(key) {
+            self.order.push(key.to_string());
+        }
+        self.setters.insert(key.to_string(), setter);
+    }
+
     /// Whether `key` is an own property (data or accessor).
     pub fn has_own(&self, key: &str) -> bool {
         self.order.iter().any(|k| k == key)
@@ -271,7 +296,9 @@ impl Object {
         if self.frozen {
             return;
         }
-        let had = self.getters.remove(key).is_some() | self.props.remove(key).is_some();
+        let had = self.getters.remove(key).is_some()
+            | self.setters.remove(key).is_some()
+            | self.props.remove(key).is_some();
         if had {
             self.order.retain(|k| k != key);
         }
@@ -286,7 +313,7 @@ impl Object {
             .filter_map(|k| {
                 if let Some(v) = self.props.get(k) {
                     Some((k.clone(), v.clone()))
-                } else if self.getters.contains_key(k) {
+                } else if self.getters.contains_key(k) || self.setters.contains_key(k) {
                     Some((k.clone(), Value::Undefined))
                 } else {
                     None
@@ -299,7 +326,11 @@ impl Object {
     pub fn keys(&self) -> Vec<String> {
         self.order
             .iter()
-            .filter(|k| self.props.contains_key(*k) || self.getters.contains_key(*k))
+            .filter(|k| {
+                self.props.contains_key(*k)
+                    || self.getters.contains_key(*k)
+                    || self.setters.contains_key(*k)
+            })
             .cloned()
             .collect()
     }
@@ -362,6 +393,7 @@ impl Value {
         Value::Object(crate::runtime::gc::object(Object {
             props: PropMap::default(),
             getters: PropMap::default(),
+            setters: PropMap::default(),
             order: Vec::new(),
             class: "Array".to_string(),
             frozen: false,

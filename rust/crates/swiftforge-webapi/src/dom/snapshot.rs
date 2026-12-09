@@ -24,11 +24,10 @@ pub(crate) fn snapshot_node(d: &Document, id: NodeId) -> NodeSnapshot {
     NodeSnapshot {
         tag: n.tag().map(|t| t.to_string()),
         text: n.text().map(|t| t.to_string()),
-        comment: if n.kind() == NodeKind::Comment {
-            n.text().map(|t| t.to_string())
-        } else {
-            None
-        },
+        // `text()` is the text-node slot; a comment keeps its payload in the
+        // comment slot, and reading it there is what stops a comment from
+        // being rebuilt as an empty `#fragment` element.
+        comment: n.comment_text().map(|t| t.to_string()),
         attrs,
         children,
     }
@@ -157,7 +156,11 @@ pub(crate) fn clone_children(d: &mut Document, from: NodeId, to: NodeId) {
                 d.create_text(&t)
             }
             NodeKind::Comment => {
-                let t = d.node(c).text().unwrap_or("").to_string();
+                let t = d
+                    .node(c)
+                    .comment_text()
+                    .unwrap_or("")
+                    .to_string();
                 d.create_comment(&t)
             }
             NodeKind::Document => continue,

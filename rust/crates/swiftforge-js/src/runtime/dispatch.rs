@@ -34,6 +34,9 @@ impl<'a> Interpreter<'a> {
             v => v.is_truthy(),
         };
         let event_type = self.event_field(&event, "type").to_string();
+        if crate::debug_flag!("SF_DEBUG_CALL") {
+            eprintln!("DISPATCH type={event_type} path={}", path.len());
+        }
 
         self.set_event_field(&event, "target", target.clone());
         self.set_event_field(&event, "currentTarget", Value::Null);
@@ -108,9 +111,26 @@ impl<'a> Interpreter<'a> {
             if spec.passive {
                 self.set_event_field(event, "__passive", Value::Bool(true));
             }
+            // `addEventListener` also takes an object: the browser calls its
+            // `handleEvent` with the object as `this` (lit-html registers every
+            // part listener this way).
+            let (this_arg, callback) = if matches!(spec.callback, Value::Function(_)) {
+                (node.clone(), spec.callback)
+            } else {
+                let handler = self
+                    .get_member(&spec.callback, "handleEvent")
+                    .unwrap_or(Value::Undefined);
+                if !matches!(handler, Value::Function(_)) {
+                    continue;
+                }
+                (spec.callback, handler)
+            };
             // A listener's error does not stop the dispatch, as in a browser: a
             // page's exception is reported by the host, not to the dispatcher.
-            let _ = self.invoke(node.clone(), spec.callback, vec![event.clone()]);
+            if let Err(err) = self.invoke(this_arg, callback, vec![event.clone()]) {
+                self.ctx
+                    .report_error(&format!("{event_type} listener: {err}"));
+            }
             if spec.passive {
                 self.set_event_field(event, "__passive", Value::Bool(false));
             }

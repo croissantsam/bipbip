@@ -111,14 +111,16 @@ impl<'a> Interpreter<'a> {
     /// inserted before the body executes so that circular imports resolve to
     /// the (possibly still-empty) namespace rather than recursing forever.
     pub(crate)     fn eval_module_cached(&mut self, source: &str, url: &str) -> Result<Value> {
-        if let Some(v) = MODULE_CACHE.with(|c| c.borrow().get(url).cloned()) {
+        if let Some(v) = self.module_cache.borrow().get(url).cloned() {
             if crate::debug_flag!("SF_DEBUG_MODLOG") { eprintln!("MODCACHE hit {url}"); }
             return Ok(v);
         }
         if crate::debug_flag!("SF_DEBUG_MODLOG") { eprintln!("MODCACHE eval {url}"); }
         self.last_module = Some(url.to_string());
         let exports = Value::object();
-        MODULE_CACHE.with(|c| c.borrow_mut().insert(url.to_string(), exports.clone()));
+        self.module_cache
+            .borrow_mut()
+            .insert(url.to_string(), exports.clone());
         let prev = self.module_exports.replace(exports.clone());
         let env = Scope::frame(Some(self.global.clone()));
         let program = crate::parser::parse(source)?;

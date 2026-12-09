@@ -57,6 +57,21 @@ impl Parser {
                 ],
                 line: 0,
             }));
+            // Link `Child.[[Prototype]] = Parent` so the child class inherits
+            // the parent's statics (`Child.createProperty()`, the parent's
+            // `static` helpers), as `class B extends A` does in a browser.
+            extends_prelude.push(Stmt::Expr(Expr::Call {
+                callee: Box::new(Expr::Member {
+                    object: Box::new(Expr::Ident("Object".to_string())),
+                    property: Box::new(Expr::String("setPrototypeOf".to_string())),
+                    computed: false,
+                }),
+                args: vec![
+                    Expr::Ident(name.clone()),
+                    Expr::Ident(temp.clone()),
+                ],
+                line: 0,
+            }));
             Some(temp)
         } else {
             None
@@ -83,6 +98,7 @@ impl Parser {
                     callee: Box::new(Expr::Member {
                         object: Box::new(Expr::Function {
                             name: None,
+                            is_method: false,
                             params: Vec::new(),
                             body,
                             async_: false,
@@ -243,6 +259,7 @@ impl Parser {
                     desc_key.to_string(),
                     Expr::Function {
                         name: Some(mname.clone()),
+                        is_method: true,
                         params,
                         body: mbody,
                         async_: masync,
@@ -283,6 +300,7 @@ impl Parser {
                     }),
                     value: Box::new(Expr::Function {
                         name: Some(mname),
+                        is_method: true,
                         params,
                         body: mbody,
                         async_: masync,
@@ -306,6 +324,7 @@ impl Parser {
                 target: Box::new(target),
                 value: Box::new(Expr::Function {
                     name: Some(mname),
+                    is_method: true,
                     params,
                     body: mbody,
                     async_: masync,
@@ -332,6 +351,31 @@ impl Parser {
         // is created. `NoScopeBlock` keeps them in the same lexical scope.
         let mut out = Vec::new();
         out.push(decl);
+        // `Name.prototype.constructor === Name`, non-enumerable as the spec
+        // says. Lit's decorators reach their class through it
+        // (`proto.constructor.createProperty(...)`).
+        out.push(Stmt::Expr(Expr::Call {
+            callee: Box::new(Expr::Member {
+                object: Box::new(Expr::Ident("Object".to_string())),
+                property: Box::new(Expr::String("defineProperty".to_string())),
+                computed: false,
+            }),
+            args: vec![
+                Expr::Member {
+                    object: Box::new(Expr::Ident(name.clone())),
+                    property: Box::new(Expr::String("prototype".to_string())),
+                    computed: false,
+                },
+                Expr::String("constructor".to_string()),
+                Expr::Object(vec![
+                    ("value".to_string(), Expr::Ident(name.clone())),
+                    ("writable".to_string(), Expr::Bool(true)),
+                    ("enumerable".to_string(), Expr::Bool(false)),
+                    ("configurable".to_string(), Expr::Bool(true)),
+                ]),
+            ],
+            line: 0,
+        }));
         out.extend(extends_prelude);
         out.extend(proto_inits);
         out.extend(static_method_inits);

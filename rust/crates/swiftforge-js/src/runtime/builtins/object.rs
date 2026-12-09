@@ -243,24 +243,24 @@ impl<'a> Interpreter<'a> {
                     let mut o = o.borrow_mut();
                     if let Value::Object(d) = &desc {
                         let d = d.borrow();
+                        // An accessor descriptor may carry `get`, `set` or both;
+                        // `Object.defineProperty` writes them to the same slot.
+                        let mut accessor = false;
                         if let Some(g) = d.get("get") {
                             if matches!(g, Value::Function(_)) {
                                 o.set_accessor(&key, g.clone());
-                            } else if let Some(v) = d.get("value") {
-                                o.set(&key, v.clone());
+                                accessor = true;
                             }
-                        } else if let Some(v) = d.get("value") {
-                            o.set(&key, v.clone());
-                        } else if let Some(s) = d.get("set") {
-                            // Setters aren't modeled; store as a no-op getter
-                            // so the property at least exists.
+                        }
+                        if let Some(s) = d.get("set") {
                             if matches!(s, Value::Function(_)) {
-                                o.set_accessor(
-                                    &key,
-                                    Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
-                                        |_i, _t, _a| Ok(Value::Undefined),
-                                    )))),
-                                );
+                                o.set_setter(&key, s.clone());
+                                accessor = true;
+                            }
+                        }
+                        if !accessor {
+                            if let Some(v) = d.get("value") {
+                                o.set(&key, v.clone());
                             }
                         }
                     }
@@ -306,11 +306,33 @@ impl<'a> Interpreter<'a> {
                 let key = it.arg_key(&a, 1)?;
                 if let Value::Object(o) = &obj {
                     let ob = o.borrow();
-                    if let Some(g) = ob.get_accessor(&key).cloned() {
+                    // An array's `length` is not an own property in the props
+                    // map, but it is an own property of the array: core-js
+                    // checks its descriptor before every `push`. Reporting it
+                    // as `undefined` made that check throw "read only".
+                    if ob.is_array && key == "length" {
+                        let len = ob.elements.len();
                         drop(ob);
                         let d = Value::object();
-                        d.as_object().borrow_mut().set("get", g);
-                        d.as_object().borrow_mut().set("set", Value::Undefined);
+                        let mut dm = d.as_object().borrow_mut();
+                        dm.set("value", Value::Number(len as f64));
+                        dm.set("writable", Value::Bool(true));
+                        dm.set("enumerable", Value::Bool(false));
+                        dm.set("configurable", Value::Bool(false));
+                        drop(dm);
+                        return Ok(d);
+                    }
+                    if ob.get_accessor(&key).is_some() || ob.get_setter(&key).is_some() {
+                        let g = ob.get_accessor(&key).cloned();
+                        let s = ob.get_setter(&key).cloned();
+                        drop(ob);
+                        let d = Value::object();
+                        d.as_object()
+                            .borrow_mut()
+                            .set("get", g.unwrap_or(Value::Undefined));
+                        d.as_object()
+                            .borrow_mut()
+                            .set("set", s.unwrap_or(Value::Undefined));
                         d.as_object().borrow_mut().set("enumerable", Value::Bool(true));
                         d.as_object().borrow_mut().set("configurable", Value::Bool(true));
                         return Ok(d);
@@ -359,6 +381,22 @@ impl<'a> Interpreter<'a> {
             "setPrototypeOf",
             Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
                 let obj = a.first().cloned().unwrap_or(Value::Undefined);
+                // A class is a function here, not an object, so its link to the
+                // parent class is kept in the function table and read back by
+                // member lookup: `Child.staticMember` finds the parent's.
+                if let Value::Function(f) = &obj {
+                    let parent = match a.get(1) {
+                        Some(Value::Function(p)) => Some(Value::Function(p.clone())),
+                        Some(Value::Null) | Some(Value::Undefined) | None => None,
+                        Some(_) => {
+                            return Err(Error::new(
+                                "TypeError: Object prototype may only be an Object or null",
+                            ))
+                        }
+                    };
+                    crate::runtime::proto::set_fn_static_parent(f, parent);
+                    return Ok(obj);
+                }
                 let Value::Object(o) = &obj else { return Ok(obj) };
                 // An explicit null must stop the chain, not fall back to the
                 // class prototype, so it is stored as `Some(Null)`; a prototype
@@ -392,6 +430,9 @@ impl<'a> Interpreter<'a> {
                 // no chain to report (no boxing).
                 Ok(match a.first() {
                     Some(Value::Object(o)) => it.prototype_of(o),
+                    Some(Value::Function(f)) => {
+                        crate::runtime::proto::fn_static_parent(f).unwrap_or(Value::Null)
+                    }
                     _ => Value::Null,
                 })
             })))),

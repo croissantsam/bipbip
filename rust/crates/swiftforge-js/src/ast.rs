@@ -44,6 +44,13 @@ pub enum Stmt {
         body: Box<Stmt>,
         test: Expr,
     },
+    /// `with (object) stmt`: names the object has resolve to its properties.
+    /// Underscore compiles every template to a `with` body, so Backbone's
+    /// `_.template` needs it.
+    With {
+        object: Expr,
+        body: Box<Stmt>,
+    },
     ForOf {
         var: String,
         kind: Option<VarKind>,
@@ -133,6 +140,11 @@ pub enum Expr {
     Object(Vec<(String, Expr)>),
     Function {
         name: Option<String>,
+        /// A method (`{ m() {} }`, a class method): it has a name, but no
+        /// self-binding inside its body, so `{ c() { return c; } }` reads an
+        /// outer `c` just as JS does. Only a named function *expression*
+        /// binds its own name.
+        is_method: bool,
         params: Vec<String>,
         body: Vec<Stmt>,
         async_: bool,

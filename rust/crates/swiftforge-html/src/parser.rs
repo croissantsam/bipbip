@@ -17,6 +17,20 @@ pub fn parse(input: &str) -> Document {
     TreeBuilder::new().build(tokens)
 }
 
+/// Parse HTML that belongs inside an element (an `innerHTML` string).
+///
+/// Every top-level node lands in the implied `<body>`, in source order: a
+/// leading comment or text node must not be left behind in `<head>`, which is
+/// where the document parser puts content before the first body element.
+pub fn parse_fragment(input: &str) -> Document {
+    let tokens = tokenize(input);
+    let mut builder = TreeBuilder::new();
+    builder.in_head = false;
+    let body = builder.body;
+    builder.stack = vec![body];
+    builder.build(tokens)
+}
+
 /// Elements that belong in `<head>`; seeing one keeps us in the head phase.
 const HEAD_ELEMENTS: &[&str] = &[
     "base", "link", "meta", "style", "title", "script", "noscript", "template",

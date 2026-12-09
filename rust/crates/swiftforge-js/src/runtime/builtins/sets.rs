@@ -42,6 +42,13 @@ pub(crate) fn set_new(elements: Vec<Value>) -> Value {
         Ok(Value::Bool(store_set_delete(&s, &v)))
     })))));
     let s = store.clone();
+    // `Set.prototype.clear`: Svelte's scheduler calls it on its `seen_callbacks`
+    // set at the end of every flush.
+    obj.as_object().borrow_mut().set("clear", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
+        s.as_object().borrow_mut().elements.clear();
+        Ok(Value::Undefined)
+    })))));
+    let s = store.clone();
     obj.as_object().borrow_mut().set("values", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,_a| {
         Ok(Value::array(s.as_object().borrow().elements.clone()))
     })))));

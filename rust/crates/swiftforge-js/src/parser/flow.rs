@@ -28,6 +28,17 @@ impl Parser {
         Ok(Stmt::While { test, body })
     }
 
+    /// `with (expr) stmt`. Sloppy mode only (a module is strict, but the
+    /// `Function` constructor's body is not).
+    pub(crate) fn parse_with(&mut self) -> Result<Stmt> {
+        self.advance(); // with
+        self.expect(&TokenKind::LParen, "'(' after with")?;
+        let object = self.parse_expr()?;
+        self.expect(&TokenKind::RParen, "')'")?;
+        let body = Box::new(self.parse_stmt()?);
+        Ok(Stmt::With { object, body })
+    }
+
     pub(crate) fn parse_switch(&mut self) -> Result<Stmt> {
         self.advance(); // switch
         self.expect(&TokenKind::LParen, "'(' after switch")?;

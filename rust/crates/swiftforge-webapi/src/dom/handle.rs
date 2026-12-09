@@ -115,12 +115,15 @@ impl DOMHandle {
             "tagName" => n.tag().map(|t| Value::string(t.to_ascii_uppercase())),
             "nodeValue" => n
                 .text()
+                .or_else(|| n.comment_text())
                 .map(|t| Value::string(t))
                 .or(if is_doc { Some(Value::Null) } else { None })
                 .or(Some(Value::Null)),
-            "data" if matches!(n.kind(), NodeKind::Text | NodeKind::Comment) => {
-                Some(Value::string(n.text().unwrap_or("")))
-            }
+            "data" if matches!(n.kind(), NodeKind::Text | NodeKind::Comment) => Some(Value::string(
+                // A comment keeps its text in the comment slot; lit-html reads
+                // `node.data` to match its marker comments.
+                n.text().or_else(|| n.comment_text()).unwrap_or(""),
+            )),
             "children" => {
                 let arr: Vec<Value> = n
                     .children()
@@ -340,6 +343,44 @@ impl DOMHandle {
                 node,
                 "createElementNS".to_string(),
             )),
+            // `document.implementation.createHTMLDocument(title)`: the inert
+            // document jQuery parses HTML strings in. It is a real document in
+            // the shared registry (`<html><head>[<title>]</head><body>`), so
+            // `body.innerHTML = …` and `childNodes` work on it like any other.
+            "implementation" if is_doc => {
+                let docs = self.docs.clone();
+                let implementation = Value::object();
+                set_method(
+                    &implementation,
+                    "createHTMLDocument",
+                    move |_i, _t, args| {
+                        let title = args.first().map(|v| v.to_string()).unwrap_or_default();
+                        let key = docs.borrow().len();
+                        let doc =
+                            Rc::new(RefCell::new(swiftforge_dom::Document::with_key(key)));
+                        docs.borrow_mut().push(doc.clone());
+                        {
+                            let mut d = doc.borrow_mut();
+                            let root = d.root();
+                            let html = d.create_element("html");
+                            let head = d.create_element("head");
+                            let body = d.create_element("body");
+                            d.append(root, html);
+                            d.append(html, head);
+                            d.append(html, body);
+                            if !title.is_empty() {
+                                let title_el = d.create_element("title");
+                                let text = d.create_text(&title);
+                                d.append(title_el, text);
+                                d.append(head, title_el);
+                            }
+                        }
+                        let root = doc.borrow().root();
+                        Ok(wrap_node_keyed(&doc, key, root))
+                    },
+                );
+                Some(implementation)
+            }
             // Element methods (also available on document for querySelector*)
             "querySelector" if is_element => Some(make_method(
                 dom.clone(),
@@ -421,6 +462,18 @@ impl DOMHandle {
                 doc_key,
                 node,
                 "hasAttribute".to_string(),
+            )),
+            "hasAttributes" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "hasAttributes".to_string(),
+            )),
+            "getAttributeNames" if is_element => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "getAttributeNames".to_string(),
             )),
             "removeAttribute" if is_element => Some(make_method(
                 dom.clone(),
@@ -564,7 +617,7 @@ impl DOMHandle {
             "outerHTML" => {
                 let html = value.to_string();
                 if let Some(parent) = d.node(node).parent() {
-                    let parsed = swiftforge_html::parse(&html);
+                    let parsed = swiftforge_html::parse_fragment(&html);
                     let roots: Vec<NodeId> = find_by_tag_doc(&parsed, "body")
                         .map(|b| parsed.node(b).children().to_vec())
                         .unwrap_or_default();
@@ -669,7 +722,7 @@ impl DOMHandle {
             "insertAdjacentHTML" => {
                 let position = args.first().map(|v| v.to_string()).unwrap_or_default();
                 let html = args.get(1).map(|v| v.to_string()).unwrap_or_default();
-                let frag = swiftforge_html::parse(&html);
+                let frag = swiftforge_html::parse_fragment(&html);
                 let kids: Vec<NodeId> = match find_by_tag_doc(&frag, "body") {
                     Some(body) => frag.node(body).children().to_vec(),
                     None => frag.node(frag.root()).children().to_vec(),
@@ -749,6 +802,17 @@ impl DOMHandle {
                 let name = args.first().map(|v| v.to_string()).unwrap_or_default();
                 Ok(Value::Bool(d.node(node).attributes().get(&name).is_some()))
             }
+            // lit-html's template parser asks both before it walks attributes.
+            "hasAttributes" => Ok(Value::Bool(!d.node(node).attributes().is_empty())),
+            "getAttributeNames" => {
+                let names: Vec<Value> = d
+                    .node(node)
+                    .attributes()
+                    .iter()
+                    .map(|(k, _)| Value::string(k.clone()))
+                    .collect();
+                Ok(Value::array(names))
+            }
             "removeAttribute" => {
                 let name = args.first().map(|v| v.to_string()).unwrap_or_default();
                 d.node_mut(node).attributes_mut().remove(&name);
@@ -792,7 +856,11 @@ impl DOMHandle {
                         d.create_text(&t)
                     }
                     NodeKind::Comment => {
-                        let t = d.node(node).text().unwrap_or("").to_string();
+                        let t = d
+                            .node(node)
+                            .comment_text()
+                            .unwrap_or("")
+                            .to_string();
                         d.create_comment(&t)
                     }
                     NodeKind::Document => d.root(),
@@ -1093,7 +1161,9 @@ impl DOMHandle {
                 }
                 Ok(Value::Undefined)
             }
-            _ => Err(swiftforge_js::Error::new(format!(
+            // Not a DOM method the host serves: a marker, so the interpreter
+            // can try the node's JS member with the same name.
+            _ => Err(swiftforge_js::Error::missing_member(format!(
                 "Method '{}' not implemented",
                 method
             ))),

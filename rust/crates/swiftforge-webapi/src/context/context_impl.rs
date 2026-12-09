@@ -2,8 +2,33 @@ use super::*;
 use crate::dom::build_detached;
 
 impl Context for WebContext {
-    fn get_global(&self, _name: &str) -> Option<Value> {
+    fn get_global(&self, name: &str) -> Option<Value> {
+        // A browser's global object *is* `window`, so a script that assigns
+        // `window.Foo = …` (a UMD bundle publishing its global, a page setting
+        // a global from an inline handler) can read `Foo` bare afterwards.
+        // Lexical scopes are consulted first, so a local binding still shadows
+        // this fallback.
+        let window = self.active_window();
+        if let Value::Object(o) = &window {
+            if let Some(v) = o.borrow().get(name) {
+                return Some(v.clone());
+            }
+        }
         None
+    }
+
+    fn has_prop(&self, object: &Value, key: &str) -> bool {
+        // Every HTML node (the document included) has the `on*` event handler
+        // IDL attributes even when no handler is set: `"oninput" in document`
+        // is true in a browser, and React picks its real input-event path from
+        // that test instead of the legacy polyfill.
+        let is_handler = key.len() > 2
+            && key.starts_with("on")
+            && key[2..].chars().all(|c| c.is_ascii_lowercase());
+        if !is_handler {
+            return false;
+        }
+        unwrap_node(object).is_some() || values_match(&self.active_window(), object)
     }
 
     fn get_prop(&self, object: &Value, key: &str) -> Option<Value> {
@@ -24,7 +49,7 @@ impl Context for WebContext {
         // the interpreter's fast path, so both forms behave alike.
         if matches!(
             key,
-            "addEventListener" | "removeEventListener" | "dispatchEvent"
+            "addEventListener" | "removeEventListener" | "dispatchEvent" | "click"
         ) {
             let state = self.state.clone();
             let dom = self.dom_handle.doc(doc_key);
@@ -62,6 +87,19 @@ impl Context for WebContext {
                             }
                         });
                         Ok(Value::Undefined)
+                    }
+                    "click" => {
+                        // `element.click()`: the trusted click the user would
+                        // make, bubbling and cancelable, dispatched at the node.
+                        let opts = Value::object();
+                        {
+                            let mut o = opts.as_object().borrow_mut();
+                            o.set("bubbles", Value::Bool(true));
+                            o.set("cancelable", Value::Bool(true));
+                        }
+                        let ev = crate::context::make_event("click", &opts, "MouseEvent");
+                        let target = wrap_node_keyed(&dom, doc_key, node);
+                        interp.dispatch_event(target, ev).map(|_| Value::Undefined)
                     }
                     _ => {
                         let ev = args.first().cloned().unwrap_or(Value::Undefined);
@@ -248,20 +286,70 @@ impl Context for WebContext {
     }
 
     fn set_prop(&self, object: &Value, key: &str, value: Value) -> bool {
-        // `location.href = …` is an assignment to an accessor in a browser, and
-        // it navigates. The location object is ours, so this write is where the
-        // request has to start.
-        if key == "href" && self.is_location(object) {
-            let base = self.state.page_url.borrow().clone();
-            let resolved = resolve_against(&base, &value.to_string());
-            // A browser shows the new URL straight away; the document itself
-            // moves when the embedder loads it.
-            if let Value::Object(obj) = object {
-                obj.borrow_mut()
-                    .set("href", Value::string(resolved.clone()));
+        // `location.href`/`location.hash` are accessors in a browser, so these
+        // writes are URL changes, not plain property writes. The location
+        // object is ours, so this is where the request has to start.
+        if self.is_location(object) {
+            // The current URL is the location's own: a frame document resolves
+            // against the document it displays, not against the page.
+            let current_href = match object {
+                Value::Object(o) => o
+                    .borrow()
+                    .get("href")
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            if key == "href" {
+                let base = if current_href.is_empty() {
+                    self.state.page_url.borrow().clone()
+                } else {
+                    current_href.clone()
+                };
+                let resolved = resolve_against(&base, &value.to_string());
+                // A browser shows the new URL straight away; the document itself
+                // moves when the embedder loads it.
+                if let Value::Object(obj) = object {
+                    obj.borrow_mut()
+                        .set("href", Value::string(resolved.clone()));
+                }
+                *self.state.pending_navigation.borrow_mut() =
+                    Some(NavigationRequest::get(resolved));
+                return true;
             }
-            *self.state.pending_navigation.borrow_mut() = Some(NavigationRequest::get(resolved));
-            return true;
+            // `location.hash = …` keeps the same document: the fragment moves
+            // and a `hashchange` task is queued. Hash routers (director,
+            // Backbone.history) learn their first route only from that event.
+            if key == "hash" {
+                let mut fragment = value.to_string();
+                if !fragment.is_empty() && !fragment.starts_with('#') {
+                    fragment.insert(0, '#');
+                }
+                let base = match current_href.find('#') {
+                    Some(i) => &current_href[..i],
+                    None => current_href.as_str(),
+                };
+                let new_href = format!("{base}{fragment}");
+                if new_href != current_href {
+                    if let Value::Object(obj) = object {
+                        let mut b = obj.borrow_mut();
+                        b.set("hash", Value::string(fragment));
+                        b.set("href", Value::string(new_href.clone()));
+                    }
+                    if let Value::Object(obj) = object {
+                        let window = obj.borrow().get("__window").cloned();
+                        if let Some(window) = window {
+                            schedule_hashchange(
+                                &self.state,
+                                window,
+                                current_href.clone(),
+                                new_href,
+                            );
+                        }
+                    }
+                }
+                return true;
+            }
         }
         let node = match unwrap_node(object) {
             Some(n) => n,
@@ -577,7 +665,17 @@ impl Context for WebContext {
 
         // document.createEvent
         if method == "createEvent" {
-            let ev = make_event("", &Value::Undefined, "Event");
+            // The argument names the interface to build ("Event",
+            // "CustomEvent", "KeyboardEvent", "MouseEvents", …); the object
+            // answers the legacy initialiser of that interface.
+            let requested = args.first().map(|v| v.to_string()).unwrap_or_default();
+            let class = match requested.to_ascii_lowercase().trim_end_matches('s') {
+                "customevent" => "CustomEvent",
+                "keyboardevent" => "KeyboardEvent",
+                "mouseevent" => "MouseEvent",
+                _ => "Event",
+            };
+            let ev = make_event("", &Value::Undefined, class);
             return Some(Ok(ev));
         }
         // document.elementFromPoint
@@ -588,29 +686,20 @@ impl Context for WebContext {
             let root_val = args.first().cloned().unwrap_or(Value::Null);
             let filter = args.get(2).cloned().unwrap_or(Value::Undefined);
             let dom = self.dom_handle.doc(doc_key);
-            let mut nodes: Vec<Value> = Vec::new();
-            if let Some(rid) = crate::dom::unwrap_node(&root_val) {
-                let ids = {
-                    let d = dom.borrow();
-                    d.descendants(rid)
-                };
-                nodes.extend(ids.into_iter().map(|id| wrap_node_keyed(&dom, doc_key, id)));
-            }
+            // `whatToShow` is a bitmask (1 = elements, 4 = text, 128 = comment;
+            // 8 is a processing instruction). Lit's template parser walks with
+            // 129 (elements and comments), and its child markers are comments.
+            let whats = args.get(1).map(|v| v.to_number()).unwrap_or(1.0) as u32;
             let walker = Value::object();
             if let Value::Object(o) = &walker {
                 o.borrow_mut().set("currentNode", root_val.clone());
                 o.borrow_mut().set("root", root_val.clone());
-                o.borrow_mut().set(
-                    "whatToShow",
-                    Value::Number(args.get(1).map(|v| v.to_number()).unwrap_or(1.0)),
-                );
-                // `whatToShow` is a bitmask (1 = elements, 4 = text, ...); it
-                // filters `nextNode`/`previousNode` even without a filter.
-                let whats = args.get(1).map(|v| v.to_number()).unwrap_or(1.0) as u32;
+                o.borrow_mut().set("whatToShow", Value::Number(whats as f64));
+                // The walk is live: a caller may move `currentNode` to a node in
+                // another tree (lit-html points it at a detached template's
+                // content), and the next node is then found from there.
                 let dom_next = dom.clone();
-                let dom_prev = dom.clone();
-                let nodes_next = nodes.clone();
-                let nodes_prev = nodes.clone();
+                let filter_next = filter.clone();
                 o.borrow_mut().set(
                     "nextNode",
                     Value::Function(Rc::new(Function::Native(Box::new(move |it, this, _a| {
@@ -622,83 +711,141 @@ impl Context for WebContext {
                                 .unwrap_or(Value::Null),
                             _ => Value::Null,
                         };
-                        let pos = nodes_next
-                            .iter()
-                            .position(|n| n.strict_eq(&cur))
-                            .map(|p| p + 1)
-                            .unwrap_or(0);
-                        for n in nodes_next.iter().skip(pos) {
-                            let visible = match crate::dom::unwrap_node(n) {
-                                Some(nid) => {
-                                    let d = dom_next.borrow();
-                                    if d.node(nid).tag().is_some() {
-                                        whats & 1 != 0
-                                    } else {
-                                        whats & 4 != 0
-                                    }
-                                }
-                                None => true,
-                            };
-                            let accept = visible
-                                && if matches!(filter, Value::Undefined | Value::Null) {
-                                    true
-                                } else {
-                                    match it.invoke(
-                                        Value::Undefined,
-                                        filter.clone(),
-                                        vec![n.clone()],
-                                    ) {
-                                        Ok(v) => v.is_truthy(),
-                                        Err(_) => true,
-                                    }
-                                };
-                            if accept {
-                                if let Value::Object(o) = &this {
-                                    o.borrow_mut().set("currentNode", n.clone());
-                                }
-                                return Ok(n.clone());
+                        let start = match crate::dom::unwrap_node(&cur) {
+                            Some(id) => id,
+                            None => return Ok(Value::Null),
+                        };
+                        // The walk stops at the top of the tree `currentNode`
+                        // lives in, and never yields one of its ancestors.
+                        let mut ancestors: Vec<NodeId> = Vec::new();
+                        {
+                            let d = dom_next.borrow();
+                            let mut n = d.node(start).parent();
+                            while let Some(p) = n {
+                                ancestors.push(p);
+                                n = d.node(p).parent();
                             }
                         }
-                        if let Value::Object(o) = &this {
-                            o.borrow_mut().set("currentNode", Value::Null);
+                        let mut id = start;
+                        loop {
+                            let next = {
+                                let d = dom_next.borrow();
+                                tree_next(&d, id)
+                            };
+                            let Some(next) = next else {
+                                if let Value::Object(o) = &this {
+                                    o.borrow_mut().set("currentNode", Value::Null);
+                                }
+                                return Ok(Value::Null);
+                            };
+                            id = next;
+                            if ancestors.contains(&id) {
+                                // Climbed past the end of this tree.
+                                if let Value::Object(o) = &this {
+                                    o.borrow_mut().set("currentNode", Value::Null);
+                                }
+                                return Ok(Value::Null);
+                            }
+                            let visible = {
+                                let d = dom_next.borrow();
+                                match d.node(id).kind() {
+                                    swiftforge_dom::NodeKind::Element => whats & 1 != 0,
+                                    swiftforge_dom::NodeKind::Text => whats & 4 != 0,
+                                    swiftforge_dom::NodeKind::Comment => whats & 128 != 0,
+                                    _ => true,
+                                }
+                            };
+                            if !visible {
+                                continue;
+                            }
+                            let node = wrap_node_keyed(&dom_next, doc_key, id);
+                            let accept = if matches!(filter_next, Value::Undefined | Value::Null) {
+                                true
+                            } else {
+                                match it.invoke(Value::Undefined, filter_next.clone(), vec![node.clone()]) {
+                                    Ok(v) => v.is_truthy(),
+                                    Err(_) => true,
+                                }
+                            };
+                            if accept {
+                                if let Value::Object(o) = &this {
+                                    o.borrow_mut().set("currentNode", node.clone());
+                                }
+                                return Ok(node);
+                            }
                         }
-                        Ok(Value::Null)
                     })))),
                 );
-                let nodes_prev = nodes.clone();
+                let dom_prev = dom.clone();
+                let filter_prev = filter;
                 o.borrow_mut().set(
                     "previousNode",
-                    Value::Function(Rc::new(Function::Native(Box::new(move |_it, this, _a| {
-                        if let Value::Object(o) = &this {
-                            let cur = o
+                    Value::Function(Rc::new(Function::Native(Box::new(move |it, this, _a| {
+                        let cur = match &this {
+                            Value::Object(o) => o
                                 .borrow()
                                 .get("currentNode")
                                 .cloned()
-                                .unwrap_or(Value::Null);
-                            let pos = nodes_prev
-                                .iter()
-                                .position(|n| n.strict_eq(&cur))
-                                .unwrap_or(0);
-                            for n in nodes_prev.iter().take(pos).rev() {
-                                let visible = match crate::dom::unwrap_node(n) {
-                                    Some(nid) => {
-                                        let d = dom_prev.borrow();
-                                        if d.node(nid).tag().is_some() {
-                                            whats & 1 != 0
-                                        } else {
-                                            whats & 4 != 0
-                                        }
-                                    }
-                                    None => true,
-                                };
-                                if !visible {
-                                    continue;
-                                }
-                                o.borrow_mut().set("currentNode", n.clone());
-                                return Ok(n.clone());
+                                .unwrap_or(Value::Null),
+                            _ => Value::Null,
+                        };
+                        let mut id = match crate::dom::unwrap_node(&cur) {
+                            Some(id) => id,
+                            None => return Ok(Value::Null),
+                        };
+                        // Stepping back stops at the top of the tree: an
+                        // ancestor of the current node is not "previous", it is
+                        // where the walk came from. `currentNode` then stays on
+                        // the node it was, as the specification says.
+                        let mut ancestors: Vec<NodeId> = Vec::new();
+                        {
+                            let d = dom_prev.borrow();
+                            let mut n = d.node(id).parent();
+                            while let Some(p) = n {
+                                ancestors.push(p);
+                                n = d.node(p).parent();
                             }
                         }
-                        Ok(Value::Null)
+                        loop {
+                            let prev = {
+                                let d = dom_prev.borrow();
+                                tree_prev(&d, id)
+                            };
+                            let Some(prev) = prev else {
+                                return Ok(Value::Null);
+                            };
+                            id = prev;
+                            if ancestors.contains(&id) {
+                                return Ok(Value::Null);
+                            }
+                            let visible = {
+                                let d = dom_prev.borrow();
+                                match d.node(id).kind() {
+                                    swiftforge_dom::NodeKind::Element => whats & 1 != 0,
+                                    swiftforge_dom::NodeKind::Text => whats & 4 != 0,
+                                    swiftforge_dom::NodeKind::Comment => whats & 128 != 0,
+                                    _ => true,
+                                }
+                            };
+                            if !visible {
+                                continue;
+                            }
+                            let node = wrap_node_keyed(&dom_prev, doc_key, id);
+                            let accept = if matches!(filter_prev, Value::Undefined | Value::Null) {
+                                true
+                            } else {
+                                match it.invoke(Value::Undefined, filter_prev.clone(), vec![node.clone()]) {
+                                    Ok(v) => v.is_truthy(),
+                                    Err(_) => true,
+                                }
+                            };
+                            if accept {
+                                if let Value::Object(o) = &this {
+                                    o.borrow_mut().set("currentNode", node.clone());
+                                }
+                                return Ok(node);
+                            }
+                        }
                     })))),
                 );
             }
@@ -802,6 +949,12 @@ impl Context for WebContext {
                 | "replaceWith"
         );
         let mutating = is_attr || is_child;
+        // A child-list call may have inserted a custom element that no
+        // `createElement` upgraded (Lit's renders build their children this
+        // way). The host settles them once the current microtask queue drains.
+        if is_child {
+            self.state.upgrade_pending.set(true);
+        }
 
         // ---- snapshot the state the record must describe *before* mutating ----
         let (parent_before, kids_before) = {
@@ -846,6 +999,14 @@ impl Context for WebContext {
         };
 
         let result = self.dom_handle.call(doc_key, node, method, args.clone());
+
+        // The host table answers only the methods it implements. Any other
+        // name falls through to the interpreter, so the node's JS members win:
+        // `hasOwnProperty` comes from `Object.prototype`, and a custom
+        // element's class method comes from its prototype.
+        if matches!(&result, Some(Err(e)) if e.missing_member) {
+            return None;
+        }
 
         if mutating && changed {
             let rec = Value::object();
@@ -1038,30 +1199,42 @@ impl Context for WebContext {
         let key = self.state.active_doc.get();
         let dom = self.dom_handle.doc(key);
         let nid = dom.borrow_mut().create_element(tag);
+        // A registered tag is upgraded: the constructor and `connectedCallback`
+        // run here, once more than a plain element exists.
+        if self.state.custom_elements.borrow().contains_key(tag) {
+            self.state.upgrade_queue.borrow_mut().push((key, nid));
+            self.state.upgrade_pending.set(true);
+        }
         Some(wrap_node_keyed(&dom, key, nid))
     }
 
+    fn settle_host(&self, it: &mut swiftforge_js::Interpreter) {
+        if !self.state.upgrade_pending.get() {
+            return;
+        }
+        self.state.upgrade_pending.set(false);
+        let doc_key = self.state.active_doc.get();
+        crate::context::frames::upgrade_custom_elements(it, &self.state, doc_key);
+        // A microtask checkpoint only happens between tasks. Settling here can
+        // run in the middle of a script — a property write creating a custom
+        // element — and draining the queue there would run a scheduled
+        // callback inside the effect that queued it (Vue's scheduler then
+        // sees its own effect as active and skips the component update). The
+        // checkpoint at the end of the script drains the same queue.
+        if it.call_depth() == 0 {
+            let _ = it.drain_microtasks();
+        }
+    }
+
+    fn report_error(&self, message: &str) {
+        self.state
+            .console
+            .borrow_mut()
+            .push(format!("[uncaught] {message}"));
+    }
+
     fn pump_event_loop(&self) -> Option<swiftforge_js::Value> {
-        let cb = {
-            let mut timers = self.state.timers.borrow_mut();
-            if let Some(cb) = timers.fire_due() {
-                Some(cb)
-            } else if timers.has_raf() {
-                let mut frame = timers.next_frame();
-                let first = frame.remove(0);
-                for cb in frame {
-                    timers.schedule_raf(cb);
-                }
-                Some(first)
-            } else if timers.advance_to_next_due() {
-                // Nothing due and no frame pending: jump to the next timer's due
-                // time so real `setTimeout` deadlines (timeouts, retries) can be
-                // honoured.
-                timers.fire_due()
-            } else {
-                None
-            }
-        }?;
+        let cb = next_loop_callback(&self.state)?;
         // Only a real callback spends the allowance: an `await` with nothing to
         // pump must not drain the document's timer fires.
         let remaining = self.state.pump_budget.get();
@@ -1074,13 +1247,148 @@ impl Context for WebContext {
     }
 }
 
+/// The next timer or animation-frame callback this document has due, or one of
+/// its frames has.
+///
+/// Frames run on the embedder's thread and share its pump: a parent's event
+/// loop advances a child's timers and `requestAnimationFrame` too, which is how
+/// an app inside an `iframe` ever gets to render. Nesting is walked depth first.
+fn next_loop_callback(state: &Rc<WebState>) -> Option<Value> {
+    {
+        let mut timers = state.timers.borrow_mut();
+        if let Some(cb) = timers.fire_due() {
+            return Some(cb);
+        }
+        if timers.has_raf() {
+            let mut frame = timers.next_frame();
+            let first = frame.remove(0);
+            for cb in frame {
+                timers.schedule_raf(cb);
+            }
+            return Some(first);
+        }
+        if timers.advance_to_next_due() {
+            // Nothing due and no frame pending: jump to the next timer's due
+            // time so real `setTimeout` deadlines (timeouts, retries) can be
+            // honoured.
+            if let Some(cb) = timers.fire_due() {
+                return Some(cb);
+            }
+        }
+    }
+    let children: Vec<Rc<WebState>> = state.child_loops.borrow().clone();
+    for child in children {
+        if let Some(cb) = next_loop_callback(&child) {
+            return Some(cb);
+        }
+    }
+    None
+}
+
 impl WebContext {
     /// Whether `object` is the window's `location` (and not a plain object that
     /// happens to have an `href`).
     fn is_location(&self, object: &Value) -> bool {
+        // Frame documents have their own location object, so identity against
+        // the page's is not enough: the marker `mark_location` puts on every
+        // location object names them all.
+        if let Value::Object(o) = object {
+            if matches!(o.borrow().get("__isLocation"), Some(Value::Bool(true))) {
+                return true;
+            }
+        }
         match (object, self.state.location_obj.borrow().as_ref()) {
             (Value::Object(a), Some(Value::Object(b))) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
+}
+
+/// Queue the `hashchange` a `location.hash` write causes.
+///
+/// The task is queued rather than run inside the assignment, as a browser does:
+/// the writing script finishes first, then the window's `hashchange` listeners
+/// and `window.onhashchange` see an event carrying `oldURL`/`newURL`.
+fn schedule_hashchange(state: &Rc<WebState>, window: Value, old_url: String, new_url: String) {
+    let st = state.clone();
+    let cb = Value::Function(Rc::new(Function::Native(Box::new(
+        move |it, _t, _a| {
+            let ev = crate::context::make_event("hashchange", &Value::Undefined, "Event");
+            if let Value::Object(o) = &ev {
+                let mut b = o.borrow_mut();
+                b.set("oldURL", Value::string(old_url.clone()));
+                b.set("newURL", Value::string(new_url.clone()));
+                b.set("target", window.clone());
+                b.set("currentTarget", window.clone());
+                b.set("eventPhase", Value::Number(2.0));
+                b.set("isTrusted", Value::Bool(true));
+            }
+            let listeners: Vec<Value> = st
+                .window_handlers
+                .borrow()
+                .iter()
+                .filter(|(ty, _)| ty == "hashchange")
+                .map(|(_, cb)| cb.clone())
+                .collect();
+            let mut errors = Vec::new();
+            for h in listeners {
+                if let Err(e) = it.invoke(window.clone(), h, vec![ev.clone()]) {
+                    errors.push(e.to_string());
+                }
+            }
+            let handler = match &window {
+                Value::Object(o) => o.borrow().get("onhashchange").cloned(),
+                _ => None,
+            };
+            if let Some(handler) = handler {
+                if !matches!(handler, Value::Undefined | Value::Null) {
+                    if let Err(e) = it.invoke(window.clone(), handler, vec![ev.clone()]) {
+                        errors.push(e.to_string());
+                    }
+                }
+            }
+            for e in errors {
+                st.console
+                    .borrow_mut()
+                    .push(format!("[uncaught] hashchange: {e}"));
+            }
+            Ok(Value::Undefined)
+        },
+    ))));
+    state.timers.borrow_mut().schedule(0.0, None, cb);
+}
+
+/// The next node after `cur` in document order, or `None` at the end of the
+/// tree `cur` belongs to (a detached fragment ends at its own root).
+fn tree_next(d: &swiftforge_dom::Document, cur: swiftforge_dom::NodeId) -> Option<swiftforge_dom::NodeId> {
+    if let Some(c) = d.node(cur).children().first() {
+        return Some(*c);
+    }
+    let mut n = cur;
+    loop {
+        let parent = d.node(n).parent()?;
+        let kids = d.node(parent).children();
+        if let Some(pos) = kids.iter().position(|k| *k == n) {
+            if let Some(sibling) = kids.get(pos + 1) {
+                return Some(*sibling);
+            }
+        }
+        n = parent;
+    }
+}
+
+/// The node before `cur` in document order: its last preceding sibling's
+/// deepest last child, or its parent.
+fn tree_prev(d: &swiftforge_dom::Document, cur: swiftforge_dom::NodeId) -> Option<swiftforge_dom::NodeId> {
+    let parent = d.node(cur).parent()?;
+    let kids = d.node(parent).children();
+    let pos = kids.iter().position(|k| *k == cur)?;
+    if pos == 0 {
+        return Some(parent);
+    }
+    let mut n = kids[pos - 1];
+    while let Some(c) = d.node(n).children().last() {
+        n = *c;
+    }
+    Some(n)
 }

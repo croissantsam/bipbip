@@ -22,6 +22,10 @@ impl<'a> Interpreter<'a> {
         // Host method on a non-function value?
         match &f {
             Value::Function(func) => match func.as_ref() {
+                // Native functions recurse through Rust (`promise_then_chain`
+                // resuming a coroutine, `Array.prototype.forEach` calling back)
+                // and no user frame counts those. Refuse at the stack floor so a
+                // run-away chain becomes the browser's RangeError, not an abort.
                 Function::Native(nf) => nf(self, this, args),
                 // Calling a `function*` only builds the generator: parameters
                 // are bound and declarations hoisted, but no body statement
@@ -60,6 +64,20 @@ impl<'a> Interpreter<'a> {
                     ..
                 } => {
                     if crate::debug_flag!("SF_DEBUG_CALL") { eprintln!("USERCALL2 name={:?} async={:?} argc={} this={}", name, async_, params.len(), this.to_string()); }
+                    // An async body runs as a coroutine, so `await` on a promise
+                    // that settles later suspends it (and the caller keeps its
+                    // promise) instead of blocking the interpreter forever.
+                    if *async_ {
+                        return crate::runtime::generator::create_coroutine(
+                            self,
+                            name.clone(),
+                            params.clone(),
+                            body.clone(),
+                            closure.clone(),
+                            bound_this.clone().unwrap_or(this),
+                            args,
+                        );
+                    }
                     if name.as_deref() == Some("Oe") && crate::debug_flag!("SF_DEBUG_OE") {
                         match args.first() {
                             Some(Value::Object(o)) => {
@@ -275,8 +293,11 @@ impl<'a> Interpreter<'a> {
                     oo.borrow_mut().proto = Some(proto);
                 }
                 let r = self.call_with_this(obj.clone(), f, args)?;
+                // A constructor that returns any object wins over `this`; a
+                // function is an object too (`new Function(...)` answers the
+                // compiled function, not an instance of `Function`).
                 return Ok(match r {
-                    Value::Object(_) | Value::Promise(_) => r,
+                    Value::Object(_) | Value::Promise(_) | Value::Function(_) => r,
                     _ => obj,
                 });
             }
@@ -289,7 +310,7 @@ impl<'a> Interpreter<'a> {
         let wrapper = self.wrapper_kind(&f);
         let r = self.call_with_this(obj.clone(), f, args)?;
         Ok(match r {
-            Value::Object(_) | Value::Promise(_) => r,
+            Value::Object(_) | Value::Promise(_) | Value::Function(_) => r,
             // `new Number(2)` / `new String('x')` / `new Boolean(true)`: a
             // wrapper constructor answered a primitive, so the object it was
             // handed becomes the wrapper, with that primitive boxed in it and

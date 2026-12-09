@@ -3,6 +3,13 @@
 //! Split out of runtime.rs. `Interpreter` methods; `pub(crate)` so sibling
 //! submodules and the parent can call them. Access the parent's private free
 //! helpers, thread_locals, and `Interpreter` fields via `use crate::runtime::*`.
+thread_local! {
+    /// Promises that rejected with no handler attached, checked again when the
+    /// microtask queue drains.
+    static UNHANDLED: std::cell::RefCell<Vec<Rc<RefCell<Promise>>>> =
+        std::cell::RefCell::new(Vec::new());
+}
+
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,21 +25,68 @@ thread_local! {
 
 impl<'a> Interpreter<'a> {
 
+    /// The current JavaScript call depth: zero at the host boundary, between
+    /// tasks.
+    pub fn call_depth(&self) -> usize {
+        self.depth
+    }
+
     pub fn drain_microtasks(&mut self) -> Result<()> {
         // Bounded to avoid infinite microtask loops.
         let mut guard = 0;
+        // A throw out of a microtask has no script left to catch it: the host is
+        // told, the queue keeps draining (as a browser does), and the first
+        // error is still returned to a caller that asked for it.
+        let mut first_err: Option<Error> = None;
         while !self.microtasks.is_empty() {
             guard += 1;
             if guard > 1_000_000 {
                 return Err(Error::new("microtask limit exceeded"));
             }
             let task = self.microtasks.pop_front().expect("non-empty");
-            task(self)?;
+            if let Err(e) = task(self) {
+                self.ctx.report_error(&e.to_string());
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
         }
         // A drained queue is a safepoint: the reactions and their values are
         // gone, so whatever they were the last reference to can be collected.
         self.gc_safepoint();
-        Ok(())
+        // The host may have deferred work for this point (custom elements that
+        // a render inserted). It drains again itself; the flag keeps that one
+        // level from re-entering this call forever.
+        if !self.settling_host {
+            self.settling_host = true;
+            let ctx = self.ctx;
+            ctx.settle_host(self);
+            self.settling_host = false;
+        }
+        self.report_unhandled_rejections();
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    /// Tell the host about rejections nothing ever handled, once each, at the
+    /// point the queue drains. A browser reports these to the console and to
+    /// `unhandledrejection`; a silent drop is how an app's failed bootstrap
+    /// used to look like a page that simply never renders.
+    fn report_unhandled_rejections(&mut self) {
+        let pending = UNHANDLED.with(|u| std::mem::take(&mut *u.borrow_mut()));
+        for p in pending {
+            let message = {
+                let mut b = p.borrow_mut();
+                if b.state != PromiseState::Rejected || b.reported || !b.reactions.is_empty() {
+                    continue;
+                }
+                b.reported = true;
+                describe_reason(&b.value)
+            };
+            self.ctx.report_error(&format!("Uncaught (in promise) {message}"));
+        }
     }
 
     pub(crate)     fn enqueue(&mut self, task: Microtask) {
@@ -68,6 +122,9 @@ impl<'a> Interpreter<'a> {
                 PromiseState::Rejected => {
                     promise.borrow_mut().state = PromiseState::Rejected;
                     promise.borrow_mut().value = val;
+                    if promise.borrow().reactions.is_empty() {
+                        UNHANDLED.with(|u| u.borrow_mut().push(promise.clone()));
+                    }
                     return self.notify(promise);
                 }
                 PromiseState::Pending => {
@@ -108,6 +165,9 @@ impl<'a> Interpreter<'a> {
         }
         promise.borrow_mut().state = PromiseState::Rejected;
         promise.borrow_mut().value = value;
+        if promise.borrow().reactions.is_empty() {
+            UNHANDLED.with(|u| u.borrow_mut().push(promise.clone()));
+        }
         self.notify(promise)
     }
 
@@ -117,6 +177,7 @@ impl<'a> Interpreter<'a> {
         on_fulfilled: Value,
         on_rejected: Value,
     ) {
+        promise.borrow_mut().reported = true;
         let (state, value) = {
             let p = promise.borrow();
             (p.state, p.value.clone())
@@ -406,4 +467,17 @@ impl<'a> Interpreter<'a> {
             other => Ok(other),
         }
     }
+}
+
+/// The text of a rejection reason: an Error's stack, its message, or the value.
+fn describe_reason(v: &Value) -> String {
+    if let Value::Object(o) = v {
+        let o = o.borrow();
+        for key in ["stack", "message"] {
+            if let Some(Value::String(s)) = o.get(key) {
+                return s.to_string();
+            }
+        }
+    }
+    v.to_string()
 }

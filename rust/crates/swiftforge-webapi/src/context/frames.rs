@@ -48,6 +48,12 @@ impl WebContext {
         src.unwrap_or_default()
     }
 
+    /// The window a script executing now belongs to: the enclosing frame's
+    /// window, or the page's own.
+    pub(crate) fn active_window(&self) -> Value {
+        self.default_view_for(self.state.active_doc.get())
+    }
+
     pub(crate) fn default_view_for(&self, doc_key: usize) -> Value {
         // nested frame window
         for (_k, f) in self.state.frames.borrow().iter() {
@@ -111,6 +117,10 @@ impl WebContext {
             .as_object()
             .borrow_mut()
             .set("defaultView", frame_window.clone());
+        // Compute the URL before taking the frame map: `document_url` reads
+        // that same map, and evaluating it inside the `insert` statement would
+        // borrow it while the `borrow_mut` receiver is still alive.
+        let url = resolve_against(&self.document_url(doc_key), &src);
         self.state.frames.borrow_mut().insert(
             (doc_key, node),
             Frame {
@@ -118,7 +128,7 @@ impl WebContext {
                 window: frame_window,
                 doc_key: new_key,
                 src: String::new(),
-                url: resolve_against(&self.document_url(doc_key), &src),
+                url,
                 node,
                 parent_key: doc_key,
             },
@@ -168,8 +178,25 @@ pub(crate) fn upgrade_custom_elements(it: &mut Interpreter, state: &WebState, do
     let mut upgraded: Vec<Value> = Vec::new();
     for _round in 0..2 {
         let ids = {
+            // Elements `createElement` made for a registered tag are waiting
+            // for their constructor: they are not in the tree yet.
+            let mut queued: Vec<NodeId> = Vec::new();
+            let mut keep: Vec<(usize, NodeId)> = Vec::new();
+            for (key, id) in state.upgrade_queue.borrow_mut().drain(..) {
+                if key == doc_key {
+                    queued.push(id);
+                } else {
+                    keep.push((key, id));
+                }
+            }
+            state.upgrade_queue.borrow_mut().extend(keep);
             let d = dom.borrow();
-            d.descendants(d.root())
+            for id in d.descendants(d.root()) {
+                if !queued.contains(&id) {
+                    queued.push(id);
+                }
+            }
+            queued
         };
         let mut upgraded_any = false;
         for id in ids {
@@ -184,6 +211,15 @@ pub(crate) fn upgrade_custom_elements(it: &mut Interpreter, state: &WebState, do
             if done.contains(&(doc_key, id)) {
                 continue;
             }
+            // An element is upgraded once, as in a browser: a second run would
+            // re-execute the constructor and wipe the instance's own fields.
+            if state
+                .custom_instances
+                .borrow()
+                .contains_key(&(doc_key, id))
+            {
+                continue;
+            }
             done.insert((doc_key, id));
             upgraded_any = true;
             let el = wrap_node_keyed(&dom, doc_key, id);
@@ -191,6 +227,16 @@ pub(crate) fn upgrade_custom_elements(it: &mut Interpreter, state: &WebState, do
                 .custom_instances
                 .borrow_mut()
                 .insert((doc_key, id), el.clone());
+            // The constructor runs on the element that already exists, so the
+            // wrapper must inherit from the class prototype first. Without it
+            // the class's own methods (`el.updateDisplay`) are unreachable and
+            // `connectedCallback` stops at the first one it calls.
+            let proto = it
+                .host_get_member(&ctor, "prototype")
+                .unwrap_or(Value::Undefined);
+            if let (Value::Object(el_obj), Value::Object(_)) = (&el, &proto) {
+                el_obj.borrow_mut().proto = Some(proto);
+            }
             let _ = it.invoke(el.clone(), ctor.clone(), Vec::new());
             upgraded.push(el);
         }
@@ -293,6 +339,65 @@ pub fn load_frame(
     loc.as_object()
         .borrow_mut()
         .set("search", Value::string(""));
+    // The rest of the frame's URL record: routers resolve their first route
+    // against `origin`/`href` and fail outright without them.
+    {
+        let (scheme, rest) = match url.split_once("://") {
+            Some((s, r)) => (s, r),
+            None => ("", url.as_str()),
+        };
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let (hostname, port) = match authority.rsplit_once(':') {
+            Some((h, p)) if !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()) => (h, p),
+            _ => (authority, ""),
+        };
+        let mut b = loc.as_object().borrow_mut();
+        b.set(
+            "protocol",
+            Value::string(if scheme.is_empty() {
+                String::new()
+            } else {
+                format!("{scheme}:")
+            }),
+        );
+        b.set("host", Value::string(authority));
+        b.set("hostname", Value::string(hostname));
+        b.set("port", Value::string(port));
+        b.set(
+            "origin",
+            Value::string(if scheme.is_empty() || authority.is_empty() {
+                "null".to_string()
+            } else {
+                format!("{scheme}://{authority}")
+            }),
+        );
+    }
+    // `location.replace`/`assign`/`reload` exist on a frame's location too:
+    // react-router's hash history calls `window.location.replace(...)` before
+    // the app boots, and a missing method stops the whole bundle.
+    for method in ["assign", "replace"] {
+        let target = loc.clone();
+        loc.as_object().borrow_mut().set(
+            method,
+            Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, args| {
+                if let Some(url) = args.first() {
+                    target
+                        .as_object()
+                        .borrow_mut()
+                        .set("href", Value::string(url.to_string()));
+                }
+                Ok(Value::Undefined)
+            })))),
+        );
+    }
+    loc.as_object().borrow_mut().set(
+        "reload",
+        Value::Function(Rc::new(Function::Native(Box::new(|_i, _t, _a| {
+            Ok(Value::Undefined)
+        })))),
+    );
+    mark_location(&loc, &frame_window);
+    install_window_event_handlers(&frame_window);
     frame_window
         .as_object()
         .borrow_mut()
@@ -408,12 +513,20 @@ pub fn load_frame(
         .global()
         .borrow_mut()
         .define("globalThis".to_string(), frame_window.clone());
+    // `self` is this frame's window in a browser. `install_globals` binds it to
+    // the top window, and a bundle that publishes its loader state on `self`
+    // (webpack's `self.webpackChunk…`, most of them) then writes it somewhere
+    // the frame's own scripts never read: the app loads and renders nothing.
+    child
+        .global()
+        .borrow_mut()
+        .define("self".to_string(), frame_window.clone());
     // nested document.defaultView
     // share console/navigator etc already installed
 
     // Run nested scripts in document order. `<script src>` loaded via Fetcher.
     let base_dir = url.rsplitn(2, '/').nth(1).unwrap_or("").to_string(); // directory part
-    let scripts: Vec<(String, String)> = {
+    let scripts: Vec<(String, String, bool)> = {
         let d = nested.borrow();
         d.descendants(d.root())
             .into_iter()
@@ -433,11 +546,12 @@ pub fn load_frame(
             .map(|id| {
                 let inline = d.text_content(id);
                 let src = d.node(id).attributes().get("src").unwrap_or("").to_string();
-                (src, inline)
+                let is_module = d.node(id).attributes().get("type") == Some("module");
+                (src, inline, is_module)
             })
             .collect()
     };
-    for (s_src, inline) in scripts {
+    for (s_src, inline, is_module) in scripts {
         if !s_src.is_empty() {
             let surl = join_url(&base_dir, &s_src);
             if let Ok(resp) = swiftforge_net::Fetcher::fetch(
@@ -446,14 +560,26 @@ pub fn load_frame(
                 swiftforge_net::RedirectPolicy::default(),
             ) {
                 let src_text = resp.into_resource().text();
+                if std::env::var("SF_DEBUG_SCRIPTS").is_ok() {
+                    eprintln!("frame script: {surl} ({} bytes)", src_text.len());
+                }
                 child.set_current_module(Some(surl.clone()));
-                if let Err(e) = child.eval_module_at(&src_text, &surl) {
+                // A classic `<script src>` is not a module: its top level runs
+                // with `this === window` and a `var` there is a global, which
+                // is what UMD bundles rely on to publish themselves. Only
+                // `type="module"` gets module semantics (and the module cache).
+                let r = if is_module {
+                    child.eval_module_at(&src_text, &surl).map(|_| ())
+                } else {
+                    run_child_script(&mut child, &src_text, &frame_window)
+                };
+                if let Err(e) = r {
                     record_child_error(it, format!("{surl}: {e}"));
                 }
             }
         } else if !inline.trim().is_empty() {
             child.set_current_module(None);
-            if let Err(e) = run_child_script(&mut child, &inline) {
+            if let Err(e) = run_child_script(&mut child, &inline, &frame_window) {
                 record_child_error(it, format!("inline script: {e}"));
             }
         }
@@ -465,18 +591,25 @@ pub fn load_frame(
     // drain child microtasks + timers
     let _ = child.drain_microtasks();
     upgrade_custom_elements(it, &state, doc_key);
+    // A custom element's `connectedCallback` usually schedules its first
+    // render in a microtask (Lit's `performUpdate`); drain both queues so the
+    // element has its DOM before the frame is handed back as loaded.
+    let _ = child.drain_microtasks();
+    let _ = it.drain_microtasks();
+    // That render creates nested custom elements (`<todo-form>`, `<todo-list>`)
+    // which exist only now: construct and connect them, then let their own
+    // renders settle, a few times for deeper trees.
+    for _ in 0..4 {
+        upgrade_custom_elements(it, &state, doc_key);
+        let _ = child.drain_microtasks();
+        let _ = it.drain_microtasks();
+    }
 
-    // fire `load` on frame window handlers, then `onload`. Real apps use
-    // `window.addEventListener("load", ...)` to bootstrap their controller.
-    let load_handlers: Vec<Value> = state
-        .window_handlers
-        .borrow()
-        .iter()
-        .filter(|(ty, _)| ty == "load")
-        .map(|(_, cb)| cb.clone())
-        .collect();
-    for cb in load_handlers {
-        let _ = it.invoke(frame_window.clone(), cb, Vec::new());
+    // Fire the frame document's `DOMContentLoaded` (at the document, bubbling)
+    // then the window's `load` handlers: real apps bootstrap from both.
+    let ready_handlers: Vec<(String, Value)> = state.window_handlers.borrow().clone();
+    for e in crate::event::fire_document_ready(it, &doc_val, &ready_handlers, Some(&frame_window)) {
+        record_child_error(it, e);
     }
     // frame `onload` callback is bound on iframe object in parent.
     let onload = iframe_obj.as_object().borrow().get("onload").cloned();
@@ -486,6 +619,10 @@ pub fn load_frame(
             it.invoke(iframe_obj.clone(), cb, Vec::new())?;
         }
     }
+    // Anything the frame's load handlers queued (an element's first render, a
+    // router's bootstrap) runs before the frame is reported as loaded.
+    let _ = child.drain_microtasks();
+    let _ = it.drain_microtasks();
     Ok(())
 }
 
@@ -521,9 +658,13 @@ pub(crate) fn record_child_error(it: &mut Interpreter, message: String) {
     }
 }
 
-pub(crate) fn run_child_script(child: &mut Interpreter, src: &str) -> swiftforge_js::Result<()> {
+pub(crate) fn run_child_script(
+    child: &mut Interpreter,
+    src: &str,
+    window: &Value,
+) -> swiftforge_js::Result<()> {
     let prog = swiftforge_js::parse(src).map_err(|e| swiftforge_js::Error::new(e.to_string()))?;
-    child.run(&prog).map(|_| ()).map_err(|e| e)
+    child.run_with_this(&prog, window.clone()).map(|_| ())
 }
 
 pub(crate) fn normalize_src(src: &str) -> String {

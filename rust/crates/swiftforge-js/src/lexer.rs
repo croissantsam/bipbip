@@ -272,19 +272,92 @@ impl<'a> Lexer<'a> {
         while let Some(c) = self.bump() {
             match c {
                 c if c == quote => return Ok(TokenKind::String(s)),
-                '\\' => {
-                    let e = self.bump().unwrap_or('\\');
-                    s.push(match e {
-                        'n' => '\n',
-                        't' => '\t',
-                        'r' => '\r',
-                        other => other,
-                    });
-                }
+                '\\' => self.lex_escape(&mut s),
                 other => s.push(other),
             }
         }
         Err(syntax("unterminated string"))
+    }
+
+    /// Read `n` hex digits from the input, as `\xHH`/`\uHHHH` need.
+    fn read_hex(&mut self, n: usize) -> Option<char> {
+        let mut digits = String::with_capacity(n);
+        for _ in 0..n {
+            match self.peek() {
+                Some(c) if c.is_ascii_hexdigit() => {
+                    digits.push(c);
+                    self.bump();
+                }
+                _ => return None,
+            }
+        }
+        u32::from_str_radix(&digits, 16)
+            .ok()
+            .and_then(char::from_u32)
+    }
+
+    /// One `\` escape in a string or template literal. JS decodes the character
+    /// escapes (`\n`, `\t`, `\b`, `\f`, `\v`, `\0`, `\xHH`, `\uHHHH`,
+    /// `\u{H…}`) and a line continuation; anything else is the character after
+    /// the backslash, which is how `\\`, `\'`, `\"` and the identity escapes
+    /// (`'\d'` is `d`) keep their meaning. A lexer such as jison's builds its
+    /// patterns out of these (`'\x00'`, `'\u2028'`), so a value left undecoded
+    /// silently changes what the program asks for.
+    fn lex_escape(&mut self, out: &mut String) {
+        let e = match self.bump() {
+            Some(e) => e,
+            None => {
+                out.push('\\');
+                return;
+            }
+        };
+        match e {
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            'b' => out.push('\u{8}'),
+            'f' => out.push('\u{c}'),
+            'v' => out.push('\u{b}'),
+            '0' => out.push('\u{0}'),
+            'x' => match self.read_hex(2) {
+                Some(c) => out.push(c),
+                None => out.push('x'),
+            },
+            'u' => {
+                if self.peek() == Some('{') {
+                    self.bump();
+                    let mut digits = String::new();
+                    while let Some(c) = self.peek() {
+                        if c == '}' {
+                            self.bump();
+                            break;
+                        }
+                        digits.push(c);
+                        self.bump();
+                    }
+                    match u32::from_str_radix(&digits, 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                    {
+                        Some(c) => out.push(c),
+                        None => out.push('u'),
+                    }
+                } else {
+                    match self.read_hex(4) {
+                        Some(c) => out.push(c),
+                        None => out.push('u'),
+                    }
+                }
+            }
+            // A backslash before a line terminator continues the line.
+            '\n' => {}
+            '\r' => {
+                if self.peek() == Some('\n') {
+                    self.bump();
+                }
+            }
+            other => out.push(other),
+        }
     }
 
     /// Heuristic: a '/' starts a regex if the previous significant token is an
@@ -362,15 +435,7 @@ impl<'a> Lexer<'a> {
         while let Some(c) = self.bump() {
             match c {
                 '`' => return Ok(TokenKind::Template(s)),
-                '\\' => {
-                    let e = self.bump().unwrap_or('\\');
-                    s.push(match e {
-                        'n' => '\n',
-                        't' => '\t',
-                        'r' => '\r',
-                        other => other,
-                    });
-                }
+                '\\' => self.lex_escape(&mut s),
                 '$' if self.peek() == Some('{') => {
                     // Capture ${ ... } verbatim (balanced braces).
                     self.bump(); // consume '{'
@@ -397,11 +462,27 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex_ident(&mut self) -> TokenKind {
-        let start = self.pos;
-        while matches!(self.peek(), Some(c) if c.is_alphanumeric() || c == '_' || c == '$') {
-            self.bump();
+        // A name can carry `\\uXXXX` escapes at its start (`\\u0275prov`, the
+        // way minified bundles spell `ɵprov`) or inside it (`a\\u0062c`); the
+        // escape is part of the same name, not a token of its own.
+        let mut s = String::new();
+        loop {
+            while matches!(self.peek(), Some(c) if c.is_alphanumeric() || c == '_' || c == '$') {
+                s.push(self.bump().unwrap());
+            }
+            if self.peek() == Some('\\') && self.peek2() == Some('u') {
+                self.bump(); // backslash
+                self.bump(); // 'u'
+                match self.read_hex(4) {
+                    Some(c) => {
+                        s.push(c);
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            break;
         }
-        let s: String = self.chars[start..self.pos].iter().collect();
         match s.as_str() {
             "let" => TokenKind::Let,
             "const" => TokenKind::Const,
@@ -449,25 +530,29 @@ impl<'a> Lexer<'a> {
         TokenKind::Identifier(format!("#{}", name))
     }
 
-    /// Minified bundles use `\\uXXXX` escapes inside identifier names.
+    /// Minified bundles use `\\uXXXX` escapes inside identifier names:
+    /// `e.\\u0275prov` is the same name as `e.ɵprov`, and Angular looks its
+    /// class metadata up by the plain name. The caller has already consumed
+    /// the backslash, so this reads the `u` and its four hex digits. A shared
+    /// prefix and further escapes continue the same name (`\\u0061bc`,
+    /// `ab\\u0063`).
     fn lex_unicode_ident(&mut self) -> Result<TokenKind> {
-        self.bump(); // backslash
-        self.bump(); // 'u'
         let mut name = String::new();
         loop {
+            self.bump(); // 'u'
             let mut hex = String::new();
             for _ in 0..4 {
                 if let Some(c) = self.bump() { hex.push(c); }
             }
-            if let Ok(v) = u32::from_str_radix(&hex, 16) {
-                if let Some(c) = char::from_u32(v) { name.push(c); }
+            match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                Some(c) => name.push(c),
+                None => return Err(syntax("bad \\u escape in an identifier")),
             }
             while matches!(self.peek(), Some(c) if c.is_alphanumeric() || c == '_' || c == '$') {
                 name.push(self.bump().unwrap());
             }
             if self.peek() == Some('\\') && self.peek2() == Some('u') {
-                self.bump();
-                self.bump();
+                self.bump(); // the next escape's backslash
                 continue;
             }
             break;

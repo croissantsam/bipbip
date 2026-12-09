@@ -8,5 +8,5 @@
 mod parser;
 mod tokenizer;
 
-pub use parser::parse;
+pub use parser::{parse, parse_fragment};
 pub use tokenizer::{tokenize, Token, TokenKind};

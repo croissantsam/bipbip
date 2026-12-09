@@ -49,6 +49,7 @@ impl Parser {
                 stmts.push(Stmt::Return(Some(Expr::Ident(tmp.clone()))));
                 let f = Expr::Function {
                     name: None,
+                    is_method: false,
                     params: vec![tmp],
                     body: stmts,
                     async_: false,
@@ -253,7 +254,10 @@ impl Parser {
                 };
             } else {
                 self.advance();
-                let right = self.parse_binary(bin.0 + 1)?;
+                // `**` is the one right-associative binary operator:
+                // `2 ** 3 ** 2` is `2 ** (3 ** 2)`.
+                let next = if bin.1 == BinaryOp::Pow { bin.0 } else { bin.0 + 1 };
+                let right = self.parse_binary(next)?;
                 left = Expr::Binary {
                     op: bin.1,
                     left: Box::new(left),

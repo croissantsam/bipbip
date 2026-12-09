@@ -29,6 +29,98 @@ pub(crate) fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
+thread_local! {
+    /// Whether a string is pure ASCII, remembered per allocation.
+    ///
+    /// This is what keeps UTF-16 indexing and `length` O(1) on the strings that
+    /// dominate a real page — bundles, CSV, HTML. Scanning a multi-kilobyte
+    /// string per access turns an ordinary `charCodeAt(i++)` parse loop over a
+    /// 150 kB file into O(n²): d3-dsv's tokenizer alone took ~48 s that way.
+    /// The flag is a function of the content, which is immutable, so an entry
+    /// never goes stale; a dead entry is pruned on insertion.
+    static ASCII_STRINGS: std::cell::RefCell<
+        std::collections::HashMap<usize, (std::rc::Weak<str>, bool)>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Boundary for the ASCII cache: past it, dead entries are pruned.
+const ASCII_CACHE_LIMIT: usize = 4096;
+
+pub(crate) fn string_is_ascii(s: &std::rc::Rc<str>) -> bool {
+    let key = std::rc::Rc::as_ptr(s) as *const () as usize;
+    let cached = ASCII_STRINGS.with(|c| {
+        let c = c.borrow();
+        match c.get(&key) {
+            // The upgraded `Rc` has to be *this* allocation: a freed string's
+            // address can be reused by another one.
+            Some((w, ascii)) => {
+                w.upgrade().filter(|rc| std::rc::Rc::ptr_eq(rc, s)).map(|_| *ascii)
+            }
+            None => None,
+        }
+    });
+    if let Some(ascii) = cached {
+        return ascii;
+    }
+    let ascii = s.is_ascii();
+    ASCII_STRINGS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() >= ASCII_CACHE_LIMIT {
+            c.retain(|_, (w, _)| w.strong_count() > 0);
+        }
+        c.insert(key, (std::rc::Rc::downgrade(s), ascii));
+    });
+    ascii
+}
+
+/// `length` of a shared string: O(1) for the ASCII strings that dominate.
+pub(crate) fn utf16_len_rc(s: &std::rc::Rc<str>) -> usize {
+    if string_is_ascii(s) {
+        s.len()
+    } else {
+        utf16_len(s)
+    }
+}
+
+/// The UTF-16 code unit at `index`, surrogate halves included, for a shared
+/// string: an ASCII string is indexed by byte.
+pub(crate) fn utf16_unit_at_rc(s: &std::rc::Rc<str>, index: usize) -> Option<u16> {
+    if string_is_ascii(s) {
+        return s.as_bytes().get(index).map(|b| *b as u16);
+    }
+    s.encode_utf16().nth(index)
+}
+
+/// The character that starts at UTF-16 unit `index`, for a shared string, with
+/// the same `None`-inside-a-pair rule as `utf16_char_at`.
+pub(crate) fn utf16_char_at_rc(s: &std::rc::Rc<str>, index: usize) -> Option<String> {
+    if string_is_ascii(s) {
+        return s.as_bytes().get(index).map(|b| (*b as char).to_string());
+    }
+    utf16_char_at(s, index)
+}
+
+/// UTF-16 units `[from, to)` of a shared string, with the same clamping as
+/// `utf16_slice`. An ASCII string is cut by byte, which is one slice instead of
+/// a walk from the start of the string: a tokenizer slicing a 150 kB file per
+/// field would otherwise be O(n²).
+pub(crate) fn utf16_slice_rc(s: &std::rc::Rc<str>, from: usize, to: usize) -> String {
+    if string_is_ascii(s) {
+        let from = from.min(s.len());
+        let to = to.min(s.len()).max(from);
+        return s[from..to].to_string();
+    }
+    utf16_slice(s, from, to)
+}
+
+/// `codePointAt` on a shared string: for ASCII the unit is the code point.
+pub(crate) fn utf16_code_point_at_rc(s: &std::rc::Rc<str>, index: usize) -> Option<u32> {
+    if string_is_ascii(s) {
+        return s.as_bytes().get(index).map(|b| *b as u32);
+    }
+    utf16_code_point_at(s, index)
+}
+
 /// The character that starts at UTF-16 unit `index`.
 ///
 /// JS would return a lone surrogate for the second half of a pair; a Rust

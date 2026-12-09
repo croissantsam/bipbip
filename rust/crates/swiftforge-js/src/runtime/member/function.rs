@@ -5,6 +5,24 @@ impl<'a> Interpreter<'a> {
     /// statics shared by the built-in constructors, and Promise combinators.
     pub(crate) fn member_function(&mut self, o: &Value, key: &str) -> Result<Value> {
         match o {
+            // `Function.prototype.length`/`name`: Underscore's `restArguments`
+            // reads `func.length` to decide where the rest array starts, so a
+            // missing length makes every rest-argument helper pass no arguments
+            // (Backbone's `_.pick(options, viewOptions)` then loses `model`).
+            Value::Function(f) if key == "length" => {
+                let n = match &**f {
+                    Function::User { params, .. } => params.len(),
+                    Function::Native(_) => 0,
+                };
+                Ok(Value::Number(n as f64))
+            }
+            Value::Function(f) if key == "name" => {
+                let name = match &**f {
+                    Function::User { name, .. } => name.as_ref().map(|s| s.to_string()).unwrap_or_default(),
+                    Function::Native(_) => String::new(),
+                };
+                Ok(Value::string(name))
+            }
             Value::Function(f) if key == "prototype" => {
                 Ok(fn_proto_get_or_create(&f))
             }

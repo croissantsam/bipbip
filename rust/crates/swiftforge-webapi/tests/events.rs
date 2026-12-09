@@ -217,3 +217,121 @@ fn a_script_created_event_is_not_trusted() {
         "the listener sees false for the script's dispatch and true for the host's"
     );
 }
+
+/// `addEventListener` also takes an object: the browser calls its
+/// `handleEvent` with the object as `this`. lit-html registers every listener
+/// that way, so a function-only dispatch silently drops all its handlers.
+#[test]
+fn a_listener_object_handle_event_runs() {
+    let (ctx, mut interp) = setup("<button id='b'></button><div id='out'></div>");
+    let prog = swiftforge_js::parse(
+        "let b = document.getElementById('b'); \
+         let listener = { hits: 0, handleEvent: function(e){ this.hits = this.hits + 1; } }; \
+         b.addEventListener('tap', listener); \
+         b.dispatchEvent(new Event('tap')); \
+         b.dispatchEvent(new Event('tap')); \
+         document.getElementById('out').textContent = String(listener.hits);",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    assert_eq!(
+        text_of(&ctx, "out"),
+        "2",
+        "handleEvent runs once per dispatch, with the listener object as this"
+    );
+}
+
+/// `class X extends Event` passes the instance to `super(type, init)`: the
+/// base constructor must fill that instance, not return a second object.
+#[test]
+fn an_event_subclass_has_its_type_and_options() {
+    let (ctx, mut interp) = setup("<div id='b'></div><div id='out'></div>");
+    let prog = swiftforge_js::parse(
+        "class Mine extends Event { \
+             constructor(){ super('mine', { bubbles: true, composed: true }); this.tag = 't'; } \
+         } \
+         let e = new Mine(); \
+         let heard = 0; \
+         let b = document.getElementById('b'); \
+         document.body.addEventListener('mine', function(){ heard = heard + 1; }); \
+         let ok = b.dispatchEvent(e); \
+         document.getElementById('out').textContent = \
+             e.type + '|' + String(e.bubbles) + '|' + String(e.composed) + '|' + String(heard) + '|' + String(ok);",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    assert_eq!(
+        text_of(&ctx, "out"),
+        "mine|true|true|1|true",
+        "the subclass instance carries the base event fields and dispatches like one"
+    );
+}
+
+/// `TreeWalker` follows a `currentNode` the script moves, and `whatToShow`
+/// 129 (elements and comments) yields both — lit-html finds its template
+/// markers only if comments are walked.
+#[test]
+fn a_tree_walker_follows_current_node_and_sees_comments() {
+    let (ctx, mut interp) = setup("<div id='out'></div>");
+    let prog = swiftforge_js::parse(
+        "let t = document.createElement('template'); \
+         t.innerHTML = '<ul><!--mark--></ul>'; \
+         let walker = document.createTreeWalker(document, 129); \
+         walker.currentNode = t.content; \
+         let seen = []; \
+         let n = walker.nextNode(); \
+         while (n) { seen.push(n.nodeType + ':' + (n.data || n.nodeName)); n = walker.nextNode(); } \
+         document.getElementById('out').textContent = seen.join(' ');",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    assert_eq!(
+        text_of(&ctx, "out"),
+        "1:UL 8:mark",
+        "the walk starts where currentNode was set and yields the comment with its text"
+    );
+}
+
+/// `el?.addEventListener?.(…)` is a method call on `el`: the receiver must be
+/// the element, or nothing is registered.
+#[test]
+fn an_optional_call_on_a_dom_method_registers() {
+    let (ctx, mut interp) = setup("<button id='b'></button><div id='out'></div>");
+    let prog = swiftforge_js::parse(
+        "let b = document.getElementById('b'); \
+         let hits = 0; \
+         b?.addEventListener?.('tap', function(){ hits = hits + 1; }); \
+         b.dispatchEvent(new Event('tap')); \
+         document.getElementById('out').textContent = String(hits);",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    assert_eq!(text_of(&ctx, "out"), "1");
+}
+
+/// A comment keeps its text through `innerHTML`, `template.content`, cloning
+/// and `importNode`: lit-html compares `node.data` with its marker string, and
+/// a lost comment becomes an empty element at the wrong index.
+#[test]
+fn a_comment_survives_template_and_import_node() {
+    let (ctx, mut interp) = setup("<div id='out'></div>");
+    let prog = swiftforge_js::parse(
+        "let t = document.createElement('template'); \
+         t.innerHTML = '<p><!--keep--></p>'; \
+         let c = t.content.firstChild; \
+         let imported = document.importNode(t.content, true); \
+         let clone = t.content.cloneNode(true); \
+         let kid = c.firstChild; \
+         document.getElementById('out').textContent = \
+             kid.nodeType + ':' + kid.data + '|' + \
+             imported.firstChild.firstChild.nodeType + ':' + imported.firstChild.firstChild.data + '|' + \
+             clone.firstChild.firstChild.nodeType + ':' + clone.firstChild.firstChild.data;",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    assert_eq!(
+        text_of(&ctx, "out"),
+        "8:keep|8:keep|8:keep",
+        "the comment text is kept by content, importNode and cloneNode"
+    );
+}

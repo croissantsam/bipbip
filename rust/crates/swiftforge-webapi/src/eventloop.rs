@@ -65,7 +65,8 @@ impl EventLoop {
         ctx: &WebContext,
         program: &swiftforge_js::ast::Program,
     ) -> swiftforge_js::Result<Value> {
-        let result = interp.run(program)?;
+        // A classic script's top level runs with `this === window`.
+        let result = interp.run_with_this(program, ctx.active_window())?;
         Self::pump(interp, ctx)?;
         Ok(result)
     }

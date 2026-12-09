@@ -1,8 +1,9 @@
 use super::*;
 use crate::runtime::strings::{
     chars_slice, is_regexp, match_array, named_groups, regex_exec, regex_replace,
-    regex_source_and_flags, scan_start, utf16_char_at, utf16_code_point_at, utf16_len,
-    utf16_offset, utf16_slice, utf16_to_byte, utf16_unit_at,
+    regex_source_and_flags, scan_start, utf16_char_at, utf16_char_at_rc,
+    utf16_code_point_at_rc, utf16_len, utf16_len_rc, utf16_offset, utf16_slice_rc, utf16_to_byte,
+    utf16_unit_at_rc,
 };
 
 /// Expand the patterns JS defines in a string replacement — `$$`, `` $` ``
@@ -218,12 +219,12 @@ impl<'a> Interpreter<'a> {
             if let Ok(idx) = key.parse::<usize>() {
                 // A unit inside a surrogate pair is a string of no character
                 // here (JS gives a lone surrogate); past the end, undefined.
-                if idx < utf16_len(s) {
-                    return Ok(Value::string(utf16_char_at(s, idx).unwrap_or_default()));
+                if idx < utf16_len_rc(s) {
+                    return Ok(Value::string(utf16_char_at_rc(s, idx).unwrap_or_default()));
                 }
             }
             if key == "length" {
-                return Ok(Value::Number(utf16_len(s) as f64));
+                return Ok(Value::Number(utf16_len_rc(s) as f64));
             }
             if key == "toString" || key == "valueOf" {
                 let sv = s.to_string();
@@ -237,7 +238,7 @@ impl<'a> Interpreter<'a> {
                     move |_it, _t, args| {
                         let needle = args.first().map(|v| v.to_string()).unwrap_or_default();
                         let from: i64 = args.get(1).map(|v| v.to_number() as i64).unwrap_or(0);
-                        let len = utf16_len(&s) as i64;
+                        let len = utf16_len_rc(&s) as i64;
                         // `indexOf` clamps its position between 0 and len
                         // (a negative one is 0; counting from the end is
                         // `lastIndexOf`).
@@ -260,11 +261,11 @@ impl<'a> Interpreter<'a> {
                 let s = s.clone();
                 return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |_it, _t, args| {
-                        let len = utf16_len(&s) as i64;
+                        let len = utf16_len_rc(&s) as i64;
                         let mut a = args.first().map(|v| v.to_number() as i64).unwrap_or(0).max(0).min(len);
                         let mut b = args.get(1).map(|v| v.to_number() as i64).unwrap_or(len).max(0).min(len);
                         if a > b { std::mem::swap(&mut a, &mut b); }
-                        Ok(Value::string(utf16_slice(&s, a as usize, b as usize)))
+                        Ok(Value::string(utf16_slice_rc(&s, a as usize, b as usize)))
                     },
                 )))));
             }
@@ -272,13 +273,13 @@ impl<'a> Interpreter<'a> {
                 let s = s.clone();
                 return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |_it, _t, args| {
-                        let len = utf16_len(&s) as i64;
+                        let len = utf16_len_rc(&s) as i64;
                         let mut a = args.first().map(|v| v.to_number() as i64).unwrap_or(0);
                         if a < 0 { a = (len + a).max(0); } else { a = a.min(len); }
                         let mut b = args.get(1).map(|v| v.to_number() as i64).unwrap_or(len);
                         if b < 0 { b = (len + b).max(0); } else { b = b.min(len); }
                         if b < a { b = a; }
-                        Ok(Value::string(utf16_slice(&s, a as usize, b as usize)))
+                        Ok(Value::string(utf16_slice_rc(&s, a as usize, b as usize)))
                     },
                 )))));
             }
@@ -286,12 +287,12 @@ impl<'a> Interpreter<'a> {
                 let s = s.clone();
                 return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
                     move |_i, _t, args| {
-                        let len = utf16_len(&s) as i64;
+                        let len = utf16_len_rc(&s) as i64;
                         let mut start = args.first().map(|v| v.to_number() as i64).unwrap_or(0);
                         if start < 0 { start = (len + start).max(0); } else { start = start.min(len); }
                         let count = args.get(1).map(|v| v.to_number() as i64).unwrap_or(len);
                         let end = (start + count.max(0)).min(len).max(start) as usize;
-                        Ok(Value::string(utf16_slice(&s, start as usize, end)))
+                        Ok(Value::string(utf16_slice_rc(&s, start as usize, end)))
                     },
                 )))));
             }
@@ -322,10 +323,10 @@ impl<'a> Interpreter<'a> {
                     Ok(Value::string(out))
                 })))));
             }
-            if key == "charAt" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(Value::string(utf16_char_at(&s, i).unwrap_or_default())) }))))); }
-            if key == "charCodeAt" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(Value::Number(utf16_unit_at(&s, i).map(|u| u as f64).unwrap_or(f64::NAN))) }))))); }
-            if key == "codePointAt" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(utf16_code_point_at(&s, i).map(|u| Value::Number(u as f64)).unwrap_or(Value::Undefined)) }))))); }
-            if key == "at" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| { let len = utf16_len(&s) as i64; let mut i = a.first().map(|v| v.to_number() as i64).unwrap_or(0); if i < 0 { i += len; } if i < 0 || i >= len { return Ok(Value::Undefined); } Ok(utf16_char_at(&s, i as usize).map(Value::string).unwrap_or(Value::Undefined)) }))))); }
+            if key == "charAt" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(Value::string(utf16_char_at_rc(&s, i).unwrap_or_default())) }))))); }
+            if key == "charCodeAt" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(Value::Number(utf16_unit_at_rc(&s, i).map(|u| u as f64).unwrap_or(f64::NAN))) }))))); }
+            if key == "codePointAt" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| { let i=a.first().map(|v|v.to_number() as usize).unwrap_or(0); Ok(utf16_code_point_at_rc(&s, i).map(|u| Value::Number(u as f64)).unwrap_or(Value::Undefined)) }))))); }
+            if key == "at" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| { let len = utf16_len_rc(&s) as i64; let mut i = a.first().map(|v| v.to_number() as i64).unwrap_or(0); if i < 0 { i += len; } if i < 0 || i >= len { return Ok(Value::Undefined); } Ok(utf16_char_at_rc(&s, i as usize).map(Value::string).unwrap_or(Value::Undefined)) }))))); }
             if key == "replace" {
                 let s = s.clone();
                 return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it, _t, a| {
@@ -469,7 +470,7 @@ impl<'a> Interpreter<'a> {
             if key == "padStart" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
                 let target = a.first().map(|v| v.to_number() as usize).unwrap_or(0);
                 let pad = a.get(1).map(|v| v.to_string()).unwrap_or_else(|| " ".to_string());
-                let len = utf16_len(&s);
+                let len = utf16_len_rc(&s);
                 if len >= target || pad.is_empty() { return Ok(Value::string(s.to_string())); }
                 let mut filler = String::new();
                 while utf16_len(&filler) < target - len {
@@ -484,7 +485,7 @@ impl<'a> Interpreter<'a> {
             if key == "padEnd" { let s = s.clone(); return Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i,_t,a| {
                 let target = a.first().map(|v| v.to_number() as usize).unwrap_or(0);
                 let pad = a.get(1).map(|v| v.to_string()).unwrap_or_else(|| " ".to_string());
-                let len = utf16_len(&s);
+                let len = utf16_len_rc(&s);
                 if len >= target || pad.is_empty() { return Ok(Value::string(s.to_string())); }
                 let mut filler = String::new();
                 while utf16_len(&filler) < target - len {

@@ -147,6 +147,13 @@ pub trait Context {
     fn get_global(&self, name: &str) -> Option<Value>;
     /// Get a property on a host object (DOM nodes, etc.).
     fn get_prop(&self, object: &Value, key: &str) -> Option<Value>;
+    /// True when a host object has this property, even if `get_prop` cannot
+    /// produce a value for it: an HTML event handler IDL attribute exists
+    /// whether or not a handler is set, so `"oninput" in document` holds.
+    fn has_prop(&self, object: &Value, key: &str) -> bool {
+        let _ = (object, key);
+        false
+    }
     /// Set a property on a host object.
     fn set_prop(&self, object: &Value, key: &str, value: Value) -> bool;
     /// Call a method on a host object.
@@ -167,6 +174,16 @@ pub trait Context {
     fn pump_event_loop(&self) -> Option<Value> {
         None
     }
+    /// Report an error no script can catch: one thrown out of a microtask, a
+    /// timer callback or a listener. A host records it (browser console) so the
+    /// page's own failure to start is visible instead of silent.
+    fn report_error(&self, message: &str) {
+        let _ = message;
+    }
+    /// Settle host work that a microtask can create: a DOM render inserts
+    /// custom elements whose constructor and `connectedCallback` must still
+    /// run, exactly as a browser upgrades them when they are inserted.
+    fn settle_host(&self, _it: &mut Interpreter) {}
     /// Host factory used by `new` on a registered custom element class.
     fn create_element(&self, _tag: &str) -> Option<Value> { None }
     /// The propagation path of a host node: the node first, then each ancestor
@@ -237,6 +254,14 @@ pub struct Interpreter<'a> {
     microtasks: std::collections::VecDeque<Microtask>,
     /// Current module's export object, when evaluating a module.
     module_exports: Option<Value>,
+    /// Evaluated modules for this interpreter: url -> exports object.
+    ///
+    /// Per interpreter, not per thread: two documents on one thread (a
+    /// throwaway probe page and the page under test, or two tabs of an
+    /// embedder) must not share a namespace, or the second document reuses
+    /// the first document's module scopes and with them its `global`
+    /// bindings — timers and `requestAnimationFrame` included.
+    module_cache: std::cell::RefCell<std::collections::HashMap<String, Value>>,
     /// M9 profiling counters.
     profile: Profile,
     /// M9 monomorphic inline cache: last (object, key) -> value.
@@ -271,6 +296,14 @@ pub struct Interpreter<'a> {
     current_module_rc: Option<Rc<str>>,
     /// Remaining interpreter steps (synchronous-loop watchdog).
     step_budget: u64,
+    /// Set while an async function body runs as a coroutine: `await` suspends
+    /// there instead of blocking the interpreter.
+    pub(crate) await_suspends: bool,
+    /// Set while the host settles deferred work after a microtask drain.
+    pub(crate) settling_host: bool,
+    /// Set while the async driver pumps the host loop after a suspension, so a
+    /// nested async call inside a pumped callback does not pump again.
+    pub(crate) pumping_async: bool,
     /// A rejected promise awaiting resurfaces here so `try/catch` can see it.
     pending_throw: Option<Value>,
     /// The global `eval` function. A call spelled `eval(...)` compares the
@@ -326,11 +359,6 @@ thread_local! {
     static SYMBOL_WELL_KNOWN: std::cell::RefCell<std::collections::HashMap<String, (u64, Option<Rc<str>>)>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     pub(crate) static GETTER_DEPTH: std::cell::Cell<u32> = std::cell::Cell::new(0);
-    /// Module evaluation cache: url -> exports object. Inserted *before* the
-    /// body runs so circular imports see the (partial) namespace instead of
-    /// recursing forever.
-    pub(crate) static MODULE_CACHE: std::cell::RefCell<std::collections::HashMap<String, Value>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
     /// The callee expression of the `Expr::Call` currently being evaluated, so
     /// error traces report the real callee rather than a stale `LAST_CALLEE`.
     pub(crate) static CURRENT_CALLEE: std::cell::RefCell<Option<String>> =
@@ -374,6 +402,7 @@ impl<'a> Interpreter<'a> {
             stack_floor: stack::floor(),
             microtasks: std::collections::VecDeque::new(),
             module_exports: None,
+            module_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             profile: Profile::default(),
             ic: None,
             current_module: None,
@@ -385,6 +414,9 @@ impl<'a> Interpreter<'a> {
             call_stack: Vec::new(),
             current_module_rc: None,
             step_budget: u64::MAX,
+            await_suspends: false,
+            settling_host: false,
+            pumping_async: false,
             pending_throw: None,
             builtin_eval: None,
             thrown_values: Vec::new(),

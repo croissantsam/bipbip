@@ -32,13 +32,7 @@ impl<'a> Interpreter<'a> {
                     match e {
                         Some(Expr::Spread(inner)) => {
                             let v = self.eval(inner, env)?;
-                            if let Value::Object(o) = &v {
-                                if o.borrow().is_array {
-                                    out.extend(o.borrow().elements.clone());
-                                    continue;
-                                }
-                            }
-                            out.push(v);
+                            out.extend(crate::runtime::objects::spread_values(&v));
                         }
                         Some(e) => out.push(self.eval(e, env)?),
                         None => out.push(Value::Undefined),
@@ -95,22 +89,52 @@ impl<'a> Interpreter<'a> {
             }
             Expr::Function {
                 name,
+                is_method,
                 params,
                 body,
                 async_,
                 generator,
-            } => Ok(Value::Function(crate::runtime::gc::function(Function::User {
-                name: name.as_ref().map(|n| std::rc::Rc::from(n.as_str())),
-                params: std::rc::Rc::new(params.clone()),
-                body: Rc::new(body.clone()),
-                closure: env.clone(),
-                // Regular function expressions have dynamic `this` (determined
-                // by the call site), like declarations. Only arrows capture
-                // lexical `this`.
-                this: None,
-                async_: *async_,
-                generator: *generator,
-            }))),
+            } => {
+                // A named function expression binds its own name in a scope
+                // between the function and its closure: `(function f() {
+                // return f; })` can call itself and the name is not visible
+                // outside. A declaration (`Stmt::FunctionDecl`) defines the
+                // name where it is declared instead, so only this path adds
+                // the extra scope.
+                // A method is not a named function expression: `{ c() {
+                // return c; } }` reads the enclosing `c`. Binding the method
+                // name in a scope of its own made the minified Svelte bundle's
+                // `let c` unreachable from inside its own method `c()`, so a
+                // todo item appended a *function* instead of its `<div>`.
+                let closure = match name {
+                    Some(n) if !*is_method => {
+                        let scope = Scope::new(Some(env.clone()));
+                        scope
+                            .borrow_mut()
+                            .define(n.clone(), Value::Undefined);
+                        scope
+                    }
+                    Some(_) | None => env.clone(),
+                };
+                let f = Value::Function(crate::runtime::gc::function(Function::User {
+                    name: name.as_ref().map(|n| std::rc::Rc::from(n.as_str())),
+                    params: std::rc::Rc::new(params.clone()),
+                    body: Rc::new(body.clone()),
+                    closure: closure.clone(),
+                    // Regular function expressions have dynamic `this`
+                    // (determined by the call site), like declarations. Only
+                    // arrows capture lexical `this`.
+                    this: None,
+                    async_: *async_,
+                    generator: *generator,
+                }));
+                if let Some(n) = name {
+                    if !*is_method {
+                        closure.borrow_mut().define(n.clone(), f.clone());
+                    }
+                }
+                Ok(f)
+            }
             Expr::Arrow {
                 params,
                 body,
@@ -199,8 +223,7 @@ impl<'a> Interpreter<'a> {
                 if *op == BinaryOp::Add {
                     return self.add_values(&l, &r);
                 }
-                let (l, r) = operator_operands(*op, &l, &r);
-                Ok(apply_binary(*op, &l, &r))
+                self.binary_values(*op, &l, &r)
             }
             Expr::Comma(left, right) => {
                 self.eval(left, env)?;
@@ -392,6 +415,31 @@ impl<'a> Interpreter<'a> {
                 v
             }
             Expr::OptionalCall { callee, args, .. } => {
+                // `a?.b?.(x)` is still a method call: `a` is `this`, exactly as
+                // in `a.b(x)`. Without the receiver a host method (`?.(…)` on
+                // `addEventListener`) or a class method sees `undefined`.
+                if let Expr::Member { object, property, computed }
+                | Expr::OptionalChain { object, property, computed } = callee.as_ref()
+                {
+                    let this = self.eval(object, env)?;
+                    if matches!(this, Value::Undefined | Value::Null) {
+                        return Ok(Value::Undefined);
+                    }
+                    let key = self.member_key(property, *computed, env)?;
+                    let mut argv = Vec::new();
+                    for a in args {
+                        self.eval_arg(a, env, &mut argv)?;
+                    }
+                    if let Some(r) = self.ctx.call_method(&this, &key, argv.clone()) {
+                        self.drain_mutation_callbacks();
+                        return r;
+                    }
+                    let f = self.get_member(&this, &key)?;
+                    if matches!(f, Value::Undefined | Value::Null) {
+                        return Ok(Value::Undefined);
+                    }
+                    return self.call_with_this(this, f, argv);
+                }
                 let f = self.eval(callee, env)?;
                 if matches!(f, Value::Undefined | Value::Null) {
                     return Ok(Value::Undefined);
@@ -402,9 +450,13 @@ impl<'a> Interpreter<'a> {
             }
             Expr::New { callee, args } => {
                 let f = self.eval(callee, env)?;
+                // `new C(...deps)` splices the array the way a call does:
+                // Angular builds every service with `new Klass(...ju(deps))`,
+                // and a spread read as one argument leaves the constructor
+                // with no dependencies at all.
                 let mut argv = Vec::new();
                 for a in args {
-                    argv.push(self.eval(a, env)?);
+                    self.eval_arg(a, env, &mut argv)?;
                 }
                 self.construct(f, argv)
             }
@@ -437,13 +489,7 @@ impl<'a> Interpreter<'a> {
     pub(crate)     fn eval_arg(&mut self, a: &Expr, env: &Env, out: &mut Vec<Value>) -> Result<()> {
         if let Expr::Spread(inner) = a {
             let v = self.eval(inner, env)?;
-            if let Value::Object(o) = &v {
-                if o.borrow().is_array {
-                    out.extend(o.borrow().elements.iter().cloned());
-                    return Ok(());
-                }
-            }
-            out.push(v);
+            out.extend(crate::runtime::objects::spread_values(&v));
         } else {
             out.push(self.eval(a, env)?);
         }
@@ -484,11 +530,35 @@ impl<'a> Interpreter<'a> {
 
     pub(crate)     fn instanceof_value(&self, l: &Value, r: &Value) -> bool {
         let target = self.ctor_prototype(r).unwrap_or_else(|| r.clone());
-        let Value::Object(obj) = l else { return false };
-        let mut cur = self.prototype_of(obj);
-        while let Value::Object(p) = cur {
-            if Value::Object(p.clone()).strict_eq(&target) { return true; }
-            cur = self.prototype_of(&p);
+        // A function value is an object too: its chain starts at its parent
+        // class (when it has one) and continues through `Function.prototype`,
+        // so `f instanceof Function` and `f instanceof Object` hold. Without
+        // this, Angular's DI reads a class provider as "not a function" and
+        // throws NG0204 for every service with a constructor argument.
+        let mut cur = match l {
+            Value::Object(obj) => self.prototype_of(obj),
+            Value::Function(f) => match super::proto::fn_static_parent(f) {
+                Some(parent) => parent,
+                None => match self.function_prototype() {
+                    Some(p) => p,
+                    None => return false,
+                },
+            },
+            _ => return false,
+        };
+        for _ in 0..1000 {
+            if cur.strict_eq(&target) { return true; }
+            cur = match cur {
+                Value::Object(p) => self.prototype_of(&p),
+                Value::Function(f) => match super::proto::fn_static_parent(&f) {
+                    Some(parent) => parent,
+                    None => match self.function_prototype() {
+                        Some(p) => p,
+                        None => return false,
+                    },
+                },
+                _ => return false,
+            };
         }
         false
     }
