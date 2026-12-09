@@ -13,6 +13,16 @@ impl<'a> Interpreter<'a> {
                 let n = match &**f {
                     Function::User { params, .. } => params.len(),
                     Function::Native(_) => 0,
+                    Function::Bound { target, args, .. } => {
+                        let inner = match target {
+                            Value::Function(t) => match &**t {
+                                Function::User { params, .. } => params.len(),
+                                _ => 0,
+                            },
+                            _ => 0,
+                        };
+                        inner.saturating_sub(args.len())
+                    }
                 };
                 Ok(Value::Number(n as f64))
             }
@@ -20,6 +30,16 @@ impl<'a> Interpreter<'a> {
                 let name = match &**f {
                     Function::User { name, .. } => name.as_ref().map(|s| s.to_string()).unwrap_or_default(),
                     Function::Native(_) => String::new(),
+                    Function::Bound { target, .. } => match target {
+                        Value::Function(t) => match &**t {
+                            Function::User { name, .. } => format!(
+                                "bound {}",
+                                name.as_ref().map(|s| s.to_string()).unwrap_or_default()
+                            ),
+                            _ => "bound ".to_string(),
+                        },
+                        _ => "bound ".to_string(),
+                    },
                 };
                 Ok(Value::string(name))
             }
@@ -54,12 +74,11 @@ impl<'a> Interpreter<'a> {
                     move |_it, _t, args| {
                         let bound_this = args.first().cloned().unwrap_or(Value::Undefined);
                         let bound_args: Vec<Value> = args.iter().skip(1).cloned().collect();
-                        let f = f.clone();
-                        Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it2, _t2, rest| {
-                            let mut all = bound_args.clone();
-                            all.extend(rest.iter().cloned());
-                            it2.invoke(bound_this.clone(), Value::Function(f.clone()), all)
-                        })))))
+                        Ok(Value::Function(crate::runtime::gc::function(Function::Bound {
+                            target: Value::Function(f.clone()),
+                            this: bound_this,
+                            args: bound_args,
+                        })))
                     },
                 )))));
             }

@@ -127,6 +127,7 @@ impl<'a> Interpreter<'a> {
                     this: None,
                     async_: *async_,
                     generator: *generator,
+                    strict: crate::runtime::body_is_strict(&body),
                 }));
                 if let Some(n) = name {
                     if !*is_method {
@@ -152,6 +153,8 @@ impl<'a> Interpreter<'a> {
                     this: self.this.clone(),
                     async_: *async_,
                     generator: false,
+                    // An arrow never rebinds `this`; the flag is unused.
+                    strict: true,
                 })))
             }
             // A generator body is run by the resumable executor in

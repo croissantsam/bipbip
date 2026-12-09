@@ -534,6 +534,7 @@ impl<'a> Interpreter<'a> {
                     this: None,
                     async_: *async_,
                     generator: *generator,
+                    strict: body_is_strict(body),
                 }));
                 env.borrow_mut().define(name.clone(), f);
                 Ok(Completion::Normal)
@@ -676,6 +677,7 @@ impl<'a> Interpreter<'a> {
                     this: None,
                     async_: *async_,
                     generator: *generator,
+                    strict: body_is_strict(body),
                 }));
                 env.borrow_mut().define(name.clone(), f);
                 // Do not recurse into the body: its `var`s belong to the

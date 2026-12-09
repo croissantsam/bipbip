@@ -17,8 +17,53 @@ impl<'a> Interpreter<'a> {
         self.call_with_this(Value::Undefined, f, args)
     }
 
+    /// The realm's global object: what a sloppy-mode call with no receiver
+    /// uses as `this`. In a browser that is the page's or the frame's `window`.
+    pub(crate) fn global_this_value(&self) -> Value {
+        {
+            let g = self.global.borrow();
+            if let Some(v) = g.get("globalThis").or_else(|| g.get("window")) {
+                return v;
+            }
+        }
+        self.ctx
+            .get_global("globalThis")
+            .or_else(|| self.ctx.get_global("window"))
+            .unwrap_or(Value::Undefined)
+    }
+
     pub(crate)     fn call_with_this(&mut self, this: Value, f: Value, args: Vec<Value>) -> Result<Value> {
         self.profile.calls += 1;
+        // A sloppy function called with no receiver gets the global object as
+        // `this`; a strict one keeps `undefined`. Bundles depend on this: this
+        // app's webpack bootstrap publishes its runtime through `this`.
+        if crate::debug_flag!("SF_DEBUG_WINTHIS") {
+            let is_win = match &this {
+                Value::Object(o) => matches!(o.borrow().get("__isWindow"), Some(Value::Bool(true))),
+                _ => false,
+            };
+            if is_win {
+                let kind = match &f {
+                    Value::Function(func) => match func.as_ref() {
+                        Function::User { name, params, .. } => format!("user {:?}/{}", name, params.len()),
+                        Function::Native(_) => "native".to_string(),
+                        Function::Bound { .. } => "bound".to_string(),
+                    },
+                    other => format!("other {}", other.type_of()),
+                };
+                let stack = self.stack_trace(6);
+                eprintln!("WINTHIS2 callee={} stack=[{}]", kind, stack);
+            }
+        }
+        let this = match &f {
+            Value::Function(func) if matches!(this, Value::Undefined | Value::Null) => {
+                match func.as_ref() {
+                    Function::User { strict: false, .. } => self.global_this_value(),
+                    _ => this,
+                }
+            }
+            _ => this,
+        };
         // Host method on a non-function value?
         match &f {
             Value::Function(func) => match func.as_ref() {
@@ -27,6 +72,15 @@ impl<'a> Interpreter<'a> {
                 // and no user frame counts those. Refuse at the stack floor so a
                 // run-away chain becomes the browser's RangeError, not an abort.
                 Function::Native(nf) => nf(self, this, args),
+                // A bound function: the bound `this` and leading arguments
+                // apply, and the target runs as usual.
+                Function::Bound { target, this: bound_this, args: bound_args } => {
+                    let mut all = bound_args.clone();
+                    all.extend(args);
+                    let t = target.clone();
+                    let bt = bound_this.clone();
+                    self.call_with_this(bt, t, all)
+                }
                 // Calling a `function*` only builds the generator: parameters
                 // are bound and declarations hoisted, but no body statement
                 // runs until the first `.next()`.
@@ -38,6 +92,7 @@ impl<'a> Interpreter<'a> {
                     this: bound_this,
                     async_,
                     generator: true,
+                    ..
                 } => {
                     if *async_ {
                         return Err(Error::new(
@@ -267,6 +322,16 @@ impl<'a> Interpreter<'a> {
                 return self.invoke(Value::Undefined, trap, vec![target, Value::array(args)]);
             }
             return self.construct(target, args);
+        }
+        // `new` on a bound function constructs the target: the bound `this` is
+        // ignored, and the instance's prototype is the target's.
+        if let Value::Function(func) = &f {
+            if let Function::Bound { target, args: bound_args, .. } = func.as_ref() {
+                let mut all = bound_args.clone();
+                all.extend(args);
+                let t = target.clone();
+                return self.construct(t, all);
+            }
         }
         // `new` on a user function: fresh `this` object linked to the
         // constructor's `.prototype` (prototype chain for methods).

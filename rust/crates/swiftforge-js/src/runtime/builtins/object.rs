@@ -86,7 +86,16 @@ fn define_one(it: &mut Interpreter<'_>, obj: &Value, key: &str, desc: &Value) {
                     set_fn_getter(f, key, g.clone());
                 }
             } else if let Some(v) = d.get("value") {
-                set_fn_prop(f, key, v.clone());
+                // `F.prototype = obj` and
+                // `Object.defineProperty(F, "prototype", {value: obj})` must
+                // reach the same slot: Babel's `_inherits` defines a class's
+                // prototype this way, and `new F()`/`instanceof` read it from
+                // the function table, not from the statics.
+                if key == "prototype" && matches!(v, Value::Object(_) | Value::Function(_)) {
+                    crate::runtime::fn_proto_set(f, v.clone());
+                } else {
+                    set_fn_prop(f, key, v.clone());
+                }
             }
         }
     }

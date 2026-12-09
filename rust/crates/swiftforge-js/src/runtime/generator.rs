@@ -646,6 +646,7 @@ fn exec_stmt(interp: &mut Interpreter, stmt: &Stmt, env: &Env, k: GenSK, h: GenH
                 this: None,
                 async_: *async_,
                 generator: *generator,
+                strict: crate::runtime::body_is_strict(body),
             }));
             env.borrow_mut().define(name.clone(), f);
             k(interp)

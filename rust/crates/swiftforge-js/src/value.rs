@@ -349,6 +349,19 @@ pub enum Function {
         /// `function*`: calling it builds a resumable generator object instead
         /// of running the body (see `runtime/generator.rs`).
         generator: bool,
+        /// The function is strict (`"use strict"` or defined in a module), so
+        /// a call with no receiver keeps `this` undefined instead of replacing
+        /// it with the global object.
+        strict: bool,
+    },
+    /// `Function.prototype.bind`: the target, the `this` it is bound to and the
+    /// leading arguments. A plain call uses the bound `this`; `new` ignores it
+    /// and constructs the target, so `new Bound()` is an instance of the target
+    /// and its prototype chain is the target's.
+    Bound {
+        target: Value,
+        this: Value,
+        args: Vec<Value>,
     },
 }
 
@@ -466,6 +479,7 @@ impl Value {
             Value::Function(f) => match f.as_ref() {
                 Function::Native(_) => "function () { [native code] }".into(),
                 Function::User { .. } => "function".into(),
+                Function::Bound { .. } => "function () { [native code] }".into(),
             },
             Value::Promise(_) => "[object Promise]".into(),
         }

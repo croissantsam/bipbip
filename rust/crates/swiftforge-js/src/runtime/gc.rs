@@ -218,6 +218,13 @@ impl Slot {
                 if let Function::User { closure, .. } = &**rc {
                     out.push(NodeId::of_env(closure));
                 }
+                if let Function::Bound { target, this, args } = &**rc {
+                    push_value(target, out, limit);
+                    push_value(this, out, limit);
+                    for a in args {
+                        push_value(a, out, limit);
+                    }
+                }
                 // Statics, accessors and the prototype object live in the
                 // address-keyed table in `proto.rs`; they are owned by the
                 // function and die with it (`Drop for Function` removes the

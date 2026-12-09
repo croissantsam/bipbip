@@ -526,6 +526,7 @@ impl<'a> Interpreter<'a> {
                 Some(Stmt::FunctionDecl { params, body, .. }) => (params, body),
                 _ => return Err(Error::new("Function: failed to parse body")),
             };
+            let strict = crate::runtime::body_is_strict(&body);
             let f = Value::Function(crate::runtime::gc::function(Function::User {
                 name: None,
                 params,
@@ -534,6 +535,7 @@ impl<'a> Interpreter<'a> {
                 this: None,
                 async_: false,
                 generator: false,
+                strict,
             }));
             Ok(f)
         }))));
@@ -558,11 +560,11 @@ impl<'a> Interpreter<'a> {
             set("bind", Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_it, target, a| {
                 let bound_this = a.first().cloned().unwrap_or(Value::Undefined);
                 let bound_args: Vec<Value> = a.iter().skip(1).cloned().collect();
-                Ok(Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |it2, _t2, rest| {
-                    let mut all = bound_args.clone();
-                    all.extend(rest.iter().cloned());
-                    it2.invoke(bound_this.clone(), target.clone(), all)
-                })))))
+                Ok(Value::Function(crate::runtime::gc::function(Function::Bound {
+                    target,
+                    this: bound_this,
+                    args: bound_args,
+                })))
             }))))); 
         }
     }

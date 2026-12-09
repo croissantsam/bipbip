@@ -142,6 +142,20 @@ pub(crate) fn enclosing_var_scope(env: &Env) -> Env {
 }
 
 /// A host context: callbacks the embedder (DOM layer) provides.
+/// True when a function body opens with a `"use strict"` directive. Such a
+/// function keeps `this` undefined on a call with no receiver; a sloppy one
+/// gets the global object, as every browser does.
+pub(crate) fn body_is_strict(body: &[crate::ast::Stmt]) -> bool {
+    for s in body {
+        match s {
+            crate::ast::Stmt::Expr(crate::ast::Expr::String(d)) if d == "use strict" => return true,
+            crate::ast::Stmt::Expr(crate::ast::Expr::String(_)) => continue,
+            _ => return false,
+        }
+    }
+    false
+}
+
 pub trait Context {
     /// Get a global by name (e.g. "document", "window", "console").
     fn get_global(&self, name: &str) -> Option<Value>;

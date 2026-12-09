@@ -498,6 +498,11 @@ impl Parser {
     pub(crate) fn parse_block_body(&mut self) -> Result<Vec<Stmt>> {
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut body = Vec::new();
+        // Strict code (a module) is marked on every body it contains, so a
+        // function keeps `this` undefined when it is called with no receiver.
+        if self.strict {
+            body.push(Stmt::Expr(Expr::String("use strict".to_string())));
+        }
         while *self.peek() != TokenKind::RBrace && *self.peek() != TokenKind::Eof {
             body.push(self.parse_stmt()?);
         }

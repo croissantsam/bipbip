@@ -95,7 +95,7 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate)     fn eval_module(&mut self, source: &str) -> Result<Value> {
-        let program = crate::parser::parse(source)?;
+        let program = crate::parser::parse_module(source)?;
         let exports = Value::object();
         let prev = self.module_exports.replace(exports.clone());
         let env = Scope::frame(Some(self.global.clone()));
@@ -123,7 +123,7 @@ impl<'a> Interpreter<'a> {
             .insert(url.to_string(), exports.clone());
         let prev = self.module_exports.replace(exports.clone());
         let env = Scope::frame(Some(self.global.clone()));
-        let program = crate::parser::parse(source)?;
+        let program = crate::parser::parse_module(source)?;
         self.hoist(&program.body, &env);
         let mut err = None;
         for stmt in &program.body {
