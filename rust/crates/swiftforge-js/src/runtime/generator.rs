@@ -2062,7 +2062,7 @@ fn set_object_literal_prop(
     // A computed or accessor key is the pair `[key, value]`. The key goes
     // through `ToPropertyKey` *before* the target is borrowed: that call runs
     // user code (`toString`), which may touch the object being built.
-    if key == "\u{0}computed" || key == "\u{0}getter" {
+    if key == "\u{0}computed" || key == "\u{0}getter" || key == "\u{0}setter" {
         let Value::Object(pair) = &val else { return Ok(()) };
         let elems = pair.borrow().elements.clone();
         if elems.len() != 2 {
@@ -2070,10 +2070,12 @@ fn set_object_literal_prop(
         }
         let k = it.property_key(&elems[0])?;
         let mut o = obj.as_object().borrow_mut();
-        if key == "\u{0}computed" {
-            o.set(&k, elems[1].clone());
-        } else {
+        if key == "\u{0}getter" {
             o.set_accessor(&k, elems[1].clone());
+        } else if key == "\u{0}setter" {
+            o.set_setter(&k, elems[1].clone());
+        } else {
+            o.set(&k, elems[1].clone());
         }
         return Ok(());
     }

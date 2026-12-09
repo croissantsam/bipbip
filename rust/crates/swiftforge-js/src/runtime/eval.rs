@@ -74,10 +74,12 @@ impl<'a> Interpreter<'a> {
                             let elems = pair.borrow().elements.clone();
                             if elems.len() == 2 {
                                 let key = self.property_key(&elems[0])?;
+                                let mut o = obj.as_object().borrow_mut();
                                 if k == "\u{0}getter" {
-                                    obj.as_object().borrow_mut().set_accessor(&key, elems[1].clone());
+                                    o.set_accessor(&key, elems[1].clone());
+                                } else {
+                                    o.set_setter(&key, elems[1].clone());
                                 }
-                                // Setters aren't modeled; ignore (documented gap).
                             }
                         }
                     } else {
