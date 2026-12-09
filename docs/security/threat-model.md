@@ -166,8 +166,11 @@ nonces/hashes and HSTS. Treat it as untrusted-input research software.
   the reason for the kill is shown on the crash page and in the shell. CPU is
   bounded both here and inside the renderer by its synchronous step and
   event-loop budgets.
-- Reference-counted JS memory (no GC) — long-running pages can grow unbounded
-  within the node cap; cycles leak.
+- JavaScript memory is reference-counted, with a bounded trial-deletion cycle
+  collector (ADR 0042). Cycles wider than the collection window, and anything
+  held by an edge the collector does not enumerate (native closures, host
+  tables, a suspended generator), are reclaimed only by an explicit full pass,
+  so a long-running page can still grow toward the node cap.
 - Parsers are subsets; fuzzing is not yet wired (planned: HTML/CSS/JS/URL).
 - No certificate pinning and no HSTS yet; mixed content is blocked (see above).
 - `Referrer-Policy` is read from the response header and, only when no header

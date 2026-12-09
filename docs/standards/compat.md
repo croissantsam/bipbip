@@ -11,9 +11,9 @@ Beyond the probes, two real applications run unmodified through the engine:
 - **Croissant** (React 19 + TanStack Start): home/contact/explore/stack render
   real content (see `STREAMING_HYDRATION_STATUS.md`,
   `swiftforge-bench/tests/croissant_render.rs`).
-- **Speedometer 3.1**: the real `BenchmarkRunner` executes; 3 of 20 non-disabled
-  suites complete (TodoMVC-JavaScript-ES5, ES6-Webpack-Complex-DOM,
-  WebComponents). No full score is claimed.
+- **Speedometer 3.1**: the real `BenchmarkRunner` executes; 6 of 20 non-disabled
+  suites complete (TodoMVC-JavaScript-ES5, ES6-Webpack-Complex-DOM, Backbone,
+  jQuery, Editor-TipTap, Charts-observable-plot). No full score is claimed.
 
 ## Capability matrix (tested against the current engine)
 
@@ -59,8 +59,8 @@ Beyond the probes, two real applications run unmodified through the engine:
 | `contenteditable`, `selectionStart`/`setSelectionRange` | editors (CodeMirror, TipTap), any text editing |
 | Canvas 2D / WebGL | chart libraries, games, design tools |
 | `Intl` locale data and time zones (only `en`/`fr` tables; dates always UTC) | localized dates/numbers, some UI libraries |
-| GC | long-running pages, tab stability |
-| CSS transitions and `z-index`/stacking | animated/modal UI |
+| Tracing/generational GC (only a cycle collector exists) | long-running pages, tab stability |
+| CSS transitions | animated UI (`z-index`/stacking works; see `css.md`) |
 | `object-fit`, `filter`, `backdrop-filter` | image/video layouts, modern design systems |
 
 ## Per-framework notes
@@ -76,8 +76,8 @@ Beyond the probes, two real applications run unmodified through the engine:
   DOM are implemented, so Lit suites are no longer blocked on the DOM layer.
 - **jQuery**: bundles load against a minimal stub; a full selector engine and
   the jQuery API surface are not provided.
-- **Web Components**: TodoMVC-WebComponents is one of the three suites that
-  completes.
+- **Web Components**: TodoMVC-WebComponents does not complete yet — its items
+  live in shadow roots and the suite's own lookup answers empty.
 
 ## Reproducing
 

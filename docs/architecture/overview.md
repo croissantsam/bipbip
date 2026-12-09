@@ -15,14 +15,20 @@ SwiftForge Engine (Rust)
   ├── swiftforge-dom    Arena DOM
   ├── swiftforge-html   HTML tokenizer + tree builder
   ├── swiftforge-css    CSS tokenizer/parser, selectors, cascade
-  ├── swiftforge-js     JS lexer, parser, AST, interpreter
+  ├── swiftforge-js     JS lexer, parser, AST, interpreter, cycle collector
   ├── swiftforge-layout Block-flow layout + text wrapping
   ├── swiftforge-text   Shaping/measurement abstraction
   ├── swiftforge-display Display list
   ├── swiftforge-render Software RGBA rasterizer
   ├── swiftforge-page   End-to-end pipeline + navigation
   ├── swiftforge-webapi DOM bindings, events, timers, event loop
-  └── swiftforge-net    HTTP/HTTPS fetcher (trait + mock + ureq)
+  ├── swiftforge-net    HTTP/HTTPS fetcher (trait + mock + ureq)
+  ├── swiftforge-origin Origin/site identity and normalization
+  ├── swiftforge-ipc    Browser ↔ renderer message protocol and framing
+  ├── swiftforge-browser Browser-side renderer session (spawn, frames, crash)
+  ├── swiftforge-renderer The renderer process binary
+  ├── swiftforge-oracle Differential raster oracle (tiny-skia)
+  └── swiftforge-bench  Microbenchmarks, Speedometer harness, site probes
           │
           ▼
 Software rendering backend (Metal planned)
@@ -47,14 +53,18 @@ Software rendering backend (Metal planned)
   drawn by the shell; the deterministic built-in shaper keeps the engine
   headless.
 - JavaScript is a tree-walking interpreter with a microtask queue, ES modules and
-  async/await (pumped event loop), an inline cache and a profiler; no GC tracing
-  and no JIT yet.
+  async/await (pumped event loop), an inline cache and a profiler. Memory is
+  reference-counted plus a bounded trial-deletion cycle collector (ADR 0042):
+  cycles wider than the collection window are only reclaimed by an explicit full
+  pass. There is no tracing heap and no JIT yet.
 - Networking uses a `Fetcher` trait with `MockFetcher` (tests) and
   `UreqFetcher` (production, ureq 3 + rustls, gzip); cookies carry
   `Secure`/`HttpOnly`/`SameSite` and quotas.
 - Speedometer 3.1 runs through the real harness but remains compatibility-gated:
-  3 of 20 suites complete and no official score is claimed. The tests skip when
-  the `/tmp/speedo` mirror is absent.
+  6 of 20 suites complete (TodoMVC JavaScript-ES5, ES6-Webpack, Backbone and
+  jQuery, Editor-TipTap, Charts-observable-plot) and no official score is
+  claimed. The tests skip when the `/tmp/speedo` mirror is absent. Per-pass
+  detail is in `docs/performance/speedometer-run.md`.
 - The engine renders the real **Croissant** app (React 19 + TanStack Start): home,
   contact, explore and stack pages paint real content (see
   `STREAMING_HYDRATION_STATUS.md`).

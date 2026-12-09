@@ -11,7 +11,8 @@ Status: **M0–M10 complete, plus a sizeable post-M10 body of work.** The engine
 parses HTML, resolves CSS (cascade, custom properties, flex, grid, tables,
 sticky/absolute positioning, borders/shadows/outlines, `::before`/`::after`,
 `@media`, `@keyframes`), runs a tree-walking JavaScript interpreter with ES
-modules, promises and async/await, loads HTTP/HTTPS with cookies and gzip,
+modules, promises and async/await and a reference-counting cycle collector
+(ADR 0042), loads HTTP/HTTPS with cookies and gzip,
 decodes PNG/JPEG/GIF plus SVG, and paints a software RGBA frame with platform
 text metrics (ADR 0011). M6 compatibility probes, the M7 reproducible
 Speedometer harness (compatibility-gated, no faked scores), the M8 rule-index
@@ -27,7 +28,9 @@ policy and per-renderer resource limits are open (see
 
 Recent: the engine renders the real **Croissant** app (React 19 + TanStack
 Start) — home, contact, explore and stack pages paint real content (see
-`STREAMING_HYDRATION_STATUS.md`).
+`STREAMING_HYDRATION_STATUS.md`) — and 6 of the 20 Speedometer 3.1 suites
+complete with real timings (see `docs/performance/speedometer-run.md`). No
+full Speedometer score is claimed.
 
 The capability matrices are kept in step with the code:
 `docs/standards/css.md`, `js.md`, `layout.md`, `html.md`, `networking.md`,
@@ -127,6 +130,7 @@ See `docs/architecture/overview.md`. Major design decisions are recorded in
 - `swiftforge-renderer` — the renderer process binary (engine behind the IPC protocol).
 - `swiftforge-oracle` — differential raster oracle (tiny-skia) for painted shapes.
 - `swiftforge-bench` — microbenchmarks, Speedometer harness, real-site probes.
+- `swiftforge-test-support` — capability probes shared by the compatibility tests.
 
 ## License
 

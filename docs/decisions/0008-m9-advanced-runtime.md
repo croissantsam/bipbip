@@ -24,6 +24,9 @@ JIT until the VM is mature (per the instruction).
 - **GC**: retained Rc/arena ownership (no tracing GC). A tracing/generational
   collector is deferred — correctness and measurable benefit first; the current
   model has no finalizers and no GC pauses to measure.
+  > Superseded in part by ADR 0042: a bounded trial-deletion cycle collector now
+  > reclaims unreachable cycles on top of reference counting. There is still no
+  > tracing heap and no finalizer.
 - **Optimization tiers / JIT**: explicitly deferred. No native codegen. The gate
   (per instruction) is a correct, measured VM with workload baselines, which M7
   established.
@@ -34,7 +37,8 @@ JIT until the VM is mature (per the instruction).
   counters make bottlenecks visible without external tools.
 - The IC is intentionally minimal (1 entry); polymorphic sites fall back to the
   map lookup. No shape/hidden-class system yet.
-- Memory management remains reference-counted; no GC tuning is claimed.
+- Memory management remains reference-counted (plus the cycle collector of
+  ADR 0042); no GC tuning is claimed.
 
 ## Verification
 

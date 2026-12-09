@@ -17,6 +17,10 @@ strategy) for a research browser that is explicitly not yet production-secure.
   History navigation reloads without corrupting the forward list (save/restore).
 - **Bookmarks**: a simple in-memory `(title,url)` store on the engine with
   `sf_engine_add_bookmark` / `sf_engine_bookmark_count`. No persistence yet.
+  > Update (2026-12-07): the engine-side bookmark symbols were removed. The
+  > shell's `BookmarksStore` (`macos/Shell/BookmarksStore.swift`) is now the
+  > single source of truth and persists the list as JSON in
+  > `~/Library/Application Support/SwiftForge/bookmarks.json`.
 - **Shell UI**: back/forward buttons wired and enabled/disabled from history
   state; status bar shows M10.
 - **Security hardening**:
