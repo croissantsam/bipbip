@@ -1,7 +1,7 @@
 //! CSS gradient parsing and sampling.
 //!
 //! Supports `linear-gradient()` and `radial-gradient()` (plus their repeating
-//! forms, which paint like the plain ones), several comma-separated
+//! forms, whose stop range tiles along the gradient line), several comma-separated
 //! `background-image` layers, and stops written with hex, `transparent`,
 //! `rgb()`, `hsl()`, `oklch()`/`oklab()` colors, percentages and positions.
 
@@ -29,13 +29,16 @@ pub enum GradientKind {
 pub struct Gradient {
     pub kind: GradientKind,
     pub stops: Vec<ColorStop>,
+    /// `repeating-linear-gradient()` / `repeating-radial-gradient()`: the
+    /// stop range repeats along the gradient line instead of ending there.
+    pub repeating: bool,
 }
 
 impl Gradient {
     /// Sample the gradient at normalized box coordinates `u`/`v` (0–1).
     /// Returns straight sRGB 0–255 plus alpha.
     pub fn sample(&self, u: f32, v: f32) -> [f32; 4] {
-        let t = match self.kind {
+        let mut t = match self.kind {
             GradientKind::Linear { angle } => {
                 let (sin, cos) = angle.to_radians().sin_cos();
                 let (dx, dy) = (sin, -cos);
@@ -52,6 +55,17 @@ impl Gradient {
                 (dx * dx + dy * dy).sqrt()
             }
         };
+        if self.repeating {
+            // The span between the first and last stop is one tile; a sample
+            // outside it wraps back into it, which is what makes a repeating
+            // gradient repeat instead of ending on its last colour.
+            let first = self.stops.first().map(|s| s.pos).unwrap_or(0.0);
+            let last = self.stops.last().map(|s| s.pos).unwrap_or(1.0);
+            let span = last - first;
+            if span > 1e-6 {
+                t = first + (t - first).rem_euclid(span);
+            }
+        }
         self.color_at(t)
     }
 
@@ -105,14 +119,14 @@ pub fn has_gradient(text: &str) -> bool {
 fn parse_layer(layer: &str) -> Option<Gradient> {
     let layer = layer.trim();
     let lower = layer.to_ascii_lowercase();
-    let (prefix, radial) = if lower.starts_with("repeating-linear-gradient(") {
-        ("repeating-linear-gradient(", false)
+    let (prefix, radial, repeating) = if lower.starts_with("repeating-linear-gradient(") {
+        ("repeating-linear-gradient(", false, true)
     } else if lower.starts_with("repeating-radial-gradient(") {
-        ("repeating-radial-gradient(", true)
+        ("repeating-radial-gradient(", true, true)
     } else if lower.starts_with("linear-gradient(") {
-        ("linear-gradient(", false)
+        ("linear-gradient(", false, false)
     } else if lower.starts_with("radial-gradient(") {
-        ("radial-gradient(", true)
+        ("radial-gradient(", true, false)
     } else {
         return None;
     };
@@ -121,11 +135,13 @@ fn parse_layer(layer: &str) -> Option<Gradient> {
     }
     let inner = &layer[prefix.len()..layer.len() - 1];
     let args = split_top_level(inner);
-    if radial {
-        parse_radial(&args)
+    let mut gradient = if radial {
+        parse_radial(&args)?
     } else {
-        parse_linear(&args)
-    }
+        parse_linear(&args)?
+    };
+    gradient.repeating = repeating;
+    Some(gradient)
 }
 
 fn parse_linear(args: &[&str]) -> Option<Gradient> {
@@ -138,7 +154,7 @@ fn parse_linear(args: &[&str]) -> Option<Gradient> {
         }
     }
     let stops = parse_stops(&args[start.min(args.len())..])?;
-    Some(Gradient { kind: GradientKind::Linear { angle }, stops })
+    Some(Gradient { kind: GradientKind::Linear { angle }, stops, repeating: false })
 }
 
 /// `to right`, `to bottom left`, `135deg`, `0.25turn`, `100grad`.
@@ -230,6 +246,7 @@ fn parse_radial(args: &[&str]) -> Option<Gradient> {
     Some(Gradient {
         kind: GradientKind::Radial { cx, cy, rx, ry },
         stops,
+        repeating: false,
     })
 }
 

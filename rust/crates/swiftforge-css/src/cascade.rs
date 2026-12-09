@@ -381,8 +381,8 @@ fn compute_subtree(
     };
     if let Some(name) = anim_name {
         if let Some(frames) = sheet.keyframes.get(&name) {
-            let dur = style.get("animation-duration").map(|v| v.to_px(16.0, 0.0)).unwrap_or(0.0);
-            let delay = style.get("animation-delay").map(|v| v.to_px(16.0, 0.0)).unwrap_or(0.0);
+            let dur = style.get("animation-duration").map(animation_time_ms).unwrap_or(0.0);
+            let delay = style.get("animation-delay").map(animation_time_ms).unwrap_or(0.0);
             let t = ANIM_MS.with(|c| c.get()) - delay;
             let progress = if dur > 0.0 { (t / dur).fract().clamp(0.0, 1.0) * 100.0 } else { 100.0 };
             let mut sorted: Vec<(f32, Vec<Declaration>)> = frames.clone();
@@ -587,31 +587,13 @@ fn apply_ua_margins(tag: &str, style: &mut ComputedStyle) {
         "hr" => (em(0.5), auto(), em(0.5), auto()),
         _ => return,
     };
-    let author_set = |side: &str| {
-        style.get("margin").is_some()
-            || style.get(&format!("margin-{side}")).is_some()
-            || style.get("margin-block").is_some()
-            || style.get("margin-inline").is_some()
-            || style.get(&format!("margin-block-{}", if side == "top" { "start" } else { "end" })).is_some()
-    };
-    let authored = [
-        author_set("top"),
-        author_set("right"),
-        author_set("bottom"),
-        author_set("left"),
-    ];
-    for (i, (side, value)) in [
+    for (side, value) in [
         ("top", top),
         ("right", right),
         ("bottom", bottom),
         ("left", left),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if !authored[i] {
-            style.set(&format!("margin-{side}"), value);
-        }
+    ] {
+        style.set(&format!("margin-{side}"), value);
     }
     if matches!(tag, "ul" | "ol" | "menu")
         && style.get("padding").is_none()
@@ -750,6 +732,24 @@ fn expand_flex_shorthand(style: &mut ComputedStyle) {
     if style.get("flex-basis").is_none() {
         style.set("flex-basis", basis);
     }
+}
+
+/// An animation time in milliseconds. A bare number is already milliseconds
+/// (the engine's own unit); a CSS time (`1s`, `250ms`) converts.
+fn animation_time_ms(value: &Value) -> f32 {
+    let text = match value {
+        Value::Number(n) => return *n,
+        Value::Length(n, _) => return *n,
+        Value::Raw(s) | Value::Ident(s) => s.trim().to_ascii_lowercase(),
+        _ => return 0.0,
+    };
+    if let Some(n) = text.strip_suffix("ms") {
+        return n.trim().parse().unwrap_or(0.0);
+    }
+    if let Some(n) = text.strip_suffix('s') {
+        return n.trim().parse::<f32>().map(|v| v * 1000.0).unwrap_or(0.0);
+    }
+    text.parse().unwrap_or(0.0)
 }
 
 /// Apply an `animation-timing-function` to a 0..1 fraction.

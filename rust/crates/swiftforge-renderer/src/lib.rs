@@ -593,6 +593,7 @@ impl Renderer {
                 italic: run.font.italic,
                 color: [run.color.0, run.color.1, run.color.2],
                 text: run.text.clone(),
+                rotation: run.rotation.map(|r| (r.angle, r.cx, r.cy)),
             })
             .collect();
         let state = Message::FrameState {

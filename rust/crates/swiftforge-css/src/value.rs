@@ -49,7 +49,10 @@ impl Value {
             Value::Length(n, unit) => match unit {
                 LengthUnit::Px => *n,
                 LengthUnit::Em => n * font_size,
-                LengthUnit::Rem => n * font_size, // root font size == default in M1
+                // `rem` is the root font size, which this engine fixes at 16px;
+                // using the element's own size would scale a heading's margin
+                // by its heading size.
+                LengthUnit::Rem => n * 16.0,
                 LengthUnit::Percent => n / 100.0 * container,
             },
             Value::Number(n) => *n,

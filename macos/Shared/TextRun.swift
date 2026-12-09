@@ -28,6 +28,10 @@ struct TextRun {
     let letterSpacing: Float
     /// CSS `word-spacing` in engine px, added at every word gap.
     let wordSpacing: Float
+    /// `transform: rotate()` on the run or an ancestor: the angle in radians
+    /// (clockwise, as engine space measures it) and the pivot in engine px.
+    /// nil = upright.
+    let rotation: (angle: Float, cx: Float, cy: Float)?
 
     /// Parse the engine's JSON array of runs. A malformed document yields no
     /// runs rather than a crash: the frame's background still paints.
@@ -65,7 +69,12 @@ struct TextRun {
                     c.count >= 5 ? c[4].floatValue : 0
                 } ?? 0,
                 letterSpacing: (d["ls"] as? NSNumber)?.floatValue ?? 0,
-                wordSpacing: (d["ws"] as? NSNumber)?.floatValue ?? 0
+                wordSpacing: (d["ws"] as? NSNumber)?.floatValue ?? 0,
+                rotation: (d["rot"] as? [NSNumber]).flatMap { r in
+                    r.count >= 3
+                        ? (angle: r[0].floatValue, cx: r[1].floatValue, cy: r[2].floatValue)
+                        : nil
+                }
             )
         }
     }

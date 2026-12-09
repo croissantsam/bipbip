@@ -125,6 +125,8 @@ impl<'a> Builder<'a> {
                     ty: 0.0,
                     sx: 1.0,
                     sy: 1.0,
+                    rotate: 0.0,
+                    rotate_origin: (Origin::Fraction(0.5), Origin::Fraction(0.5)),
                     opacity: 1.0,
                 };
             }
@@ -309,9 +311,19 @@ impl<'a> Builder<'a> {
             _ => 0,
         };
 
+        // `Raw` counts too: a value substituted through a custom property comes
+        // back as text, and dropping it would silently left-align the box.
         let text_align = match style.get("text-align") {
-            Some(swiftforge_css::Value::Ident(s)) if s == "center" => 1,
-            Some(swiftforge_css::Value::Ident(s)) if s == "right" || s == "end" => 2,
+            Some(swiftforge_css::Value::Ident(s)) | Some(swiftforge_css::Value::Raw(s))
+                if s.trim() == "center" =>
+            {
+                1
+            }
+            Some(swiftforge_css::Value::Ident(s)) | Some(swiftforge_css::Value::Raw(s))
+                if s.trim() == "right" || s.trim() == "end" =>
+            {
+                2
+            }
             _ => 0,
         };
 
@@ -319,10 +331,15 @@ impl<'a> Builder<'a> {
         let line_height = resolve_line_height(&style, font_size);
 
 
-        let text_decoration = style.get("text-decoration").map(|v| match v {
-            swiftforge_css::Value::Ident(s) => s.contains("underline"),
-            _ => false,
-        }).unwrap_or(false);
+        let text_decoration = style
+            .get("text-decoration")
+            .map(|v| match v {
+                swiftforge_css::Value::Ident(s) | swiftforge_css::Value::Raw(s) => {
+                    s.contains("underline")
+                }
+                _ => false,
+            })
+            .unwrap_or(false);
 
         // `white-space`, `overflow-wrap`/`word-break`, `letter-spacing` and
         // `word-spacing` for this box's own text flow.
@@ -447,6 +464,8 @@ impl<'a> Builder<'a> {
                 ty: 0.0,
                 sx: 1.0,
                 sy: 1.0,
+                rotate: 0.0,
+                rotate_origin: (Origin::Fraction(0.5), Origin::Fraction(0.5)),
                 opacity: 1.0,
             };
         }
@@ -538,6 +557,8 @@ impl<'a> Builder<'a> {
             ty: 0.0,
             sx: 1.0,
             sy: 1.0,
+            rotate: 0.0,
+            rotate_origin: (Origin::Fraction(0.5), Origin::Fraction(0.5)),
             opacity: 1.0,
         };
 
@@ -873,14 +894,16 @@ impl<'a> Builder<'a> {
         }
         // Resolve grid-template-columns into track sizes (px; negative = fr units, 0 = auto).
         layout.grid_tracks = parse_grid_tracks(style.get("grid-template-columns"), font_size, pct_basis);
-        let (tx, ty, tsx, tsy) = parse_transform(style.get("transform"), font_size, pct_basis);
+        let (tx, ty, tsx, tsy, rotate) = parse_transform(style.get("transform"), font_size, pct_basis);
         layout.tx = tx; layout.ty = ty; layout.sx = tsx; layout.sy = tsy;
+        layout.rotate = rotate;
+        layout.rotate_origin = parse_transform_origin(&style, font_size);
         layout.opacity = match style.get("opacity") { Some(swiftforge_css::Value::Number(n)) => *n, _ => 1.0 };
         // A stacking context paints its whole subtree as one unit, so nothing
         // inside can be lifted past a sibling of the context by its own
         // `z-index`: a positioned box with a `z-index`, an `opacity` below 1,
         // or a `transform`.
-        let transformed = tx != 0.0 || ty != 0.0 || tsx != 1.0 || tsy != 1.0;
+        let transformed = tx != 0.0 || ty != 0.0 || tsx != 1.0 || tsy != 1.0 || rotate != 0.0;
         layout.stacking_context = (position != 0 && z_index.is_some())
             || layout.opacity < 1.0
             || transformed;

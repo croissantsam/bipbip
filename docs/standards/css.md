@@ -13,7 +13,7 @@ are the evidence for the row.
 | Selector | Status | Notes |
 |---|---|---|
 | Type (`p`), class (`.x`), id (`#a`) | ✅ | `css.rs::class_selector_and_specificity`, `id_beats_class`, `descendant_selector` |
-| Universal (`*`) | ⚠️ | Matched in `selector.rs`; only exercised indirectly by the rule index (`m8_index.rs::index_preserves_wildcard_and_class` checks specificity order, not the match) |
+| Universal (`*`) | ✅ | `matrix_gaps.rs::the_universal_selector_matches_every_element` (every element matches), `a_type_selector_beats_the_universal_one` (`*` has zero specificity) |
 | Descendant (`.a .b`) | ✅ | `css.rs::descendant_selector` |
 | Child (`>`) | ✅ | `css.rs::child_combinator_matches` |
 | Adjacent (`+`) / general (`~`) sibling | ✅ | `selectors_extra.rs::adjacent_sibling_matches_only_the_next_element` (only the next element), `general_sibling_matches_every_later_element`, `general_sibling_does_not_match_an_earlier_element` |
@@ -58,13 +58,13 @@ are the evidence for the row.
 | Property | Status | Notes |
 |---|---|---|
 | `display: block` | ✅ | `layout.rs::blocks_stack_vertically` |
-| `display: inline` | ⚠️ | Default for text boxes and mapped in `tree/builder.rs`; `inline_runs.rs` / `line_boxes.rs` exercise inline runs but none of them authors `display: inline` |
+| `display: inline` | ✅ | `style_flags.rs::an_authored_inline_display_keeps_the_span_in_the_text_flow` (an authored inline span joins the paragraph's text and gets no box of its own) |
 | `display: none` | ✅ | `layout.rs::display_none_zero_size` |
 | `display: flex` | ✅ | `m5.rs::flex_row_places_children_side_by_side` |
 | `display: grid` | ✅ | `layout.rs::grid_template_columns_fr` |
 | `display: table` | ✅ | `swiftforge-layout/tests/tables.rs` (rows, cells, collapse, colspan/rowspan); painting in `page/tests/tables.rs` |
 | `display: inline-block` | ✅ | `swiftforge-layout/tests/inline_block.rs::inline_block_becomes_a_block_box`, `two_inline_blocks_stack_instead_of_sharing_a_line`. Built as a **block box** (`tree/builder.rs`): two of them stack instead of sharing a line |
-| `display: inline-flex` / `inline-grid` / `inline-table` | ⚠️ | Accepted and routed to the flex/grid/table code (`builder.rs:356-515`); no test uses them |
+| `display: inline-flex` / `inline-grid` / `inline-table` | ✅ | `inline_containers.rs::an_inline_flex_container_places_its_children_in_a_row`, `an_inline_grid_container_places_its_children_in_tracks`, `an_inline_table_goes_through_the_table_layout`; routed to the flex/grid/table code (`builder.rs`) |
 | `position: relative` | ✅ | `sticky.rs::a_relative_box_still_moves` |
 | `position: absolute` | ✅ | `layout.rs::absolute_positioning_offsets` |
 | `position: sticky` | ✅ | `swiftforge-layout/tests/sticky.rs::a_sticky_box_stays_where_the_flow_put_it`; scroll behaviour in `page/tests/sticky.rs` |
@@ -73,14 +73,14 @@ are the evidence for the row.
 | `right` / `bottom` | ✅ | `swiftforge-layout/tests/position.rs::right_and_bottom_place_an_absolute_box_from_the_far_edges`; `left`/`top` win when both sides are given (`left_and_top_win_when_both_offsets_are_given`). Offsets are measured from the containing block's **content** box, so a padded container shifts the box inward by its padding |
 | `width`, `height`, `min-*`, `max-*` | ✅ | `layout.rs::width_fills_container`, `explicit_width_and_padding`; `min_max_width.rs::min_width_grows_an_authored_width`, `max_width_caps_an_authored_width`; `min_max_height.rs::max_height_caps_an_authored_height`; content-driven height: `position.rs::height_follows_the_content_of_a_block` |
 | Units: px, em, `calc()`, `clamp()` | ✅ | `css.rs::length_units_resolve` (em), `cascade_extra.rs::calc_and_clamp` |
-| Units: `rem`, `%` | ⚠️ | Resolved by the same `to_px` path; no dedicated test (`rem` uses a fixed 16 px root, see below) |
+| Units: `rem`, `%` | ✅ | `matrix_gaps.rs::a_rem_length_uses_the_sixteen_pixel_root` (2rem on an `h1` is 32px, not the heading size), `a_percent_length_is_a_fraction_of_its_container` (50% of 400px is 200px) |
 | `box-sizing` | ✅ | `box_sizing.rs` (content-box, border-box, flex, table, min-width, aspect-ratio) |
 | `aspect-ratio` | ✅ | `aspect_ratio.rs` (and page test) |
 | `overflow: hidden` | ✅ | `layout/tests/overflow_hidden.rs::overflow_hidden_is_recorded`, `overflow_clip_also_clips`; `page/tests/overflow_hidden.rs::a_hidden_box_cuts_the_overflow`; `page/tests/rounded_clip.rs::a_rounded_hidden_box_crops_the_corners` |
 | `overflow: visible` | ✅ | The default (`overflow_visible_is_the_default` in `overflow_hidden.rs`) |
 | `overflow: auto` / `scroll` | ❌ | No scroll containers; both behave as visible |
-| `visibility` | ⚠️ | `hidden` suppresses the box and its text (`swiftforge-layout/src/tree/builder.rs:667`, `tree/inline.rs:94`, honoured in `swiftforge-display/src/builder.rs:290-440`); no test |
-| `opacity` | ⚠️ | Only the shadow case is asserted: `swiftforge-display/tests/shadow_opacity.rs` multiplies a shadow's alpha by the box `opacity`. No test asserts that a box's own background or text is drawn translucent |
+| `visibility` | ✅ | `style_flags.rs::visibility_hidden_hides_the_box_and_its_text`, `visibility_visible_is_the_default`. `hidden` suppresses the box and its whole subtree (`tree/builder.rs`, `tree/inline.rs`, honoured in `swiftforge-display/src/builder.rs`); a descendant cannot turn it back on |
+| `opacity` | ⚠️ | The background fill carries the box `opacity` (`swiftforge-display/tests/box_opacity.rs::a_box_background_is_drawn_at_its_own_opacity`, `an_opaque_box_paints_its_background_at_full_opacity`), and `shadow_opacity.rs` multiplies a shadow's alpha by it. A text run has no opacity of its own, so text is not drawn translucent |
 
 ### Box decoration
 
@@ -89,12 +89,12 @@ are the evidence for the row.
 | `color`, `background-color` | ✅ | `css.rs::class_selector_and_specificity`, `color_parse.rs::hex_and_rgb`/`hsl_oklch`, `cascade_extra.rs::color_mix_blends`; hex (3/4/6/8), `rgb()`/`rgba()`, `hsl()`/`hsla()`, named subset, `transparent`. The `html` background (or `body`'s when `html` has none) fills the whole canvas, not only its box: `swiftforge-page/tests/canvas_background.rs::a_body_background_paints_the_whole_canvas`, `the_root_background_wins_over_the_body` |
 | `background` / `background-image`: `linear-gradient()` | ✅ | `layout.rs::gradient_background_builds_paint_layers` (one rule producing several paint layers) |
 | `radial-gradient()` | ✅ | `layout.rs::multi_layer_radial_gradient_keeps_every_layer` |
-| Repeating gradients | ⚠️ | `gradient.rs` parses `repeating-linear-gradient()`/`repeating-radial-gradient()`; no test |
+| Repeating gradients | ✅ | `matrix_gaps.rs::a_repeating_gradient_repeats_after_its_last_stop` (two tiles agree at the same offset), `a_plain_gradient_ends_on_its_last_stop`. `Gradient::repeating` tiles the stop range along the line |
 | `border`, `border-width`, `border-style`, `border-color` | ✅ | `layout.rs::border_shorthand_resolves_width_and_color`/`border_precedence.rs`, `page/tests/border_colors.rs`/`border_side_styles.rs`/`dashed_border.rs`; `solid`, `dashed`, `dotted`, per-side colour and style |
 | `border-radius` | ✅ | Painted and clipped (`page/tests/rounded_background.rs`, `rounded_border.rs`, `rounded_clip.rs`); single radius only — no per-corner longhands, no elliptical radii |
 | `box-shadow` | ✅ | `layout/tests/box_shadow.rs::offsets_blur_spread_and_color_are_parsed`, `inset_layers_are_flagged_not_dropped`; `page/tests/box_shadow.rs::the_offsets_move_the_shadow`, `an_inset_spread_paints_a_ring_inside_the_box`; outer and `inset`, multiple layers |
 | `outline` (+ `outline-offset`, `outline-style/width/color`) | ✅ | `page/tests/outline.rs`; painted as a ring outside the border box |
-| `clip-path` | ⚠️ | Only `inset(50%)` (the `.sr-only` pattern) is recognised (`builder.rs:677`, `inline.rs:97`); no general shapes, no test |
+| `clip-path` | ⚠️ | Only `inset(50%)` (the `.sr-only` pattern) is recognised (`builder.rs`, `inline.rs`); `style_flags.rs::clip_path_inset_fifty_percent_hides_the_box`. No general shapes |
 | `z-index` | ✅ | `swiftforge-display/tests/stacking.rs::z_index_paints_a_positioned_box_above_a_later_sibling`, `a_negative_z_index_paints_before_the_normal_flow`, `an_element_never_escapes_its_parent_stacking_context`; new contexts from `opacity` (`opacity_creates_a_stacking_context`) and `transform` (`transform_creates_a_stacking_context`). Within a context: backgrounds/in-flow content in document order, then positioned boxes by ascending `z-index` (negative, auto/0, positive) |
 
 ### Text
@@ -103,8 +103,8 @@ are the evidence for the row.
 |---|---|---|
 | `font-family`, `font-size`, `font-style`, `font-weight` | ✅ | `font_properties.rs` (family, weight, italic), `real_text_metrics.rs`; metrics come from the platform shaper (CoreText on macOS, ADR 0011) |
 | `line-height` | ✅ | `line_boxes.rs::a_multiplier_sets_the_pitch`/`a_multiplier_and_a_length_agree`, `line_height_inherits` |
-| `text-align` | ⚠️ | `center` is tested (`page/tests/text_metrics.rs`); `left` is the default; `right`/`end` are mapped in `builder.rs:225` but untested |
-| `text-decoration` | ⚠️ | `underline` becomes a box flag (`swiftforge-layout/src/tree/builder.rs:235`) and an underline op (`swiftforge-display/src/builder.rs:615`); no test asserts it |
+| `text-align` | ✅ | `center` (`page/tests/text_metrics.rs`); `right`/`end` and the `left` default (`style_flags.rs::text_align_right_and_end_are_recorded_on_the_box`, `text_align_left_is_the_default`), including a value substituted through `var()` |
+| `text-decoration` | ✅ | `style_flags.rs::text_decoration_underline_is_recorded_on_the_box`, `text_decoration_none_does_not_underline`; `underline` becomes a box flag (`swiftforge-layout/src/tree/builder.rs`) and an underline op (`swiftforge-display/src/builder.rs`) |
 | `letter-spacing`, `word-spacing` | ✅ | `swiftforge-layout/tests/text_properties.rs`; measured into run widths, wrapping and piece positions, carried through the display list to the host's text runs (`ls`/`ws`) and painted as CoreText tracking by the shell (`swiftforge-page/tests/device_scale.rs`) |
 | `white-space` (`normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`) | ✅ | `swiftforge-layout/tests/text_properties.rs`; newlines are hard breaks, `pre` keeps them and never wraps, `nowrap` never wraps. Interior spaces are not collapsed yet |
 | `overflow-wrap: break-word` / `word-break: break-all` | ✅ | `swiftforge-layout/tests/text_properties.rs`; a word with no break opportunity is cut at the line edge. `overflow-wrap: anywhere` behaves like `break-word` |
@@ -137,8 +137,8 @@ are the evidence for the row.
 
 | Property | Status | Notes |
 |---|---|---|
-| `transform` | ✅ | `layout.rs::transform_translate_offsets`, `transform_scale_scales_box`; `translate`/`scale` (2D) only — no `rotate`, `skew`, `matrix`, 3D or `transform-origin` |
-| `animation-name` / `animation-duration` + `@keyframes` | ⚠️ | Applied and sampled in `cascade.rs:333-360`; only the parse is tested (`keyframes.rs`), no test asserts a sampled value |
+| `transform` | ✅ | `layout.rs::transform_translate_offsets`, `transform_scale_scales_box`; `translate`/`scale` (2D), and `rotate`/`rotateZ` with `transform-origin` (`swiftforge-page/tests/transform_rotate.rs::a_quarter_turn_swings_the_box_around_its_centre`, `transform_origin_moves_the_pivot`, `a_rotated_text_run_carries_its_angle`). A turn is a paint-time transform: the box keeps its layout rect and its flow slot, and its whole subtree — fill, gradient, border, shadow, image and text — is rasterized turned about the origin (the raster turns the box's paint into its own tile, the host turns the text run with CoreText). No `skew`, `matrix`, 3D, `rotateX`/`rotateY`; a rotation nested inside another is not composed yet, the outer one applies. `transform-origin` takes keywords, `%`, `px` and `em` |
+| `animation-name` / `animation-duration` + `@keyframes` | ✅ | `at_rules.rs::keyframes_interpolate_against_the_animation_clock`, `animation_timing_function_eases_each_segment`, `steps_quantize_the_fraction`; a CSS time (`1s`, `250ms`) converts to the engine's milliseconds (`matrix_gaps.rs::a_second_unit_animation_samples_at_its_midpoint`) |
 | `transition` | ❌ | Not parsed |
 
 ### Variables and cascade
@@ -146,8 +146,10 @@ are the evidence for the row.
 - Custom properties (`--x`) and `var(--x, fallback)` — ✅ (root/parent
   resolution, fallback and inheritance): `m5.rs::css_variable_basic`,
   `css_variable_fallback`, `css_variable_inherits`.
-- Nested references (`--a: var(--b)`, `var()` inside `calc()`) — ⚠️
-  `cascade.rs::substitute_vars` resolves them recursively; no dedicated test.
+- Nested references (`--a: var(--b)`, `var()` inside `calc()`) — ✅
+  `matrix_gaps.rs::a_nested_variable_resolves_through_its_reference`,
+  `a_nested_variable_inside_calc_resolves_too`; `cascade.rs::substitute_vars`
+  resolves them recursively.
 - Specificity (id, class, type) then source order, and `!important` — ✅
   `css.rs::class_selector_and_specificity`/`id_beats_class`,
   `cascade_extra.rs::important_wins`.
@@ -155,7 +157,7 @@ are the evidence for the row.
   `font-weight`, `font-style`, `line-height`, `text-align` (`cascade.rs`
   `INHERITED`); tests assert `color` (`inheritance_of_color`), `line-height`
   (`line_height_inherits`) and `font-weight` (`an_inherited_bold_reaches_children`).
-- `rem` is resolved against a fixed 16 px root size (`parser.rs:279`), not the
+- `rem` is resolved against a fixed 16 px root size (`value.rs::to_px`), not the
   real root font-size.
 
 ### User agent defaults and margin collapsing

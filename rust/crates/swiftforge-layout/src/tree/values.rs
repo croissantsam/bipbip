@@ -599,16 +599,24 @@ pub(crate) fn split_keep_space(text: &str) -> Vec<(&str, usize)> {
     out
 }
 
-/// Parse a transform string into (tx, ty, sx, sy). Supports translate/translateX/Y/scale.
-pub(crate) fn parse_transform(value: Option<&swiftforge_css::Value>, font_size: f32, basis: f32) -> (f32, f32, f32, f32) {
+/// Parse a transform string into `(tx, ty, sx, sy, rotate)`: translate offsets
+/// in px, scale factors and a turn in radians (clockwise, as CSS measures a
+/// positive angle). Supports `translate`/`translateX`/`translateY`, `scale`/
+/// `scaleX`/`scaleY` and `rotate`/`rotateZ`.
+pub(crate) fn parse_transform(
+    value: Option<&swiftforge_css::Value>,
+    font_size: f32,
+    basis: f32,
+) -> (f32, f32, f32, f32, f32) {
     let s = match value {
         Some(swiftforge_css::Value::Ident(s)) => s.clone(),
         Some(swiftforge_css::Value::Raw(s)) => s.clone(),
-        _ => return (0.0, 0.0, 1.0, 1.0),
+        _ => return (0.0, 0.0, 1.0, 1.0, 0.0),
     };
     let s = s.trim();
-    if s.is_empty() || s == "none" { return (0.0, 0.0, 1.0, 1.0); }
+    if s.is_empty() || s == "none" { return (0.0, 0.0, 1.0, 1.0, 0.0); }
     let (mut tx, mut ty, mut sx, mut sy) = (0.0f32, 0.0f32, 1.0f32, 1.0f32);
+    let mut rotate = 0.0f32;
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c.is_ascii_alphabetic() {
@@ -637,12 +645,84 @@ pub(crate) fn parse_transform(value: Option<&swiftforge_css::Value>, font_size: 
                 "scale" => { let v=nums.first().copied().unwrap_or(1.0); sx*=v; sy*=nums.get(1).copied().unwrap_or(v); }
                 "scaleX" => { sx*=nums.first().copied().unwrap_or(1.0); }
                 "scaleY" => { sy*=nums.first().copied().unwrap_or(1.0); }
+                // `rotate` and its longhand `rotateZ`. Turns add up, as the
+                // functions do; `rotateX`/`rotateY` are 3D and paint nothing.
+                "rotate" | "rotateZ" => {
+                    rotate += args.split(',').next().and_then(angle_radians).unwrap_or(0.0);
+                }
                 _ => {}
             }
         }
     }
     let _ = (font_size, basis);
-    (tx, ty, sx, sy)
+    (tx, ty, sx, sy, rotate)
+}
+
+/// A CSS angle in radians: `45deg`, `0.5turn`, `1.57rad` or `100grad`.
+fn angle_radians(token: &str) -> Option<f32> {
+    let token = token.trim();
+    let number = |t: &str| t.trim().parse::<f32>().ok();
+    if let Some(v) = token.strip_suffix("grad") {
+        return number(v).map(|v| v * std::f32::consts::PI / 200.0);
+    }
+    if let Some(v) = token.strip_suffix("turn") {
+        return number(v).map(|v| v * std::f32::consts::TAU);
+    }
+    if let Some(v) = token.strip_suffix("rad") {
+        return number(v);
+    }
+    if let Some(v) = token.strip_suffix("deg") {
+        return number(v).map(f32::to_radians);
+    }
+    None
+}
+
+/// `transform-origin` on each axis. A keyword (`left`, `right`, `top`,
+/// `bottom`, `center`), a percentage of the border box, or a length. One value
+/// sets both axes when it is a vertical keyword, and otherwise sets the x axis;
+/// the other axis stays at its `50%` default.
+pub(crate) fn parse_transform_origin(
+    style: &ComputedStyle,
+    font_size: f32,
+) -> (Origin, Origin) {
+    let centre = Origin::Fraction(0.5);
+    let text = match style.get("transform-origin") {
+        Some(swiftforge_css::Value::Ident(s)) | Some(swiftforge_css::Value::Raw(s)) => s.clone(),
+        _ => return (centre, centre),
+    };
+    let axis = |token: &str| -> Option<Origin> {
+        let token = token.trim().to_ascii_lowercase();
+        match token.as_str() {
+            "left" | "top" => Some(Origin::Fraction(0.0)),
+            "center" => Some(Origin::Fraction(0.5)),
+            "right" | "bottom" => Some(Origin::Fraction(1.0)),
+            other => {
+                if let Some(v) = other.strip_suffix('%') {
+                    return v.trim().parse::<f32>().ok().map(|p| Origin::Fraction(p / 100.0));
+                }
+                if let Some(v) = other.strip_suffix("px") {
+                    return v.trim().parse::<f32>().ok().map(Origin::Px);
+                }
+                if let Some(v) = other.strip_suffix("em") {
+                    return v.trim().parse::<f32>().ok().map(|e| Origin::Px(e * font_size));
+                }
+                other.parse::<f32>().ok().map(Origin::Px)
+            }
+        }
+    };
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    match tokens.as_slice() {
+        [] => (centre, centre),
+        [one] => {
+            let lower = one.to_ascii_lowercase();
+            if lower == "top" || lower == "bottom" {
+                (centre, axis(one).unwrap_or(centre))
+            } else {
+                (axis(one).unwrap_or(centre), centre)
+            }
+        }
+        [x, y, ..] => (axis(x).unwrap_or(centre), axis(y).unwrap_or(centre)),
+    }
 }
 
 /// `line-height` in pixels; `0` means `normal` (1.2 em of the box's own font).
@@ -790,6 +870,8 @@ pub(crate) fn make_text_box(
         ty: 0.0,
         sx: 1.0,
         sy: 1.0,
+        rotate: 0.0,
+        rotate_origin: (Origin::Fraction(0.5), Origin::Fraction(0.5)),
         opacity: 1.0,
     }
 }

@@ -47,6 +47,24 @@ pub struct Shadow {
     pub inset: bool,
 }
 
+/// One axis of `transform-origin`: a fraction of the box's border box, or an
+/// offset in px from its start edge. `50%` is a fraction, `2px` an offset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Origin {
+    Fraction(f32),
+    Px(f32),
+}
+
+impl Origin {
+    /// The offset from the border box's start edge, given its size on this axis.
+    pub fn resolve(self, size: f32) -> f32 {
+        match self {
+            Origin::Fraction(fraction) => fraction * size,
+            Origin::Px(px) => px,
+        }
+    }
+}
+
 /// A layout box. Distinct from the DOM node; references it by id.
 #[derive(Debug, Clone)]
 pub struct LayoutBox {
@@ -183,6 +201,12 @@ pub struct LayoutBox {
     pub ty: f32,
     pub sx: f32,
     pub sy: f32,
+    /// `transform: rotate()` in radians, clockwise — the direction a positive
+    /// CSS angle turns. The box keeps its layout rect and its flow slot; the
+    /// turn is applied when it paints.
+    pub rotate: f32,
+    /// `transform-origin` on each axis, relative to the box's border box.
+    pub rotate_origin: (Origin, Origin),
     /// opacity (0..1), 1 = opaque.
     pub opacity: f32,
     /// `overflow`: 0 = visible, 1 = hidden (paint is clipped to the padding box).

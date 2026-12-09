@@ -224,6 +224,16 @@ final class PageSurfaceView: NSView {
             let x = CGFloat(run.x) * sx
             let baseline = CGFloat(run.y) * sy
             ctx?.saveGState()
+            // `transform: rotate()` turns the run with its box. The pivot is in
+            // engine space (y down); this context's y runs upwards, so the pivot
+            // is flipped and a clockwise engine angle turns the other way.
+            if let rot = run.rotation {
+                let pivotX = CGFloat(rot.cx) * sx
+                let pivotY = bounds.height - CGFloat(rot.cy) * sy
+                ctx?.translateBy(x: pivotX, y: pivotY)
+                ctx?.rotate(by: -CGFloat(rot.angle))
+                ctx?.translateBy(x: -pivotX, y: -pivotY)
+            }
             // `overflow: hidden` clips the engine's text too. The context's y axis
             // runs upwards here, so the engine's top-left rect is flipped.
             if let clip = run.clip {

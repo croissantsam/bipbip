@@ -2374,12 +2374,18 @@ impl InteractivePage {
                 ),
                 None => "null".to_string(),
             };
+            // `transform: rotate()` on the run or an ancestor: the host shapes
+            // the text, so it turns the line itself.
+            let rot = match r.rotation {
+                Some(turn) => format!("[{},{},{}]", turn.angle, turn.cx, turn.cy),
+                None => "null".to_string(),
+            };
             out.push_str(&format!(
-                "{{\"x\":{},\"y\":{},\"size\":{},\"family\":{},\"weight\":{},\"italic\":{},\"r\":{},\"g\":{},\"b\":{},\"ls\":{},\"ws\":{},\"text\":{},\"clip\":{}}}",
+                "{{\"x\":{},\"y\":{},\"size\":{},\"family\":{},\"weight\":{},\"italic\":{},\"r\":{},\"g\":{},\"b\":{},\"ls\":{},\"ws\":{},\"text\":{},\"clip\":{},\"rot\":{}}}",
                 r.x, r.baseline_y, r.font_size, json_escape(&r.font.family), r.font.weight,
                 r.font.italic, r.color.0, r.color.1, r.color.2,
                 r.letter_spacing, r.word_spacing,
-                json_escape(&r.text), clip
+                json_escape(&r.text), clip, rot
             ));
         }
         out.push(']');

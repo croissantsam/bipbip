@@ -110,6 +110,17 @@ impl Clip {
     }
 }
 
+/// A box turned about a point: `transform: rotate()` kept for paint time. The
+/// box keeps its layout rect and its flow slot; only its pixels turn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rot {
+    /// Radians, clockwise — the direction a positive CSS angle turns.
+    pub angle: f32,
+    /// The `transform-origin` point, in the list's own (CSS px) coordinates.
+    pub cx: f32,
+    pub cy: f32,
+}
+
 /// A display item: a node id (for hit testing / debugging) plus a paint op.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisplayItem {
@@ -155,6 +166,11 @@ pub struct DisplayList {
     fixed_ranges: Vec<(usize, usize)>,
     /// Whether any op came from a fixed box.
     fixed_paint: bool,
+    /// Turned boxes: the item range a rotated box and its subtree emitted, and
+    /// the turn itself. The angle is not baked into the ops, so the rasterizer
+    /// can rotate the whole silhouette of a box — fills, border, shadow, text —
+    /// instead of each op guessing at a shape it cannot draw.
+    rotations: Vec<(usize, usize, Rot)>,
 }
 
 /// The rendered pixels of a nested document (`<iframe>`), painted into the
@@ -175,6 +191,14 @@ impl DisplayList {
             items,
             ..DisplayList::default()
         }
+    }
+
+    /// The turn item `index` is painted with, when it belongs to a rotated box.
+    pub fn rotation_at(&self, index: usize) -> Option<Rot> {
+        self.rotations
+            .iter()
+            .find(|&&(start, end, _)| index >= start && index < end)
+            .map(|&(_, _, rot)| rot)
     }
 
     /// Whether any paint op stays put while the document scrolls, so a frame
@@ -213,6 +237,14 @@ impl DisplayList {
             shift_y(&mut it.paint, dy);
             if let Some(clip) = it.clip {
                 it.clip = Some(clip.shifted(dy));
+            }
+        }
+        // A turn's pivot moves with the document too, so the pixels it paints
+        // stay over the same content after a scroll.
+        let fixed_ranges = &self.fixed_ranges;
+        for (start, _, rot) in self.rotations.iter_mut() {
+            if !DisplayList::is_fixed_index(fixed_ranges, *start) {
+                rot.cy += dy;
             }
         }
         let scroll = self.scroll;
@@ -291,9 +323,10 @@ pub fn build_display_list_with(root: &LayoutBox, frames: &HashMap<u32, FramePain
         deferred: Vec::new(),
         sticky_paint: false,
         fixed_ranges: Vec::new(),
+        rotations: Vec::new(),
     };
     let mut items = Vec::new();
-    painter.paint_context(root, &mut items, None, false, false);
+    painter.paint_context(root, &mut items, None, false, false, false);
     let fixed_paint = !painter.fixed_ranges.is_empty();
     let mut list = DisplayList {
         items,
@@ -302,6 +335,7 @@ pub fn build_display_list_with(root: &LayoutBox, frames: &HashMap<u32, FramePain
         sticky_paint: painter.sticky_paint,
         fixed_ranges: std::mem::take(&mut painter.fixed_ranges),
         fixed_paint,
+        rotations: std::mem::take(&mut painter.rotations),
     };
     // A sticky box is positioned, so it paints above the content around it: its
     // paint ops go on top, after everything that is merely in flow. (This is what
@@ -309,6 +343,10 @@ pub fn build_display_list_with(root: &LayoutBox, frames: &HashMap<u32, FramePain
     for group in std::mem::take(&mut painter.deferred) {
         let start = list.items.len();
         list.items.extend(group.items);
+        // The deferred ops land at `start`, so their turn ranges move with them.
+        for (from, to, rot) in group.rotations {
+            list.rotations.push((start + from, start + to, rot));
+        }
         list.sticky_paint = true;
         list.stickies.push(StickyRange {
             start,
@@ -337,6 +375,8 @@ struct DeferredSticky {
     /// The box (or an ancestor) is `position: fixed`, so these ops stay put on
     /// scroll too.
     fixed: bool,
+    /// Turned boxes inside this one, with indices into `items`.
+    rotations: Vec<(usize, usize, Rot)>,
 }
 
 /// One box taking part in its parent stacking context's positioned phase.
@@ -364,6 +404,20 @@ struct Painter<'a> {
     deferred: Vec<DeferredSticky>,
     sticky_paint: bool,
     fixed_ranges: Vec<(usize, usize)>,
+    rotations: Vec<(usize, usize, Rot)>,
+}
+
+/// The `transform-origin` point of `b` in absolute coordinates. It is measured
+/// from the border box, which is the content rect grown by padding and border.
+fn rotation_centre(b: &LayoutBox) -> (f32, f32) {
+    let x = b.rect.x - b.padding.left - b.border.left;
+    let y = b.rect.y - b.padding.top - b.border.top;
+    let w = b.rect.width + b.padding.horizontal() + b.border.horizontal();
+    let h = b.rect.height + b.padding.vertical() + b.border.vertical();
+    (
+        x + b.rotate_origin.0.resolve(w),
+        y + b.rotate_origin.1.resolve(h),
+    )
 }
 
 /// Whether `b` paints as one atomic unit in its parent: a positioned box (whose
@@ -389,6 +443,7 @@ impl<'a> Painter<'a> {
     /// `z-index: auto`/`0` participants in source order, and positive ones by
     /// ascending `z-index` (source order at equal values). A participant is
     /// painted whole, so nothing inside it can escape the context.
+    #[allow(clippy::too_many_arguments)]
     fn paint_context(
         &mut self,
         b: &'a LayoutBox,
@@ -396,8 +451,13 @@ impl<'a> Painter<'a> {
         clip: Option<Clip>,
         in_fixed: bool,
         inside_sticky: bool,
+        in_rotation: bool,
     ) {
         let fixed = in_fixed || b.fixed;
+        // A turn covers the box and everything it paints. A box inside an
+        // already turned one is not turned again: nested transforms are not
+        // composed yet (see docs/standards/css.md).
+        let turned = !in_rotation && b.rotate != 0.0;
         let start = out.len();
         emit_self(b, out, self.frames, clip, &mut self.sticky_paint);
         // `overflow: hidden` clips this box's descendants to its padding box. The
@@ -412,20 +472,24 @@ impl<'a> Painter<'a> {
         self.gather_children(b, child_clip, fixed, inside_sticky, &mut order);
         order.negative.sort_by_key(|p| p.z);
         for p in order.negative {
-            self.paint_context(p.b, out, p.clip, p.fixed, true);
+            self.paint_context(p.b, out, p.clip, p.fixed, true, in_rotation || turned);
         }
         for (child, child_clip) in order.flow {
             emit_self(child, out, self.frames, child_clip, &mut self.sticky_paint);
         }
         for p in order.zero {
-            self.paint_context(p.b, out, p.clip, p.fixed, true);
+            self.paint_context(p.b, out, p.clip, p.fixed, true, in_rotation || turned);
         }
         order.positive.sort_by_key(|p| p.z);
         for p in order.positive {
-            self.paint_context(p.b, out, p.clip, p.fixed, true);
+            self.paint_context(p.b, out, p.clip, p.fixed, true, in_rotation || turned);
         }
         if fixed && out.len() > start {
             self.fixed_ranges.push((start, out.len()));
+        }
+        if turned && out.len() > start {
+            let (cx, cy) = rotation_centre(b);
+            self.rotations.push((start, out.len(), Rot { angle: b.rotate, cx, cy }));
         }
     }
 
@@ -448,11 +512,13 @@ impl<'a> Painter<'a> {
                     deferred: Vec::new(),
                     sticky_paint: false,
                     fixed_ranges: Vec::new(),
+                    rotations: Vec::new(),
                 };
-                sub.paint_context(child, &mut own, child_clip, in_fixed, true);
+                sub.paint_context(child, &mut own, child_clip, in_fixed, true, false);
                 self.sticky_paint |= sub.sticky_paint;
                 self.deferred.push(DeferredSticky {
                     items: own,
+                    rotations: std::mem::take(&mut sub.rotations),
                     natural_top: child.rect.y,
                     height: child.rect.height,
                     offset: child.off_top,

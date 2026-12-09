@@ -388,8 +388,14 @@ impl RemotePage {
             if i > 0 {
                 out.push(',');
             }
+            // `transform: rotate()` on the run or an ancestor, which the host
+            // applies when it shapes the line.
+            let rot = match run.rotation {
+                Some((angle, cx, cy)) => format!("[{angle},{cx},{cy}]"),
+                None => "null".to_string(),
+            };
             out.push_str(&format!(
-                "{{\"x\":{},\"y\":{},\"size\":{},\"family\":{},\"weight\":{},\"italic\":{},\"r\":{},\"g\":{},\"b\":{},\"text\":{}}}",
+                "{{\"x\":{},\"y\":{},\"size\":{},\"family\":{},\"weight\":{},\"italic\":{},\"r\":{},\"g\":{},\"b\":{},\"text\":{},\"rot\":{}}}",
                 run.x,
                 run.baseline_y,
                 run.font_size,
@@ -399,7 +405,8 @@ impl RemotePage {
                 run.color[0],
                 run.color[1],
                 run.color[2],
-                json_escape(&run.text)
+                json_escape(&run.text),
+                rot
             ));
         }
         out.push(']');

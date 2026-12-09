@@ -708,10 +708,19 @@ pub fn render_without_text_scaled(
 
 /// Paint every item of `list`, text runs included only when `text` is set.
 fn paint_list(canvas: &mut Canvas, list: &DisplayList, text: bool) {
-    for item in &list.items {
+    for (index, item) in list.items.iter().enumerate() {
         let clip = item.clip.map(|c| canvas.scale_clip(c));
         canvas.clip = clip;
-        match &item.paint {
+        match list.rotation_at(index) {
+            Some(rot) if rot.angle != 0.0 => paint_turned(canvas, item, rot, text),
+            _ => paint_item(canvas, item, text),
+        }
+    }
+}
+
+/// Paint one item upright, with the clip and scale the canvas already carries.
+fn paint_item(canvas: &mut Canvas, item: &swiftforge_display::DisplayItem, text: bool) {
+    match &item.paint {
             // The rounded form, not the square one: `border-radius` backgrounds are
             // what the shell's page image is made of.
             Paint::FillRect { rect, color, border_radius, opacity } => {
@@ -772,6 +781,151 @@ fn paint_list(canvas: &mut Canvas, list: &DisplayList, text: bool) {
                     );
                 }
             }
+    }
+}
+
+/// The area an op covers, before any turn: used to size the tile a turned op
+/// is rasterized into.
+fn paint_bounds(paint: &Paint) -> Option<Rect> {
+    match paint {
+        Paint::FillRect { rect, .. }
+        | Paint::Gradient { rect, .. }
+        | Paint::BorderRect { rect, .. }
+        | Paint::BoxShadow { rect, .. }
+        | Paint::Image { rect, .. } => Some(*rect),
+        // The display list carries a run's start and its face, not its width;
+        // a character is a little narrower than its font size on average.
+        Paint::TextRun { x, baseline_y, font_size, text, .. } => Some(Rect {
+            x: *x,
+            y: *baseline_y - *font_size,
+            width: (text.chars().count() as f32 * *font_size * 0.6).max(1.0),
+            height: *font_size * 1.4,
+        }),
+    }
+}
+
+/// Move a paint op by `(dx, dy)` in CSS pixels.
+fn shift_paint_xy(paint: &mut Paint, dx: f32, dy: f32) {
+    match paint {
+        Paint::FillRect { rect, .. }
+        | Paint::Gradient { rect, .. }
+        | Paint::BorderRect { rect, .. }
+        | Paint::BoxShadow { rect, .. }
+        | Paint::Image { rect, .. } => {
+            rect.x += dx;
+            rect.y += dy;
+        }
+        Paint::TextRun { x, baseline_y, .. } => {
+            *x += dx;
+            *baseline_y += dy;
+        }
+    }
+}
+
+/// Paint one item turned by `rot` about its `transform-origin`.
+///
+/// The op is rasterized into a tile of its own turned bounding box and copied
+/// back through the inverse turn, so every primitive — fill, gradient, border,
+/// shadow, image, text — turns without each one learning to draw a rotated
+/// shape. The tile is as large as the op reaches, not as large as the viewport.
+fn paint_turned(
+    canvas: &mut Canvas,
+    item: &swiftforge_display::DisplayItem,
+    rot: swiftforge_display::Rot,
+    text: bool,
+) {
+    let Some(bounds) = paint_bounds(&item.paint) else { return };
+    let scale = if canvas.scale > 0.0 { canvas.scale } else { 1.0 };
+    // Room for an outline, a shadow or a blur reaching outside the box.
+    let pad = 64.0;
+    let outer = Rect {
+        x: bounds.x - pad,
+        y: bounds.y - pad,
+        width: bounds.width + 2.0 * pad,
+        height: bounds.height + 2.0 * pad,
+    };
+    let (sin, cos) = rot.angle.sin_cos();
+    let turn = |x: f32, y: f32| {
+        let dx = x - rot.cx;
+        let dy = y - rot.cy;
+        (rot.cx + dx * cos - dy * sin, rot.cy + dx * sin + dy * cos)
+    };
+    let corners = [
+        turn(outer.x, outer.y),
+        turn(outer.x + outer.width, outer.y),
+        turn(outer.x, outer.y + outer.height),
+        turn(outer.x + outer.width, outer.y + outer.height),
+    ];
+    let min_x = corners.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+    let max_x = corners.iter().map(|p| p.0).fold(f32::NEG_INFINITY, f32::max);
+    let min_y = corners.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+    let max_y = corners.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
+    let x0 = (min_x * scale).floor().max(0.0) as usize;
+    let y0 = (min_y * scale).floor().max(0.0) as usize;
+    let x1 = ((max_x * scale).ceil().max(0.0) as usize).min(canvas.width);
+    let y1 = ((max_y * scale).ceil().max(0.0) as usize).min(canvas.height);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let (tw, th) = (x1 - x0, y1 - y0);
+    let mut tile = Canvas::new_scaled(tw, th, scale);
+    // Nothing is painted yet, so the tile starts fully transparent: the copy
+    // below composites only the pixels the op actually touched.
+    tile.set_background([0, 0, 0, 0]);
+    let mut shifted = item.clone();
+    shift_paint_xy(
+        &mut shifted.paint,
+        -(x0 as f32) / scale,
+        -(y0 as f32) / scale,
+    );
+    // The destination applies the clip and the damage band, at copy time.
+    shifted.clip = None;
+    paint_item(&mut tile, &shifted, text);
+
+    let damage = canvas.damage;
+    for dy in y0..y1 {
+        for dx in x0..x1 {
+            if let Some(d) = damage {
+                let inside = (dx as f32) >= d.x
+                    && (dy as f32) >= d.y
+                    && (dx as f32) < d.x + d.width
+                    && (dy as f32) < d.y + d.height;
+                if !inside {
+                    continue;
+                }
+            }
+            let cov = canvas.clip_coverage(dx, dy);
+            if cov <= 0.0 {
+                continue;
+            }
+            // The destination pixel's centre, back through the turn, in tile
+            // pixels. The inverse of a clockwise turn is the same turn the
+            // other way round.
+            let px = (dx as f32 + 0.5) / scale;
+            let py = (dy as f32 + 0.5) / scale;
+            let dxp = px - rot.cx;
+            let dyp = py - rot.cy;
+            let ux = dxp * cos + dyp * sin;
+            let uy = -dxp * sin + dyp * cos;
+            let sx = (rot.cx + ux) * scale - x0 as f32 - 0.5;
+            let sy = (rot.cy + uy) * scale - y0 as f32 - 0.5;
+            if sx <= -1.0 || sy <= -1.0 || sx >= tw as f32 || sy >= th as f32 {
+                continue;
+            }
+            let ua = sx.floor().max(0.0);
+            let va = sy.floor().max(0.0);
+            let sx0 = (ua as usize).min(tw - 1);
+            let sy0 = (va as usize).min(th - 1);
+            let sx1 = (sx0 + 1).min(tw - 1);
+            let sy1 = (sy0 + 1).min(th - 1);
+            let tx = (sx - ua).clamp(0.0, 1.0);
+            let ty = (sy - va).clamp(0.0, 1.0);
+            let (r, g, b, a) = sample_bilinear(&tile.pixels, tw, sx0, sx1, sy0, sy1, tx, ty);
+            if a <= 0.0 {
+                continue;
+            }
+            let idx = (dy * canvas.width + dx) * 4;
+            canvas.blend_premul(idx, r, g, b, a * cov);
         }
     }
 }
@@ -794,9 +948,15 @@ pub struct TextRun {
     /// The area the run must stay inside (`overflow: hidden` on an ancestor); the
     /// host clips CoreText to it, corners included.
     pub clip: Option<Clip>,
+    /// The turn the run is painted with (`transform: rotate()` on it or on an
+    /// ancestor). The host shapes the run, so it has to do the turning.
+    pub rotation: Option<swiftforge_display::Rot>,
 }
 
-fn text_run_of(item: &swiftforge_display::DisplayItem) -> Option<TextRun> {
+fn text_run_of(
+    item: &swiftforge_display::DisplayItem,
+    rotation: Option<swiftforge_display::Rot>,
+) -> Option<TextRun> {
     if let Paint::TextRun {
         x,
         baseline_y,
@@ -818,6 +978,7 @@ fn text_run_of(item: &swiftforge_display::DisplayItem) -> Option<TextRun> {
             letter_spacing: *letter_spacing,
             word_spacing: *word_spacing,
             clip: item.clip,
+            rotation,
         });
     }
     None
@@ -825,7 +986,11 @@ fn text_run_of(item: &swiftforge_display::DisplayItem) -> Option<TextRun> {
 
 /// Collect text runs from a display list, in paint order.
 pub fn collect_text_runs(list: &DisplayList) -> Vec<TextRun> {
-    list.items.iter().filter_map(text_run_of).collect()
+    list.items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| text_run_of(item, list.rotation_at(index)))
+        .collect()
 }
 
 /// Collect only the text runs a viewport of `width` × `height` CSS pixels can
@@ -840,7 +1005,8 @@ pub fn collect_text_runs(list: &DisplayList) -> Vec<TextRun> {
 pub fn collect_text_runs_in_viewport(list: &DisplayList, width: f32, height: f32) -> Vec<TextRun> {
     list.items
         .iter()
-        .filter_map(text_run_of)
+        .enumerate()
+        .filter_map(|(index, item)| text_run_of(item, list.rotation_at(index)))
         .filter(|run| run_is_in_viewport(run, width, height))
         .collect()
 }

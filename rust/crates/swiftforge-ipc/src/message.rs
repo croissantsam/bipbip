@@ -65,6 +65,10 @@ pub struct TextRun {
     /// Fill colour.
     pub color: [u8; 3],
     pub text: String,
+    /// `transform: rotate()` on the run or an ancestor: the angle in radians
+    /// (clockwise) and the pivot, in device pixels. `None` = upright.
+    #[serde(default)]
+    pub rotation: Option<(f32, f32, f32)>,
 }
 
 /// A question for the renderer, answered with `QueryResult`.
@@ -619,6 +623,7 @@ pub fn sample_messages() -> Vec<Message> {
                 italic: false,
                 color: [0, 0, 0],
                 text: "hi".into(),
+                rotation: None,
             }],
         },
         Message::LimitExceeded {
