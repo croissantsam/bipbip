@@ -7,6 +7,7 @@ use crate::ast::*;
 use crate::value::Value;
 
 use super::{Chunk, Instr};
+use super::scan::{stmt_reads_arguments, stmt_reads_this};
 
 /// One enclosing loop, innermost last.
 struct Loop {
@@ -22,17 +23,17 @@ struct Loop {
     resume: bool,
 }
 
-pub(super) fn compile(program: &Program) -> Option<Chunk> {
+pub(super) fn compile(program: &Program) -> Option<std::rc::Rc<Chunk>> {
     // What the walker's own hoist must instantiate before the first instruction:
     // function declarations and `var` bindings. A top-level function declaration
     // is not code here; the chunk reaches it by name.
+    // Function declarations are compiled now, so only `var` needs the walker's
+    // hoist; a function declaration becomes a chunk and gets its binding from
+    // the prologue below, before the first statement runs.
     let hoist: Vec<Stmt> = program
         .body
         .iter()
-        .filter(|stmt| {
-            matches!(stmt, Stmt::FunctionDecl { .. })
-                || matches!(stmt, Stmt::VarDecl { kind: VarKind::Var, .. })
-        })
+        .filter(|stmt| matches!(stmt, Stmt::VarDecl { kind: VarKind::Var, .. }))
         .cloned()
         .collect();
     // A function declared here, or a function or arrow expression, captures an
@@ -55,21 +56,68 @@ pub(super) fn compile(program: &Program) -> Option<Chunk> {
         // inside a block, so slot 0 (the program's frame) must know it up front.
         c.hoist(&program.body);
     }
+    // A top-level function declaration is a chunk, and its binding is created
+    // before the first statement, so a call above the declaration finds it —
+    // what the walker's own hoist used to do with a `Function::User`.
     for stmt in &program.body {
+        let Stmt::FunctionDecl {
+            name,
+            params,
+            body,
+            async_,
+            generator,
+        } = stmt
+        else {
+            continue;
+        };
+        // A generator or async body is a coroutine, not a frame this executor
+        // runs, so such a program stays on the walker.
+        if *async_ || *generator {
+            return None;
+        }
+        let sub = compile_function(Some(name), params, body, false)?;
+        let idx = c.add_function(sub)?;
+        c.emit(Instr::MakeFunction(idx));
+        let name_idx = c.name(name)?;
+        c.emit(Instr::StoreGlobal {
+            name: name_idx,
+            offset: 0,
+        });
+    }
+    // The walker re-reads a trailing pure identifier or member chain after the
+    // microtask drain (`run_body`). The chunk records the instruction where that
+    // expression starts, so `run` re-runs exactly those instructions in the same
+    // slots after the drain, and answers what the walker would (ADR 0050,
+    // step 1). `pure_read` refuses a call, `new`, an assignment or an update, so
+    // the range has no side effect to repeat.
+    let reread = matches!(
+        program.body.last(),
+        Some(Stmt::Expr(e @ (Expr::Ident(_) | Expr::IdentAt(_, _) | Expr::Member { .. })))
+            if crate::runtime::exec::pure_read(e)
+    );
+    let mut trailing_read: Option<u32> = None;
+    for (i, stmt) in program.body.iter().enumerate() {
         if matches!(stmt, Stmt::FunctionDecl { .. }) {
             continue;
+        }
+        if reread && i + 1 == program.body.len() {
+            trailing_read = Some(u32::try_from(c.code.len()).ok()?);
         }
         c.stmt(stmt)?;
     }
     c.emit(Instr::Halt);
-    Some(Chunk {
+    Some(std::rc::Rc::new(Chunk {
         code: c.code,
         constants: c.constants,
         names: c.names,
         slots: c.slots,
         hoist,
-        closures: c.closures,
-    })
+        trailing_read,
+        functions: c.functions,
+        name: None,
+        params: 0,
+        strict: false,
+    }))
 }
 
 /// Does this statement declare a function, or contain a function or arrow
@@ -189,6 +237,60 @@ fn nested_lexical(stmt: &Stmt) -> bool {
 }
 
 
+/// Compile a function body into a chunk of its own.
+///
+/// A compiled body keeps its locals in slots, and a nested function would
+/// capture this frame's environment — which holds no slot — so a body that
+/// builds a function stays on the tree walker. Free names (globals, and what an
+/// enclosing walker frame captured) are looked up through the closure the
+/// function was built in, exactly as a walker function does.
+fn compile_function(
+    name: Option<&str>,
+    params: &[String],
+    body: &[Stmt],
+    is_arrow: bool,
+) -> Option<std::rc::Rc<Chunk>> {
+    if body.iter().any(stmt_builds_function) {
+        return None;
+    }
+    // An arrow has no `this` of its own, and `arguments` is the walker's own
+    // binding: both keep the body on the walker rather than answer differently.
+    if is_arrow && body.iter().any(stmt_reads_this) {
+        return None;
+    }
+    if body.iter().any(stmt_reads_arguments) {
+        return None;
+    }
+    let mut c = Compiler::new(false);
+    c.in_function = true;
+    for p in params {
+        if c.scopes.first()?.contains_key(p) {
+            // A duplicate parameter is legal JS; the walker binds it its own
+            // way, so this body stays there instead of guessing.
+            return None;
+        }
+        c.declare_here(p)?;
+    }
+    c.hoist(body)?;
+    for s in body {
+        c.stmt(s)?;
+    }
+    c.emit(Instr::Undefined);
+    c.emit(Instr::Return);
+    Some(std::rc::Rc::new(Chunk {
+        code: c.code,
+        constants: c.constants,
+        names: c.names,
+        slots: c.slots,
+        hoist: Vec::new(),
+        trailing_read: None,
+        functions: c.functions,
+        name: name.map(std::rc::Rc::from),
+        params: u16::try_from(params.len()).ok()?,
+        strict: crate::runtime::body_is_strict(body),
+    }))
+}
+
 struct Compiler {
     code: Vec<Instr>,
     constants: Vec<Value>,
@@ -202,8 +304,11 @@ struct Compiler {
     /// Bindings live in the global environment, so a closure can see them.
     /// Set for a program that declares or builds a function.
     globals: bool,
-    /// Function expressions and arrows the program builds.
-    closures: Vec<Expr>,
+    /// Bodies compiled into chunks of their own, indexed by `MakeFunction`.
+    functions: Vec<std::rc::Rc<Chunk>>,
+    /// Whether this compiler is compiling a function body, so `return` and
+    /// `this` have a frame to act on.
+    in_function: bool,
 }
 
 impl Compiler {
@@ -217,8 +322,15 @@ impl Compiler {
             scopes: vec![HashMap::new()],
             loops: Vec::new(),
             globals,
-            closures: Vec::new(),
+            functions: Vec::new(),
+            in_function: false,
         }
+    }
+
+    fn add_function(&mut self, chunk: std::rc::Rc<Chunk>) -> Option<u32> {
+        let idx = u32::try_from(self.functions.len()).ok()?;
+        self.functions.push(chunk);
+        Some(idx)
     }
 
     // ----- emission -----
@@ -458,6 +570,19 @@ impl Compiler {
                 self.patch_all(&ctx.breaks, end)?;
                 self.patch_all(&ctx.continues, test_pc)
             }
+            Stmt::Return(value) => {
+                // Only a function body has a frame to return from. A top-level
+                // `return` is a syntax error the parser does not produce.
+                if !self.in_function {
+                    return None;
+                }
+                match value {
+                    Some(e) => self.expr(e)?,
+                    None => self.emit(Instr::Undefined),
+                }
+                self.emit(Instr::Return);
+                Some(())
+            }
             Stmt::Break(label) => {
                 // A label would target a loop this compiler does not track.
                 if label.is_some() {
@@ -586,16 +711,48 @@ impl Compiler {
                 Some(())
             }
             Expr::Call { callee, args, line } => self.call(callee, args, *line),
-            Expr::Function { .. } | Expr::Arrow { .. } => {
-                // The walker builds the closure and captures the environment the
-                // chunk runs in; that is the walker's own environment only in
-                // global mode.
-                if !self.globals {
+            Expr::This => {
+                if !self.in_function {
                     return None;
                 }
-                let idx = u32::try_from(self.closures.len()).ok()?;
-                self.closures.push(expr.clone());
-                self.emit(Instr::MakeClosure(idx));
+                self.emit(Instr::This);
+                Some(())
+            }
+            Expr::Function {
+                name,
+                params,
+                body,
+                async_,
+                generator,
+                ..
+            } => {
+                // A named function expression binds its own name inside its
+                // body; the walker does that, and a compiled body would look the
+                // name up in the closure instead. Only an anonymous body is
+                // compiled.
+                if *async_ || *generator || name.is_some() {
+                    return None;
+                }
+                let sub = compile_function(None, params, body, false)?;
+                let idx = self.add_function(sub)?;
+                self.emit(Instr::MakeFunction(idx));
+                Some(())
+            }
+            Expr::Arrow {
+                params,
+                body,
+                async_,
+            } => {
+                if *async_ {
+                    return None;
+                }
+                let stmts: Vec<Stmt> = match body.as_ref() {
+                    crate::ast::ArrowBody::Expr(e) => vec![Stmt::Return(Some(e.clone()))],
+                    crate::ast::ArrowBody::Block(b) => b.clone(),
+                };
+                let sub = compile_function(None, params, &stmts, true)?;
+                let idx = self.add_function(sub)?;
+                self.emit(Instr::MakeFunction(idx));
                 Some(())
             }
             _ => None,

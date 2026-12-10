@@ -102,6 +102,12 @@ fn run_suite(fetcher: &FileFetcher, name: &str, iterations: u32) -> SuiteReport 
     };
     let mut page = InteractivePage::new("<!DOCTYPE html><html><body></body></html>", vp);
     page.set_mirror_root(ROOT);
+    // ADR 0050 step 0: the split is off unless asked for, because its clocks are
+    // part of the run it measures.
+    let stage_budget = std::env::var("SF_STAGE_BUDGET").is_ok();
+    if stage_budget {
+        page.set_stage_budget(true);
+    }
     let result = (|| -> Result<(), String> {
         load_module_graph(&mut page, fetcher, "resources/benchmark-runner.mjs", "")?;
         load_module_graph(&mut page, fetcher, "resources/tests.mjs", "")?;
@@ -198,6 +204,28 @@ fn run_suite(fetcher: &FileFetcher, name: &str, iterations: u32) -> SuiteReport 
         for line in console.iter().rev().take(20).rev() {
             eprintln!("  console[{name}]: {line}");
         }
+    }
+    if stage_budget {
+        // Where this suite's wall time went. `script` is time inside the page's
+        // script entries, render time removed; `dom` is the outermost host entry
+        // points inside it; `js` is what is left of script after DOM.
+        let wall = started.elapsed().as_secs_f64() * 1000.0;
+        let staged = page.stage_totals();
+        let render = staged.cascade + staged.layout + staged.display + staged.raster;
+        let entry = page.script_time_ms();
+        let script = (entry - render).max(0.0);
+        let dom = page.dom_time_ms().min(script);
+        let js = (script - dom).max(0.0);
+        eprintln!(
+            "[budget] {name}: wall {wall:.1} ms | js {js:.1} | dom {dom:.1} ({} ops) | \
+             style {:.1} | layout {:.1} | display {:.1} | paint {:.1} | outside-script {:.1} ms",
+            page.dom_ops(),
+            staged.cascade,
+            staged.layout,
+            staged.display,
+            staged.raster,
+            (wall - entry).max(0.0),
+        );
     }
     SuiteReport {
         name: name.to_string(),

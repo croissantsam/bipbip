@@ -21,8 +21,10 @@ pub mod forms;
 pub mod sourcemap;
 mod storage_host;
 mod timers;
+mod timing;
 
 pub use context::{NavigationRequest, WebContext, WebState};
+pub use timing::{dom_nanos, dom_ops, set_dom_timing};
 pub use dom::{bind_dom, unwrap_doc_key, unwrap_node, DOMHandle};
 pub use event::{dispatch_dom_event_with, fire_document_ready};
 pub use eventloop::{default_pump_budget, EventLoop, PUMP_BUDGET, PUMP_MS};

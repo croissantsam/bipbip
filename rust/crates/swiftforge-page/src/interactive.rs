@@ -23,6 +23,7 @@ use swiftforge_webapi::WebContext;
 
 use crate::pipeline::Viewport;
 
+mod budget;
 mod events;
 mod frames;
 mod images;
@@ -145,6 +146,13 @@ pub struct InteractivePage {
     last_canvas_scroll: f32,
     /// The four stage timings of the last render.
     frame_stages: FrameStages,
+    /// Opt-in accounting (ADR 0050 step 0): the frame stages summed over every
+    /// render this page has done, and the time spent in its script entries.
+    /// Off by default; a normal page adds one `false` check per entry point.
+    stage_budget_on: bool,
+    script_depth: u32,
+    script_ms: f64,
+    stage_totals: FrameStages,
     /// Computed styles kept across frames; an unchanged subtree reuses them.
     style_cache: swiftforge_css::StyleCache,
     /// Bumped whenever the stylesheet is re-parsed: part of the cache context.
@@ -286,6 +294,10 @@ impl InteractivePage {
             last_canvas: None,
             last_canvas_scroll: 0.0,
             frame_stages: FrameStages::default(),
+            stage_budget_on: false,
+            script_depth: 0,
+            script_ms: 0.0,
+            stage_totals: FrameStages::default(),
             style_cache: swiftforge_css::StyleCache::default(),
             sheet_revision: 0,
             styles_reusable: true,

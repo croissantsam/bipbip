@@ -46,9 +46,6 @@ pub trait Host {
     fn now_ms(&self) -> f64;
 }
 
-/// A page's host, shared by every context this crate builds for it.
-pub type HostRef = Rc<dyn Host>;
-
 /// The rate every context runs at, in Hz.
 const SAMPLE_RATE: f64 = 44100.0;
 
@@ -66,7 +63,7 @@ const MAX_DECIBELS: f64 = -30.0;
 
 /// Install `AudioContext`, with `webkitAudioContext` as the same constructor:
 /// pages that predate the unprefixed name call the prefixed one.
-pub fn install(global: &Rc<RefCell<swiftforge_js::runtime::Scope>>, host: &HostRef) {
+pub fn install(global: &Rc<RefCell<swiftforge_js::runtime::Scope>>, host: &Rc<dyn Host>) {
     let ctor_state = host.clone();
     let constructor = Value::Function(Rc::new(Function::Native(Box::new(
         move |_i: &mut Interpreter, _this: Value, _args: Vec<Value>| {

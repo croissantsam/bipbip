@@ -210,7 +210,8 @@ Implemented in `swiftforge-webapi`; see `docs/standards/html.md` and the
   the thread-local host tables (`MODULE_CACHE`, symbol registry, observers,
   listeners, timers) are roots; `thrown_values` keeps one entry per throw until
   the next `run`.
-- **Bytecode tier: partial, and not yet `run`'s path** (ADR 0043). The compiler in
+- **Bytecode tier: partial, and `run`'s path for the programs it accepts** (ADR
+  0043; ADR 0050 step 1). The compiler in
   `runtime/bytecode/` turns a program into a linear instruction stream with an
   operand stack, which `Interpreter::run_bytecode` executes. It covers the
   computational subset: number/string/boolean/`null`/`undefined` literals,
@@ -246,12 +247,31 @@ Implemented in `swiftforge-webapi`; see `docs/standards/html.md` and the
   missing global reports the same `ReferenceError`, offset included;
   `a_nested_block_scope_keeps_the_program_on_the_tree_walker` and
   `an_unsupported_construct_keeps_the_whole_program_on_the_tree_walker` pin the
-  refusal rule. Limits: `run` still uses the tree walker. Measured on
-  2026-12-10 with the tier as `run`'s path, `swiftforge-js` and
-  `swiftforge-webapi` pass, but `swiftforge-page` could not be run (a sibling
-  stream's layout change did not compile that day), so the flip has no evidence
-  for the page path and is not adopted; it is one line in
-  `Interpreter::run_program`. A program that declares or creates a function
+  refusal rule. **`Interpreter::run_program` now runs the VM whenever
+  `compile` accepts the program, and the tree walker otherwise** (2026-12-10).
+  Evidence: `tests/bytecode.rs::run_takes_the_vm_for_a_program_in_the_subset`
+  pins the path with the `vm_runs` counter, `a_program_outside_the_subset_stays_on_the_tree_walker`
+  pins the refusal, the whole `swiftforge-js`, `swiftforge-webapi` and
+  `swiftforge-page` suites pass, and the verdicts of
+  `TodoMVC-JavaScript-ES5`, `TodoMVC-jQuery` and `TodoMVC-Lit-Complex-DOM` are
+  unchanged (OK, 3/3 each). The executor keeps **explicit call frames**: a
+  `Frame` names its chunk, its instruction pointer, the base of its slots in one
+  shared slot stack, its `this` and its closure, and **a call to a compiled
+  function pushes a frame** in the same loop — function declarations and
+  anonymous function and arrow expressions compile into chunks of their own,
+  `return` pops the frame and leaves the value on the caller's operand stack
+  (`tests/bytecode.rs::a_call_pushes_a_frame_and_recursion_stays_in_the_loop`
+  pins a five-frame recursion). A body that builds a nested function, a named
+  function expression, `arguments`, an arrow that reads `this`, an async or
+  generator body keeps its whole program on the walker, because each of those
+  needs a binding or a coroutine the compiled frame does not provide. Modules
+  (`run_module_source`) still enter through the walker, so most suite scripts
+  still walk. The
+  trailing pure read after the microtask drain is re-run from the chunk's
+  recorded `trailing_read` instruction, in the same slots, which is what keeps
+  `var t = 'abc'; t.length` answering `3` under both engines
+  (`tests/bytecode.rs::the_trailing_read_is_re_run_after_the_drain_in_slot_mode`).
+  A program that declares or creates a function
   keeps its top-level bindings in the global environment, because that is the
   scope the callee captures, and a closure is built by the walker's own function
   literal (`MakeClosure`), so its identity, `this` and parameters are the

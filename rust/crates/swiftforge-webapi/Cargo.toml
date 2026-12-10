@@ -30,11 +30,10 @@ swiftforge-origin = { path = "../swiftforge-origin" }
 swiftforge-canvas = { path = "../swiftforge-canvas" }
 # Web Audio, media elements and selection each take what they need from the
 # host through their own trait, so none of them depends on this crate (ADR
-# 0051). The two WAVE/AVI decoders they share are `swiftforge-media-codec`.
+# 0051). The WAVE/AVI decoders they share stay inside their own crates.
 swiftforge-webaudio = { path = "../swiftforge-webaudio" }
 swiftforge-media = { path = "../swiftforge-media" }
 swiftforge-selection = { path = "../swiftforge-selection" }
-swiftforge-media-codec = { path = "../swiftforge-media-codec" }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]

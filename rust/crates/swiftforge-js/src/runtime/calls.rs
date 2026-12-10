@@ -46,6 +46,9 @@ impl<'a> Interpreter<'a> {
                 let kind = match &f {
                     Value::Function(func) => match func.as_ref() {
                         Function::User { name, params, .. } => format!("user {:?}/{}", name, params.len()),
+                        Function::Bytecode { name, params, .. } => {
+                            format!("bytecode {:?}/{}", name, params)
+                        }
                         Function::Native(_) => "native".to_string(),
                         Function::Bound { .. } => "bound".to_string(),
                     },
@@ -72,6 +75,29 @@ impl<'a> Interpreter<'a> {
                 // and no user frame counts those. Refuse at the stack floor so a
                 // run-away chain becomes the browser's RangeError, not an abort.
                 Function::Native(nf) => nf(self, this, args),
+                // A compiled body runs as one VM activation, in its own slots.
+                // The walker counts it as a frame so a runaway recursion still
+                // answers the browser's RangeError.
+                Function::Bytecode {
+                    chunk,
+                    closure,
+                    strict,
+                    ..
+                } => {
+                    let this = if matches!(this, Value::Undefined | Value::Null) && !*strict {
+                        self.global_this_value()
+                    } else {
+                        this
+                    };
+                    self.depth += 1;
+                    if self.depth > MAX_DEPTH {
+                        self.depth -= 1;
+                        return Err(Error::new("RangeError: call stack exceeded"));
+                    }
+                    let r = self.invoke_bytecode(chunk.clone(), closure.clone(), this, args);
+                    self.depth -= 1;
+                    r
+                }
                 // A bound function: the bound `this` and leading arguments
                 // apply, and the target runs as usual.
                 Function::Bound { target, this: bound_this, args: bound_args } => {
@@ -355,7 +381,10 @@ impl<'a> Interpreter<'a> {
                 // in JS instead of handing back a generator object.
                 return Err(type_error("generator is not a constructor"));
             }
-            if let Function::User { .. } = func.as_ref() {
+            if matches!(
+                func.as_ref(),
+                Function::User { .. } | Function::Bytecode { .. }
+            ) {
                 // The instance's prototype comes from `newTarget` when
                 // `Reflect.construct` gave one, else from the constructor.
                 let proto = match &new_target {

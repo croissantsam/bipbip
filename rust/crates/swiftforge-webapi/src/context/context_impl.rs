@@ -47,10 +47,20 @@ impl Context for WebContext {
 
 
     fn get_prop(&self, object: &Value, key: &str) -> Option<Value> {
+        // A plain JS object answers here too, and must not pay a clock: only a
+        // DOM node's member read is DOM work (ADR 0050, step 0).
+        if !crate::timing::enabled() || unwrap_node(object).is_none() {
+            return props_get::get_prop(self, object, key);
+        }
+        let _clock = crate::timing::DomClock::start();
         props_get::get_prop(self, object, key)
     }
 
     fn set_prop(&self, object: &Value, key: &str, value: Value) -> bool {
+        if !crate::timing::enabled() || unwrap_node(object).is_none() {
+            return props_set::set_prop(self, object, key, value);
+        }
+        let _clock = crate::timing::DomClock::start();
         props_set::set_prop(self, object, key, value)
     }
 
@@ -60,6 +70,10 @@ impl Context for WebContext {
         method: &str,
         args: Vec<Value>,
     ) -> Option<swiftforge_js::Result<Value>> {
+        if !crate::timing::enabled() || unwrap_node(this).is_none() {
+            return methods::call_method(self, this, method, args);
+        }
+        let _clock = crate::timing::DomClock::start();
         methods::call_method(self, this, method, args)
     }
 

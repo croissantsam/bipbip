@@ -366,6 +366,12 @@ pub struct Interpreter<'a> {
 /// Lightweight interpreter telemetry (M9). Cheap counters, no allocation.
 #[derive(Default, Clone)]
 pub struct Profile {
+    /// Programs `run` executed on the bytecode VM rather than the tree walker.
+    /// The tier is all-or-nothing per program, so this counts whole scripts.
+    pub vm_runs: u64,
+    /// Call frames the VM pushed, so a test can tell a compiled call from one
+    /// that entered the tree walker.
+    pub vm_frames: u64,
     pub evals: u64,
     pub calls: u64,
     pub member_gets: u64,

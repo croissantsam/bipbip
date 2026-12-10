@@ -2298,7 +2298,6 @@ dependencies = [
  "swiftforge-indexeddb",
  "swiftforge-js",
  "swiftforge-media",
- "swiftforge-media-codec",
  "swiftforge-net",
  "swiftforge-opfs",
  "swiftforge-origin",

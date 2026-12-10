@@ -49,18 +49,16 @@ impl<'a> Interpreter<'a> {
 
     fn run_program(&mut self, program: &Program) -> Result<Value> {
         self.thrown_values.clear();
-        // `run` stays on the tree walker: the tier is opt-in through
-        // `run_bytecode`. Tried as this path on 2026-12-10: 3 module/eval tests
-        // failed, all on *where microtasks are drained*. Draining after every
-        // statement fixed two and broke the documented `run` rule that a
-        // trailing `Ident`/`Member` completion is re-read after the drain while a
-        // computed one is not (`tests/js.rs`,
-        // `documented_import_limits_match_the_engine`). Matching the walker
-        // exactly needs its drain points and completion re-read, which live in
-        // `eval.rs`/`run_body`, not in this file. A dynamic import now keeps its
-        // whole program on the walker for the same reason.
+        // `run` takes the VM for any program the compiler accepts, and the tree
+        // walker for the rest (ADR 0050 step 1). The two must answer the same
+        // value for the same program, so `run_chunk` applies the walker's own
+        // completion rule: one drain, then a trailing pure identifier or member
+        // chain is re-read (`run_body` below).
         let env = self.global.clone();
-        let value = self.run_in(program, &env)?;
+        let value = match crate::runtime::bytecode::compile(program) {
+            Some(chunk) => self.run_chunk(&chunk)?,
+            None => self.run_in(program, &env)?,
+        };
         // The end of a program is a safepoint: the script has returned, and the
         // value it returned is still an external reference, so it survives.
         self.gc_safepoint();
@@ -831,7 +829,7 @@ impl<'a> Interpreter<'a> {
 /// names and literals. A call, `new`, assignment or update anywhere inside makes
 /// it unsafe — a script ending in `r.exec(s).index` must not run `exec` twice
 /// (the trailing re-read exists for state that changes after microtasks).
-fn pure_read(e: &Expr) -> bool {
+pub(crate) fn pure_read(e: &Expr) -> bool {
     match e {
         // Reading a name, `this` or a literal twice costs nothing.
         Expr::Ident(_) | Expr::IdentAt(_, _) | Expr::This => true,

@@ -138,6 +138,57 @@ const CORPUS: &[(&str, &str)] = &[
 ];
 
 #[test]
+fn run_takes_the_vm_for_a_program_in_the_subset() {
+    // ADR 0050 step 1: `run` is the VM's path whenever the compiler accepts the
+    // program, so a script pays for the chunk once, not for a node walk.
+    let mut interp = interpreter();
+    let program = swiftforge_js::parse("let a = 1; let b = 2; a + b").expect("parse");
+    let value = interp.run(&program).expect("run");
+    assert_eq!(value.to_string(), "3");
+    assert_eq!(interp.profile().vm_runs, 1, "run did not take the bytecode path");
+}
+
+#[test]
+fn a_program_outside_the_subset_stays_on_the_tree_walker() {
+    // The tier is all-or-nothing per program: one refuse, and `run` walks.
+    let mut interp = interpreter();
+    let program = swiftforge_js::parse("var a = { n: 1 }; a.n").expect("parse");
+    let value = interp.run(&program).expect("run");
+    assert_eq!(value.to_string(), "1");
+    assert_eq!(interp.profile().vm_runs, 0, "an object literal reached the VM");
+}
+
+#[test]
+fn a_call_pushes_a_frame_and_recursion_stays_in_the_loop() {
+    // ADR 0050 step 1: a compiled callee is a frame of the same executor, not a
+    // re-entry into the tree walker. Each recursive call is one more frame.
+    let mut interp = interpreter();
+    let program = swiftforge_js::parse(
+        "function fact(n) { return n < 2 ? 1 : n * fact(n - 1); } fact(5)",
+    )
+    .expect("parse");
+    let value = interp.run(&program).expect("run");
+    assert_eq!(value.to_string(), "120");
+    assert!(
+        interp.profile().vm_frames >= 5,
+        "frames pushed: {}",
+        interp.profile().vm_frames
+    );
+}
+
+#[test]
+fn the_trailing_read_is_re_run_after_the_drain_in_slot_mode() {
+    // The walker re-reads a trailing pure read after the microtask drain. In
+    // slot mode there is no environment to read it from, so the VM re-runs the
+    // expression's own instructions; a slot member read must answer the same.
+    let mut interp = interpreter();
+    let program = swiftforge_js::parse("var t = 'abc'; t.length").expect("parse");
+    let value = interp.run(&program).expect("run");
+    assert_eq!(value.to_string(), "3");
+    assert_eq!(interp.profile().vm_runs, 1);
+}
+
+#[test]
 fn the_bytecode_vm_agrees_with_the_tree_walker_on_the_corpus() {
     for (src, expected) in CORPUS {
         let program = swiftforge_js::parse(src).expect("parse");

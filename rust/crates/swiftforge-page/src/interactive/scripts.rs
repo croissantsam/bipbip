@@ -20,8 +20,14 @@ impl InteractivePage {
     }
     /// Run a script (e.g. an inline <script>). Errors are returned as strings.
     pub fn run_script(&mut self, src: &str) -> std::result::Result<Value, String> {
-        let program = swiftforge_js::parse(src).map_err(|e| e.to_string())?;
-        EventLoop::run(&mut self.interp, &self.ctx, &program).map_err(|e| e.to_string())
+        let started = self.script_begin();
+        let result = swiftforge_js::parse(src)
+            .map_err(|e| e.to_string())
+            .and_then(|program| {
+                EventLoop::run(&mut self.interp, &self.ctx, &program).map_err(|e| e.to_string())
+            });
+        self.script_end(started);
+        result
     }
     /// Collect and run all inline classic <script> element contents in document order.
     pub fn run_inline_scripts(&mut self) -> Vec<String> {
@@ -229,6 +235,7 @@ impl InteractivePage {
     /// Start Test) would run the whole job inside the click. The work resumes at
     /// the following frames.
     pub fn dispatch(&mut self, node: u32, event_type: &str) {
+        let started = self.script_begin();
         let previous = self.interp.pump_host_on_await;
         let previous_deadline = self.interp.microtask_deadline;
         self.interp.pump_host_on_await = false;
@@ -242,6 +249,7 @@ impl InteractivePage {
         );
         self.interp.pump_host_on_await = previous;
         self.interp.microtask_deadline = previous_deadline;
+        self.script_end(started);
     }
     /// Dispatch an event carrying string fields, so a handler sees
     /// `event.key` on a key event.
@@ -292,7 +300,9 @@ impl InteractivePage {
         // Use the event loop (not a bare `interp.run`) so timers scheduled by
         // the module — e.g. React's scheduler defers rendering through
         // `setTimeout` when `MessageChannel` is unavailable — actually fire.
+        let started = self.script_begin();
         let r = EventLoop::run_module_source(&mut self.interp, &self.ctx, &source, spec);
+        self.script_end(started);
         self.ctx.state.current_script.set(None);
         r.map_err(|e| e.to_string())
     }

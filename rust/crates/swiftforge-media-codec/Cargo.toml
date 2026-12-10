@@ -10,5 +10,3 @@ name = "swiftforge_media_codec"
 
 [lints]
 workspace = true
-
-[dependencies]

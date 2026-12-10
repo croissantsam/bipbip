@@ -12,6 +12,7 @@ impl<'a> Interpreter<'a> {
             Value::Function(f) if key == "length" => {
                 let n = match &**f {
                     Function::User { params, .. } => params.len(),
+                    Function::Bytecode { params, .. } => *params as usize,
                     Function::Native(_) => 0,
                     Function::Bound { target, args, .. } => {
                         let inner = match target {
@@ -29,6 +30,9 @@ impl<'a> Interpreter<'a> {
             Value::Function(f) if key == "name" => {
                 let name = match &**f {
                     Function::User { name, .. } => name.as_ref().map(|s| s.to_string()).unwrap_or_default(),
+                    Function::Bytecode { name, .. } => {
+                        name.as_ref().map(|s| s.to_string()).unwrap_or_default()
+                    }
                     Function::Native(_) => String::new(),
                     Function::Bound { target, .. } => match target {
                         Value::Function(t) => match &**t {

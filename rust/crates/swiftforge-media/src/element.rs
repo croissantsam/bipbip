@@ -1,27 +1,10 @@
-//! `<video>` and `<audio>`: the element, its transport and its frames.
+//! The element's state record, its transport and its frames.
 //!
-//! What is real here, and why each part is where it is:
-//!
-//! - The element is a plain DOM node with an attribute-free state record keyed
-//!   by `(document, node)`, because a page's node handle is not a Rust struct
-//!   and the same element must answer the same way through every reference.
-//! - Time comes from the document's virtual clock (`Host::now_ms`), so a test
-//!   advances media the way it advances `setTimeout`: a `play()` starts the
-//!   clock, a `timeupdate` fires every 250 ms of it, and `ended` follows when
-//!   the last frame is reached.
-//! - The source is fetched once, through the host, from a `data:` URL or the
-//!   network. Two containers decode (`swiftforge-media-codec`): PCM `WAVE`
-//!   (audio) and MJPEG `AVI` (video), both of which the engine can decode
-//!   whole. Anything else is `MEDIA_ERR_SRC_NOT_SUPPORTED` — never a silent
-//!   success.
-//! - A video frame is decoded from its JPEG by the engine's own image decoder
-//!   and handed to the page as straight RGBA, which the page paints inside the
-//!   element's box (see `swiftforge-page/src/interactive/images.rs`).
-//!
-//! Absent, and reported as absent rather than faked: Media Source Extensions,
-//! EME/DRM, picture-in-picture, `captureStream`, WebCodecs, an audio output
-//! device (a renderer cannot open one, ADR 0010), and any codec other than WAV
-//! and MJPEG.
+//! The crate doc says what is real and what is absent; this module is how it is
+//! built. The record is keyed by `(document, node)` because a page's node handle
+//! is not a Rust struct, and the same element must answer the same way through
+//! every reference a page holds. Time is the document's virtual clock, so
+//! `play()` starts the transport and a `timeupdate` fires every 250 ms of it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -47,18 +30,15 @@ enum Source {
     None,
     /// An MJPEG AVI: its frames, in order.
     Video { avi: Avi, duration: f64 },
-    /// PCM audio: the rate and how long it runs.
-    Audio { sample_rate: u32, duration: f64 },
+    /// PCM audio: how long it runs.
+    Audio { duration: f64 },
 }
 
 /// One element's state.
 struct Element {
-    tag: &'static str,
     /// The `src` the source was loaded from, so a new attribute value reloads.
     loaded_src: String,
     source: Source,
-    /// The frame decoded last, with the index it belongs to.
-    frame: Option<(usize, u32, u32, Vec<u8>)>,
     /// Seconds at which the transport was anchored, and the clock then.
     position: f64,
     anchor_ms: f64,
@@ -78,12 +58,10 @@ struct Element {
 }
 
 impl Element {
-    fn new(tag: &'static str) -> Self {
+    fn new() -> Self {
         Element {
-            tag,
             loaded_src: String::new(),
             source: Source::None,
-            frame: None,
             position: 0.0,
             anchor_ms: 0.0,
             paused: true,
@@ -129,10 +107,11 @@ impl Element {
         t
     }
 
+    /// `HAVE_NOTHING` until a source decodes, then `HAVE_ENOUGH_DATA`. A failed
+    /// source stays at 0: it has no data, only an `error`.
     fn ready_state(&self) -> f64 {
-        match (&self.source, &self.error) {
-            (Source::None, Some(_)) => 0.0,
-            (Source::None, None) => 0.0,
+        match &self.source {
+            Source::None => 0.0,
             _ => 4.0,
         }
     }
@@ -157,16 +136,14 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
-fn key(dom: &SharedDom, node: NodeId) -> (usize, usize) {
-    (Rc::as_ptr(dom) as usize, node.0 as usize)
-}
-
-fn element_for(dom: &SharedDom, node: NodeId, tag: &'static str) -> Rc<RefCell<Element>> {
-    let k = key(dom, node);
+fn element_for(dom: &SharedDom, node: NodeId) -> Rc<RefCell<Element>> {
+    // The document's address, not its doc key: two documents of one page share
+    // the key space but not the elements.
+    let k = (Rc::as_ptr(dom) as usize, node.0 as usize);
     ELEMENTS.with(|e| {
         e.borrow_mut()
             .entry(k)
-            .or_insert_with(|| Rc::new(RefCell::new(Element::new(tag))))
+            .or_insert_with(|| Rc::new(RefCell::new(Element::new())))
             .clone()
     })
 }
@@ -244,14 +221,10 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
     let Some(host) = host() else {
         return;
     };
-    let tag = {
-        let d = dom.borrow();
-        media_tag(d.node(node).tag())
-    };
-    let Some(tag) = tag else {
+    if media_tag(dom.borrow().node(node).tag()).is_none() {
         return;
-    };
-    let el = element_for(dom, node, tag);
+    }
+    let el = element_for(dom, node);
     let src = {
         let d = dom.borrow();
         d.node(node)
@@ -272,7 +245,6 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
         e.tried = true;
         e.loaded_src = src.clone();
         e.source = Source::None;
-        e.frame = None;
         e.error = None;
         e.position = 0.0;
         e.paused = true;
@@ -294,7 +266,6 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
     let loaded = if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
         wav::decode(&bytes)
             .map(|w| Source::Audio {
-                sample_rate: w.sample_rate,
                 duration: w.duration(),
             })
             .ok_or_else(|| "the WAVE payload is not PCM".to_string())
@@ -354,8 +325,7 @@ fn start_transport(dom: &SharedDom, node: NodeId) {
     let st = host.clone();
     let callback = Value::Function(Rc::new(Function::Native(Box::new(
         move |interp: &mut Interpreter, _this, _args| {
-            let tag = media_tag(document.borrow().node(node).tag()).unwrap_or("video");
-            let el = element_for(&document, node, tag);
+            let el = element_for(&document, node);
             let now = st.now_ms();
             let (playing, finished) = {
                 let mut e = el.borrow_mut();
@@ -394,8 +364,7 @@ fn start_transport(dom: &SharedDom, node: NodeId) {
             let st = st.clone();
             let again = Value::Function(Rc::new(Function::Native(Box::new(
                 move |interp: &mut Interpreter, _this, _args| {
-                    let tag = media_tag(document.borrow().node(node).tag()).unwrap_or("video");
-                    let el = element_for(&document, node, tag);
+                    let el = element_for(&document, node);
                     if el.borrow().paused {
                         return Ok(Value::Undefined);
                     }
@@ -480,8 +449,8 @@ pub fn element_property(
     node: NodeId,
     key: &str,
 ) -> Option<Value> {
-    let tag = media_tag(dom.borrow().node(node).tag())?;
-    let el = element_for(dom, node, tag);
+    media_tag(dom.borrow().node(node).tag())?;
+    let el = element_for(dom, node);
     let now = host().map(|h| h.now_ms()).unwrap_or(0.0);
     match key {
         "src" => Some(Value::string(
@@ -528,11 +497,11 @@ pub fn element_property(
         }
         "videoWidth" => {
             ensure_loaded(dom, node);
-            Some(Value::Number(f64::from(decode_size(dom, node, &el).0)))
+            Some(Value::Number(f64::from(decode_size(&el).0)))
         }
         "videoHeight" => {
             ensure_loaded(dom, node);
-            Some(Value::Number(f64::from(decode_size(dom, node, &el).1)))
+            Some(Value::Number(f64::from(decode_size(&el).1)))
         }
         _ => None,
     }
@@ -559,8 +528,8 @@ pub fn set_property(
     key: &str,
     value: &Value,
 ) -> Option<bool> {
-    let tag = media_tag(dom.borrow().node(node).tag())?;
-    let el = element_for(dom, node, tag);
+    media_tag(dom.borrow().node(node).tag())?;
+    let el = element_for(dom, node);
     let number = value.to_number();
     match key {
         "currentTime" => {
@@ -620,7 +589,7 @@ pub fn method(
     interp: Option<&mut Interpreter>,
 ) -> Option<swiftforge_js::Result<Value>> {
     let tag = media_tag(dom.borrow().node(node).tag())?;
-    let el = element_for(dom, node, tag);
+    let el = element_for(dom, node);
     let now = host().map(|h| h.now_ms()).unwrap_or(0.0);
     match name {
         "play" => {
@@ -681,7 +650,6 @@ pub fn method(
                 e.tried = false;
                 e.loaded_src.clear();
                 e.source = Source::None;
-                e.frame = None;
                 e.error = None;
                 e.position = 0.0;
                 e.paused = true;
@@ -717,7 +685,7 @@ pub fn frames(dom: &SharedDom) -> Vec<(NodeId, u64, Vec<u8>)> {
     let mut out = Vec::new();
     for node in nodes {
         ensure_loaded(dom, node);
-        let el = element_for(dom, node, "video");
+        let el = element_for(dom, node);
         let Some(time) = ({
             let mut e = el.borrow_mut();
             match &e.source {
@@ -754,17 +722,10 @@ pub fn frames(dom: &SharedDom) -> Vec<(NodeId, u64, Vec<u8>)> {
 /// The pixel size the container header names, for `videoWidth`/`videoHeight`.
 /// A file that names none answers 0, which is what a browser reports before the
 /// first frame has decoded.
-fn decode_size(_dom: &SharedDom, _node: NodeId, el: &Rc<RefCell<Element>>) -> (u32, u32) {
+fn decode_size(el: &Rc<RefCell<Element>>) -> (u32, u32) {
     let e = el.borrow();
     match &e.source {
         Source::Video { avi: a, .. } => (a.width, a.height),
         _ => (0, 0),
     }
-}
-
-/// Forget everything about one document's elements (a new page over the same
-/// node ids must not inherit the last page's transport).
-pub fn forget(dom: &SharedDom) {
-    let prefix = Rc::as_ptr(dom) as usize;
-    ELEMENTS.with(|e| e.borrow_mut().retain(|(d, _), _| *d != prefix));
 }

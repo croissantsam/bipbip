@@ -387,6 +387,17 @@ pub enum Function {
         /// it with the global object.
         strict: bool,
     },
+    /// A function whose body is bytecode (ADR 0050 step 1). Calling it pushes
+    /// a frame on the VM; `closure` is the environment it was built in and is
+    /// where every free name is looked up.
+    Bytecode {
+        chunk: std::rc::Rc<crate::runtime::bytecode::Chunk>,
+        closure: crate::runtime::Env,
+        name: Option<std::rc::Rc<str>>,
+        /// Leading slots that hold the parameters.
+        params: u16,
+        strict: bool,
+    },
     /// `Function.prototype.bind`: the target, the `this` it is bound to and the
     /// leading arguments. A plain call uses the bound `this`; `new` ignores it
     /// and constructs the target, so `new Bound()` is an instance of the target
@@ -513,6 +524,7 @@ impl Value {
             Value::Function(f) => match f.as_ref() {
                 Function::Native(_) => "function () { [native code] }".into(),
                 Function::User { .. } => "function".into(),
+                Function::Bytecode { .. } => "function".into(),
                 Function::Bound { .. } => "function () { [native code] }".into(),
             },
             Value::Promise(_) => "[object Promise]".into(),

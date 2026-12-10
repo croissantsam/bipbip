@@ -322,6 +322,8 @@ impl InteractivePage {
                 display: ms(marks[2], marks[3]),
                 raster: ms(marks[3], std::time::Instant::now()),
             };
+            let stages = self.frame_stages;
+            self.add_frame_stages(stages);
             return self.last_canvas.as_ref().unwrap();
         }
         // A full render is not a scroll: the content may have changed anywhere,
@@ -353,6 +355,8 @@ impl InteractivePage {
             display: ms(marks[2], marks[3]),
             raster,
         };
+        let stages = self.frame_stages;
+        self.add_frame_stages(stages);
         self.last_canvas.as_ref().unwrap()
     }
     /// The text runs the host shapes for `list`, in device pixels.

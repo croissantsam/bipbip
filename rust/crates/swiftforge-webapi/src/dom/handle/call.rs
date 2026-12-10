@@ -36,7 +36,12 @@ impl DOMHandle {
         };
         // Take ownership of the RefMut so we can drop it before wrapping nodes
         let d = dom.borrow_mut();
-        let result = Self::call_impl(d, docs, canvases, doc_key, node, method, args, dom.clone());
+        // Only the method itself is DOM time: the insertion listeners below run
+        // page script, which the page attributes to script, not to the DOM.
+        let result = {
+            let _clock = crate::timing::DomClock::start();
+            Self::call_impl(d, docs, canvases, doc_key, node, method, args, dom.clone())
+        };
         if insertion {
             let is_connected = |nid: NodeId| {
                 let d = dom.borrow();
@@ -81,6 +86,7 @@ impl DOMHandle {
         let dom = self.doc(doc_key);
         let dom_for_call = dom.clone();
         let d = dom.borrow_mut();
+        let _clock = crate::timing::DomClock::start();
         let result = Self::call_impl(
             d,
             &self.docs,
