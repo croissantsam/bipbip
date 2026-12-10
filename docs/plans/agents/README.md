@@ -42,11 +42,18 @@ Each of those is written as a test name in its brief's status table and in the
 matching matrix under `docs/standards/`. The three C calls the shell needed
 (`sf_page_accessibility_json`, `sf_page_find_json`, `sf_page_download`) and the
 splits of `swiftforge-ffi/src/lib.rs`, `swiftforge-browser/src/lib.rs` and
-`swiftforge-webapi/src/context/install.rs` came with them, so every file that
-was over 1000 lines is under it now — except
-`swiftforge-page/src/interactive.rs` (3189) and
-`swiftforge-renderer/src/lib.rs` (1542), which shrink one responsibility at a
-time and must not grow.
+`swiftforge-webapi/src/context/install.rs` came with them, and the last eight
+files over 1000 lines have since been split by responsibility:
+`swiftforge-page/src/interactive.rs` (419 + `interactive/*.rs`),
+`swiftforge-renderer/src/lib.rs` (502 + `renderer/*.rs`),
+`swiftforge-webapi/src/context/context_impl.rs` (254 + `context_impl/*.rs`),
+`swiftforge-webapi/src/dom/handle.rs` (103 + `dom/handle/*.rs`),
+`swiftforge-webapi/src/media.rs` (80 + `media/graph.rs`, `bind.rs`, `nodes.rs`),
+`swiftforge-webapi/src/dom/canvas.rs` (164 + `dom/canvas/*.rs`),
+`swiftforge-render/src/software.rs` (222 + `software/*.rs`) and
+`swiftforge-js/src/runtime/gc.rs` (405 + `runtime/gc/*.rs`) plus
+`runtime/generator.rs` (154 + `runtime/generator/*.rs`). No file under any
+`src/` is over 1000 lines now; a new file must stay under it (AGENTS.md rule 6).
 
 ## Shared files and who touches them
 

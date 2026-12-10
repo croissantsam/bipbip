@@ -172,7 +172,7 @@ fn state() -> Option<Rc<WebState>> {
 }
 
 fn key(dom: &SharedDom, node: NodeId) -> (usize, usize) {
-    (Rc::as_ptr(dom) as usize, node.0)
+    (Rc::as_ptr(dom) as usize, node.0 as usize)
 }
 
 fn element_for(dom: &SharedDom, node: NodeId, tag: &'static str) -> Rc<RefCell<Element>> {
@@ -404,6 +404,9 @@ fn start_transport(dom: &SharedDom, node: NodeId) {
             }
             crate::event::dispatch_dom_event_with(interp, &document, node, "timeupdate", &[]);
             if finished {
+                // A nested callback that moves `document` would take it out of
+                // this `Fn` closure, which the timer re-arms on every tick.
+                let document = document.clone();
                 let ended = Value::Function(Rc::new(Function::Native(Box::new(
                     move |interp: &mut Interpreter, _this, _args| {
                         crate::event::dispatch_dom_event_with(interp, &document, node, "ended", &[]);
@@ -414,7 +417,11 @@ fn start_transport(dom: &SharedDom, node: NodeId) {
                 return Ok(Value::Undefined);
             }
             // Re-arm the ticker from the callback itself: one timer, not one
-            // per play() call.
+            // per play() call. Both handles are cloned for the same reason as
+            // above: this closure runs more than once.
+            let st_after = st.clone();
+            let document = document.clone();
+            let st = st.clone();
             let again = Value::Function(Rc::new(Function::Native(Box::new(
                 move |interp: &mut Interpreter, _this, _args| {
                     let tag = media_tag(document.borrow().node(node).tag()).unwrap_or("video");
@@ -437,6 +444,7 @@ fn start_transport(dom: &SharedDom, node: NodeId) {
                         &[],
                     );
                     if finished {
+                        let document = document.clone();
                         let ended = Value::Function(Rc::new(Function::Native(Box::new(
                             move |interp: &mut Interpreter, _this, _args| {
                                 crate::event::dispatch_dom_event_with(
@@ -454,7 +462,8 @@ fn start_transport(dom: &SharedDom, node: NodeId) {
                     Ok(Value::Undefined)
                 },
             ))));
-            st.timers
+            st_after
+                .timers
                 .borrow_mut()
                 .schedule(TIMEUPDATE_MS, None, again);
             Ok(Value::Undefined)
@@ -464,6 +473,52 @@ fn start_transport(dom: &SharedDom, node: NodeId) {
         .timers
         .borrow_mut()
         .schedule(TIMEUPDATE_MS, None, callback);
+}
+
+/// Whether `key` is a name only a media element answers, so the DOM handle can
+/// ask without touching the document on every property read.
+pub(crate) fn is_media_key(key: &str) -> bool {
+    matches!(
+        key,
+        "src"
+            | "currentSrc"
+            | "duration"
+            | "currentTime"
+            | "paused"
+            | "ended"
+            | "volume"
+            | "muted"
+            | "loop"
+            | "autoplay"
+            | "readyState"
+            | "networkState"
+            | "error"
+            | "videoWidth"
+            | "videoHeight"
+            | "play"
+            | "pause"
+            | "load"
+            | "canPlayType"
+    )
+}
+
+/// The method a media element answers as a value, so `video.play()` gets the
+/// interpreter (`play` returns a promise). `None` for any other node or name.
+pub(crate) fn method_fn(dom: &SharedDom, node: NodeId, key: &str) -> Option<Value> {
+    if !matches!(key, "play" | "pause" | "load" | "canPlayType") {
+        return None;
+    }
+    media_tag(dom.borrow().node(node).tag())?;
+    let dom_for = dom.clone();
+    let name = key.to_string();
+    Some(Value::Function(Rc::new(Function::Native(Box::new(
+        move |interp: &mut Interpreter, _this, args| {
+            match method(&dom_for, node, &name, &args, Some(interp)) {
+                Some(result) => result,
+                None => Ok(Value::Undefined),
+            }
+        },
+    )))))
 }
 
 /// The element state for a node, from the document handle the caller holds.
@@ -648,7 +703,7 @@ pub(crate) fn method(
                         Some(it) => {
                             let promise = it.new_promise();
                             let _ = it.resolve_promise(promise.clone(), Value::Undefined);
-                            Ok(promise)
+                            Ok(Value::Promise(promise))
                         }
                         None => Ok(Value::Undefined),
                     })
@@ -657,7 +712,7 @@ pub(crate) fn method(
                     Some(it) => {
                         let promise = it.new_promise();
                         let _ = it.reject_promise(promise.clone(), error_object(code, &why));
-                        Ok(promise)
+                        Ok(Value::Promise(promise))
                     }
                     None => Ok(Value::Undefined),
                 }),
@@ -697,12 +752,14 @@ pub(crate) fn method(
     }
 }
 
-/// Straight-RGBA frames of the main document's videos, for the page to paint.
+/// The JPEG of the frame each video in the main document shows, for the page to
+/// decode and paint.
 ///
-/// The video is paused at time 0 until a script plays it, and a paused video
-/// shows its first frame — that is the frame this answers for a page that only
-/// wrote `<video src>`.
-pub(crate) fn frames(dom: &SharedDom) -> Vec<(NodeId, u32, u32, u64, Vec<u8>)> {
+/// The bytes, not pixels: the page owns the image decoder and its cache, so a
+/// video frame is painted the way an `<img>` is, and this crate stays free of a
+/// rasteriser. The video is paused at time 0 until a script plays it, and a
+/// paused video shows its first frame.
+pub(crate) fn frames(dom: &SharedDom) -> Vec<(NodeId, u64, Vec<u8>)> {
     let now = state()
         .as_ref()
         .map(|s| s.timers.borrow().now())
@@ -710,6 +767,7 @@ pub(crate) fn frames(dom: &SharedDom) -> Vec<(NodeId, u32, u32, u64, Vec<u8>)> {
     let nodes: Vec<NodeId> = {
         let d = dom.borrow();
         d.descendants(d.root())
+            .into_iter()
             .filter(|id| d.node(*id).tag() == Some("video"))
             .collect()
     };
@@ -733,77 +791,32 @@ pub(crate) fn frames(dom: &SharedDom) -> Vec<(NodeId, u32, u32, u64, Vec<u8>)> {
                 _ => 0,
             }
         };
-        // Decode the frame only when the index changed: a paused video repaints
-        // from the cache on every frame of the page.
-        let cached = {
+        let jpeg = {
             let e = el.borrow();
-            match &e.frame {
-                Some((at, w, h, px)) if *at == index => Some((*w, *h, px.clone())),
+            match &e.source {
+                Source::Video { avi: a, .. } => a.frames.get(index).cloned(),
                 _ => None,
             }
         };
-        let decoded = match cached {
-            Some(frame) => frame,
-            None => {
-                let jpeg = {
-                    let e = el.borrow();
-                    match &e.source {
-                        Source::Video { avi: a, .. } => a.frames.get(index).cloned(),
-                        _ => None,
-                    }
-                };
-                let Some(jpeg) = jpeg else { continue };
-                let Some((w, h, px)) = swiftforge_render::decode_image(&jpeg) else {
-                    let mut e = el.borrow_mut();
-                    e.error = Some((ERR_DECODE, "a video frame did not decode".to_string()));
-                    continue;
-                };
-                {
-                    let mut e = el.borrow_mut();
-                    e.frame = Some((index, w, h, px.clone()));
-                }
-                (w, h, px)
-            }
-        };
-        let (w, h, px) = decoded;
-        if w == 0 || h == 0 || px.is_empty() {
-            continue;
-        }
+        let Some(jpeg) = jpeg else { continue };
         let version = {
             let e = el.borrow();
             (e.version << 32) | index as u64
         };
-        out.push((node, w, h, version, px));
+        out.push((node, version, jpeg));
     }
     out
 }
 
-/// The pixel size of a video's first frame, from the container header when it
-/// names one and from a decoded frame otherwise.
-fn decode_size(dom: &SharedDom, node: NodeId, el: &Rc<RefCell<Element>>) -> (u32, u32) {
-    if let Some((_, w, h, _)) = &el.borrow().frame {
-        return (*w, *h);
+/// The pixel size the container header names, for `videoWidth`/`videoHeight`.
+/// A file that names none answers 0, which is what a browser reports before the
+/// first frame has decoded.
+fn decode_size(_dom: &SharedDom, _node: NodeId, el: &Rc<RefCell<Element>>) -> (u32, u32) {
+    let e = el.borrow();
+    match &e.source {
+        Source::Video { avi: a, .. } => (a.width, a.height),
+        _ => (0, 0),
     }
-    let (header, jpeg) = {
-        let e = el.borrow();
-        match &e.source {
-            Source::Video { avi: a, .. } => ((a.width, a.height), a.frames.first().cloned()),
-            _ => ((0, 0), None),
-        }
-    };
-    if header.0 > 0 && header.1 > 0 {
-        return header;
-    }
-    let Some(jpeg) = jpeg else {
-        return (0, 0);
-    };
-    let Some((w, h, px)) = swiftforge_render::decode_image(&jpeg) else {
-        return (0, 0);
-    };
-    let mut e = el.borrow_mut();
-    e.frame = Some((0, w, h, px));
-    let _ = dom;
-    (w, h)
 }
 
 /// Forget everything about one document's elements (a new page over the same

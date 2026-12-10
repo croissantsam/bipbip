@@ -397,7 +397,8 @@ pub(crate) fn eval(expr: &Expr, env: &HashMap<String, Vec<f32>>) -> Result<Vec<f
             }
             match name.as_str() {
                 "vec2" | "vec3" | "vec4" => {
-                    let len = name.len() - 3;
+                    // `vec4` is four components: the digit after `vec`.
+                    let len = name.chars().nth(3).and_then(|c| c.to_digit(10)).unwrap_or(4) as usize;
                     if flat.len() == 1 {
                         return Ok(vec![flat[0]; len]);
                     }

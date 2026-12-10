@@ -175,6 +175,9 @@ impl WebContext {
 
         // Web Audio: `AudioContext` and its oscillator/gain/analyser graph.
         crate::media::install(&global, &state);
+        // `<video>`/`<audio>` time and source loading read this document's clock
+        // and fetcher, so the media layer is told which state it answers for.
+        crate::media::element::register(&state);
 
         // window
         let window = Value::object();

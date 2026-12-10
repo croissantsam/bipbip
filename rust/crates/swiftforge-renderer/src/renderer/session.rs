@@ -1,0 +1,321 @@
+//! The session: what the renderer does with one message, and how it answers a
+//! query about the document it holds.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use swiftforge_ipc::{LinkInfo, Message, QueryKind, QueryValue};
+use swiftforge_origin::Origin;
+use swiftforge_page::{InteractivePage, Viewport};
+
+use crate::brokered::BrokeredFetch;
+use crate::link::Link;
+use crate::{LinkPermissionHost, NoNetwork, Renderer};
+
+impl Renderer {
+    pub fn new() -> Self {
+        Renderer {
+            painted: None,
+            scroll_repaint: false,
+            token: None,
+            page: None,
+            html: None,
+            url: String::new(),
+            origin: "null".into(),
+            width: 800,
+            height: 600,
+            next_request: 1,
+            pending: Vec::new(),
+            css: String::new(),
+            css_applied: false,
+            script_bodies: HashMap::new(),
+            shared_frames: true,
+            #[cfg(unix)]
+            shared: None,
+            shared_counter: 0,
+            link: None,
+            target: 0,
+            isolate_frames: false,
+            prefers_dark: false,
+        }
+    }
+
+    /// Name this renderer's document inside a process that hosts several.
+    pub fn set_target(&mut self, target: u64) {
+        self.target = target;
+    }
+
+    /// Choose how frames leave this process: shared memory (default) or copies
+    /// over the pipe.
+    pub fn set_shared_frames(&mut self, on: bool) {
+        self.shared_frames = on;
+    }
+
+    /// Give the renderer its connection, so page script can fetch through the
+    /// browser instead of failing closed.
+    pub fn set_link(&mut self, link: Link) {
+        self.link = Some(link);
+    }
+
+    /// Install the page's fetcher: brokered when a link exists, denied otherwise.
+    fn install_fetcher(&self, page: &mut InteractivePage) {
+        match &self.link {
+            Some(link) => {
+                page.set_fetcher(Rc::new(BrokeredFetch::new(link.clone(), self.target)))
+            }
+            None => page.set_fetcher(Rc::new(NoNetwork)),
+        }
+    }
+
+    /// Install the prompt path for a document: a request becomes
+    /// [`Message::NeedPermission`] to the browser, and the browser's
+    /// [`Message::PermissionAnswer`] settles it.
+    ///
+    /// A renderer without a link gets no host, so its page's requests stay
+    /// pending — the same fail-closed rule as its fetcher. Nothing here can
+    /// grant anything: the renderer is sandboxed (ADR 0010) and only reports
+    /// what the document asked for.
+    fn install_permission_host(&self, page: &mut InteractivePage) {
+        let Some(link) = self.link.clone() else {
+            return;
+        };
+        swiftforge_page::permissions::set_host(
+            page,
+            Rc::new(LinkPermissionHost {
+                link,
+                origin: self.origin.clone(),
+            }),
+        );
+    }
+
+    fn viewport(&self) -> Viewport {
+        Viewport {
+            width: self.width as f32,
+            height: self.height as f32,
+        }
+    }
+
+    /// Handle one message. Replies are sent by the caller; the caller also
+    /// calls [`Self::render`] when [`Self::needs_render`] says so.
+    pub fn handle(&mut self, msg: &Message) -> Vec<Message> {
+        match msg {
+            Message::Attach { token } => {
+                self.token = Some(token.clone());
+                Vec::new()
+            }
+            Message::SetFrameIsolation { enabled } => {
+                self.isolate_frames = *enabled;
+                if let Some(page) = self.page.as_mut() {
+                    page.set_isolate_cross_site_frames(*enabled);
+                }
+                Vec::new()
+            }
+            Message::SetColorScheme { dark } => {
+                self.prefers_dark = *dark;
+                if let Some(page) = self.page.as_mut() {
+                    page.set_prefers_dark(*dark);
+                }
+                Vec::new()
+            }
+            Message::PermissionAnswer {
+                request_id,
+                granted,
+                payload,
+            } => {
+                if let Some(page) = self.page.as_ref() {
+                    // Settles the prompt and schedules the page's own callbacks
+                    // for its next task, exactly as an in-process answer does.
+                    swiftforge_page::permissions::resolve_host_answer(
+                        page,
+                        *request_id,
+                        *granted,
+                        payload.as_deref(),
+                    );
+                }
+                Vec::new()
+            }
+            Message::LoadDocument {
+                url,
+                body,
+                headers,
+                ..
+            } => {
+                let html = String::from_utf8_lossy(body).into_owned();
+                self.url = url.clone();
+                self.origin = Origin::from_page_url(url).header_value();
+                let mut page = InteractivePage::new(&html, self.viewport());
+                page.set_prefers_dark(self.prefers_dark);
+                // Give the page its URL: `document.URL`, `location.href`, script
+                // `fetch` and relative-link resolution all read it, and a page
+                // with an empty URL resolves everything against nothing.
+                page.set_page_url(url.clone());
+                // The document's own policy, applied before anything runs: the
+                // response header the browser sent with it, or its `<meta>` when
+                // the response carried none (ADR 0010).
+                if let Some(policy) = swiftforge_page::csp_header(headers) {
+                    page.set_csp(&policy);
+                }
+                // The document's `Referrer-Policy` decides what its own
+                // requests (script `fetch`) may say about where they came from.
+                if let Some(policy) = swiftforge_page::referrer_policy_header(headers) {
+                    page.set_referrer_policy(policy);
+                }
+                page.apply_meta_csp();
+                // Its `<meta name="referrer">`, when the response named none.
+                page.apply_meta_referrer_policy();
+                // Only this process read the document, so only it can tell the
+                // browser what policy its subresources must follow.
+                let referrer_policy = page
+                    .referrer_policy()
+                    .map(|policy| policy.as_str().to_string());
+                page.set_isolate_cross_site_frames(self.isolate_frames);
+                self.install_fetcher(&mut page);
+                self.install_permission_host(&mut page);
+                self.page = Some(page);
+                self.html = Some(html);
+                // A new document shares nothing with the last one: the buffer
+                // holds pixels of a page that no longer exists, so everything
+                // must be repainted rather than diffed against them.
+                self.painted = None;
+                self.pending.clear();
+                self.css.clear();
+                self.css_applied = false;
+                self.script_bodies.clear();
+                vec![Message::DidCommit {
+                    url: url.clone(),
+                    origin: self.origin.clone(),
+                    referrer_policy,
+                }]
+            }
+            Message::Resize { width, height } => {
+                self.width = *width;
+                self.height = *height;
+                // The page's viewport is fixed at construction, so rebuild it
+                // from the source and the stylesheets we already have.
+                if let Some(html) = &self.html {
+                    let mut page = InteractivePage::new(html, self.viewport());
+                    page.set_prefers_dark(self.prefers_dark);
+                    page.set_page_url(self.url.clone());
+                    page.apply_meta_csp();
+                    page.set_isolate_cross_site_frames(self.isolate_frames);
+                    self.install_fetcher(&mut page);
+                    self.install_permission_host(&mut page);
+                    if !self.css.is_empty() {
+                        page.add_author_css(&self.css);
+                        self.css_applied = true;
+                    }
+                    self.page = Some(page);
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether `msg` invalidates the current frame.
+    pub fn needs_render(&self, msg: &Message) -> bool {
+        matches!(
+            msg,
+            Message::LoadDocument { .. } | Message::Resize { .. }
+        )
+    }
+
+    /// Answer a query against the current document. Returns the value (or a
+    /// reason) and whether the page needs repainting.
+    pub fn answer(&mut self, kind: &QueryKind) -> (Result<QueryValue, String>, bool) {
+        let Some(page) = self.page.as_mut() else {
+            return (Err("no document loaded".into()), false);
+        };
+        match kind {
+            QueryKind::Eval(src) => match page.run_script(src) {
+                Ok(_) => (Ok(QueryValue::Null), true),
+                Err(e) => (Err(e), false),
+            },
+            QueryKind::EvalNumber(src) => match page.run_script(src) {
+                Ok(v) => (Ok(QueryValue::Number(v.to_number())), false),
+                Err(e) => (Err(e), false),
+            },
+            QueryKind::EvalString(src) => match page.run_script(src) {
+                Ok(v) => (Ok(QueryValue::Text(v.to_string())), false),
+                Err(e) => (Err(e), false),
+            },
+            QueryKind::Click { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return (Err("non-finite click point".into()), false);
+                }
+                // Only pay for a repaint when a handler changed the document.
+                let before = page.dom_signature();
+                let target = page.click_at(*x, *y);
+                let repaint = page.dom_signature() != before;
+                let no_referrer = page.take_link_noreferrer();
+                let link_target = page.take_link_target();
+                let value = match target {
+                    Some(url) => QueryValue::Click(LinkInfo::new(url, no_referrer, link_target)),
+                    None => QueryValue::Null,
+                };
+                (Ok(value), repaint)
+            }
+            QueryKind::ClickInNewTab { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return (Err("non-finite click point".into()), false);
+                }
+                let value = match page.link_at(*x, *y) {
+                    Some(link) => QueryValue::Click(LinkInfo::new(
+                        link.url,
+                        link.no_referrer,
+                        link.target,
+                    )),
+                    None => QueryValue::Null,
+                };
+                (Ok(value), false)
+            }
+            QueryKind::Pointer { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return (Err("non-finite pointer".into()), false);
+                }
+                let changed = page.set_hover_at(*x, *y);
+                let link = page
+                    .link_at(*x, *y)
+                    .map(|link| LinkInfo::new(link.url, link.no_referrer, link.target));
+                (Ok(QueryValue::Pointer { changed, link }), changed)
+            }
+            QueryKind::Key { key } => {
+                // A text control that takes the key changes the document; a key
+                // nobody wanted paints nothing.
+                let before = page.dom_signature();
+                let consumed = page.key(key);
+                let repaint = page.dom_signature() != before;
+                (Ok(QueryValue::Bool(consumed)), repaint)
+            }
+            QueryKind::SetScroll(y) => {
+                // `scroll_to` re-rasterizes from the cached display list
+                // (~1.5 ms); the serve loop only has to ship the pixels.
+                page.scroll_to(*y);
+                self.scroll_repaint = true;
+                (Ok(QueryValue::Null), false)
+            }
+            QueryKind::Render => (Ok(QueryValue::Null), true),
+            QueryKind::ScrollY => (Ok(QueryValue::Number(page.scroll_y() as f64)), false),
+            QueryKind::ContentHeight => {
+                (Ok(QueryValue::Number(page.content_height() as f64)), false)
+            }
+            QueryKind::HasAnimations => (Ok(QueryValue::Bool(page.has_animations())), false),
+            QueryKind::NodeCount => (Ok(QueryValue::Number(page.node_count() as f64)), false),
+            QueryKind::DisplayItems => (Ok(QueryValue::Number(page.display_items() as f64)), false),
+            QueryKind::DispatchEvent { node, event } => {
+                page.dispatch(*node, event);
+                (Ok(QueryValue::Null), true)
+            }
+            // Both are built here, where the document and its measured layout
+            // are: the browser process has neither, so it forwards the answer.
+            QueryKind::AccessibilityJson => {
+                let tree = swiftforge_page::a11y::AccessibilityTree::of(page);
+                (Ok(QueryValue::Text(tree.to_json())), false)
+            }
+            QueryKind::FindJson(query) => {
+                let found = swiftforge_product::find::Find::of(page, query);
+                (Ok(QueryValue::Text(found.to_json())), false)
+            }
+        }
+    }
+}
