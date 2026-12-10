@@ -25,16 +25,12 @@ enum SFStatus: Int32 {
 }
 
 /// A page lifecycle state surfaced from the engine.
+///
+/// Three cases, the three the engine enters (ADR 0049). The raw value is the
+/// engine's stable label, so a state added to `PageState` needs a case here.
 enum SFPageState: String {
     case created
     case navigating
-    case receivingResponse = "receiving_response"
-    case parsing
-    case domReady = "dom_ready"
-    case stylesLayout = "styles_layout"
-    case loadComplete = "load_complete"
-    case interactive
-    case suspended
     case closed
 
     init?(cstr: UnsafePointer<CChar>?) {

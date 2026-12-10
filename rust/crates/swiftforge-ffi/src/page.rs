@@ -8,6 +8,8 @@
 use std::ffi::{c_char, CStr, CString};
 use std::ptr;
 
+use swiftforge_core::PageState;
+
 use crate::navigation::{load_file, load_http};
 use crate::{
     err, ok, on_owner_thread, set_error, wrong_thread, SFEngine, SFNavigation, SFPage, SFStatus,
@@ -706,7 +708,7 @@ pub extern "C" fn sf_page_state(engine: *mut SFEngine, page: *mut SFPage) -> *co
     let engine = unsafe { &*engine };
     let page = unsafe { &*page };
     match engine.browser.page(page.id) {
-        Ok(p) => state_cstr(p.state().as_str()).unwrap_or(ptr::null()),
+        Ok(p) => state_cstr(p.state()).as_ptr(),
         Err(e) => {
             set_error(&e.to_string());
             ptr::null()
@@ -714,19 +716,15 @@ pub extern "C" fn sf_page_state(engine: *mut SFEngine, page: *mut SFPage) -> *co
     }
 }
 
-fn state_cstr(label: &str) -> Option<*const c_char> {
-    let s: &'static CStr = match label {
-        "created" => c"created",
-        "navigating" => c"navigating",
-        "receiving_response" => c"receiving_response",
-        "parsing" => c"parsing",
-        "dom_ready" => c"dom_ready",
-        "styles_layout" => c"styles_layout",
-        "load_complete" => c"load_complete",
-        "interactive" => c"interactive",
-        "suspended" => c"suspended",
-        "closed" => c"closed",
-        _ => return None,
-    };
-    Some(s.as_ptr())
+/// The ABI label of a state, one arm per `PageState` (ADR 0049).
+///
+/// Exhaustive on purpose: a new state must answer here or the crate does not
+/// build, instead of reaching the caller as a null pointer. The string is
+/// static, so the pointer stays valid after the call returns.
+fn state_cstr(state: PageState) -> &'static CStr {
+    match state {
+        PageState::Created => c"created",
+        PageState::Navigating => c"navigating",
+        PageState::Closed => c"closed",
+    }
 }

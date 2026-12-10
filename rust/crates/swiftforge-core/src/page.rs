@@ -4,19 +4,21 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PageId(pub u64);
 
-/// Explicit page lifecycle states. The lifecycle must be observable via tracing
-/// and must not be benchmark-specific.
+/// The page lifecycle: the page exists, a load starts, the page closes.
+///
+/// The engine enters exactly these three states today. A finer split
+/// (receiving a response, parsing, DOM ready, styles and layout, load complete)
+/// belongs here when the code that enters each state exists, with its trace
+/// event and its test in the same change (ADR 0049). A variant nothing sets
+/// reads as capability the engine does not have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageState {
+    /// The page exists and holds no document.
     Created,
+    /// A load started. `navigate` leaves this state before it returns, so a
+    /// caller of `sf_page_state` reads it only from the trace log.
     Navigating,
-    ReceivingResponse,
-    Parsing,
-    DomReady,
-    StylesLayout,
-    LoadComplete,
-    Interactive,
-    Suspended,
+    /// The page closed. `navigate` ends here until navigation is implemented.
     Closed,
 }
 
@@ -26,13 +28,6 @@ impl PageState {
         match self {
             PageState::Created => "created",
             PageState::Navigating => "navigating",
-            PageState::ReceivingResponse => "receiving_response",
-            PageState::Parsing => "parsing",
-            PageState::DomReady => "dom_ready",
-            PageState::StylesLayout => "styles_layout",
-            PageState::LoadComplete => "load_complete",
-            PageState::Interactive => "interactive",
-            PageState::Suspended => "suspended",
             PageState::Closed => "closed",
         }
     }
