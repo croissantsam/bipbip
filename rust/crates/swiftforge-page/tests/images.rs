@@ -262,3 +262,29 @@ fn an_inline_svg_resolves_a_use_href() {
 fn an_inline_svg_resolves_a_use_xlink_href() {
     assert_the_use_cloned_the_rect("xlink:href");
 }
+
+/// The pixels of an inline `<svg>` are cached under a hash of its markup, and a
+/// frame skips the decode when that key is already in the cache. A mutated
+/// icon must mint a new key: otherwise the page would keep the old picture.
+#[test]
+fn a_changed_inline_svg_paints_its_new_colour() {
+    let mut page = InteractivePage::new(
+        "<html><body style='margin:0'>\
+         <svg id='s' width='40' height='20'><rect width='40' height='20' fill='#00ff00'/></svg>\
+         </body></html>",
+        viewport(),
+    );
+    page.set_page_url("https://site.test/".to_string());
+    page.render();
+    assert_eq!(pixel(page.canvas().expect("canvas"), 20, 10), [0, 255, 0, 255]);
+    page.run_script(
+        "document.getElementById('s').querySelector('rect').setAttribute('fill', '#ff0000'); 'ok'",
+    )
+    .expect("the fill change");
+    page.render();
+    assert_eq!(
+        pixel(page.canvas().expect("canvas"), 20, 10),
+        [255, 0, 0, 255],
+        "the new fill did not reach the canvas"
+    );
+}

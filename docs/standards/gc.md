@@ -15,6 +15,7 @@ on `e94b7ed` + this work, release profile, Apple Silicon.
 | `SF_GC_STATS=1` prints the counters on every pass | ✅ | `gc::collect` | `SF_GC_STATS=1 gc_probe control 5000` |
 | Cycle collection over objects, functions, scopes, promises | ✅ | `gc::collect` (trial deletion) | `tests/gc.rs::the_five_cycle_shapes_are_reclaimed` |
 | Safepoints: returning user call, microtask drain, end of run | ✅ (non-preemptive) | `runtime/calls.rs`, `runtime/promise.rs`, `runtime/exec.rs` | `tests/gc.rs::a_program_computes_the_same_under_stress_collection` |
+| Visible roots at every safepoint: the global scope, `this`, module exports, the module cache, thrown values, `new_target`, the native `eval`, the inline cache — held in a `RootSet` and enumerated for a future marker | ✅ list only, no marker | `Interpreter::push_roots` in `runtime.rs`, `gc::RootSet::enumerate_roots` | `an_env_pushed_as_a_root_keeps_the_cycle_it_binds` and `a_safepoint_roots_the_interpreter_state_and_clears_it` (`gc.rs`); probe `SF_GC_ROOTS=1` |
 | Adaptive allocation budget, `SF_GC_THRESHOLD`, `SF_GC_STRESS` | ✅ | `gc::threshold`, `gc::set_threshold`, `gc::set_stress` | probe `sustained`/`watch` vs pinned thresholds |
 | Reclaimed containers have their slots cleared (`props`, `elements`, `proto`, `boxed`, `proxy`, scope bindings, promise reactions) | ✅ | `sweep_object`, `sweep_scope`, `sweep_promise` | the leak probe's flat RSS |
 | Function tables (`FnEntry`) treated as edges of their function | ✅ | `runtime/proto.rs::push_fn_entry_values` | `class+method` and `class+static` shapes |
@@ -561,6 +562,7 @@ pointer bump instead of four `Rc` words plus a registry entry).
 | `SF_GC_STRESS=1` | Collect at every safepoint (slow; the correctness mode) |
 | `SF_GC_SLICE=<n>` | Candidates one pass may examine (default 20 000). This is the pause knob: the table above is 0.8–1.0 ms at 20 000 and 0.2–0.3 ms at 5 000, whatever the size of the heap |
 | `SF_GC_STATS=1` | Print the counters on every pass |
+| `SF_GC_ROOTS=1` | Print the rooted containers at every safepoint (`scopes=`, `values=`, `containers=`) |
 
 ## What still leaks
 

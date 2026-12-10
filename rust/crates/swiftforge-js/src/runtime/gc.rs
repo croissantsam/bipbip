@@ -44,13 +44,15 @@
 //! between two points of the interpreter, and every value the interpreter still
 //! needs must be alive while the pass reads its edges.
 //!
-//! **It is not filled yet.** The interpreter's roots live in `Interpreter`'s own
-//! fields (`global`, `this`, `module_exports`, `module_cache`, `ic`, the
-//! microtask queue) and in the Rust locals of `eval.rs` and `exec.rs` (operand
-//! temporaries, call frames, the pending exception), which no type in this
-//! module can reach without those files changing. That change is the next step,
-//! not this one: an empty set changes no behaviour, and [`collect`] keeps the
-//! count-subtraction rule that treats every such reference as a root already.
+//! **The interpreter fills it at every safepoint** (`Interpreter::push_roots`):
+//! `global`, `this`, `module_exports`, `pending_throw`, `new_target`, the
+//! built-in `eval`, the inline cache's value, the module cache's exports and the
+//! values of exceptions crossing `Err(Error)`. Filling changes no collection
+//! result — [`collect`] already keeps every such reference, because it is
+//! counted as external — it makes the list explicit, which is what a marking
+//! pass needs. What stays invisible: operand temporaries and call frames (Rust
+//! locals in `eval.rs`), the microtask queue (`Microtask` is a boxed closure
+//! that captures its values) and native closure captures.
 //!
 //! ## Why the count subtraction is sound
 //!
@@ -100,7 +102,7 @@ mod pass;
 mod prune;
 mod trace;
 
-use self::knobs::{slice_budget, stress_enabled, threshold};
+use self::knobs::{roots_probe, slice_budget, stress_enabled, threshold};
 use self::pass::collect_inner;
 pub use self::knobs::{set_slice, set_stress, set_threshold, tick_ceiling};
 pub use self::prune::{allocated, prune_stats, reset_prune_stats, tracked, PruneStats};
@@ -401,9 +403,10 @@ pub fn stats() -> GcStats {
 /// every container the set holds is a root, and a cycle that only the set holds
 /// survives a pass (see `a_cycle_rooted_by_the_set_survives_until_the_set_clears_it`).
 ///
-/// The set is **not** wired into the interpreter yet; see the module docs. Its
-/// purpose is to replace the count-subtraction guess with a real root list when
-/// a heap exists, so it is built and tested now and empty today.
+/// `Interpreter::push_roots` fills it before a pass and clears it after, so the
+/// cycle collector and a future marking pass agree on what the program holds.
+/// The values are strong on purpose: a pass reads their edges, so they must
+/// outlive it.
 #[derive(Default)]
 pub struct RootSet {
     scopes: Vec<Env>,
@@ -472,6 +475,19 @@ fn enumerate_roots(set: &RootSet, out: &mut Vec<trace::NodeId>) {
         if let Some(id) = trace::NodeId::of_value(value) {
             out.push(id);
         }
+    }
+}
+
+/// Print what a safepoint rooted, when `SF_GC_ROOTS=1`. One line per pass, so a
+/// run shows the root count growing with the program and not with the heap.
+pub(crate) fn report_roots(set: &RootSet) {
+    if roots_probe() {
+        eprintln!(
+            "GC roots: scopes={} values={} containers={}",
+            set.scopes().len(),
+            set.values().len(),
+            rooted_containers(set)
+        );
     }
 }
 
@@ -550,8 +566,76 @@ mod root_tests {
         assert_eq!(rooted_containers(&roots), 0);
     }
 
-    /// Why: an empty set is the interpreter's state today, and it must change
-    /// nothing about collection.
+    /// Why: the interpreter's roots are scopes. A cycle a scope binds is live
+    /// for as long as the interpreter can still name that scope, and garbage one
+    /// scope drop later.
+    #[test]
+    fn an_env_pushed_as_a_root_keeps_the_cycle_it_binds() {
+        let base = stats().objects;
+        let env = super::Scope::new(None);
+        let a = object(Object::new("A"));
+        a.borrow_mut().set("self", Value::Object(a.clone()));
+        env.borrow_mut()
+            .define("a".to_string(), Value::Object(a.clone()));
+        drop(a);
+        let mut roots = RootSet::new();
+        roots.push_scope(&env);
+        let _ = collect();
+        assert_eq!(
+            stats().objects,
+            base + 1,
+            "a cycle bound in a rooted env was collected"
+        );
+        roots.clear();
+        drop(env);
+        let _ = collect();
+        assert_eq!(stats().objects, base, "the cycle outlived its only root");
+    }
+
+    /// Why: a root set nobody fills is the same as no root set. A safepoint must
+    /// hand the interpreter's own state to the pass, and drop it afterwards so a
+    /// later pass can reclaim what the program released.
+    #[test]
+    fn a_safepoint_roots_the_interpreter_state_and_clears_it() {
+        struct NoCtx;
+        impl crate::Context for NoCtx {
+            fn get_global(&self, _name: &str) -> Option<Value> {
+                None
+            }
+            fn get_prop(&self, _object: &Value, _key: &str) -> Option<Value> {
+                None
+            }
+            fn set_prop(&self, _object: &Value, _key: &str, _value: Value) -> bool {
+                false
+            }
+            fn call_method(
+                &self,
+                _this: &Value,
+                _method: &str,
+                _args: Vec<Value>,
+            ) -> Option<crate::Result<Value>> {
+                None
+            }
+        }
+        let ctx = NoCtx;
+        let mut interp = crate::Interpreter::new(&ctx);
+        interp.push_roots();
+        assert_eq!(
+            interp.roots.scopes().len(),
+            1,
+            "the global scope is not a root"
+        );
+        assert!(
+            rooted_containers(&interp.roots) >= 1,
+            "no container is rooted"
+        );
+        assert!(interp.roots.values().len() >= 1, "no built-in value is rooted");
+        let _ = interp.collect_garbage();
+        assert!(interp.roots.is_empty(), "the root set outlived the pass");
+    }
+
+    /// Why: an empty set is the state a host that pushes nothing leaves, and it
+    /// must change nothing about collection.
     #[test]
     fn an_empty_root_set_leaves_collection_alone() {
         let before = stats().allocations;

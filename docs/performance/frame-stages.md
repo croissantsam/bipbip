@@ -252,3 +252,124 @@ was measured and **did not help**: `google early` cascade went from 7.55 ms to
 measurement is kept here so nobody rebuilds it. The dead `rule_order` list it was
 bundled with — a per-rule specificity vector computed every frame and never read
 — was removed and stays removed.
+
+## 2026-12-10 — the missing 1.5 ms, the SVG loop, and tiled raster
+
+Hardware: Apple M4, 10 cores, macOS 27.2.1. Release build, this test alone on an
+idle machine:
+
+`cargo test -p swiftforge-bench --release --test frame_stages -- --nocapture --test-threads=1`
+
+| Scenario | cascade | clean | layout | total |
+|---|---:|---:|---:|---:|
+| google early | 6.51 ms | 6.91 | 0.27 | 6.79 ms |
+| google early 2x | 6.09 | 5.90 | 0.23 | 6.34 |
+| cards | 1.92 | 1.87 | 1.60 | 3.56 |
+| sticky | 0.12 | 0.10 | 0.14 | 0.26 |
+
+The same rows read 10.49 / 10.41 / 3.58 / 0.28 before this pass, and google's
+layout was 3.55 ms.
+
+### The 1.5 ms that no counter had
+
+The stage now splits into `walk` + `drop` + `build` + `css`, and the budget
+closes: google early is `walk 5.91 + drop 1.00 + build 0.07 = 6.98` against
+`clean 6.91`, inside one percent.
+
+**`drop` was the ghost: 1.00 to 1.02 ms**, the release of the previous frame's
+585 `ComputedStyle`, each holding a `PropMap = HashMap<String, Value>`. About
+17 000 key `String`s are freed per restyle, at 1.8 µs per style. On the card grid,
+where no selector applies, the same `drop` is 0.05 ms: the difference is exactly
+the number of properties set. The remainder, 0.23 ms, is the frame prologue in
+`paint.rs` (`hover_chain`, `focus_chain`, `inline_styles_allowed` called twice,
+`context_hash`) and the creation of the styles map.
+
+**`RuleIndex::build` is 0.07 ms**, so the index is not the cost, and caching it
+is still not worth doing (see the rejected change above). It moved to
+`swiftforge-css/src/rule_index.rs`, which brings `cascade.rs` from 998 to 938
+lines; no behaviour changed.
+
+The next change is therefore not in the cascade but in the map: intern property
+names as `&'static str` so a key is neither allocated nor freed. That touches
+`PropMap`, so it is its own change.
+
+### 3.90 ms of layout that was not layout
+
+Google's layout stage split into `images 0.01 + engine 0.27 + inline svg 3.90 +
+copy 0.01`. The engine was never the cost: the page called `cache_image` for
+every inline `<svg>` on every frame, and `cache_image` decodes without looking at
+its key first. Each icon was re-serialized and re-rasterized sixty times a
+second.
+
+The key is a hash of the markup, so a hit means the pixels are the previous
+frame's. The loop now skips the decode when the key is present, and lives in
+`interactive/svg.rs` (`refresh_inline_svgs`), because `paint.rs` reached 1008
+lines. Layout went **3.55 → 0.27 ms** and the frame **10.49 → 6.79 ms**. The
+card grid is unchanged at 1.60 ms: it has no `<svg>`.
+`tests/images.rs::a_changed_inline_svg_paints_its_new_colour` keeps the trap
+shut: after a script changes a `fill`, the key changes and the pixels must.
+
+**Incremental layout is rejected, on this measurement.** The layout engine costs
+0.23 ms of the frame, so reusing a subtree can win 0.23 ms at best, against the
+risk of a wrong geometry (absolute positions, block stacking, re-wrapping under a
+new width). The cost that looked like layout was the SVG loop.
+
+### Tiled raster, wired
+
+`swiftforge-render` paints in row bands past `TILED_MIN_AREA` (8 192 device
+pixels) with `cores - 1` workers, and stays serial below it. `paint.rs` calls
+`paint_tiles(&mut canvas, &list)` at both raster sites. Mutation frames are
+unchanged — 42×22 px of damage, raster 0.02 ms — because the switch keeps them
+serial. Measured on a 60-box scene (`--test tile_switch`): 1280×900 at 1x 3.08 →
+0.91 ms, 2560×1800 at 2x 13.02 → 3.78 ms with 9 workers. Pixels are compared byte
+for byte against the serial path on both sides of the threshold, with and without
+damage (`paint_tiles_keeps_the_serial_pixels_on_both_sides_of_the_switch`).
+
+### A rejected change, same day
+
+Writing a declaration only when its key is absent from the map (so `set` does not
+re-allocate a key it already has) measured 6.56 → 6.67 ms: inside the noise, and
+reverted.
+
+## 2026-12-10 — interned property names, and half of `drop` gone
+
+Hardware: Apple M4, 10 cores, macOS 27.2.1. Release build, this test alone:
+
+`cargo test -p swiftforge-bench --release --test frame_stages -- --nocapture --test-threads=1`
+
+Baseline measured twenty minutes earlier, same command, same machine, before any
+edit:
+
+| Scenario | cascade | walk | drop | custom | total |
+|---|---:|---:|---:|---:|---:|
+| google early | 6.51 ms | 5.91 | 1.00 | 1.73 | 6.79 ms |
+| google early 2x | 6.09 | 4.90 | 0.97 | 1.63 | 6.34 |
+| cards | 1.92 | 1.87 | 0.05 | 0.01 | 3.56 |
+
+After interning the keys:
+
+| Scenario | cascade | walk | drop | custom | total |
+|---|---:|---:|---:|---:|---:|
+| google early | **4.71 ms** | 4.12 | **0.51** | **0.93** | **4.91 ms** |
+| google early 2x | **5.19** | 4.63 | **0.56** | **1.02** | **5.42** |
+| cards | 1.82 | 1.80 | 0.02 | 0.01 | 3.33 |
+
+**What changed.** `PropMap` is `HashMap<&'static str, Value>`; a name goes through
+`crate::intern::intern` once per thread and the same pointer comes back after
+that (`swiftforge-css/src/intern.rs`). The table is thread-local and holds the
+**distinct** names a thread has seen, so it does not grow with the number of
+elements or frames. `set` and the custom-property map both use it.
+
+**What fell.** `drop` 1.00 → 0.51 ms, and `cus` (copying the parent's custom
+properties) 1.73 → 0.93 ms, because that copy wrote a fresh key per property too.
+The cascade is 1.80 ms lighter and the Google frame goes from 6.79 to 4.91 ms
+against 10.49 at the start of the day.
+
+**What is left in `drop`.** 0.51 ms is not keys any more: it is the `Value`s,
+which still own their `String` (a colour as text, a font list, a length). The
+next step on this axis is a `Value` that borrows or interns its text, and that is
+a larger change than this one.
+
+**Rejected earlier, still rejected.** Writing a declaration only when the key is
+absent measured 6.56 → 6.67 ms before interning; the key no longer costs
+anything at `set`, so there is nothing left for that change to save.

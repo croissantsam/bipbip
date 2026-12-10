@@ -17,8 +17,8 @@ pub use border::border_stroke_on;
 pub use cache::*;
 pub use paint::{paint_without_text, render, render_without_text, render_without_text_scaled};
 pub use parallel::{
-    paint_without_text_parallel, render_without_text_parallel,
-    render_without_text_scaled_parallel,
+    paint_tiles, paint_without_text_parallel, render_without_text_parallel,
+    render_without_text_scaled_parallel, tiled_worker_count, TILED_MIN_AREA,
 };
 pub use text::{collect_text_runs, collect_text_runs_in_viewport, TextRun};
 

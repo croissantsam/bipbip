@@ -251,6 +251,11 @@ fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, posit
         ),
         Position::Anywhere => {}
     }
+    // What the stage spends outside the five per-element segments: building the
+    // rule index over every rule of the sheet, then the walk itself (recursion,
+    // node lookups, inserting each style). Read before the split is turned off;
+    // a cache hit reports zero for both, which is the point of the cache.
+    let (c_build, c_walk, c_drop) = swiftforge_css::last_cascade_extra_ms();
     // The same frames with the split off: `cascade` then carries no clock read
     // from the cascade, so the gap to the number above is what the
     // instrumentation costs. The push is read after each frame renders.
@@ -300,7 +305,9 @@ fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, posit
     println!(
         "{label:16} n={FRAMES} cascade {cascade:6.2} ms ({:3.0}%) [clean {cascade_clean:5.2}] \
          [tag {c_tag:5.2} + inh {c_inherit:5.2} + cus {c_custom:5.2} + match {c_match:5.2} \
-         + apply {c_apply:5.2} + css {c_css:5.2} | rules {c_rules:6.0} tests {c_tests:6.0}] | \
+         + apply {c_apply:5.2} + build {c_build:5.2} + walk {c_walk:5.2} + drop {c_drop:5.2} \
+         + css {c_css:5.2} | \
+         rules {c_rules:6.0} tests {c_tests:6.0}] | \
          layout {layout:5.2} ms ({:3.0}%) | \
          display {display:5.2} ms ({:3.0}%) | raster {raster:6.2} ms ({:3.0}%) | total {total:6.2} ms | \
          damage {:.0}x{:.0} px",

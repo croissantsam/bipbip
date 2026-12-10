@@ -9,16 +9,19 @@ use swiftforge_dom::NodeId;
 use swiftforge_layout::layout_document_in_viewport;
 use swiftforge_layout::LayoutBox;
 use swiftforge_render::collect_text_runs_in_viewport;
-use swiftforge_render::paint_without_text;
+use swiftforge_render::paint_tiles;
 use swiftforge_render::Canvas;
 use swiftforge_render::TextRun;
 use super::*;
 use super::images::add_canvas_paints;
 use super::images::add_image_paints;
 use super::images::canvas_background_color;
-use super::images::inline_svg_key;
-use super::images::retarget_image_src;
-use super::svg::serialize_svg;
+use super::svg::refresh_inline_svgs;
+
+/// Milliseconds since `started`, for the per-stage counters the frame reports.
+fn ms_since(started: std::time::Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1000.0
+}
 
 impl InteractivePage {
     /// The four stages of the last render.
@@ -140,6 +143,7 @@ impl InteractivePage {
         // Give <img> elements their intrinsic decoded size when the author did
         // not specify width/height, so a small icon is not stretched to the
         // container width (which produced a large black square).
+        let layout_images_started = std::time::Instant::now();
         {
             let cache = swiftforge_render::image_cache();
             let cache = cache.lock().unwrap();
@@ -176,28 +180,20 @@ impl InteractivePage {
                 }
             }
         }
+        let layout_images = ms_since(layout_images_started);
+        let layout_tree_started = std::time::Instant::now();
         let mut root = {
             let d = self.dom.borrow();
             layout_document_in_viewport(&d, &styles, self.viewport.width, self.viewport.height)
         };
+        let layout_tree = ms_since(layout_tree_started);
         // The frame has the styles it needs; hand the cache back to the page so
         // the next frame can reuse them.
         self.style_cache = style_cache;
-        // Cache inline SVG as rendered images, keyed by the serialized markup:
-        // the layout's `__inline_svg_<node>` key is per document, so two pages
-        // in one process (or two tests) would read each other's image, and a
-        // key minted per render would grow the cache on every re-render.
-        {
-            let d = self.dom.borrow();
-            for id in d.descendants(d.root()) {
-                if d.node(id).tag() == Some("svg") {
-                    let xml = serialize_svg(&d, id);
-                    let key = inline_svg_key(&xml);
-                    let _ = swiftforge_render::cache_image(&key, xml.as_bytes());
-                    retarget_image_src(&mut root, id, &key);
-                }
-            }
-        }
+        let layout_svg_started = std::time::Instant::now();
+        refresh_inline_svgs(&self.dom.borrow(), &mut root);
+        let layout_svg = ms_since(layout_svg_started);
+        let layout_copy_started = std::time::Instant::now();
         self.layout = Some(root.clone());
         // A scroll container paints its content at its own offset and clips the
         // rest, which the document-scroll translation cannot express: the frame
@@ -212,6 +208,7 @@ impl InteractivePage {
             Some(scrolled)
         };
         let painted = scrolled_layout.as_ref().unwrap_or(&root);
+        let layout_copy = ms_since(layout_copy_started);
         marks[2] = std::time::Instant::now();
         // Observers take their geometry from this frame and no other: publish
         // its boxes here, instead of letting the web API lay the document out a
@@ -298,7 +295,10 @@ impl InteractivePage {
                 canvas.clear_rect(region);
                 canvas.damage = Some(region);
                 self.refresh_text_runs(&list);
-                paint_without_text(&mut canvas, &list);
+                // `paint_tiles` keeps the serial pixels: it only splits the work
+                // above 8 192 device pixels of damage, and returns 0 when it did
+                // not. A 42x22 damage band stays serial.
+                let _ = paint_tiles(&mut canvas, &list);
             }
             self.display_list = Some(list);
             self.display_keys = keys;
@@ -315,6 +315,10 @@ impl InteractivePage {
                 cascade_custom,
                 cascade_css,
                 layout: ms(marks[1], marks[2]),
+                layout_images,
+                layout_tree,
+                layout_svg,
+                layout_copy,
                 display: ms(marks[2], marks[3]),
                 raster: ms(marks[3], std::time::Instant::now()),
             };
@@ -342,6 +346,10 @@ impl InteractivePage {
             cascade_custom,
             cascade_css,
             layout: ms(marks[1], marks[2]),
+            layout_images,
+            layout_tree,
+            layout_svg,
+            layout_copy,
             display: ms(marks[2], marks[3]),
             raster,
         };
@@ -461,7 +469,7 @@ impl InteractivePage {
                 height: rows as f32,
             });
         }
-        paint_without_text(&mut canvas, &list);
+        let _workers = paint_tiles(&mut canvas, &list);
         self.display_list = Some(list);
         self.last_canvas = Some(canvas);
         self.last_canvas_scroll = self.scroll_y;

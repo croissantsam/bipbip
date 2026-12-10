@@ -25,8 +25,10 @@ impl Hasher for FxHasher {
     }
 }
 
-/// Property map type: same API as `HashMap`, much cheaper to hash.
-pub type PropMap = HashMap<String, Value, BuildHasherDefault<FxHasher>>;
+/// Property map type: same API as `HashMap`, much cheaper to hash. Keys are
+/// interned (`crate::intern`), so a restyle neither allocates nor frees a key
+/// string: about 17 000 of them went through `free` per frame before.
+pub type PropMap = HashMap<&'static str, Value, BuildHasherDefault<FxHasher>>;
 
 use swiftforge_dom::{Document, NodeId, NodeKind};
 
@@ -34,6 +36,7 @@ use crate::selector::Selector;
 use crate::stylesheet::{
     ContainerQuery, ContainerSize, Declaration, MediaContext, Stylesheet,
 };
+use crate::rule_index::RuleIndex;
 use crate::ua_defaults::apply_tag_defaults;
 use std::cell::Cell;
 
@@ -113,10 +116,11 @@ impl ComputedStyle {
     }
 
     pub fn set(&mut self, name: &str, value: Value) {
+        let key = crate::intern::intern(name);
         if name.starts_with("--") {
-            std::rc::Rc::make_mut(&mut self.custom).insert(name.to_string(), value);
+            std::rc::Rc::make_mut(&mut self.custom).insert(key, value);
         } else {
-            self.props.insert(name.to_string(), value);
+            self.props.insert(key, value);
         }
     }
 
@@ -143,12 +147,12 @@ impl ComputedStyle {
     /// without a fallback leave the property unset (invalid at computed-value
     /// time), as CSS requires.
     fn resolve_vars(&mut self) {
-        let keys: Vec<String> = self.props.keys().cloned().collect();
+        let keys: Vec<&'static str> = self.props.keys().copied().collect();
         for key in keys {
             if key.starts_with("--") {
                 continue; // custom properties keep their raw value
             }
-            let Some(val) = self.props.get(&key).cloned() else { continue };
+            let Some(val) = self.props.get(key).cloned() else { continue };
             // Most declarations are plain values; only format the few that can
             // reference a custom property (formatting every value on every
             // node dominated the cascade).
@@ -164,7 +168,7 @@ impl ComputedStyle {
             let replaced = substitute_vars(&text, &self.custom, 0);
             match crate::value::parse_value(&replaced) {
                 Some(Value::Var(..)) | None => {
-                    self.props.remove(&key);
+                    self.props.remove(key);
                 }
                 Some(v) => {
                     self.props.insert(key, v);
@@ -221,88 +225,27 @@ pub fn cascade_with_container(
     containers: &HashMap<NodeId, ContainerSize>,
 ) -> HashMap<NodeId, ComputedStyle> {
     let mut out: HashMap<NodeId, ComputedStyle> = HashMap::new();
-    // M8 optimization: index rule indices by the subject compound's tag.
-    // A rule whose subject requires a specific tag can only match that tag;
-    // rules with no tag requirement go in the wildcard bucket. This avoids
-    // testing every rule against every element while preserving results.
-    let index = RuleIndex::build(sheet);
-    // The two halves of the walk are timed only when a caller asked for the
+    // Everything the stage does is timed only when a caller asked for the
     // split; see `timing.rs`. One flag read per cascade, no clock otherwise.
     let timing = crate::timing::enabled();
     crate::timing::reset();
+    // The index visits every rule of the sheet once, and it used to sit outside
+    // every counter: on the Google fixture that was 76 557 rules the stage
+    // reported time for and no part owned.
+    let build_clock = timing.then(std::time::Instant::now);
+    let index = RuleIndex::build(sheet);
+    let build_ns = build_clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
+    let walk_clock = timing.then(std::time::Instant::now);
     compute_subtree(
         doc, doc.root(), sheet, None, &mut out, media, &index, containers, timing,
     );
+    let walk_ns = walk_clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
+    crate::timing::set_extra(build_ns, walk_ns);
     crate::timing::finish();
     out
 }
 
 
-
-/// Rule index: candidate rule indices by the subject compound's most selective
-/// key (id, then first class, then tag), plus a wildcard bucket. A rule is only
-/// visited for elements that can possibly match it, which keeps Tailwind-sized
-/// stylesheets (thousands of utility rules) off the per-element hot path.
-pub(crate) struct RuleIndex {
-    by_id: std::collections::HashMap<String, Vec<usize>>,
-    by_class: std::collections::HashMap<String, Vec<usize>>,
-    by_tag: std::collections::HashMap<String, Vec<usize>>,
-    wildcard: Vec<usize>,
-}
-
-impl RuleIndex {
-    pub(crate) fn build(sheet: &Stylesheet) -> Self {
-        let mut by_id: std::collections::HashMap<String, Vec<usize>> = Default::default();
-        let mut by_class: std::collections::HashMap<String, Vec<usize>> = Default::default();
-        let mut by_tag: std::collections::HashMap<String, Vec<usize>> = Default::default();
-        let mut wildcard = Vec::new();
-        for (i, rule) in sheet.rules.iter().enumerate() {
-            let first = rule.selectors.first().and_then(|s| s.compounds.last());
-            let placed = match first {
-                Some(c) if c.id.is_some() => {
-                    by_id.entry(c.id.clone().unwrap()).or_default().push(i);
-                    true
-                }
-                Some(c) if !c.classes.is_empty() => {
-                    by_class.entry(c.classes[0].clone()).or_default().push(i);
-                    true
-                }
-                Some(c) if c.tag.is_some() => {
-                    by_tag.entry(c.tag.clone().unwrap()).or_default().push(i);
-                    true
-                }
-                _ => false,
-            };
-            // A rule with several selectors may match through any of them, so it
-            // is also reachable from the wildcard bucket.
-            if !placed || rule.selectors.len() > 1 {
-                wildcard.push(i);
-            }
-        }
-        RuleIndex { by_id, by_class, by_tag, wildcard }
-    }
-
-    /// Candidate rule indices for an element.
-    fn candidates<'a>(
-        &'a self,
-        tag: Option<&str>,
-        id: Option<&str>,
-        classes: &'a [&'a str],
-    ) -> impl Iterator<Item = usize> + 'a {
-        let by_id = id.and_then(|i| self.by_id.get(i)).into_iter().flatten();
-        let by_tag = tag.and_then(|t| self.by_tag.get(t)).into_iter().flatten();
-        let by_class = classes
-            .iter()
-            .filter_map(move |c| self.by_class.get(*c))
-            .flatten();
-        self.wildcard
-            .iter()
-            .chain(by_id)
-            .chain(by_tag)
-            .chain(by_class)
-            .copied()
-    }
-}
 
 /// Compute one element's style, without touching its children. Split from the
 /// walk so a caller can style a tree in its own order, or not at all.
@@ -350,8 +293,8 @@ pub(crate) fn compute_one(
         style.inherit_custom(p);
         if !sheet.properties.is_empty() {
             for (name, reg) in sheet.properties.iter() {
-                if !reg.inherits && style.custom.contains_key(name) {
-                    std::rc::Rc::make_mut(&mut style.custom).remove(name);
+                if !reg.inherits && style.custom.contains_key(name.as_str()) {
+                    std::rc::Rc::make_mut(&mut style.custom).remove(name.as_str());
                 }
             }
         }
@@ -797,11 +740,15 @@ fn substitute_vars(text: &str, props: &PropMap, depth: u32) -> String {
         let invalid = |s: &str| {
             matches!(s.trim(), "initial" | "unset" | "inherit" | "revert" | "revert-layer")
         };
-        let replacement = props
-            .get(&format!("--{name}"))
-            .map(value_to_css)
-            .filter(|s| !invalid(s))
-            .or_else(|| fallback.map(|f| f.trim().to_string()));
+        // Most elements declare no custom property at all; the lookup key is a
+        // fresh name, so it is built only when the map can answer.
+        let found = if props.is_empty() {
+            None
+        } else {
+            let key = crate::intern::intern(&format!("--{name}"));
+            props.get(key).map(value_to_css).filter(|s| !invalid(s))
+        };
+        let replacement = found.or_else(|| fallback.map(|f| f.trim().to_string()));
         match replacement {
             Some(r) => out.push_str(&substitute_vars(&r, props, depth + 1)),
             // Unresolvable: keep the reference so resolve_vars drops the property.

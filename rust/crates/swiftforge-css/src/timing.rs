@@ -48,6 +48,11 @@ thread_local! {
     /// The totals of the last finished cascade, so a caller reads a stable
     /// number after the walk instead of a running one.
     static LAST_SPLIT: Cell<Totals> = const { Cell::new((0, 0, 0, 0, 0)) };
+    /// Time outside the five per-element segments: `(index build, whole walk)`.
+    /// The walk minus the five segments is recursion, node lookups and the map
+    /// insert; the build is every rule of the sheet visited once.
+    static EXTRA: Cell<(u64, u64, u64)> = const { Cell::new((0, 0, 0)) };
+    static LAST_EXTRA: Cell<(u64, u64, u64)> = const { Cell::new((0, 0, 0)) };
     /// Whether the walk times itself. Off unless a caller asks.
     static ENABLED: Cell<bool> = const { Cell::new(false) };
 }
@@ -68,6 +73,38 @@ pub(crate) fn enabled() -> bool {
 pub(crate) fn reset() {
     CASCADE_SPLIT.with(|c| c.set((0, 0, 0, 0, 0)));
     MATCH_COUNTS.with(|c| c.set((0, 0)));
+    EXTRA.with(|c| c.set((0, 0, 0)));
+}
+
+/// Record the time the cascade spent outside its five per-element segments.
+///
+/// The two numbers must add up with the split: `build + walk` covers everything
+/// from the start of the cascade to the last style written, so a frame whose
+/// stage is larger than their sum has time to explain somewhere else.
+pub(crate) fn set_extra(build_ns: u64, walk_ns: u64) {
+    if enabled() {
+        EXTRA.with(|c| c.set((build_ns, walk_ns, 0)));
+    }
+}
+
+/// Add time the stage spent outside the cascade itself, such as freeing the
+/// previous frame's styles when the cache misses.
+pub(crate) fn add_spare(ns: u64) {
+    if enabled() {
+        EXTRA.with(|c| {
+            let (b, w, s) = c.get();
+            c.set((b, w, s + ns));
+        });
+    }
+}
+
+/// `(index build, whole walk, spare)` of the last cascade, in milliseconds. Zero
+/// when the split was not enabled for that walk.
+pub fn last_extra_ms() -> (f64, f64, f64) {
+    LAST_EXTRA.with(|c| {
+        let (b, w, s) = c.get();
+        (b as f64 / 1.0e6, w as f64 / 1.0e6, s as f64 / 1.0e6)
+    })
 }
 
 /// Add one element's candidate rules and selector tests.
@@ -101,6 +138,12 @@ pub(crate) fn finish() {
         (0, 0, 0, 0, 0)
     };
     LAST_SPLIT.with(|last| last.set(totals));
+    let extra = if enabled() {
+        EXTRA.with(|c| c.get())
+    } else {
+        (0, 0, 0)
+    };
+    LAST_EXTRA.with(|last| last.set(extra));
     let counts = if enabled() {
         MATCH_COUNTS.with(|c| c.get())
     } else {

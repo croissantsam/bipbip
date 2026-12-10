@@ -2000,6 +2000,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "serde_json",
+ "swiftforge-css",
  "swiftforge-display",
  "swiftforge-net",
  "swiftforge-page",

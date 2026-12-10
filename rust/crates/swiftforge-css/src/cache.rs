@@ -112,7 +112,20 @@ impl StyleCache {
             crate::timing::finish();
             return;
         }
+        // The old styles die on every miss: on the Google fixture that is 585
+        // computed styles, each with its own property map. Freeing them used to
+        // be invisible inside the cascade stage, so it is timed separately.
+        let previous = std::mem::take(&mut self.styles);
+        let drop_clock = crate::timing::enabled().then(std::time::Instant::now);
+        drop(previous);
+        let drop_ns = drop_clock.map(|t| t.elapsed().as_nanos() as u64);
         self.styles = crate::cascade::cascade_with_container(doc, sheet, media, containers);
+        if let Some(ns) = drop_ns {
+            // The walk reset and published its own totals; this adds the freeing
+            // that happened before it and publishes the sum.
+            crate::timing::add_spare(ns);
+            crate::timing::finish();
+        }
         self.key = if allow_reuse { Some(key) } else { None };
     }
 }

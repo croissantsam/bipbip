@@ -110,6 +110,15 @@ pub struct FrameStages {
     /// Layout, the intrinsic `<img>` sizes, inline `<svg>` and the observer
     /// snapshot.
     pub layout: f64,
+    /// How much of `layout` went to giving `<img>` boxes their decoded size.
+    pub layout_images: f64,
+    /// How much of `layout` went to `layout_document_in_viewport` itself.
+    pub layout_tree: f64,
+    /// How much of `layout` went to serializing inline `<svg>` and caching it.
+    pub layout_svg: f64,
+    /// How much of `layout` went to copying the tree: the page keeps one, and a
+    /// scrolled frame paints another.
+    pub layout_copy: f64,
     /// The display list, the images it carries and the content height.
     pub display: f64,
     /// Rasterising the frame: the whole canvas, or only the damaged region.

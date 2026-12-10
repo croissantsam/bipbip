@@ -12,6 +12,22 @@ use super::{
 thread_local! {
     /// The sweep's ceiling for this thread. `usize::MAX` means "not read yet".
     static SWEEP_CAP: Cell<usize> = const { Cell::new(usize::MAX) };
+    /// `SF_GC_ROOTS=1` prints the root count at every safepoint; 0 is unread.
+    static ROOTS_PROBE: Cell<u8> = const { Cell::new(0) };
+}
+
+/// Whether a safepoint should print the roots it pushed. Off by default: the
+/// probe exists to show that the root set is filled, and printing on every
+/// safepoint would drown a real run.
+pub(super) fn roots_probe() -> bool {
+    match ROOTS_PROBE.with(|c| c.get()) {
+        0 => {
+            let on = std::env::var("SF_GC_ROOTS").map(|v| v == "1").unwrap_or(false);
+            ROOTS_PROBE.with(|c| c.set(if on { 2 } else { 1 }));
+            on
+        }
+        n => n == 2,
+    }
 }
 
 pub(super) fn sweep_cap() -> usize {

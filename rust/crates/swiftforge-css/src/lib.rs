@@ -8,8 +8,10 @@
 mod cache;
 mod cascade;
 mod fonts;
+mod intern;
 pub mod gradient;
 mod parser;
+mod rule_index;
 mod selector;
 mod selector_state;
 mod stylesheet;
@@ -24,7 +26,10 @@ pub use cascade::{
     cascade, cascade_with_container, cascade_with_media, cascade_with_viewport, set_anim_time,
     set_inline_styles, ComputedStyle,
 };
-pub use timing::{last_match_counts, last_split_ms as last_cascade_split_ms, CascadeSplit};
+pub use timing::{
+    last_extra_ms as last_cascade_extra_ms, last_match_counts, last_split_ms as last_cascade_split_ms,
+    CascadeSplit,
+};
 pub use timing::set_enabled as set_cascade_timing_enabled;
 pub use gradient::{Gradient, GradientKind};
 pub use parser::{

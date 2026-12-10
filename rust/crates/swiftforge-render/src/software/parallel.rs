@@ -23,9 +23,6 @@ use super::{paint::paint_list, Canvas};
 /// from the destination's own rows, so the damaged path stays exact too.
 pub fn paint_without_text_parallel(canvas: &mut Canvas, list: &DisplayList, threads: usize) {
     let threads = threads.max(1).min(canvas.height.max(1));
-    // Bands start on a multiple of 8 rows so a gradient's 2x2 or 4x4 sample
-    // block keeps the same phase in every band: the serial frame's phase.
-    let rows = canvas.height.div_ceil(threads).div_ceil(8) * 8;
     // A turned op is rasterized into a tile of its own and copied back through
     // the inverse turn. That tile reaches past the band a worker holds, so its
     // edges would be sampled against the band instead of the op. Such a frame
@@ -35,16 +32,34 @@ pub fn paint_without_text_parallel(canvas: &mut Canvas, list: &DisplayList, thre
         .iter()
         .enumerate()
         .any(|(i, _)| list.rotation_at(i).is_some_and(|r| r.angle != 0.0));
+    let (width, scale, background, damage) = (canvas.width, canvas.scale, canvas.background, canvas.damage);
+    // Only the damaged rows are copied in and out. Copying the whole frame made a
+    // 42x22 px repaint pay for 900 rows: the split then lost to the serial path by
+    // 14x at 1x and 19x at 2x (tests/tile_switch.rs), and that was the copy, not
+    // the paint.
+    let (row0, row1) = match damage {
+        Some(d) => {
+            let top = (d.y.max(0.0) as usize).min(canvas.height);
+            let bottom = ((d.y + d.height).max(0.0) as usize).min(canvas.height);
+            (top, bottom.max(top))
+        }
+        None => (0, canvas.height),
+    };
+    if row1 <= row0 {
+        return;
+    }
+    // Bands start on a multiple of 8 rows so a gradient's 2x2 or 4x4 sample block
+    // keeps the same phase in every band: the serial frame's phase.
+    let rows = (row1 - row0).div_ceil(threads).div_ceil(8) * 8;
     if threads < 2 || rows < 16 || turned {
         super::paint_without_text(canvas, list);
         return;
     }
-    let (width, scale, background, damage) = (canvas.width, canvas.scale, canvas.background, canvas.damage);
     let mut bands: Vec<(usize, Canvas)> = Vec::with_capacity(threads);
     thread::scope(|scope| {
         let mut handles = Vec::with_capacity(threads);
-        for y0 in (0..canvas.height).step_by(rows) {
-            let band_h = rows.min(canvas.height - y0);
+        for y0 in (row0..row1).step_by(rows) {
+            let band_h = rows.min(row1 - y0);
             let start = y0 * width * 4;
             // What the destination already holds: a damaged frame paints over the
             // previous pixels, not over the background.
@@ -69,6 +84,40 @@ pub fn paint_without_text_parallel(canvas: &mut Canvas, list: &DisplayList, thre
         let start = y0 * width * 4;
         canvas.pixels[start..start + band.pixels.len()].copy_from_slice(&band.pixels);
     }
+}
+
+/// Device pixels below which the split costs more than it saves.
+///
+/// Measured in `tests/tile_switch.rs` (Apple M4, 10 cores): a 42x22 damage band
+/// is 924 px and stays serial, a 120x90 band is 10 800 px and the split is 40 %
+/// faster. The break-even sits near 4 000 px; the constant keeps a margin.
+pub const TILED_MIN_AREA: usize = 8_192;
+
+/// The worker count the split uses on this machine: one core left to whoever
+/// asked for the frame, because the caller holds the rest of the pipeline.
+pub fn tiled_worker_count() -> usize {
+    let cores = thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+    cores.saturating_sub(1).max(2)
+}
+
+/// Paint the non-text ops with the cheapest path: serial for a small area, tiles
+/// above [`TILED_MIN_AREA`].
+///
+/// Returns the worker count it used, or `0` for the serial path, so a caller can
+/// log the decision instead of guessing it. Pixels are the serial frame's own in
+/// both cases.
+pub fn paint_tiles(canvas: &mut Canvas, list: &DisplayList) -> usize {
+    let area = match canvas.damage {
+        Some(d) => (d.width.max(0.0) as usize).saturating_mul(d.height.max(0.0) as usize),
+        None => canvas.width.saturating_mul(canvas.height),
+    };
+    if area < TILED_MIN_AREA || canvas.height < 16 {
+        super::paint_without_text(canvas, list);
+        return 0;
+    }
+    let workers = tiled_worker_count();
+    paint_without_text_parallel(canvas, list, workers);
+    workers
 }
 
 /// Render non-text ops into a fresh canvas, split across `threads` workers.

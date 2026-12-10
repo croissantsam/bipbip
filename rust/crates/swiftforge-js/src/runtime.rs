@@ -359,6 +359,9 @@ pub struct Interpreter<'a> {
     /// Suspense exception re-thrown through a catch) would otherwise clobber the
     /// earlier value and lose object identity — which React relies on.
     thrown_values: Vec<(String, Value)>,
+    /// What the interpreter still holds, for the collector (ADR 0042 step 3).
+    /// Strong on purpose: a pass reads these edges, so they outlive it.
+    roots: gc::RootSet,
 }
 
 /// Lightweight interpreter telemetry (M9). Cheap counters, no allocation.
@@ -462,6 +465,7 @@ impl<'a> Interpreter<'a> {
             new_target: None,
             builtin_eval: None,
             thrown_values: Vec::new(),
+            roots: gc::RootSet::new(),
         };
         interp.install_builtins();
         interp
@@ -584,14 +588,64 @@ impl<'a> Interpreter<'a> {
     /// safepoints: between top-level statements, at a user call's return and at
     /// the end of a run or a microtask drain.
     pub(crate) fn gc_safepoint(&mut self) {
-        if gc::collection_due() {
-            gc::collect_slice();
+        if !gc::collection_due() {
+            return;
         }
+        self.push_roots();
+        gc::report_roots(&self.roots);
+        gc::collect_slice();
+        self.roots.clear();
     }
 
     /// Run one collection pass now, whatever the allocation policy says.
     pub fn collect_garbage(&mut self) -> gc::GcStats {
-        gc::collect()
+        self.push_roots();
+        gc::report_roots(&self.roots);
+        let stats = gc::collect();
+        self.roots.clear();
+        stats
+    }
+
+    /// Fill the root set with every container this interpreter still needs.
+    ///
+    /// The cycle collector already keeps these — a reference from a field of
+    /// this struct is an external count it cannot subtract — so filling the set
+    /// changes no result. What it adds is the explicit list a marking pass
+    /// starts from, which is the whole point of ADR 0042 step 3.
+    ///
+    /// Not here, and not reachable from this file: operand temporaries and call
+    /// frames are Rust locals in `eval.rs`, the microtask queue is a boxed
+    /// closure whose captures no type can enumerate, and native functions keep
+    /// their captures opaque. Those stay roots by the count-subtraction rule.
+    fn push_roots(&mut self) {
+        self.roots.clear();
+        self.roots.push_scope(&self.global);
+        if let Some(v) = &self.this {
+            self.roots.push_value(v);
+        }
+        if let Some(v) = &self.module_exports {
+            self.roots.push_value(v);
+        }
+        if let Some(v) = &self.pending_throw {
+            self.roots.push_value(v);
+        }
+        if let Some(v) = &self.new_target {
+            self.roots.push_value(v);
+        }
+        if let Some(v) = &self.builtin_eval {
+            self.roots.push_value(v);
+        }
+        if let Some((_, _, _, v)) = &self.ic {
+            self.roots.push_value(v);
+        }
+        if let Ok(cache) = self.module_cache.try_borrow() {
+            for v in cache.values() {
+                self.roots.push_value(v);
+            }
+        }
+        for (_, v) in &self.thrown_values {
+            self.roots.push_value(v);
+        }
     }
 
     /// The container accounting: live counts by kind, allocations, collections

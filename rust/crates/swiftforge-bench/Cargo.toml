@@ -17,6 +17,8 @@ criterion = "0.8"
 serde_json = "1"
 swiftforge-display = { path = "../swiftforge-display" }
 swiftforge-render = { path = "../swiftforge-render" }
+# The stage test reads the cascade's own extra timings (index build, walk).
+swiftforge-css = { path = "../swiftforge-css" }
 
 [[bench]]
 name = "pipeline"
