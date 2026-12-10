@@ -20,6 +20,10 @@ swiftforge-css = { path = "../swiftforge-css" }
 # The IndexedDB binding. It takes the origin and a later task from the host
 # through its own `Host` trait, so it does not depend on this crate (ADR 0048).
 swiftforge-indexeddb = { path = "../swiftforge-indexeddb" }
+# The two origin-private storage shells. Each takes what it needs from the host
+# through its own trait, so neither depends on this crate (ADR 0049).
+swiftforge-opfs = { path = "../swiftforge-opfs" }
+swiftforge-cache-storage = { path = "../swiftforge-cache-storage" }
 swiftforge-origin = { path = "../swiftforge-origin" }
 # The canvas family: 2D context, WebGL subset and their surfaces (ADR 0047).
 # The bindings stay here; the rasteriser and the JS context objects do not.

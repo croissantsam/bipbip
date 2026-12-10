@@ -4,7 +4,6 @@
 //! [`Context`] implementation. It owns the event loop used by the page.
 
 mod clipboard;
-mod cache_storage;
 mod context;
 mod dom;
 mod event;
@@ -14,12 +13,12 @@ mod indexed_db_host;
 mod media;
 mod notifications;
 mod observers;
-mod opfs;
 pub mod permissions;
 mod service_worker;
 mod selection;
 pub mod forms;
 pub mod sourcemap;
+mod storage_host;
 mod timers;
 
 pub use context::{NavigationRequest, WebContext, WebState};

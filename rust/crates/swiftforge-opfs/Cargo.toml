@@ -1,0 +1,19 @@
+[package]
+name = "swiftforge-opfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_opfs"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The JS value model: this crate builds the handles a page calls.
+swiftforge-js = { path = "../swiftforge-js" }
+# The origin partition, the quota and the "a refused write changes nothing"
+# rule. The files themselves are that manager's.
+swiftforge-origin = { path = "../swiftforge-origin" }

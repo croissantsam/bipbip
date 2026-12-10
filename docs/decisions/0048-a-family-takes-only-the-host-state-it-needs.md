@@ -60,9 +60,9 @@ paths, the four `Rc<WebState>` types becoming `Rc<dyn Host>`, and two calls:
   implements `schedule_task` over the same queue.
 - The same pattern is now the recipe for the families that remain: the family
   declares the two or three facts it needs, the bindings implement them, and the
-  dependency edge points one way. OPFS and Cache Storage are the next
-  candidates; Web Audio and media elements need more (the fetcher, the page URL
-  and the element registry), and selection needs the DOM wrapper contract.
+  dependency edge points one way. OPFS and Cache Storage have since left that
+  way (ADR 0049); Web Audio and media elements need more (the fetcher, the page
+  URL and the element registry), and selection needs the DOM wrapper contract.
 
 ## Alternatives
 

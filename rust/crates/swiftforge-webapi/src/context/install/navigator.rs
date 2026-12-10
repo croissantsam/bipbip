@@ -84,10 +84,12 @@ impl WebContext {
         // Storage and background work: the global `caches` (also a `window`
         // property) and `navigator.serviceWorker` / `navigator.storage`, all
         // bound to the origin crate's back ends.
-        let caches = crate::cache_storage::install(&window, &self.state);
+        let cache_host: Rc<dyn swiftforge_cache_storage::Host> = self.state.clone();
+        let caches = swiftforge_cache_storage::install(&window, &cache_host);
         global.borrow_mut().define("caches".to_string(), caches);
         crate::service_worker::install(interp, &self.state, &navigator);
-        crate::opfs::install(&navigator, &self.state);
+        let opfs_host: Rc<dyn swiftforge_opfs::Host> = self.state.clone();
+        swiftforge_opfs::install(&navigator, &opfs_host);
         global
             .borrow_mut()
             .define("navigator".to_string(), navigator);

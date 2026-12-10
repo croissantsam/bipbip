@@ -19,6 +19,8 @@ SwiftForge Engine (Rust)
   ├── swiftforge-wasm   WebAssembly decoder/VM, installed by the host (ADR 0047)
   ├── swiftforge-canvas Canvas 2D + WebGL 1 contexts and their surfaces
   ├── swiftforge-indexeddb The indexedDB binding, over its own host trait
+  ├── swiftforge-opfs     navigator.storage and the origin private file system
+  ├── swiftforge-cache-storage window.caches and the Cache objects
   ├── swiftforge-layout Block-flow layout + text wrapping
   ├── swiftforge-text   Shaping/measurement abstraction
   ├── swiftforge-display Display list

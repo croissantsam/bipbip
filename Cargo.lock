@@ -2017,6 +2017,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftforge-cache-storage"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-js",
+ "swiftforge-origin",
+]
+
+[[package]]
 name = "swiftforge-canvas"
 version = "0.1.0"
 dependencies = [
@@ -2150,6 +2158,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftforge-opfs"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-js",
+ "swiftforge-origin",
+]
+
+[[package]]
 name = "swiftforge-oracle"
 version = "0.1.0"
 dependencies = [
@@ -2253,6 +2269,7 @@ dependencies = [
 name = "swiftforge-webapi"
 version = "0.1.0"
 dependencies = [
+ "swiftforge-cache-storage",
  "swiftforge-canvas",
  "swiftforge-css",
  "swiftforge-dom",
@@ -2260,6 +2277,7 @@ dependencies = [
  "swiftforge-indexeddb",
  "swiftforge-js",
  "swiftforge-net",
+ "swiftforge-opfs",
  "swiftforge-origin",
  "swiftforge-wasm",
  "tracing",

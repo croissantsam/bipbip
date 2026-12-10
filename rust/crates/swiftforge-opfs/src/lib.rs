@@ -20,7 +20,16 @@ use swiftforge_origin::storage::{
 };
 use swiftforge_origin::Origin;
 
-use crate::context::WebState;
+/// What this crate needs from the page that owns it: the origin a file belongs
+/// to. The host owns that (`WebState` in `swiftforge-webapi`), so this crate
+/// never names it (ADR 0049).
+pub trait Host {
+    /// The origin of the document making the call; `None` before a load.
+    fn origin(&self) -> Option<Origin>;
+}
+
+/// A page's host, shared by every handle this crate builds for it.
+pub type HostRef = Rc<dyn Host>;
 
 thread_local! {
     /// The OPFS store of this thread. It is a separate manager from Cache
@@ -45,8 +54,8 @@ fn with_store<R>(f: impl FnOnce(&mut StorageManager) -> R) -> R {
     })
 }
 
-fn require_origin(state: &Rc<WebState>) -> Result<Origin, String> {
-    match state.document_origin.borrow().clone() {
+fn require_origin(state: &HostRef) -> Result<Origin, String> {
+    match state.origin() {
         Some(origin) if !origin.is_opaque() => Ok(origin),
         Some(_) => Err("SecurityError: an opaque origin has no files".to_string()),
         None => Err("SecurityError: no document origin".to_string()),
@@ -104,7 +113,7 @@ fn join(prefix: &str, name: &str) -> String {
 }
 
 /// A `FileSystemFileHandle` for `path`.
-fn make_file_handle(state: &Rc<WebState>, path: &str) -> Value {
+fn make_file_handle(state: &HostRef, path: &str) -> Value {
     let handle = Value::object();
     let name = path.rsplit('/').next().unwrap_or(path).to_string();
     {
@@ -213,7 +222,7 @@ fn make_file_handle(state: &Rc<WebState>, path: &str) -> Value {
 }
 
 /// A `FileSystemDirectoryHandle` for one directory of the origin's tree.
-fn make_directory_handle(state: &Rc<WebState>, prefix: &str) -> Value {
+fn make_directory_handle(state: &HostRef, prefix: &str) -> Value {
     let handle = Value::object();
     let name = prefix.rsplit('/').next().unwrap_or("").to_string();
     {
@@ -278,7 +287,7 @@ fn make_directory_handle(state: &Rc<WebState>, prefix: &str) -> Value {
 }
 
 /// Install `navigator.storage`.
-pub fn install(navigator: &Value, state: &Rc<WebState>) {
+pub fn install(navigator: &Value, state: &HostRef) {
     let storage = Value::object();
 
     // getDirectory() -> the origin's root directory

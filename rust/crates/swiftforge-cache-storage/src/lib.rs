@@ -21,7 +21,22 @@ use swiftforge_origin::storage::{
 };
 use swiftforge_origin::Origin;
 
-use crate::context::{resolve_against, WebState};
+/// What this crate needs from the page that owns it: the origin an entry belongs
+/// to, and the document URL a relative request is resolved against. The host
+/// owns both (`WebState` in `swiftforge-webapi`), so this crate never names it
+/// (ADR 0049).
+pub trait Host {
+    /// The origin of the document making the call; `None` before a load.
+    fn origin(&self) -> Option<Origin>;
+    /// The URL of the document making the call, empty before a load.
+    fn document_url(&self) -> String;
+    /// `url` resolved against [`Self::document_url`], so `put('/a')` and
+    /// `match('/a')` name one entry whatever the document URL is.
+    fn resolve(&self, url: &str) -> String;
+}
+
+/// A page's host, shared by every object this crate builds for it.
+pub type HostRef = Rc<dyn Host>;
 
 thread_local! {
     /// One store for the thread, partitioned by origin inside.
@@ -52,8 +67,8 @@ fn with_store<R>(f: impl FnOnce(&mut StorageManager) -> R) -> R {
 }
 
 /// The origin a storage call belongs to, or the message a page should see.
-fn require_origin(state: &Rc<WebState>) -> Result<Origin, String> {
-    match state.document_origin.borrow().clone() {
+fn require_origin(state: &HostRef) -> Result<Origin, String> {
+    match state.origin() {
         Some(origin) if !origin.is_opaque() => Ok(origin),
         Some(_) => Err("SecurityError: an opaque origin has no Cache Storage".to_string()),
         None => Err("SecurityError: no document origin".to_string()),
@@ -76,8 +91,8 @@ fn message(error: &StorageError) -> String {
 
 /// The key a request argument names: a string, or an object with `url` and
 /// `method`. Resolved against the document URL so both spellings meet.
-fn request_key(state: &Rc<WebState>, arg: Option<&Value>) -> CacheKey {
-    let page = state.page_url.borrow().clone();
+fn request_key(state: &HostRef, arg: Option<&Value>) -> CacheKey {
+    let page = state.document_url();
     match arg {
         Some(Value::Object(o)) => {
             let (url, method) = {
@@ -87,9 +102,9 @@ fn request_key(state: &Rc<WebState>, arg: Option<&Value>) -> CacheKey {
                     b.get("method").map(|v| v.to_string()).unwrap_or_else(|| "GET".to_string()),
                 )
             };
-            CacheKey::new(&method, &resolve_against(&page, &url))
+            CacheKey::new(&method, &state.resolve(&url))
         }
-        Some(v) => CacheKey::get(&resolve_against(&page, &v.to_string())),
+        Some(v) => CacheKey::get(&state.resolve(&v.to_string())),
         None => CacheKey::get(&page),
     }
 }
@@ -188,7 +203,7 @@ fn resolve(it: &mut Interpreter, value: Value) -> swiftforge_js::Result<Value> {
 }
 
 /// A `Cache` handle for `name`, bound to the calling document's origin.
-fn make_cache(state: &Rc<WebState>, name: &str) -> Value {
+fn make_cache(state: &HostRef, name: &str) -> Value {
     let cache = Value::object();
     let name = name.to_string();
 
@@ -300,7 +315,7 @@ fn make_cache(state: &Rc<WebState>, name: &str) -> Value {
 }
 
 /// `CacheStorage`: `open`, `has`, `delete`, `keys` and `match`.
-fn make_cache_storage(state: &Rc<WebState>) -> Value {
+fn make_cache_storage(state: &HostRef) -> Value {
     let caches = Value::object();
 
     // open(name) -> Cache
@@ -402,7 +417,7 @@ fn make_cache_storage(state: &Rc<WebState>) -> Value {
 /// Both names are the one object: a page reads `caches` without `window.`, and
 /// identity holds (`caches === window.caches`). The caller defines the global so
 /// the module does not need the interpreter's scope type.
-pub fn install(window: &Value, state: &Rc<WebState>) -> Value {
+pub fn install(window: &Value, state: &HostRef) -> Value {
     let caches = make_cache_storage(state);
     window
         .as_object()

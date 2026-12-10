@@ -1,0 +1,18 @@
+[package]
+name = "swiftforge-cache-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_cache_storage"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The JS value model: this crate builds the `caches` and `Cache` objects.
+swiftforge-js = { path = "../swiftforge-js" }
+# The origin partition, the quota and the cache entries.
+swiftforge-origin = { path = "../swiftforge-origin" }
