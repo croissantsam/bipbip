@@ -687,8 +687,95 @@ final class Page {
         return SFEngineThread.sync { sf_page_can_go_forward(handle) }
     }
 
+    /// The accessibility tree of the document on screen, as JSON, or nil when
+    /// the page has no document (the engine refuses that case).
+    ///
+    /// The string is allocated by the engine and freed here, inside the same
+    /// engine-thread call: no engine memory outlives the call, and the caller
+    /// gets an ordinary Swift value read on whichever thread it likes.
+    func accessibilityJSON() -> String? {
+        guard let handle else { return nil }
+        return SFEngineThread.sync {
+            var json: UnsafeMutablePointer<CChar>?
+            guard sf_page_accessibility_json(handle, &json).code == 0, let json else {
+                return nil
+            }
+            defer { sf_string_free(json) }
+            return String(cString: json)
+        }
+    }
+
+    /// Every match of `query` in the text the page paints, as JSON, or nil when
+    /// the call fails. Empty query, empty match list.
+    func findJSON(_ query: String) -> String? {
+        guard let handle else { return nil }
+        return SFEngineThread.sync {
+            var json: UnsafeMutablePointer<CChar>?
+            let status = query.withCString { sf_page_find_json(handle, $0, &json) }
+            guard status.code == 0, let json else { return nil }
+            defer { sf_string_free(json) }
+            return String(cString: json)
+        }
+    }
+
+    /// Stream `url` into the file at `path`, reporting the running total as the
+    /// bytes land. Answers the number of bytes written, or why it failed.
+    ///
+    /// A partial file is removed by the engine, so a failure never leaves
+    /// something that looks complete. The request is a plain `GET`: it carries
+    /// no cookies and no referrer, so a site that needs a session answers with
+    /// its sign-in page.
+    func download(
+        url: String,
+        to path: String,
+        onProgress: ((UInt64) -> Void)? = nil
+    ) -> Result<UInt64, DownloadFailure> {
+        guard let handle else { return .failure(DownloadFailure("invalid handle")) }
+        let box = DownloadProgressBox(onProgress)
+        var bytes: UInt64 = 0
+        var code: Int32 = -1
+        let userData = Unmanaged.passUnretained(box).toOpaque()
+        url.withCString { target in
+            path.withCString { destination in
+                code = sf_page_download(handle, target, destination, downloadTick, userData, &bytes).code
+            }
+        }
+        guard code == 0 else {
+            return .failure(DownloadFailure(SFResult.lastError() ?? "download failed"))
+        }
+        return .success(bytes)
+    }
+
+    /// Why a download failed: the engine's own message, which names the URL, the
+    /// status it answered or the file it could not write.
+    struct DownloadFailure: Error, Equatable {
+        let message: String
+
+        init(_ message: String) { self.message = message }
+    }
+
+    /// Holds the shell's progress closure while the engine calls it. Unmanaged
+    /// rather than `@convention(c)`: a C function pointer cannot capture.
+    final class DownloadProgressBox {
+        let progress: ((UInt64) -> Void)?
+        init(_ progress: ((UInt64) -> Void)?) { self.progress = progress }
+    }
+
     func state() -> SFPageState? {
         guard let handle, let eng = engine.raw else { return nil }
         return SFEngineThread.sync { SFPageState(cstr: sf_page_state(eng, handle)) }
     }
+}
+
+/// The C progress callback of a download. `userData` is a
+/// `Page.DownloadProgressBox` that the call passing it keeps alive, so the box
+/// is unretained here; the engine only calls it during that call.
+private func downloadTick(
+    userData: UnsafeMutableRawPointer?,
+    page: OpaquePointer?,
+    received: UInt64
+) {
+    guard let userData else { return }
+    let box = Unmanaged<Page.DownloadProgressBox>.fromOpaque(userData).takeUnretainedValue()
+    box.progress?(received)
 }

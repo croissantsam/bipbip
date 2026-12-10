@@ -59,6 +59,45 @@ fn a_button_exposes_its_role_its_name_and_its_frame() {
 }
 
 #[test]
+fn the_tree_serializes_the_roles_the_names_and_the_frames() {
+    // The shell builds its NSAccessibility elements from this string, so the
+    // shape is pinned here: a missing or unescaped field is a silent hole for a
+    // screen reader.
+    let page = page(
+        "<html><body style='margin:0'>\
+         <button id='save' aria-label='Save &quot;go&quot;' \
+           style='margin:10px;width:120px;height:40px;border:0;padding:0'>Save draft</button>\
+         </body></html>",
+    );
+
+    let json = AccessibilityTree::of(&page).to_json();
+    assert!(
+        json.contains("\"role\":\"document\""),
+        "the root is the document: {json}"
+    );
+    assert!(
+        json.contains("\"role\":\"button\""),
+        "the button's role is its name to the shell: {json}"
+    );
+    assert!(
+        json.contains("\"name\":\"Save \\\"go\\\"\""),
+        "a quote in the name is escaped, not left to break the JSON: {json}"
+    );
+    assert!(
+        json.contains("\"frame\":{\"x\":10,\"y\":10,\"width\":120,\"height\":40}"),
+        "the frame is the laid-out box: {json}"
+    );
+    assert!(
+        json.contains("\"exactFrame\":true"),
+        "a node with its own box says its frame is exact: {json}"
+    );
+    assert!(
+        json.contains("\"children\":[") && json.ends_with("]}"),
+        "children are nested and the object closes: {json}"
+    );
+}
+
+#[test]
 fn a_live_region_announces_its_change() {
     let mut page = page(
         "<html><body style='margin:0'>\

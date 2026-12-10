@@ -151,6 +151,62 @@ final class PageSurfaceView: NSView {
     var textEnabled = true
 #endif
 
+    // MARK: - Accessibility
+
+    /// Expose `root` to VoiceOver: the view is the document (`AXWebArea`) and
+    /// every node the engine exposed becomes an `NSAccessibilityElement` child,
+    /// in tree order, so a role, a name and a frame survive the trip.
+    ///
+    /// A node whose `exactFrame` is false has no box of its own and reports its
+    /// ancestor's frame; it is still exposed, with that ancestor's frame, as a
+    /// browser's tree does. A nil tree leaves the view with no children rather
+    /// than with a tree from the previous document.
+    ///
+    /// The engine's rectangles are CSS pixels in document space with y growing
+    /// downwards, scrolled by `scrollY`. This view is unflipped and shows the
+    /// scrolled document, so each rectangle is flipped and the offset
+    /// subtracted; in a window it is then converted to screen coordinates, which
+    /// is what `NSAccessibility` takes.
+    func presentAccessibility(_ root: AccessibilityNode?, scrollY: CGFloat) {
+        guard let root else {
+            setAccessibilityChildren(nil)
+            return
+        }
+        setAccessibilityRole(NSAccessibility.Role(rawValue: "AXWebArea"))
+        setAccessibilityLabel(root.name.isEmpty ? "Page" : root.name)
+        setAccessibilityChildren(root.children.map { makeElement(from: $0, scrollY: scrollY) })
+    }
+
+    private func makeElement(from node: AccessibilityNode, scrollY: CGFloat) -> NSAccessibilityElement {
+        let rect = parentRect(of: node, scrollY: scrollY)
+        let element = NSAccessibilityElement()
+        element.setAccessibilityRole(NSAccessibility.Role(rawValue: node.roleTag))
+        element.setAccessibilityLabel(node.name.isEmpty ? "" : node.name)
+        element.setAccessibilityValue(node.value)
+        element.setAccessibilityParent(self)
+        // The parent is this view, so the box is its space; AppKit converts it
+        // to the screen where VoiceOver needs that.
+        element.setAccessibilityFrameInParentSpace(rect)
+        element.setAccessibilityChildren(
+            node.children.map { makeElement(from: $0, scrollY: scrollY) }
+        )
+        return element
+    }
+
+    /// A node's box in this view's coordinates: the engine's document-space
+    /// rectangle, flipped (this view is unflipped) and moved by the page's
+    /// scroll offset.
+    private func parentRect(of node: AccessibilityNode, scrollY: CGFloat) -> NSRect {
+        let rect = node.frame
+        let top = rect.minY - scrollY
+        return NSRect(
+            x: rect.minX,
+            y: bounds.height - top - rect.height,
+            width: rect.width,
+            height: rect.height
+        )
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let image else { return }
         let ctx = NSGraphicsContext.current?.cgContext

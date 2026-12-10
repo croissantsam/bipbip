@@ -16,6 +16,7 @@
 //!   [`Role::Generic`]; it is never guessed from a class name.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use swiftforge_css::{cascade_with_media, parse_stylesheet, ComputedStyle, MediaContext};
 use swiftforge_dom::{Document, NodeId, NodeKind};
@@ -243,6 +244,19 @@ impl AccessibilityTree {
             .collect()
     }
 
+    /// The tree as JSON, in the shape the shell reads to build its
+    /// `NSAccessibility` elements: role, name, value, frame, states, live
+    /// politeness and children, one object per exposed node.
+    ///
+    /// The tree is serialized here rather than in the FFI so the shape has one
+    /// implementation and one test; the C `sf_*` call only passes this string
+    /// across.
+    pub fn to_json(&self) -> String {
+        let mut out = String::with_capacity(1024);
+        push_node(&mut out, &self.root);
+        out
+    }
+
     /// The live regions whose text differs from `previous`, in tree order.
     /// An empty answer means nothing is to be spoken.
     pub fn announcements_since(&self, previous: &AccessibilityTree) -> Vec<Announcement> {
@@ -261,6 +275,93 @@ impl AccessibilityTree {
             })
             .collect()
     }
+}
+
+fn push_node(out: &mut String, node: &A11yNode) {
+    out.push('{');
+    let _ = write!(out, "\"node\":{},", node.node.0);
+    out.push_str("\"role\":");
+    push_string(out, node.role.name());
+    out.push_str(",\"level\":");
+    match node.level {
+        Some(level) => {
+            let _ = write!(out, "{level}");
+        }
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"name\":");
+    push_string(out, &node.name);
+    out.push_str(",\"value\":");
+    match &node.value {
+        Some(value) => push_string(out, value),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"text\":");
+    push_string(out, &node.text);
+    let _ = write!(
+        out,
+        ",\"frame\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}",
+        node.frame.x, node.frame.y, node.frame.width, node.frame.height
+    );
+    let _ = write!(out, ",\"exactFrame\":{}", node.exact_frame);
+    out.push_str(",\"live\":");
+    push_string(
+        out,
+        match node.live {
+            Live::Off => "off",
+            Live::Polite => "polite",
+            Live::Assertive => "assertive",
+        },
+    );
+    let states = &node.states;
+    out.push_str(",\"states\":{");
+    let _ = write!(
+        out,
+        "\"disabled\":{},\"required\":{},\"invalid\":{}",
+        states.disabled, states.required, states.invalid
+    );
+    for (name, value) in [
+        ("checked", states.checked),
+        ("expanded", states.expanded),
+        ("pressed", states.pressed),
+        ("selected", states.selected),
+    ] {
+        let _ = write!(out, ",\"{name}\":");
+        match value {
+            Some(value) => {
+                let _ = write!(out, "{value}");
+            }
+            None => out.push_str("null"),
+        }
+    }
+    out.push_str("},\"children\":[");
+    for (i, child) in node.children.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_node(out, child);
+    }
+    out.push_str("]}");
+}
+
+/// One JSON string. A name can carry a quote, a backslash or a control
+/// character (an `aria-label` is arbitrary text), so every one is escaped.
+fn push_string(out: &mut String, value: &str) {
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if (ch as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", ch as u32);
+            }
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
 }
 
 fn push_all<'a>(node: &'a A11yNode, out: &mut Vec<&'a A11yNode>) {
@@ -315,6 +416,53 @@ impl Builder<'_> {
             .unwrap_or(false)
     }
 
+    /// The text a screen reader reads for this node: the text of the nodes it
+    /// exposes, in tree order.
+    ///
+    /// It is not `Document::text_content`, which returns what the source says
+    /// and therefore includes a subtree the page hid. A parent's accessible
+    /// name must not speak `display: none` text or an `aria-hidden` subtree:
+    /// the hidden box is not exposed, and neither is its text.
+    fn exposed_text(&self, id: NodeId) -> String {
+        let mut out = String::new();
+        self.push_exposed_text(id, &mut out);
+        out
+    }
+
+    fn push_exposed_text(&self, id: NodeId, out: &mut String) {
+        let node = self.doc.node(id);
+        if node.kind() == NodeKind::Text {
+            if let Some(text) = node.text() {
+                out.push_str(text);
+            }
+            return;
+        }
+        if node.kind() == NodeKind::Element {
+            if let Some(tag) = node.tag() {
+                if is_ignored_tag(&tag.to_ascii_lowercase()) {
+                    return;
+                }
+            }
+            if attr(self.doc, id, "aria-hidden")
+                .map(|v| v.trim() == "true")
+                .unwrap_or(false)
+            {
+                return;
+            }
+            if self
+                .styles
+                .get(&id)
+                .map(|s| s.display() == "none")
+                .unwrap_or(false)
+            {
+                return;
+            }
+        }
+        for &child in node.children() {
+            self.push_exposed_text(child, out);
+        }
+    }
+
     /// The accessible node for one element, or `None` when it is not exposed.
     fn node(&self, id: NodeId, inherited: Rect) -> Option<A11yNode> {
         let doc = self.doc;
@@ -342,7 +490,7 @@ impl Builder<'_> {
             Some(rect) => (*rect, true),
             None => (inherited, false),
         };
-        let text = collapsed(&doc.text_content(id));
+        let text = collapsed(&self.exposed_text(id));
         let level = if role == Role::Heading {
             attr(doc, id, "aria-level")
                 .and_then(|v| v.trim().parse::<u8>().ok())

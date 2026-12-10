@@ -107,6 +107,22 @@ enum AppMainMenu {
         menu.addItem(item("Paste", #selector(NSText.paste(_:)), "v"))
         menu.addItem(item("Delete", #selector(NSText.delete(_:)), ""))
         menu.addItem(item("Select All", #selector(NSText.selectAll(_:)), "a"))
+        menu.addItem(.separator())
+        // Find commands travel the responder chain like every other browser
+        // command: `BrowserViewController` owns the bar and the matches.
+        let find = NSMenu(title: "Find")
+        find.addItem(item("Find…", #selector(BrowserViewController.showFindBar), "f"))
+        find.addItem(item("Find Next", #selector(BrowserViewController.findNext), "g"))
+        let previous = item(
+            "Find Previous",
+            #selector(BrowserViewController.findPrevious),
+            "g"
+        )
+        previous.keyEquivalentModifierMask = [.command, .shift]
+        find.addItem(previous)
+        let findEntry = NSMenuItem(title: "Find", action: nil, keyEquivalent: "")
+        findEntry.submenu = find
+        menu.addItem(findEntry)
         return menu
     }
 

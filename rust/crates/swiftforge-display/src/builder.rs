@@ -275,23 +275,27 @@ impl DisplayList {
             if DisplayList::is_fixed_index(&self.fixed_ranges, index) {
                 continue;
             }
-            match &it.paint {
+            let bottom = match &it.paint {
                 Paint::FillRect { rect, .. }
                 | Paint::BorderRect { rect, .. }
                 | Paint::Gradient { rect, .. }
-                | Paint::Image { rect, .. } => {
-                    m = m.max(rect.y + rect.height)
-                }
+                | Paint::Image { rect, .. } => rect.y + rect.height,
                 // An outer shadow reaches past the box by its offset, spread and
                 // blur; an inset one stays inside it.
                 Paint::BoxShadow { rect, dy, blur, spread, inset: false, .. } => {
-                    m = m.max(rect.y + rect.height + dy + spread + blur / 2.0)
+                    rect.y + rect.height + dy + spread + blur / 2.0
                 }
-                Paint::BoxShadow { rect, inset: true, .. } => m = m.max(rect.y + rect.height),
-                Paint::TextRun { baseline_y, font_size, .. } => {
-                    m = m.max(baseline_y + font_size)
-                }
-            }
+                Paint::BoxShadow { rect, inset: true, .. } => rect.y + rect.height,
+                Paint::TextRun { baseline_y, font_size, .. } => baseline_y + font_size,
+            };
+            // Content a clip cuts can never be scrolled to: a box that
+            // overflows an `overflow: hidden` or `overflow: auto` ancestor does
+            // not make the document taller on screen.
+            let bottom = match it.clip {
+                Some(clip) => bottom.min(clip.rect.y + clip.rect.height),
+                None => bottom,
+            };
+            m = m.max(bottom);
         }
         m
     }

@@ -116,6 +116,16 @@ pub enum QueryKind {
     /// key such as `Backspace`/`Enter`). The value says whether a text control
     /// took it.
     Key { key: String },
+    /// The accessibility tree as JSON, in the shape `swiftforge-page`'s
+    /// `AccessibilityTree::to_json` writes, answered as `Text`.
+    ///
+    /// The tree is built where the document is: roles, states and frames come
+    /// from the layout the renderer measured, so the shell must not rebuild it
+    /// from a DOM snapshot.
+    AccessibilityJson,
+    /// Every match of a query in the painted text, as JSON (the shape
+    /// `swiftforge-page`'s `Find::to_json` writes), answered as `Text`.
+    FindJson(String),
 }
 
 /// The answer to a [`QueryKind`].

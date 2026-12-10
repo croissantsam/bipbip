@@ -274,6 +274,22 @@ impl RemotePage {
         }
     }
 
+    /// The accessibility tree of the renderer's document, as its own JSON.
+    pub fn accessibility_json(&mut self) -> Result<String, String> {
+        match self.ask(QueryKind::AccessibilityJson)? {
+            QueryValue::Text(text) => Ok(text),
+            other => Err(format!("expected a string, got {other:?}")),
+        }
+    }
+
+    /// The matches of a find query in the renderer's painted text, as JSON.
+    pub fn find_json(&mut self, query: &str) -> Result<String, String> {
+        match self.ask(QueryKind::FindJson(query.to_string()))? {
+            QueryValue::Text(text) => Ok(text),
+            other => Err(format!("expected a string, got {other:?}")),
+        }
+    }
+
     /// Follow the link at a viewport point; the answer carries its URL, policy
     /// and target in one round-trip.
     pub fn click(&mut self, x: f32, y: f32) -> Option<LinkInfo> {

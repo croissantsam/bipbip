@@ -5,12 +5,15 @@
 pub mod a11y;
 pub mod csp;
 pub mod devtools;
+pub mod find;
 mod interactive;
 pub mod loaders;
 mod navigation;
 pub mod permissions;
 mod pipeline;
+pub mod print;
 pub mod reader;
+mod scroll;
 pub mod zoom;
 pub use swiftforge_webapi::sourcemap;
 pub use swiftforge_webapi::NavigationRequest;

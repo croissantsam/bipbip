@@ -17,6 +17,7 @@ use swiftforge_render::{collect_text_runs_in_viewport, paint_without_text, Canva
 use swiftforge_webapi::{EventLoop, WebContext};
 
 use crate::pipeline::Viewport;
+use crate::scroll::hit_test;
 
 /// A classic `<script>` element in document order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -406,9 +407,17 @@ pub struct InteractivePage {
     content_height: f32,
     /// Page creation time (animation clock origin).
     created: std::time::Instant,
-    /// Layout tree from the last full render, in document coordinates; used
-    /// for hit testing (clicks, links).
-    layout: Option<LayoutBox>,
+    /// Layout tree from the last full render, in document coordinates and with
+    /// no scroll container applied: the geometry a container's extent and the
+    /// next scroll are measured from.
+    pub(crate) layout: Option<LayoutBox>,
+    /// The tree the last frame painted: [`layout`](Self::layout) with every
+    /// scroll container's offset applied (`crate::scroll`). Hit tests read it,
+    /// so a click lands on what is on screen. `None` when nothing scrolls.
+    painted_layout: Option<LayoutBox>,
+    /// Scroll containers' offsets by node id, in CSS pixels. The document's own
+    /// scroll lives in [`scroll_y`](Self::scroll_y).
+    pub(crate) scroll_offsets: std::collections::HashMap<u32, (f32, f32)>,
     /// Bumped for every frame published to the web API (a render or a scroll);
     /// observers skip a flush whose revision is unchanged.
     layout_revision: u64,
@@ -546,6 +555,8 @@ impl InteractivePage {
             content_height: 0.0,
             created: std::time::Instant::now(),
             layout: None,
+            painted_layout: None,
+            scroll_offsets: std::collections::HashMap::new(),
             layout_revision: 0,
             sheet_cache: None,
             sourcemaps: RefCell::new(std::collections::HashMap::new()),
@@ -1204,6 +1215,21 @@ impl InteractivePage {
             .insert(spec.to_string(), source.to_string());
     }
 
+    /// The tree a hit test reads: the frame the user sees, which is the layout
+    /// with every scroll container's offset applied. `painted_layout` is only
+    /// built when something is scrolled, so an unscrolled page reads `layout`.
+    fn hit_root(&self) -> Option<&LayoutBox> {
+        self.painted_layout.as_ref().or(self.layout.as_ref())
+    }
+
+    /// The innermost element under a viewport point (CSS px), if any.
+    fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
+        let root = self.hit_root()?;
+        let mut best: Option<(usize, bool, NodeId)> = None;
+        hit_test(root, x, y, self.scroll_y, 0, false, None, &mut best);
+        best.map(|(_, _, node)| node)
+    }
+
     /// The element under the pointer and its ancestors, innermost first, as
     /// `:hover` should match them.
     fn hover_chain(&self) -> Option<Vec<NodeId>> {
@@ -1220,12 +1246,10 @@ impl InteractivePage {
     /// its ancestors match `:hover`, and a change repaints. Returns whether the
     /// page changed (a repaint is waiting to be picked up).
     pub fn set_hover_at(&mut self, x: f32, y: f32) -> bool {
-        let Some(root) = self.layout.clone() else {
+        if self.hit_root().is_none() {
             return false;
-        };
-        let mut best: Option<(usize, bool, NodeId)> = None;
-        hit_test(&root, x, y, self.scroll_y, 0, false, &mut best);
-        let node = best.map(|(_, _, node)| node);
+        }
+        let node = self.element_at(x, y);
         if node == self.hover_node {
             return false;
         }
@@ -1238,10 +1262,7 @@ impl InteractivePage {
     /// resolved URL, the policy it names and its target. Hit-tests the last
     /// layout only, so a hover preview costs no render.
     pub fn link_at(&self, x: f32, y: f32) -> Option<LinkHit> {
-        let root = self.layout.clone()?;
-        let mut best: Option<(usize, bool, NodeId)> = None;
-        hit_test(&root, x, y, self.scroll_y, 0, false, &mut best);
-        let (_, _, node) = best?;
+        let node = self.element_at(x, y)?;
         let (_, href, no_referrer, target) = self.anchor_for(node)?;
         Some(LinkHit {
             url: self.resolve_href(&href)?,
@@ -1259,14 +1280,11 @@ impl InteractivePage {
     /// frame-local coordinates, and a link there navigates **the frame**, never
     /// the top document (so this returns `None` for it).
     pub fn click_at(&mut self, x: f32, y: f32) -> Option<String> {
-        let root = self.layout.clone()?;
         // Layout coordinates are document coordinates; the point is in the
-        // viewport, so add the scroll offset.
-        let mut best: Option<(usize, bool, NodeId)> = None;
-        hit_test(&root, x, y, self.scroll_y, 0, false, &mut best);
+        // viewport, so `element_at` adds the scroll offset.
         // A click on empty page area hits no box, but it still takes focus away
         // from whatever had it, as in a browser.
-        let Some((_, _, node)) = best else {
+        let Some(node) = self.element_at(x, y) else {
             self.focus = None;
             return None;
         };
@@ -1279,7 +1297,8 @@ impl InteractivePage {
         )
         .then_some(node);
         if tag.as_deref() == Some("iframe") {
-            if let Some(rect) = find_box(&root, node).map(|b| b.rect) {
+            let frame_rect = self.hit_root().and_then(|root| find_box(root, node)).map(|b| b.rect);
+            if let Some(rect) = frame_rect {
                 let local_x = x - rect.x;
                 let local_y = y + self.scroll_y - rect.y;
                 if local_x >= 0.0
@@ -2008,6 +2027,19 @@ impl InteractivePage {
             }
         }
         self.layout = Some(root.clone());
+        // A scroll container paints its content at its own offset and clips the
+        // rest, which the document-scroll translation cannot express: the frame
+        // paints a copy of the tree with those offsets applied. `layout` keeps
+        // the unscrolled geometry the extent is measured from. The copy is a
+        // local until the frame is built, so painting borrows no field.
+        let scrolled_layout = if self.scroll_offsets.is_empty() {
+            None
+        } else {
+            let mut scrolled = root.clone();
+            crate::scroll::apply_scroll_offsets(&mut scrolled, &self.scroll_offsets);
+            Some(scrolled)
+        };
+        let painted = scrolled_layout.as_ref().unwrap_or(&root);
         marks[2] = std::time::Instant::now();
         // Observers take their geometry from this frame and no other: publish
         // its boxes here, instead of letting the web API lay the document out a
@@ -2019,14 +2051,17 @@ impl InteractivePage {
         // Nested documents first: they are laid out at their box size, and the
         // display list composites their pixels in tree order below.
         self.sync_frames(&root);
-        let mut list = build_display_list_with(&root, &self.frame_paints());
+        let mut list = build_display_list_with(painted, &self.frame_paints());
         let mut keys = vec![0u64; list.items.len()];
         // Emit images from <img> elements backed by cached decoded RGBA.
-        add_image_paints(&root, &mut list, &mut keys);
+        add_image_paints(painted, &mut list, &mut keys);
         // Canvas pixels come from the document's own contexts, so each op is
         // keyed by the version of the drawing state it was painted from.
         let canvases = self.ctx.canvas_snapshots();
-        add_canvas_paints(&root, &mut list, &mut keys, &canvases);
+        add_canvas_paints(painted, &mut list, &mut keys, &canvases);
+        // The frame is built: keep the tree it painted so a hit test reads what
+        // is on screen (`hit_root`), not the unscrolled geometry.
+        self.painted_layout = scrolled_layout;
         // A frame's pixels are an image op like any other, and the diff compares
         // image ops by key. Without one, a repaint inside a frame would compare
         // equal to the previous frame and the page would keep the old pixels.
@@ -3044,50 +3079,6 @@ fn find_box<'a>(
         }
     }
     None
-}
-
-/// Deepest layout box containing the point (document coordinates); later
-/// boxes win at the same depth, matching DOM paint order.
-fn hit_test<'a>(
-    b: &'a LayoutBox,
-    x: f32,
-    y: f32,
-    scroll_y: f32,
-    depth: usize,
-    in_fixed: bool,
-    best: &mut Option<(usize, bool, NodeId)>,
-) {
-    if b.hidden {
-        return;
-    }
-    // A fixed box (and everything it carries) already sits in viewport
-    // coordinates, so the pointer's document offset must not be added to it.
-    let in_fixed = in_fixed || b.fixed;
-    let point_y = if in_fixed { y } else { y + scroll_y };
-    // Boxes for text runs carry node 0 (they own no DOM element), so they are
-    // never the hit — the click belongs to the nearest element box around them
-    // — but their children (none) would still be visited.
-    if b.node.0 != 0 {
-        let r = b.border_rect();
-        if r.width > 0.0
-            && r.height > 0.0
-            && x >= r.x
-            && x <= r.x + r.width
-            && point_y >= r.y
-            && point_y <= r.y + r.height
-        {
-            // The deepest box wins; at equal depth the later box wins, except
-            // that a fixed box paints above the document flow and so keeps the
-            // hit over a scrolled box that happens to cover the same point.
-            match best {
-                Some((d, fixed, _)) if *d > depth || (*d == depth && *fixed && !in_fixed) => {}
-                _ => *best = Some((depth, in_fixed, b.node)),
-            }
-        }
-    }
-    for c in &b.children {
-        hit_test(c, x, y, scroll_y, depth + 1, in_fixed, best);
-    }
 }
 
 #[cfg(test)]

@@ -371,6 +371,16 @@ impl Renderer {
                 page.dispatch(*node, event);
                 (Ok(QueryValue::Null), true)
             }
+            // Both are built here, where the document and its measured layout
+            // are: the browser process has neither, so it forwards the answer.
+            QueryKind::AccessibilityJson => {
+                let tree = swiftforge_page::a11y::AccessibilityTree::of(page);
+                (Ok(QueryValue::Text(tree.to_json())), false)
+            }
+            QueryKind::FindJson(query) => {
+                let found = swiftforge_page::find::Find::of(page, query);
+                (Ok(QueryValue::Text(found.to_json())), false)
+            }
         }
     }
 
