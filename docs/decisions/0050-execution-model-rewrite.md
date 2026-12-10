@@ -17,6 +17,11 @@ value on the caller's operand stack, and free names resolve through the closure
 the function was built in. The trailing pure read after the microtask drain is
 re-run from the chunk in the same slots.
 
+A chunk is one allocation: `compile` answers an `Rc<Chunk>`, the executor holds
+`Rc`s in its frames, and `Chunk` is not `Clone`, so compiling once and running
+many times copies no instruction (and neither does a function body, which
+`Chunk::functions` shares).
+
 Evidence: the whole `swiftforge-js` (27 test binaries), `swiftforge-webapi` and
 `swiftforge-page` suites pass, the oracle corpus agrees unchanged, and three
 Speedometer verdicts are unchanged (`TodoMVC-JavaScript-ES5`, `-jQuery`,

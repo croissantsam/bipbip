@@ -266,7 +266,10 @@ Implemented in `swiftforge-webapi`; see `docs/standards/html.md` and the
   generator body keeps its whole program on the walker, because each of those
   needs a binding or a coroutine the compiled frame does not provide. Modules
   (`run_module_source`) still enter through the walker, so most suite scripts
-  still walk. The
+  still walk. `bytecode::compile` answers an `Rc<Chunk>`: the compiler and the
+  run share one allocation, a function body's chunk is shared the same way
+  through `Chunk::functions`, and `Chunk` is deliberately not `Clone`, so a run
+  cannot copy instructions. The
   trailing pure read after the microtask drain is re-run from the chunk's
   recorded `trailing_read` instruction, in the same slots, which is what keeps
   `var t = 'abc'; t.length` answering `3` under both engines

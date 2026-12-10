@@ -138,7 +138,10 @@ pub enum Instr {
 }
 
 /// A compiled program: instructions, literal constants and binding names.
-#[derive(Debug, Clone)]
+///
+/// Not `Clone`: a chunk is shared by reference from the moment the compiler
+/// answers it. Copying one per run is the cost this type exists to avoid.
+#[derive(Debug)]
 pub struct Chunk {
     pub(crate) code: Vec<Instr>,
     pub(crate) constants: Vec<Value>,
