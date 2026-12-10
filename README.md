@@ -48,6 +48,10 @@ change must follow, and the traps. `docs/README.md` indexes the documentation.
 - Xcode 27+ (AppKit, `xcodebuild`)
 - Rust stable (1.80+) with the `aarch64-apple-darwin` target
 - `cbindgen` (`cargo install cbindgen --locked`)
+- `cmake` on `PATH`: the AVIF decoder (`avif-decode` → `aom-decode` →
+  `libaom-sys`) builds libaom from source. The AVIF crates are pinned
+  (`rust/crates/swiftforge-render/Cargo.toml`) to keep the 1.80 minimum; newer
+  releases need Rust 1.91 or 1.98.
 
 ## Build & run
 

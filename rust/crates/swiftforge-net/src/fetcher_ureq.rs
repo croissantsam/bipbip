@@ -74,6 +74,20 @@ pub struct UreqFetcher {
     agent: ureq::Agent,
     /// The budget for one chain, shared by all its hops.
     chain_timeout: Duration,
+    /// HTTP/2 over ALPN. Built with the fetcher, because which authorities
+    /// answered `http/1.1` has to outlive one request.
+    #[cfg(feature = "http2")]
+    http2: std::sync::Arc<crate::http2::Http2Client>,
+}
+
+/// One hop's answer when the transport read it whole.
+///
+/// HTTP/2 hands status, headers and body back at once. The HTTP/1.1 answer is
+/// kept as a live response below, because a redirect's body must not be read.
+struct WholeAnswer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
 }
 
 impl UreqFetcher {
@@ -107,6 +121,8 @@ impl UreqFetcher {
         UreqFetcher {
             agent: config.new_agent(),
             chain_timeout: timeout,
+            #[cfg(feature = "http2")]
+            http2: std::sync::Arc::new(crate::http2::Http2Client::new()),
         }
     }
 
@@ -233,64 +249,83 @@ impl UreqFetcher {
                     request.send(body.unwrap_or(&[]))
                 }};
             }
-            let http_resp = match method {
-                Method::Get => call!(self
-                    .agent
-                    .get(current.clone())
-                    .header("user-agent", UA)
-                    .header("accept", ACCEPT)
-                    .header("accept-language", ACCEPT_LANG)),
-                Method::Head => call!(self
-                    .agent
-                    .head(current.clone())
-                    .header("user-agent", UA)
-                    .header("accept", ACCEPT)
-                    .header("accept-language", ACCEPT_LANG)),
-                Method::Post => send!(self
-                    .agent
-                    .post(current.clone())
-                    .header("user-agent", UA)
-                    .header("accept", ACCEPT)
-                    .header("accept-language", ACCEPT_LANG)),
-                Method::Put => send!(self
-                    .agent
-                    .put(current.clone())
-                    .header("user-agent", UA)
-                    .header("accept", ACCEPT)
-                    .header("accept-language", ACCEPT_LANG)),
-                Method::Delete => call!(self
-                    .agent
-                    .delete(current.clone())
-                    .header("user-agent", UA)
-                    .header("accept", ACCEPT)
-                    .header("accept-language", ACCEPT_LANG)),
-                Method::Patch => send!(self
-                    .agent
-                    .patch(current.clone())
-                    .header("user-agent", UA)
-                    .header("accept", ACCEPT)
-                    .header("accept-language", ACCEPT_LANG)),
-                Method::Options => call!(self
-                    .agent
-                    .options(current.as_str())
-                    .header("user-agent", UA)
-                    .header("accept", ACCEPT)
-                    .header("accept-language", ACCEPT_LANG)),
-            };
-            let http_resp = match http_resp {
-                Ok(r) => r,
-                Err(ureq::Error::Timeout(_)) => return Err(FetchError::Timeout),
-                Err(e) => return Err(FetchError::Transport(e.to_string())),
+            // A server that offers `h2` is answered by the HTTP/2 transport; it
+            // reports one hop whole, body and all. The loop below owns the
+            // redirect, cookie and budget rules for both transports.
+            let whole = self.whole_hop(&current, method, &hop_headers, body, remaining)?;
+            let http_resp = if whole.is_some() {
+                None
+            } else {
+                let sent = match method {
+                    Method::Get => call!(self
+                        .agent
+                        .get(current.clone())
+                        .header("user-agent", UA)
+                        .header("accept", ACCEPT)
+                        .header("accept-language", ACCEPT_LANG)),
+                    Method::Head => call!(self
+                        .agent
+                        .head(current.clone())
+                        .header("user-agent", UA)
+                        .header("accept", ACCEPT)
+                        .header("accept-language", ACCEPT_LANG)),
+                    Method::Post => send!(self
+                        .agent
+                        .post(current.clone())
+                        .header("user-agent", UA)
+                        .header("accept", ACCEPT)
+                        .header("accept-language", ACCEPT_LANG)),
+                    Method::Put => send!(self
+                        .agent
+                        .put(current.clone())
+                        .header("user-agent", UA)
+                        .header("accept", ACCEPT)
+                        .header("accept-language", ACCEPT_LANG)),
+                    Method::Delete => call!(self
+                        .agent
+                        .delete(current.clone())
+                        .header("user-agent", UA)
+                        .header("accept", ACCEPT)
+                        .header("accept-language", ACCEPT_LANG)),
+                    Method::Patch => send!(self
+                        .agent
+                        .patch(current.clone())
+                        .header("user-agent", UA)
+                        .header("accept", ACCEPT)
+                        .header("accept-language", ACCEPT_LANG)),
+                    Method::Options => call!(self
+                        .agent
+                        .options(current.as_str())
+                        .header("user-agent", UA)
+                        .header("accept", ACCEPT)
+                        .header("accept-language", ACCEPT_LANG)),
+                };
+                match sent {
+                    Ok(r) => Some(r),
+                    Err(ureq::Error::Timeout(_)) => return Err(FetchError::Timeout),
+                    Err(e) => return Err(FetchError::Transport(e.to_string())),
+                }
             };
 
-            let status = http_resp.status().as_u16();
-            let headers: Vec<(String, String)> = http_resp
-                .headers()
-                .iter()
-                .map(|(name, value)| {
-                    (name.to_string(), value.to_str().unwrap_or("").to_string())
-                })
-                .collect();
+            let (status, headers): (u16, Vec<(String, String)>) = match &whole {
+                Some(answer) => (answer.status, answer.headers.clone()),
+                None => {
+                    // Only taken when the HTTP/2 transport did not answer, so
+                    // the HTTP/1.1 response is the one in hand.
+                    let resp = http_resp
+                        .as_ref()
+                        .ok_or_else(|| FetchError::Transport("no transport answered".into()))?;
+                    let status = resp.status().as_u16();
+                    let headers = resp
+                        .headers()
+                        .iter()
+                        .map(|(name, value)| {
+                            (name.to_string(), value.to_str().unwrap_or("").to_string())
+                        })
+                        .collect();
+                    (status, headers)
+                }
+            };
 
             // A cookie belongs to the URL that answered, and any hop may answer
             // with one: read them here, before a redirect moves `current` on.
@@ -304,11 +339,10 @@ impl UreqFetcher {
                 }
             }
 
-            let location = http_resp
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.to_string());
+            let location = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("location"))
+                .map(|(_, value)| value.clone());
 
             // Only the statuses that mean "ask somewhere else" are followed;
             // `300`/`304` are answers in their own right, and a `304` without a
@@ -344,18 +378,29 @@ impl UreqFetcher {
             // budget as a plain IO error, like any other read failure: what
             // tells the two apart is the clock, and a chain whose budget is
             // spent ran out of time rather than meeting a broken connection.
-            let mut body = Vec::new();
-            http_resp
-                .into_body()
-                .into_reader()
-                .read_to_end(&mut body)
-                .map_err(|e| {
-                    if matches!(e.kind(), std::io::ErrorKind::TimedOut) || budget_spent(deadline) {
-                        FetchError::Timeout
-                    } else {
-                        FetchError::Transport(e.to_string())
-                    }
-                })?;
+            // HTTP/2 hands the body over with the headers, so it is only the
+            // HTTP/1.1 response that has anything left to read here.
+            let body = match whole {
+                Some(answer) => answer.body,
+                None => {
+                    let mut body = Vec::new();
+                    http_resp
+                        .ok_or_else(|| FetchError::Transport("no transport answered".into()))?
+                        .into_body()
+                        .into_reader()
+                        .read_to_end(&mut body)
+                        .map_err(|e| {
+                            if matches!(e.kind(), std::io::ErrorKind::TimedOut)
+                                || budget_spent(deadline)
+                            {
+                                FetchError::Timeout
+                            } else {
+                                FetchError::Transport(e.to_string())
+                            }
+                        })?;
+                    body
+                }
+            };
 
             return Ok((
                 Response {
@@ -366,6 +411,58 @@ impl UreqFetcher {
                 },
                 set_cookies,
             ));
+        }
+    }
+}
+
+#[cfg(feature = "http2")]
+impl UreqFetcher {
+    /// Also trust `der` (an enterprise root, or a test server).
+    ///
+    /// Trust is added, never relaxed: an unknown certificate still fails, and
+    /// the ALPN list keeps offering `h2` before `http/1.1`.
+    pub fn with_extra_root_der(mut self, der: Vec<u8>) -> Result<Self, FetchError> {
+        self.http2 = std::sync::Arc::new(crate::http2::Http2Client::with_extra_root_der(der)?);
+        Ok(self)
+    }
+}
+
+impl UreqFetcher {
+    /// The HTTP/2 path for one hop, or `None` when the server did not pick
+    /// `h2` — then the HTTP/1.1 transport sends the request instead.
+    ///
+    /// An error from a server that *did* pick `h2` is reported, never retried
+    /// over HTTP/1.1: a second attempt would hide the defect behind a protocol
+    /// the server did not choose.
+    fn whole_hop(
+        &self,
+        url: &str,
+        method: Method,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+        timeout: Option<Duration>,
+    ) -> Result<Option<WholeAnswer>, FetchError> {
+        #[cfg(feature = "http2")]
+        {
+            // The identity a browser sends over HTTP/1.1 too: the caller's
+            // headers are the engine's own, not the whole request.
+            let mut all: Vec<(String, String)> = vec![
+                ("user-agent".to_string(), UA.to_string()),
+                ("accept".to_string(), ACCEPT.to_string()),
+                ("accept-language".to_string(), ACCEPT_LANG.to_string()),
+            ];
+            all.extend(headers.iter().map(|(name, value)| (name.to_string(), value.to_string())));
+            let answer = self.http2.request(url, method, &all, body, timeout)?;
+            return Ok(answer.map(|answer| WholeAnswer {
+                status: answer.status,
+                headers: answer.headers,
+                body: answer.body,
+            }));
+        }
+        #[cfg(not(feature = "http2"))]
+        {
+            let _ = (url, method, headers, body, timeout);
+            Ok(None)
         }
     }
 }

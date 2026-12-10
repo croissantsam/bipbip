@@ -203,13 +203,41 @@ Implemented in `swiftforge-webapi`; see `docs/standards/html.md` and the
   takes the time) and 579 ns on `main`, which leaks. Speedometer was **not run**
   (its mirror is absent, so the tests skip), so the plan's `≤ 2 %` regression
   budget is **not demonstrated**. Still open: no `WeakRef`/`FinalizationRegistry`
-  and `WeakMap`/`WeakSet` entries are still strong (step 5); no bytecode, so a
-  tracing collector is not possible yet (steps 2–3); the pass is not incremental —
+  and `WeakMap`/`WeakSet` entries are still strong (step 5); the bytecode tier's
+  frame is a flat `Vec<Value>`, not a traced root set, so a tracing collector is
+  still out of reach (steps 2–3); the pass is not incremental —
   bounded, but it stops the world for its window; suspended generators, native closure captures and
   the thread-local host tables (`MODULE_CACHE`, symbol registry, observers,
   listeners, timers) are roots; `thrown_values` keeps one entry per throw until
   the next `run`.
-- **No bytecode VM, no JIT**; an inline cache and a profiler exist and are
+- **Bytecode tier: partial, and not yet `run`'s path** (ADR 0043). The compiler in
+  `runtime/bytecode/` turns a program into a linear instruction stream with an
+  operand stack, which `Interpreter::run_bytecode` executes. It covers the pure
+  computational subset: number/string/boolean/`null`/`undefined` literals,
+  declared slots and global reads, unary operators except `delete`, binary
+  operators except `in`/`instanceof`, `&&`/`||`/`??`, the conditional and comma
+  operators, `=` and the arithmetic compound assignments, `var`/`let`/`const`,
+  `if`, `while`, `do-while`, `for` (the parser's desugaring), blocks and
+  unlabeled `break`/`continue`. Compilation is **all-or-nothing**: one call,
+  member access, literal object/array/function, `new`, `++`, `try`, `switch`,
+  label, `for..in`/`for..of`, `with`, module, generator, `await` or `yield`
+  anywhere keeps the whole program on the tree walker, so no program is ever
+  half-run by one engine and half by the other. Operators, name lookup and
+  error text are the walker's own helpers (`add_values`, `binary_values`,
+  `eval_ident`, `to_number_primitive`), so the two agree by construction:
+  `tests/bytecode.rs::the_bytecode_vm_agrees_with_the_tree_walker_on_the_corpus`
+  runs 17 programs through both engines and pins each expected answer, so a
+  corpus both engines answer `undefined` cannot look like agreement;
+  `an_error_in_bytecode_carries_the_same_position_as_in_the_tree_walker` shows a
+  missing global reports the same `ReferenceError`, offset included;
+  `an_unsupported_construct_keeps_the_whole_program_on_the_tree_walker` pins
+  the refusal rule. Limits: `run` still uses the tree walker (the tier is not
+  the default path), locals live in one flat frame per program — two loop
+  iterations share a slot, invisible only because no closure can be created in
+  the subset — and that frame is not a traced root set, so ADR 0042 step 2 is
+  partial. **No speed number is claimed**: a dated run in
+  `docs/performance/speedometer-run.md` would have to come with it.
+- **No JIT**; an inline cache and a profiler exist and are
   tested (`tests/m9.rs::ic_miss_then_hit`, `profiler_counts_work`). The cache
   keys on `Object::uid` and the write `version`, never on the object's address:
   a recycled address aliased a dead object (same key, same version 0) and served
@@ -226,3 +254,12 @@ cargo test -p swiftforge-js
 cargo test -p swiftforge-webapi
 cargo test -p swiftforge-page
 ```
+
+Conformance is not measured yet: `scripts/run-test262.sh` runs every file of a
+`test262` checkout (`SF_TEST262_DIR`, default `/tmp/test262`) through
+`examples/test262_run.rs`, one process per file, and writes a dated score with
+its gaps. There is **no published score**: the checkout is absent on this
+machine, and the script then writes no score and exits 2, because a suite that
+did not run is not a pass. Its own behaviour is checked on a synthetic tree
+(a positive file, a throwing file, an unparsable file, two `negative:` files, an
+`async` file, a `module` file): 4 pass, 2 fail, 1 unsupported.

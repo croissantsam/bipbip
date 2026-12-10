@@ -14,10 +14,22 @@ swiftforge-origin = { path = "../swiftforge-origin" }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [features]
-default = ["ureq"]
+default = ["ureq", "http2"]
 # Real HTTP/HTTPS transport backed by ureq + rustls. Disable for offline,
 # reproducible builds/tests that use the MockFetcher instead.
 ureq = ["dep:ureq"]
+# HTTP/2 over ALPN. ureq is HTTP/1.1 only, so a server that picks `h2` needs
+# this second transport. Disable it to build without the async runtime.
+http2 = [
+    "dep:h2",
+    "dep:http",
+    "dep:bytes",
+    "dep:tokio",
+    "dep:tokio-rustls",
+    "dep:rustls",
+    "dep:rustls-pki-types",
+    "dep:webpki-roots",
+]
 
 [dependencies.ureq]
 version = "3"
@@ -25,6 +37,51 @@ optional = true
 default-features = false
 features = ["rustls", "gzip", "brotli"]
 
+# HTTP/2 transport (feature `http2`). Licences: h2 MIT; http MIT OR
+# Apache-2.0; bytes MIT; tokio MIT; tokio-rustls MIT OR Apache-2.0; rustls
+# Apache-2.0 OR ISC; rustls-pki-types MIT OR Apache-2.0; webpki-roots MPL-2.0
+# (the same root store ureq already links).
+[dependencies.h2]
+version = "0.4"
+optional = true
+
+[dependencies.http]
+version = "1"
+optional = true
+
+[dependencies.bytes]
+version = "1"
+optional = true
+
+[dependencies.tokio]
+version = "1"
+optional = true
+features = ["rt", "net", "io-util", "time"]
+
+[dependencies.tokio-rustls]
+version = "0.26"
+optional = true
+default-features = false
+features = ["logging", "tls12", "ring"]
+
+[dependencies.rustls]
+version = "0.23"
+optional = true
+default-features = false
+features = ["logging", "std", "tls12", "ring"]
+
+[dependencies.rustls-pki-types]
+version = "1"
+optional = true
+
+[dependencies.webpki-roots]
+version = "1"
+optional = true
+
 [dev-dependencies]
 # Encodes the body the compression test serves. BSD-3-Clause (brotli crate).
 brotli = "8"
+# A self-signed identity for the loopback HTTP/2 server (MIT OR Apache-2.0).
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
+# The HTTP/2 test server: the same runtime and framing the client uses.
+tokio = { version = "1", features = ["rt", "net", "io-util", "time"] }

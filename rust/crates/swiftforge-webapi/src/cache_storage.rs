@@ -15,7 +15,10 @@ use std::rc::Rc;
 
 use swiftforge_js::value::PromiseState;
 use swiftforge_js::{Function, Interpreter, Value};
-use swiftforge_origin::storage::{CacheKey, StorageError, StorageManager, StoredResponse};
+use swiftforge_origin::storage::{
+    origin_limit_from_environment, CacheKey, StorageError, StorageManager, StoredResponse,
+    MAX_TOTAL_BYTES,
+};
 use swiftforge_origin::Origin;
 
 use crate::context::{resolve_against, WebState};
@@ -35,7 +38,13 @@ fn with_store<R>(f: impl FnOnce(&mut StorageManager) -> R) -> R {
         // keeps its temporary for the whole `if` in edition 2021.
         let missing = slot.borrow().is_none();
         if missing {
-            *slot.borrow_mut() = Some(StorageManager::new());
+            // The budget is the host's policy (`SF_STORAGE_QUOTA_BYTES`), not a
+            // constant baked into the binding.
+            let origin_limit = origin_limit_from_environment();
+            *slot.borrow_mut() = Some(StorageManager::with_limits(
+                origin_limit,
+                MAX_TOTAL_BYTES.max(origin_limit),
+            ));
         }
         let mut guard = slot.borrow_mut();
         f(guard.as_mut().expect("the store was just created"))

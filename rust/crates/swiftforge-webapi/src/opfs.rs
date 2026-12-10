@@ -15,7 +15,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use swiftforge_js::{Function, Interpreter, Value};
-use swiftforge_origin::storage::{StorageError, StorageManager, MAX_ORIGIN_BYTES};
+use swiftforge_origin::storage::{
+    origin_limit_from_environment, StorageError, StorageManager, MAX_TOTAL_BYTES,
+};
 use swiftforge_origin::Origin;
 
 use crate::context::WebState;
@@ -30,7 +32,13 @@ fn with_store<R>(f: impl FnOnce(&mut StorageManager) -> R) -> R {
     FILES.with(|slot| {
         let missing = slot.borrow().is_none();
         if missing {
-            *slot.borrow_mut() = Some(StorageManager::new());
+            // The budget is the host's policy (`SF_STORAGE_QUOTA_BYTES`), not a
+            // constant baked into the binding.
+            let origin_limit = origin_limit_from_environment();
+            *slot.borrow_mut() = Some(StorageManager::with_limits(
+                origin_limit,
+                MAX_TOTAL_BYTES.max(origin_limit),
+            ));
         }
         let mut guard = slot.borrow_mut();
         f(guard.as_mut().expect("the store was just created"))
@@ -295,11 +303,13 @@ pub fn install(navigator: &Value, state: &Rc<WebState>) {
                 Ok(origin) => origin,
                 Err(why) => return reject(it, why),
             };
-            let usage = with_store(|store| store.used_bytes(&origin));
+            let (usage, quota) = with_store(|store| {
+                (store.used_bytes(&origin), store.origin_limit())
+            });
             let estimate = Value::object();
             {
                 let mut b = estimate.as_object().borrow_mut();
-                b.set("quota", Value::Number(MAX_ORIGIN_BYTES as f64));
+                b.set("quota", Value::Number(quota as f64));
                 b.set("usage", Value::Number(usage as f64));
             }
             resolve(it, estimate)

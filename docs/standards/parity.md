@@ -24,7 +24,7 @@ and cite the test (`AGENTS.md` rule 3).
 | Axis | Estimate | Basis |
 |---|---|---|
 | Shows a real page (simple site) | ~70 % | HTML + CSS + JS + layout + paint + fetch work |
-| Runs a modern framework app | ~50 % | Croissant (React 19) renders; 14 of 20 Speedometer suites answer OK and 6 fail on page errors their own code raises (2026-12-10, third run), and the chart suites are far slower than Chrome |
+| Runs a modern framework app | ~50 % | Croissant (React 19) renders; 14 of 20 Speedometer suites answer OK and 6 fail on page errors their own code raises (2026-12-10, fourth run), and the chart suites are far slower than Chrome |
 | Chrome's **feature** surface | ~15 % | whole API families in sections 3.7–3.13 are absent |
 | Chrome's **product** surface (extensions, tools, sync) | ~5 % | a dev-tools DOM snapshot, page zoom and reader mode exist; no extensions, no console/network/debugger panels, no history or downloads view, no sync, no PDF viewer, no print |
 | Chrome's speed | no comparison | one suite scores 4.79 units; no full score is claimed |
@@ -79,7 +79,7 @@ run did not produce.
 
 | Have (test) | Missing | Step |
 |---|---|---|
-| Classes with `extends`/`super`, closures, hoisting, destructuring, generators, `with`, direct and indirect `eval`, modules and `import()`, optional chaining | Bytecode VM, then a second JIT tier with deoptimisation; no `test262` run | 6a, 9 |
+| Classes with `extends`/`super`, closures, hoisting, destructuring, generators, `with`, direct and indirect `eval`, modules and `import()`, optional chaining; a bytecode tier for the pure computational subset, all-or-nothing per program, with the tree walker as oracle (`tests/bytecode.rs::the_bytecode_vm_agrees_with_the_tree_walker_on_the_corpus`, `an_error_in_bytecode_carries_the_same_position_as_in_the_tree_walker`) | Bytecode as `run`'s own path (the subset excludes every call and member access), an explicit traced frame (today a flat slot vector), then a second JIT tier with deoptimisation; no `test262` run | 6a, 9 |
 | `Map`/`Set`, `WeakMap`/`WeakSet`, `Symbol`, `Proxy` (7 traps), `Reflect` (8 methods), typed arrays, `ArrayBuffer`, `DataView`, `RegExp` with groups and lookaround (`js.rs::proxy_traps_get_set_has_delete_ownkeys_apply_construct`) | `BigInt`, `WeakRef`, `FinalizationRegistry`, real weak semantics, `import` maps, `Intl` CLDR data and time zones | 9, 14 |
 | Reference counting plus a bounded cycle collector, 0.8–1.0 ms per pass at 1 M live containers (`gc.rs::the_five_cycle_shapes_are_reclaimed`) | Tracing/generational/incremental GC, write barriers, `SharedArrayBuffer`/`Atomics`, `WebAssembly` | 9, 10 |
 
@@ -96,16 +96,16 @@ run did not produce.
 |---|---|---|
 | Canvas 2D with real pixels: rects, paths, arcs, clip, transforms, `drawImage`, `ImageData`; `getContext("webgl")` answers `null` as a browser does (`canvas.rs::a_filled_rect_reaches_the_page_pixels`) | `fillText`/`strokeText` are absent and `measureText` answers width 0 (the host shapes text); no gradients and patterns, no `OffscreenCanvas`, `Path2D` or `ImageBitmap`; `toDataURL` exists but only returns the stub `"data:,"` | 1 done, rest open |
 | Inline SVG painting, `viewBox`, `<img>` and `<svg>` as images | SVG filters, masks, markers, `SMIL` animation, `<use>` across documents, `<foreignObject>` rendering | 10 |
-| PNG, JPEG, GIF, SVG decode with a 64 MiB cache | WebP, AVIF, ICO, BMP, JPEG XL, `<picture>`/`srcset` selection, animated images | 10 |
+| PNG, JPEG, GIF, WebP, AVIF and SVG decode with a 64 MiB cache (`image_formats.rs::a_webp_image_decodes_to_its_pixels`, `an_avif_image_decodes_to_its_pixels`) | ICO, BMP, JPEG XL, `<picture>`/`srcset` selection, animated images (AVIF and WebP are stills here) | 10 |
 | — | **WebGL, WebGL2, WebGPU**; 3D libraries, GPU charts, maps, games | 10 |
 | — | **`<video>`/`<audio>`**, media codecs (H.264, VP9, AV1, AAC, Opus), Media Source Extensions, Encrypted Media Extensions (DRM), picture-in-picture, `captureStream` | 10 |
-| — | **Web Audio** (`AudioContext`, nodes, decode), **WebCodecs**, Web Speech (recognition and synthesis), Web MIDI | 10, 12 |
+| Web Audio's oscillator → gain → analyser graph, rendered at 44.1 kHz from the host's virtual clock, with a real spectrum out of an `AnalyserNode` (`webaudio.rs::an_oscillator_reaches_an_analyser_at_its_frequency`, `a_gain_at_zero_silences_the_analyser`) | No output device and no decoded audio: no `AudioBufferSourceNode`, `decodeAudioData`, media-element source, panner or convolver, no scheduled automation ramps, mono mix; **WebCodecs**, Web Speech (recognition and synthesis), Web MIDI | 10, 12 |
 
 ### 3.7 Network
 
 | Have (test) | Missing | Step |
 |---|---|---|
-| HTTP/1.1, all common methods, redirects 301–308 with method rules, one 30 s deadline per chain, gzip, TLS validation always on (`ureq_responses.rs::a_307_and_a_302_after_a_put_keep_the_method_and_the_body`) | **HTTP/2**, **HTTP/3 (QUIC)**, brotli, `zstd`, range requests, streaming bodies, TLS session resumption, ECH | 4, 13 |
+| HTTP/1.1, all common methods, redirects 301–308 with method rules, one 30 s deadline per chain, gzip and brotli, range requests, TLS validation always on (`ureq_responses.rs::a_307_and_a_302_after_a_put_keep_the_method_and_the_body`); HTTP/2 with ALPN `h2` offered first, one hop per request, the choice remembered per authority (`http2.rs::an_https_request_negotiates_http_2_by_alpn`) | **HTTP/3 (QUIC)**, server push, connection reuse, `h2` for a streaming body, `zstd`, TLS session resumption, ECH | 4, 13 |
 | Sequential subresources (styles, scripts, images), relative URLs, failure report | Parallel loads, priority hints, `preload`/`preconnect`, cancellation of pending loads, speculative parse | 4, 13 |
 | `Cache-Control: max-age` in memory; cookies with all attributes and 4096-byte/count caps (`cookies.rs::a_cookie_over_the_size_cap_is_rejected`) | Disk cache with `ETag`/`Last-Modified` revalidation, partitioned cookies (CHIPS), HSTS, OCSP/CRL, certificate transparency, client certificates, proxy, DoH | 4, 13 |
 | UTF-8 decode | `windows-1252`, `iso-8859-1`, other charsets | 4 |
@@ -115,8 +115,8 @@ run did not produce.
 
 | Have (test) | Missing | Step |
 |---|---|---|
-| `localStorage`/`sessionStorage` with a 5 MiB per-origin quota (`storage_quota.rs::a_write_past_the_quota_throws_and_changes_nothing`) | `IndexedDB`, Cache Storage, OPFS, File System Access, persistent-storage permission, storage eviction policy | 5, 11 |
-| — | **Service Worker** (offline, intercept, push), Background Sync, Web Push notifications | 11 |
+| `localStorage`/`sessionStorage` with a 5 MiB per-origin quota (`storage_quota.rs::a_write_past_the_quota_throws_and_changes_nothing`); Cache Storage (`cache_storage.rs::a_put_entry_is_read_back_by_its_request`, `a_put_entry_is_never_served_to_another_origin`, `cache_storage_lists_matches_and_deletes_its_entries`); OPFS through `navigator.storage.getDirectory` (`opfs.rs::a_written_file_is_read_back_in_a_later_document`, `another_origin_never_sees_the_file`, `a_path_that_climbs_out_of_the_tree_is_refused`). Every store is behind the same per-origin budget, which a host sets with `SF_STORAGE_QUOTA_BYTES` (`swiftforge-origin/src/storage.rs::origin_limit_from_environment`) | `IndexedDB`, File System Access, persistent-storage permission, storage eviction policy | 5, 11 |
+| Service worker registration: one per origin, scope checked at a path boundary, `ready` and `controller` following the scope (`service_worker.rs::a_registration_is_read_back_for_its_origin`, `ready_settles_with_the_activated_registration`, `a_scope_outside_the_script_directory_is_refused`, `a_cross_origin_script_is_refused`, `an_activated_worker_controls_only_its_own_scope`) | A worker script that is fetched and run, so no `fetch` interception (`respondWith`), no `postMessage`, no push, no Background Sync | 11 |
 | — | **Web Workers** (dedicated, shared, module), Worklets, shared memory with COOP/COEP | 11 |
 
 ### 3.9 Device, real-time and system APIs
@@ -155,7 +155,7 @@ run did not produce.
 | Gate | Command | Today |
 |---|---|---|
 | Framework probes | `cargo test -p swiftforge-test-support --test compat` | listed capabilities pass; gaps in `compat.md` |
-| Speedometer 3.1 | `cargo test -p swiftforge-bench --test speedometer_full` | 14 of 20 answer OK, 6 fail on uncaught page errors (2026-12-10, third run, quiet tree, 196 s); every line prints `tests=N/N`; no full score |
+| Speedometer 3.1 | `cargo test -p swiftforge-bench --test speedometer_full` | 14 of 20 answer OK, 6 fail on uncaught page errors (2026-12-10, fourth run on `a09a073`, 177.18 s); every line prints `tests=N/N`, or `N/?` for an unreadable declaration; no full score |
 | Real application | `cargo test -p swiftforge-bench --test croissant_render` | Croissant renders 4 pages |
 | JS conformance | `test262` | not wired |
 | Web conformance | WPT subset (DOM, CSS, network) | not wired |

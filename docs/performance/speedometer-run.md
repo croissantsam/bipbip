@@ -861,3 +861,82 @@ moved (Lit 59.5 s here against 70.0 s, jQuery 7.5 s against 22.7 s, Perf-Dashboa
 42.9 s of wall time). Speed is still a separate problem with its own gate: Lit
 at 59.5 s and Perf-Dashboard at 42.9 s are orders of magnitude from Chrome, and
 no figure in this section is a speed claim.
+
+## 2026-12-10 (fourth run) — same 14 of 20, and `tests=N` never reads as a zero
+
+Why a fourth run: the third run pinned a tree that git called dirty (151
+entries). Someone committed that work as `a09a073`, so the same verdicts are
+worth checking on a tree git can name. One change came with this run:
+`SuiteReport::line` now prints `tests=3/?` when the suite's declaration could
+not be read, instead of `tests=3/0`, which read as "the suite declares no step".
+Test: `an_unreadable_declaration_prints_a_question_mark_not_a_zero`.
+
+- `git rev-parse HEAD` = `a09a0735a63f2a5095015f3d693b48aa83060922`.
+- Two modified files, both this stream's:
+  `rust/crates/swiftforge-bench/src/reporting.rs`,
+  `rust/crates/swiftforge-bench/tests/speedometer_reporting.rs`.
+- Digest of `rust/crates`, `macos` and `scripts` (concatenated, sorted, SHA-256)
+  = `02e2bcc2aa233e17738b9958f871833f3206ba4d32d57cf9e1aa67bb50186543`.
+- Rust 1.97.1, macOS, 10 CPUs, 1 iteration, debug `cargo test` profile, started
+  2026-12-10T02:14:26Z, ended 02:17:25Z; the test reports 177.18 s.
+- Other streams work in this same checkout and may build while this ran, so the
+  totals are indicative, not a claim. They sit in the third run's band (jQuery
+  6.8 s against 7.5 s, Lit 53.3 s against 59.5 s).
+
+Command:
+
+```
+cargo test -p swiftforge-bench --test speedometer_full -- --nocapture
+```
+
+| # | Suite | Result | Total (ms) | Subtests |
+|---:|---|---|---:|---|
+| 1 | TodoMVC-JavaScript-ES5 | OK | 2223.534 | 3/3 |
+| 2 | TodoMVC-JavaScript-ES6-Webpack-Complex-DOM | OK | 2878.026 | 3/3 |
+| 3 | TodoMVC-WebComponents | OK | 6580.611 | 3/3 |
+| 4 | TodoMVC-React-Complex-DOM | OK | 11913.350 | 3/3 |
+| 5 | TodoMVC-React-Redux | FAIL | — | 3/3 |
+| 6 | TodoMVC-Backbone | OK | 1638.467 | 3/3 |
+| 7 | TodoMVC-Angular-Complex-DOM | OK | 3045.435 | 3/3 |
+| 8 | TodoMVC-Vue | OK | 1620.282 | 3/3 |
+| 9 | TodoMVC-jQuery | OK | 6757.705 | 3/3 |
+| 10 | TodoMVC-Preact-Complex-DOM | OK | 306.249 | 3/3 |
+| 11 | TodoMVC-Svelte-Complex-DOM | OK | 209.127 | 3/3 |
+| 12 | TodoMVC-Lit-Complex-DOM | OK | 53313.056 | 3/3 |
+| 13 | NewsSite-Next | OK | 4412.436 | 3/3 |
+| 14 | NewsSite-Nuxt | OK | 756.477 | 3/3 |
+| 15 | Editor-CodeMirror | FAIL | — | 2/2 |
+| 16 | Editor-TipTap | FAIL | — | 2/2 |
+| 17 | Charts-observable-plot | FAIL | — | 3/3 |
+| 18 | Charts-chartjs | OK | 2963.571 | 3/3 |
+| 19 | React-Stockcharts-SVG | FAIL | — | 3/3 |
+| 20 | Perf-Dashboard | FAIL | — | 3/3 |
+
+Every suite recorded the steps it declares, so the count rule fired on nothing
+again; the two editor suites print `2/2`, because they have two steps.
+
+**Why each failure failed**, in the harness's own words:
+
+- `TodoMVC-React-Redux` — 100 uncaught `click listener: undefined is not a
+  function` at module line 2 offset 19790, printed as three plus 97 more. It
+  records 3/3, so only the error rule catches it.
+- `Editor-CodeMirror` — three uncaught click listeners, all `TypeError:
+  undefined is not a function`: `hasFocus` inside `InputState`/`EditorView`
+  (line 9913), then the page's own `long` (21897) and `highlight` (21887).
+- `Editor-TipTap` — `Schema is missing its top node type ('doc')`, then
+  `undefined is not a function` from `long` (line 16347) and `highlight`
+  (16337).
+- `Charts-observable-plot` — five uncaught listener errors: `duplicate key` and
+  `Please prepare the data first.`. It records 3/3 and draws.
+- `React-Stockcharts-SVG` — one uncaught `TypeError: undefined is not a
+  function` inside `readMutation`/`processRecords` (line 9162).
+- `Perf-Dashboard` — 84 uncaught promise rejections, all `Uncaught (in promise)
+  undefined`. Its `[assert] Assertion failed` lines are `console.assert`
+  output and are not the failure.
+
+**No full score is claimed**: 14 of 20 answer OK and the official geomean needs
+all 20. The verdicts match the second and third runs suite for suite; the six
+suites still red are the same six, each with the error text quoted above. A
+skipped suite is still not coverage and no
+threshold turns a partly-run suite green. Speed remains a separate gate: Lit at
+53.3 s is orders of magnitude from Chrome, and no figure here is a speed claim.

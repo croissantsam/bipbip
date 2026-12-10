@@ -21,10 +21,12 @@ on `e94b7ed` + this work, release profile, Apple Silicon.
 | Dead `Weak` handles pruned every 512 allocations: the handles added since the last tick, then a rotating sweep | ✅ | `Registry::prune_recent`, `prune_tail` | control probe: 432 KB instead of 7.4 MB; churn at 1 M live: **+5.0 MB** instead of **+1.13 GB** |
 | **Bounded pass**: a candidate window, a bounded registry prune, a per-container edge cap | ✅ | `collect_inner`, `prune_window`, `MAX_EDGES_PER_NODE` | `gc_probe pause`: **0.8–1.0 ms** at 100 k, 300 k and 1 M live containers |
 | `WeakRef`, `FinalizationRegistry`, `WeakMap`/`WeakSet` semantics (step 5) | ❌ | — | `WeakMap` entries are still strong; `js.md` row unchanged |
-| Tracing heap, `ObjId`, `Handle`, `HandleScope`, `RootSet` (step 3) | ❌ | — | needs the bytecode VM (step 2) first |
+| Tracing heap, `ObjId`, `Handle`, `HandleScope`, `RootSet` (step 3) | ❌ | — | needs a traced frame from step 2; today the bytecode frame is a flat `Vec<Value>` |
 | Generational / incremental marking, write barriers, p99 pause target (step 4) | ❌ | — | a pass is one stop-the-world window: bounded, but not preemptible |
-| Bytecode VM, JIT (steps 2 and 6) | ❌ | — | tree-walking evaluator, monomorphic inline cache |
-| test262 / WPT harnesses (step 7) | ❌ | — | no suite is wired |
+| Bytecode VM (step 2) | ⚠️ | `runtime/bytecode/`: an AST → instruction compiler and a stack VM, all-or-nothing per program, with the tree walker as the oracle | `tests/bytecode.rs::the_bytecode_vm_agrees_with_the_tree_walker_on_the_corpus`, `an_error_in_bytecode_carries_the_same_position_as_in_the_tree_walker`; not `run`'s default path, and its slot frame is not a root set |
+| JIT (step 6) | ❌ | — | needs the bytecode tier to cover calls and member access first |
+| test262 harness (step 7) | ⚠️ | `scripts/run-test262.sh` + `examples/test262_run.rs`: every file of a checkout, one process each, a dated score with its gaps | no published score — the checkout is absent here, and the script then writes none and exits 2 |
+| WPT subset harness | ❌ | — | no suite is wired |
 
 ## How a pass works
 
@@ -627,10 +629,10 @@ or passes the renderer's 1 GiB cap.
 |---|---|---|
 | 0 | Funnel, counters, probe, this matrix, ADR | **done** |
 | 1 | Cycle collector (trial deletion), safepoints, adaptive budget | **done** (five of six shapes; generator states open) |
-| 2 | Bytecode VM, explicit frames, AST evaluator kept as oracle | not started |
+| 2 | Bytecode VM, explicit frames, AST evaluator kept as oracle | **partial** — compiler + stack VM for the pure subset, oracle tests green; the frame is a flat slot `Vec<Value>`, not an explicit traced frame, and `run` still uses the tree walker |
 | 3 | Compact `Value`, `Heap`, `ObjId`, `Handle`, `RootSet`, tracing mark-sweep | not started |
 | 4 | Generational + incremental, write barriers, p99 < 5 ms | not started (the window keeps a pass at ~1 ms, bounded but not preemptible) |
 | 5 | `WeakRef`, `FinalizationRegistry`, real `WeakMap`/`WeakSet`, host finalizers | not started |
 | 6 | Baseline JIT, then an optimizing tier with deoptimization | not started |
-| 7 | test262 and a WPT subset, score published | not started |
+| 7 | test262 and a WPT subset, score published | **partial** — test262 harness wired and checked on a synthetic tree; no score run (no checkout), no WPT harness |
 | 8 | Stress + poisoning + fuzzing, 0 use-after-free | stress mode only |

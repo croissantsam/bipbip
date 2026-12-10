@@ -12,15 +12,17 @@ Beyond the probes, two real applications run unmodified through the engine:
   real content (see `STREAMING_HYDRATION_STATUS.md`,
   `swiftforge-bench/tests/croissant_render.rs`).
 - **Speedometer 3.1**: the real `BenchmarkRunner` executes (run of 2026-12-10,
-  third run, `cargo test -p swiftforge-bench --test speedometer_full`). **14 of
-  the 20 non-disabled suites answer OK and 6 fail**, each with its own page
-  error as the reason: `React-Redux`, `Editor-CodeMirror`, `Editor-TipTap`,
-  `Charts-observable-plot`, `React-Stockcharts-SVG` and `Perf-Dashboard`. The
-  editor suites never build an editor and their click listeners throw, so the
-  harness now counts a suite as OK only when no uncaught console error was
-  recorded and no fewer steps were recorded than the suite declares. No full
-  score is claimed: the official score needs 20 of 20
-  (`docs/performance/speedometer-run.md`, 2026-12-10 third run).
+  fourth run on `a09a073`, `cargo test -p swiftforge-bench --test speedometer_full`,
+  177.18 s). **14 of the 20 non-disabled suites answer OK and 6 fail**, each
+  with its own page error as the reason: `React-Redux`, `Editor-CodeMirror`,
+  `Editor-TipTap`, `Charts-observable-plot`, `React-Stockcharts-SVG` and
+  `Perf-Dashboard`. The editor suites never build an editor and their click
+  listeners throw, so a suite now counts as OK only when the runner finished, no
+  uncaught console error was recorded and no fewer steps were recorded than the
+  suite declares (`swiftforge-bench/src/reporting.rs::suite_verdict`); every result line
+  prints `tests=N/N`, or `tests=N/?` when the declaration could not be read. No
+  full score is claimed: the official score needs 20 of 20
+  (`docs/performance/speedometer-run.md`, 2026-12-10 fourth run).
 
 ## Capability matrix (tested against the current engine)
 
@@ -53,6 +55,12 @@ Beyond the probes, two real applications run unmodified through the engine:
 | `Symbol`, `WeakMap`, `WeakSet` | React, misc | ✅ Symbols real; `WeakMap`/`WeakSet` store real entries with identity keys (held strongly — no observable GC; see `js.md`) |
 | `fetch` + `Headers`/`Response` | apps, RPC | ✅ |
 | `localStorage` / `sessionStorage` (quota) | apps | ✅ |
+| WebP and AVIF image decode | photo sites, modern image formats | ✅ straight RGBA8 from the `image` crate for WebP and from `avif-decode` for an AVIF still (`swiftforge-render/tests/image_formats.rs::a_webp_image_decodes_to_its_pixels`, `an_avif_image_decodes_to_its_pixels`). Limits: stills only, so no animated AVIF or WebP, and no `<picture>`/`srcset` selection |
+| HTTP/2 for a page request | modern servers | ✅ the handshake offers `h2` then `http/1.1`, a server that picks `h2` is answered by the `h2` client, and the choice is remembered per authority (`swiftforge-net/tests/http2.rs::an_https_request_negotiates_http_2_by_alpn`). Limits: one hop per request, no server push, no connection reuse between requests, and a streaming body (`open`, SSE, downloads) stays on HTTP/1.1 |
+| `navigator.serviceWorker` register / `ready` / `controller` | PWAs, offline apps | ⚠️ the registration, its scope (a path boundary, refused as a `TypeError` outside the script's directory, a `SecurityError` across origins) and its state are real and per origin, and `controller` follows the scope (`swiftforge-webapi/tests/service_worker.rs::a_registration_is_read_back_for_its_origin`, `ready_settles_with_the_activated_registration`, `a_scope_outside_the_script_directory_is_refused`, `a_cross_origin_script_is_refused`, `an_activated_worker_controls_only_its_own_scope`). No worker script is fetched or run, so nothing can `respondWith` a fetch and `postMessage` is absent: a registration is not offline support |
+| Cache Storage (`caches.open`, `put`, `match`, `delete`, `keys`) | PWAs | ✅ entries are per origin and behind the storage quota (`swiftforge-webapi/tests/cache_storage.rs::a_put_entry_is_read_back_by_its_request`, `a_put_entry_is_never_served_to_another_origin`, `cache_storage_lists_matches_and_deletes_its_entries`, `a_write_past_the_quota_is_refused_and_changes_nothing`, `an_opaque_origin_gets_no_cache_storage`) |
+| Origin Private File System (`navigator.storage.getDirectory`, `getFileHandle`, `createWritable`) | editors, file-backed apps | ✅ a file written in one document reads back in a later one, per origin, behind the quota (`swiftforge-webapi/tests/opfs.rs::a_written_file_is_read_back_in_a_later_document`, `another_origin_never_sees_the_file`, `a_path_that_climbs_out_of_the_tree_is_refused`, `a_write_past_the_quota_is_refused_and_changes_nothing`, `an_opaque_origin_gets_no_files`) |
+| Web Audio (`AudioContext`, oscillator, gain, `AnalyserNode`) | audio visualisers, music apps | ⚠️ the graph renders at 44.1 kHz from the host's virtual clock, so an analyser answers the spectrum of what its inputs produced (`swiftforge-webapi/tests/webaudio.rs::an_oscillator_reaches_an_analyser_at_its_frequency`, `a_gain_at_zero_silences_the_analyser`). No output device (a renderer cannot open one, ADR 0010), a mono mix, no scheduled automation ramps, and no `AudioBufferSourceNode`, `decodeAudioData` or media-element source |
 | MutationObserver | frameworks | ✅ |
 | `navigator.permissions.query`, and a prompt the host answers (`sf_page_set_permission_handler` / `sf_page_resolve_permission`) | every device API | ✅ one prompt per origin, the answer arrives at the page's next task, a denial is that API's own error (`swiftforge-page/tests/permissions.rs::a_prompt_the_user_denies_reaches_the_page_as_an_error`, `a_deferred_answer_reaches_the_page_at_the_next_frame`, `the_origin_answer_is_remembered_so_the_page_is_asked_once`) |
 | `navigator.geolocation.getCurrentPosition` / `watchPosition` | maps, delivery apps | ✅ real path; the fix is the host's to supply, and the shell sends none yet, so a granted request answers `POSITION_UNAVAILABLE` rather than a made-up position (`swiftforge-webapi/tests/geolocation.rs::a_granted_position_request_reports_the_host_position`, `a_denied_position_request_reports_permission_denied_and_no_fix`). `watchPosition` reports one fix and then stays quiet |
@@ -79,6 +87,8 @@ Beyond the probes, two real applications run unmodified through the engine:
 | WebRTC, `getUserMedia`, camera and microphone, fullscreen | video calls, camera and mic apps, video sites |
 | No continuous position source (`watchPosition` stops after one fix) and no OS notification authorization at launch | turn-by-turn, live location, real banners |
 | A permission prompt cannot reach a renderer page yet: both `sf_page_*` permission calls answer `SF_ERR_UNIMPLEMENTED` because `swiftforge-ipc` has no permission message | every device API on a real (out-of-process) page, which is the production path |
+| A service worker cannot intercept a request: no worker script is fetched or run, so there is no `respondWith` | offline-first apps, push notifications, background sync |
+| Web Audio reaches its analysers but no output device, and it cannot decode a buffer | any app that plays a sound |
 | CSS transitions | animated UI (`z-index`/stacking works; see `css.md`) |
 | `object-fit`, `filter`, `backdrop-filter` | image/video layouts, modern design systems |
 

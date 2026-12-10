@@ -103,19 +103,24 @@ impl SuiteReport {
     /// The one-line result. `tests=N/expected` prints for every suite, so a
     /// reader sees a short run without searching the log.
     pub fn line(&self, index: usize, count: usize) -> String {
+        // `0` would read as "the suite declares no step". An unreadable
+        // declaration is not that, so it prints `?` and never a zero.
+        let steps = if self.expected > 0 {
+            format!("{}/{}", self.tests, self.expected)
+        } else {
+            format!("{}/?", self.tests)
+        };
         if self.ok {
             format!(
-                "[{index}/{count}] OK   {:<42} total={:>10.3} ms  tests={}/{}  wall={:.1} ms",
+                "[{index}/{count}] OK   {:<42} total={:>10.3} ms  tests={steps}  wall={:.1} ms",
                 self.name,
                 self.total.unwrap_or(f64::NAN),
-                self.tests,
-                self.expected,
                 self.elapsed
             )
         } else {
             format!(
-                "[{index}/{count}] FAIL {:<42} tests={}/{} wall={:.1} ms error={}",
-                self.name, self.tests, self.expected, self.elapsed, self.error
+                "[{index}/{count}] FAIL {:<42} tests={steps} wall={:.1} ms error={}",
+                self.name, self.elapsed, self.error
             )
         }
     }

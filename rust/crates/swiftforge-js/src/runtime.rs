@@ -20,6 +20,10 @@ pub(crate) mod timezone;
 /// `docs/decisions/0042-garbage-collection.md` and `docs/standards/gc.md`.
 pub mod gc;
 
+/// The bytecode tier: a compiler and a stack VM for the pure computational
+/// subset, with the tree walker kept as the oracle (ADR 0042 step 2).
+pub mod bytecode;
+
 mod builtins;
 
 /// A lexical environment: a scope with a parent.

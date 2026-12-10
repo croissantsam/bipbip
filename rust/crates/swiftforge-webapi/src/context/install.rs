@@ -193,6 +193,9 @@ impl WebContext {
         // after every pump (geometry from a real style + layout pass).
         crate::observers::install(interp, &state);
 
+        // Web Audio: `AudioContext` and its oscillator/gain/analyser graph.
+        crate::media::install(&global, &state);
+
         // window
         let window = Value::object();
         window

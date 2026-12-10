@@ -33,6 +33,20 @@ pub const MAX_ORIGIN_BYTES: usize = 64 * 1024 * 1024;
 /// The whole browser's storage budget: 512 MiB.
 pub const MAX_TOTAL_BYTES: usize = 512 * 1024 * 1024;
 
+/// The per-origin budget, with an optional `SF_STORAGE_QUOTA_BYTES` override.
+///
+/// The knob is for a host that sets a tighter policy without a rebuild, and for
+/// a test that must fill a budget in a few writes instead of 64 MiB. A value
+/// that is not a positive integer is ignored: a typo must never become a
+/// zero-byte store that refuses every page.
+pub fn origin_limit_from_environment() -> usize {
+    std::env::var("SF_STORAGE_QUOTA_BYTES")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|bytes| *bytes > 0)
+        .unwrap_or(MAX_ORIGIN_BYTES)
+}
+
 /// A refused storage operation. A refusal never half-applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StorageError {
@@ -218,6 +232,17 @@ impl StorageManager {
             manager.partitions.insert(key, partition);
         }
         Ok(manager)
+    }
+
+    /// The per-origin budget this manager enforces. `estimate()` reports this
+    /// number, so a page sees the limit that actually refuses its write.
+    pub fn origin_limit(&self) -> usize {
+        self.origin_limit
+    }
+
+    /// Bytes all origins may store, across every partition.
+    pub fn total_limit(&self) -> usize {
+        self.total_limit
     }
 
     /// Bytes this origin has stored.

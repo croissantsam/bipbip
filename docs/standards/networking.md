@@ -1,7 +1,8 @@
 # Networking support matrix
 
 The engine fetches through the `Fetcher` trait. Tests use `MockFetcher`
-(offline, deterministic); production uses `UreqFetcher` (ureq 3 + rustls).
+(offline, deterministic); production uses `UreqFetcher` (ureq 3 + rustls for
+HTTP/1.1, `Http2Client` for a connection whose ALPN result is `h2`).
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -21,7 +22,8 @@ The engine fetches through the `Fetcher` trait. Tests use `MockFetcher`
 | Resource cancellation | ⚠️ | The broker's `LoadGroup` cancels what has not started and reports it apart from a failure (`subresources.rs::a_navigation_cancels_the_pending_loads`, `a_failing_request_is_reported_apart_from_a_cancelled_one`). A request already on the wire finishes; its answer is dropped. `swiftforge-page` does not use the scheduler yet |
 | Prioritization / parallel subresource loading | ⚠️ | `ResourceScheduler` runs four requests at once with a per-host ceiling, styles and scripts before images (`subresources.rs::four_images_are_in_flight_at_once`, `a_stylesheet_is_dispatched_before_an_image`). `swiftforge_page` still loads sequentially: wiring it is the remaining step |
 | Server-sent events (SSE) | ✅ | `UreqFetcher::open` hands back a live body and `EventStream` reads the `text/event-stream` framing (`sse.rs::an_event_stream_delivers_three_events_in_order`) |
-| HTTP/2, HTTP/3, WebSockets | ❌ | ureq 3 is HTTP/1.1 only; HTTP/2 needs a second transport (`h2` + `rustls` over an async runtime) and HTTP/3 a third |
+| HTTP/2 (ALPN) | ✅ | A second transport, because ureq 3 speaks HTTP/1.1 only: the handshake offers `h2` then `http/1.1`, and a server that picks `h2` is answered by the `h2` client (`http2.rs::an_https_request_negotiates_http_2_by_alpn` — a loopback server that offers only `h2` answers 200 with its body and records that it received `GET /page` as HTTP/2). One hop per request: redirects, cookies, the chain deadline and the error rules stay in `UreqFetcher`, which asks the HTTP/2 client for that hop's bytes. The ALPN result is remembered per authority, so an HTTP/1.1-only site is probed once and not once per request. TLS trust and validation are the HTTP/1.1 path's (platform webpki roots, plus any root the caller added). Limits: no server push, no connection reuse between requests (one connection per hop), no `h2` for a streaming body (`open`, SSE and downloads stay HTTP/1.1), and a server that picks `h2` and then fails is reported as a transport error rather than silently retried over HTTP/1.1 |
+| HTTP/3, WebSockets | ❌ | Both need a transport of their own: HTTP/3 is QUIC, and WebSockets a framing over HTTP/1.1 that the engine does not open. Neither is a flag on the two transports above |
 | Downloads | ✅ | Streamed to disk with progress, through `UreqFetcher::download` (`download.rs::a_download_writes_its_bytes_and_reports_progress`) |
 | Uploads (`multipart`) | ❌ | Forms submit `application/x-www-form-urlencoded` (GET in URL, POST in body) |
 | Range requests / streaming responses | ✅ | The `Range` header travels and a `206` reaches the caller with its `Content-Range` (`range.rs::a_range_request_answers_only_the_asked_bytes`); a live body is read through `UreqFetcher::open` |
@@ -67,8 +69,9 @@ for non-simple methods/headers), CSP `connect-src`, and the page's
 and `frame-src`; `frame-ancestors` is checked for every ancestor.
 
 Still open (ADR 0010 phase 5): the full same-origin policy, permission prompts,
-CSP nonces/hashes/`'strict-dynamic'`, HSTS, and download policy. This is a research browser: do not treat it as secure for
-untrusted browsing.
+CSP nonces/hashes/`'strict-dynamic'`, certificate pinning and OCSP, client
+certificates, proxy configuration, DNS over HTTPS, and download policy. This is
+a research browser: do not treat it as secure for untrusted browsing.
 
 See `docs/security/threat-model.md` and
 `docs/decisions/0010-process-isolation-and-origin-model.md`.

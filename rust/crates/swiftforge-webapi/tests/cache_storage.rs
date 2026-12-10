@@ -8,7 +8,15 @@ use swiftforge_html::parse;
 use swiftforge_js::Interpreter;
 use swiftforge_webapi::{EventLoop, WebContext};
 
+/// The quota knob must be set before a test's store exists, and every test in
+/// this binary shares the one value so two threads cannot disagree about it.
+fn small_quota() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| std::env::set_var("SF_STORAGE_QUOTA_BYTES", "4096"));
+}
+
 fn setup(url: &str) -> (WebContext, Interpreter<'static>) {
+    small_quota();
     let dom = Rc::new(RefCell::new(parse("<div id='out'></div>")));
     let ctx = WebContext::new_with_dom(dom);
     let ctx = Box::leak(Box::new(ctx));
@@ -128,6 +136,51 @@ fn cache_storage_lists_matches_and_deletes_its_entries() {
         out(&ctx),
         "v1|true|200|true|absent|true|false",
         "keys, has, the storage-wide match, and both deletes answer real state"
+    );
+}
+
+/// The quota is the point of a budget: once the origin's 4096 bytes are full, a
+/// write is refused with `QuotaExceededError`, it is not stored, and the entry
+/// already there still reads back. A same-size overwrite still fits, because the
+/// bytes it replaces are freed first.
+#[test]
+fn a_write_past_the_quota_is_refused_and_changes_nothing() {
+    let (ctx, mut interp) = setup("https://app.test/page.html");
+    run(
+        &ctx,
+        &mut interp,
+        "\
+(async function () {
+  var cache = await caches.open('v1');
+  var chunk = 'x';
+  for (var d = 0; d < 10; d++) { chunk = chunk + chunk; }
+  await cache.put('/keep', { status: 200, body: 'small' });
+  var stored = 0;
+  var name = 'none';
+  for (var i = 0; i < 64; i++) {
+    try { await cache.put('/big' + i, { status: 200, body: chunk }); stored++; }
+    catch (e) { name = String(e); break; }
+  }
+  var keep = await cache.match('/keep');
+  var refused = await cache.match('/big' + stored);
+  var rewrite = 'accepted';
+  try { await cache.put('/keep', { status: 200, body: 'small' }); }
+  catch (e) { rewrite = String(e); }
+  var estimate = await navigator.storage.estimate();
+  document.getElementById('out').textContent = [
+    stored > 0 && stored < 64 ? 'partial' : 'wrong',
+    name.split(':')[0],
+    keep ? (await keep.text()) : 'lost',
+    refused === undefined ? 'absent' : 'stored',
+    rewrite,
+    estimate.quota === 4096 ? 'reported' : 'wrong:' + estimate.quota
+  ].join('|');
+})();",
+    );
+    assert_eq!(
+        out(&ctx),
+        "partial|QuotaExceededError|small|absent|accepted|reported",
+        "the write that does not fit is refused, leaves the stored entry alone, and the reported quota is the one enforced"
     );
 }
 

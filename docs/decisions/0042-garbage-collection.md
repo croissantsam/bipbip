@@ -153,7 +153,7 @@ Skipping a step is not an option: each one is what makes the next one provable.
 | Trial-deletion cycle collector, safepoints, adaptive budget (step 1) | done |
 | Finalization hooks, `WeakRef`, real `WeakMap` (step 5) | not started |
 | Compact `Value`, `Heap`, `ObjId`, `Handle`, `RootSet` (step 3) | not started |
-| Bytecode VM and explicit frames (step 2) | not started |
+| Bytecode VM and explicit frames (step 2) | partial — the compiler and stack VM exist for the pure subset (ADR 0043); the frame is a flat slot vector, not a traced frame |
 | Generational/incremental marking, write barriers (step 4) | not started |
 | JIT (step 6) | not started |
 | test262/WPT harnesses (step 7) | not started |

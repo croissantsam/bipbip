@@ -83,3 +83,23 @@ fn a_suite_that_records_fewer_steps_than_it_declares_is_not_a_pass() {
         report.line(1, 2)
     );
 }
+
+#[test]
+fn an_unreadable_declaration_prints_a_question_mark_not_a_zero() {
+    // `tests=3/0` would say the suite declares no step, which is false: the
+    // declaration could not be read. A reader must not confuse the two.
+    let report = SuiteReport {
+        name: "Synthetic".to_string(),
+        ok: true,
+        total: Some(1.0),
+        tests: 3,
+        expected: 0,
+        error: String::new(),
+        elapsed: 1.0,
+    };
+    assert!(
+        report.line(1, 1).contains("tests=3/?"),
+        "an unknown declaration is not a zero: {}",
+        report.line(1, 1)
+    );
+}

@@ -8,7 +8,15 @@ use swiftforge_html::parse;
 use swiftforge_js::Interpreter;
 use swiftforge_webapi::{EventLoop, WebContext};
 
+/// The quota knob must be set before a test's store exists, and every test in
+/// this binary shares the one value so two threads cannot disagree about it.
+fn small_quota() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| std::env::set_var("SF_STORAGE_QUOTA_BYTES", "4096"));
+}
+
 fn setup(url: &str) -> (WebContext, Interpreter<'static>) {
+    small_quota();
     let dom = Rc::new(RefCell::new(parse("<div id='out'></div>")));
     let ctx = WebContext::new_with_dom(dom);
     let ctx = Box::leak(Box::new(ctx));
@@ -124,6 +132,59 @@ fn a_path_that_climbs_out_of_the_tree_is_refused() {
     assert!(
         answer.starts_with("TypeError"),
         "a path with `..` must be refused as a TypeError, got {answer:?}"
+    );
+}
+
+/// A file write past the origin's 4096 bytes is refused when it commits, and the
+/// refusal costs nothing: `estimate().usage` is the same before and after, and a
+/// file written earlier still reads back. The writable's `write` buffers, so the
+/// quota can only be answered by `close`.
+#[test]
+fn a_write_past_the_quota_is_refused_and_changes_nothing() {
+    let (ctx, mut interp) = setup("https://app.test/page.html");
+    run(
+        &ctx,
+        &mut interp,
+        "\
+(async function () {
+  var root = await navigator.storage.getDirectory();
+  var keep = await root.getFileHandle('keep.txt', { create: true });
+  var kept = await keep.createWritable();
+  await kept.write('small');
+  await kept.close();
+  var chunk = 'x';
+  for (var d = 0; d < 10; d++) { chunk = chunk + chunk; }
+  var stored = 0;
+  var name = 'none';
+  var before = 0;
+  var after = -1;
+  for (var i = 0; i < 64; i++) {
+    var handle = await root.getFileHandle('big' + i + '.txt', { create: true });
+    before = (await navigator.storage.estimate()).usage;
+    try {
+      var writable = await handle.createWritable();
+      await writable.write(chunk);
+      await writable.close();
+      stored++;
+    } catch (e) {
+      name = String(e);
+      after = (await navigator.storage.estimate()).usage;
+      break;
+    }
+  }
+  var readback = await (await (await root.getFileHandle('keep.txt')).getFile()).text();
+  document.getElementById('out').textContent = [
+    stored > 0 && stored < 64 ? 'partial' : 'wrong',
+    name.split(':')[0],
+    readback,
+    after === before ? 'unchanged' : 'changed:' + before + '/' + after
+  ].join('|');
+})();",
+    );
+    assert_eq!(
+        out(&ctx),
+        "partial|QuotaExceededError|small|unchanged",
+        "the file that does not fit is refused, the usage it would have cost is not charged, and the earlier file survives"
     );
 }
 

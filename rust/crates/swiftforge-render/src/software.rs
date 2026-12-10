@@ -1354,12 +1354,6 @@ fn draw_text(
         cx += advance;
     }
 }
-/// Decode image bytes (PNG/JPEG) into RGBA8. Returns (width, height, pixels).
-pub fn decode_image(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let img = image::load_from_memory(bytes).ok()?;
-    let rgba = img.to_rgba8();
-    Some((rgba.width(), rgba.height(), rgba.into_raw()))
-}
 
 /// Decoded RGBA pixels held by the process-wide image cache before it starts
 /// evicting: 64 MiB, about eight 1080p images' worth of raw pixels.
@@ -1433,7 +1427,7 @@ pub fn image_cache() -> &'static std::sync::Mutex<ImageStore> {
 
 /// Decode image bytes and store them in the cache under `src`.
 pub fn cache_image(src: &str, bytes: &[u8]) -> bool {
-    let decoded = decode_image(bytes).or_else(|| decode_svg(bytes));
+    let decoded = crate::image::decode_image(bytes).or_else(|| crate::image::decode_svg(bytes));
     if let Some((w, h, px)) = decoded {
         if let Ok(mut cache) = image_cache().lock() {
             cache.insert_decoded(src.to_string(), (w, h, px));
@@ -1444,14 +1438,3 @@ pub fn cache_image(src: &str, bytes: &[u8]) -> bool {
     }
 }
 
-/// Decode SVG data into RGBA8. Returns (width, height, pixels).
-pub fn decode_svg(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let opt = usvg::Options::default();
-    let tree = usvg::Tree::from_data(bytes, &opt).ok()?;
-    let size = tree.size().to_int_size();
-    let w = size.width().max(1);
-    let h = size.height().max(1);
-    let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
-    resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
-    Some((w, h, pixmap.data().to_vec()))
-}

@@ -7,7 +7,9 @@
 //!
 //! Responsibilities: HTTP/HTTPS GET, redirects, request/response headers,
 //! content types, basic cache-control, and a cookie jar. TLS validation is
-//! always on; certificate errors are never silently ignored.
+//! always on; certificate errors are never silently ignored. HTTP/2 comes from
+//! the `http2` feature: the handshake offers `h2`, and a server that picks it
+//! is spoken to with [`Http2Client`] instead of the HTTP/1.1 transport.
 
 mod cache;
 pub mod charset;
@@ -21,6 +23,8 @@ mod fetcher;
 mod fetcher_ureq;
 mod file;
 pub mod hsts;
+#[cfg(feature = "http2")]
+mod http2;
 mod mock;
 mod revalidate;
 mod response;
@@ -38,6 +42,8 @@ pub use csp::{framing_refused, FrameAncestors, Source};
 pub use fetcher::{final_hop_cookies, FetchError, FetchRequest, Fetcher, HopJar, Method, RedirectPolicy};
 pub use file::FileFetcher;
 pub use hsts::{HstsFetcher, HstsStore};
+#[cfg(feature = "http2")]
+pub use http2::{HopResponse, Http2Client};
 pub use mock::MockFetcher;
 pub use revalidate::RevalidatingFetcher;
 pub use response::{Resource, Response};
