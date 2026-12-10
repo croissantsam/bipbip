@@ -38,7 +38,11 @@ final class TabsTests: XCTestCase {
 
     private func controller(home: URL) -> BrowserViewController {
         let engine = Engine(userAgent: "SwiftForge/test (Macintosh)", diagnostics: false)
-        let controller = BrowserViewController(engine: engine, home: home.absoluteString)
+        let controller = BrowserViewController(
+            engine: engine,
+            home: home.absoluteString,
+            history: temporaryHistoryStore()
+        )
         controller.loadViewIfNeeded()
         return controller
     }

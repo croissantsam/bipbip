@@ -86,6 +86,16 @@ enum AppMainMenu {
         menu.addItem(reopen)
         menu.addItem(item("Close Tab", #selector(BrowserViewController.closeTab), "w"))
         menu.addItem(.separator())
+        // Saving the page on screen: the engine streams it to disk, so a large
+        // page costs a buffer rather than a window-sized blob.
+        let download = item(
+            "Download Page",
+            #selector(BrowserViewController.downloadCurrentPage(_:)),
+            "s"
+        )
+        download.keyEquivalentModifierMask = [.command, .option]
+        menu.addItem(download)
+        menu.addItem(.separator())
         // ⌘W belongs to the tab; closing the window it lives in is ⇧⌘W.
         let closeWindow = item("Close Window", #selector(NSWindow.performClose(_:)), "w")
         closeWindow.keyEquivalentModifierMask = [.command, .shift]
@@ -153,6 +163,17 @@ enum AppMainMenu {
         )
         previousTab.keyEquivalentModifierMask = [.control, .shift]
         menu.addItem(previousTab)
+        menu.addItem(.separator())
+        // History and the download list attach to the one window controller, so
+        // each is a sheet rather than a second window.
+        menu.addItem(item("History…", #selector(BrowserViewController.showHistory(_:)), "y"))
+        let downloads = item(
+            "Downloads",
+            #selector(BrowserViewController.showDownloads(_:)),
+            "l"
+        )
+        downloads.keyEquivalentModifierMask = [.command, .option]
+        menu.addItem(downloads)
         menu.addItem(.separator())
         let fullScreen = item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f")
         fullScreen.keyEquivalentModifierMask = [.command, .control]

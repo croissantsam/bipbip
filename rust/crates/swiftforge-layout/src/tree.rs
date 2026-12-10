@@ -298,6 +298,10 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32, cb_h
             + child.border.bottom;
         prev_bottom = Some(child.margin.bottom);
     }
+    // A box that asked for columns is fragmented here, after its children are in
+    // absolute coordinates and before the parent adds its height to the flow, so
+    // the block after it starts where the columns end (see `tree/columns.rs`).
+    columns::fragment(plant);
 }
 
 /// Position table rows and their cells. The table builder already placed every
@@ -681,6 +685,7 @@ struct Builder<'a> {
 }
 
 mod builder;
+mod columns;
 mod flex;
 mod inline;
 mod logical;

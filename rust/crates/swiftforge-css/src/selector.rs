@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use swiftforge_dom::{Document, NodeId, NodeKind};
 
 use crate::selector_state::{
-    active_chain, focus_chain, hover_chain, target_id,
+    active_chain, focus_chain, hover_chain, scope_id, target_id,
 };
 
 /// The matching operator of an attribute selector.
@@ -165,6 +165,12 @@ pub fn set_target(node: Option<NodeId>) {
     target_id::set(node);
 }
 
+/// Set the element `:scope` matches. `None` means the document's root element,
+/// which is the spec's default when no scoping root was named.
+pub fn set_scope(node: Option<NodeId>) {
+    scope_id::set(node);
+}
+
 fn is_hovered(id: NodeId) -> bool {
     hover_chain::contains(id)
 }
@@ -179,6 +185,78 @@ fn is_active(id: NodeId) -> bool {
 
 fn is_target(id: NodeId) -> bool {
     target_id::get() == Some(id)
+}
+
+/// `:scope` — the element the caller named, or the document's root element when
+/// it named none. That default is what a selector outside a scoped query means,
+/// and it makes `:scope` the same element `:root` is on a plain document.
+fn is_scope(doc: &Document, id: NodeId) -> bool {
+    match scope_id::get() {
+        Some(root) => root == id,
+        None => doc.node(id).parent() == Some(doc.root()),
+    }
+}
+
+/// The tags that lay out as a block container, the only boxes that have a first
+/// line and a first letter.
+fn is_block_container(doc: &Document, id: NodeId) -> bool {
+    matches!(
+        doc.node(id).tag().unwrap_or(""),
+        "html"
+            | "body"
+            | "div"
+            | "p"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "li"
+            | "ul"
+            | "ol"
+            | "dl"
+            | "dt"
+            | "dd"
+            | "section"
+            | "article"
+            | "aside"
+            | "nav"
+            | "header"
+            | "footer"
+            | "main"
+            | "blockquote"
+            | "figure"
+            | "figcaption"
+            | "form"
+            | "fieldset"
+            | "table"
+            | "td"
+            | "th"
+            | "caption"
+            | "details"
+            | "summary"
+            | "address"
+            | "pre"
+    )
+}
+
+/// A box whose content is not its own text, so `::selection` has nothing to
+/// paint on it.
+fn is_replaced(doc: &Document, id: NodeId) -> bool {
+    matches!(
+        doc.node(id).tag().unwrap_or(""),
+        "img"
+            | "input"
+            | "select"
+            | "canvas"
+            | "video"
+            | "audio"
+            | "iframe"
+            | "object"
+            | "embed"
+            | "br"
+    )
 }
 
 /// Element siblings of `id` in document order, plus its own position.
@@ -285,6 +363,7 @@ fn matches_pseudo(doc: &Document, id: NodeId, pseudo: &str) -> bool {
         "focus" | "focus-visible" | "focus-within" => is_focused(id),
         "active" => is_active(id),
         "target" => is_target(id),
+        "scope" => is_scope(doc, id),
         // Visitedness lives in the embedder's session history, which the
         // cascade cannot see, so `:visited` never matches rather than lying.
         "visited" => false,
@@ -314,6 +393,13 @@ fn matches_pseudo(doc: &Document, id: NodeId, pseudo: &str) -> bool {
         // is not an `li` is not covered yet (see css.md).
         "marker" => doc.node(id).tag() == Some("li"),
         "placeholder" => matches!(doc.node(id).tag(), Some("input") | Some("textarea")),
+        // `::first-line` and `::first-letter` box exists inside a block
+        // container only: an inline span has no first line of its own, so a rule
+        // that names one reaches nothing rather than applying to the whole line.
+        "first-line" | "first-letter" => is_block_container(doc, id),
+        // `::selection` paints an element's highlighted text, and a replaced box
+        // (an image, a control's own box) has no text of its own to highlight.
+        "selection" => !is_replaced(doc, id),
         _ => {
             if let Some(inner) = argument(pseudo, "nth-child") {
                 return nth_matches(doc, id, inner, false, false);

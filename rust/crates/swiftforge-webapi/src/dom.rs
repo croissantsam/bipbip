@@ -141,6 +141,7 @@ pub struct DOMHandle {
 
 mod bind;
 pub(crate) mod canvas;
+mod canvas_gradient;
 mod canvas_state;
 mod canvas_text;
 pub(crate) mod webgl;

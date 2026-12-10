@@ -32,6 +32,10 @@ final class PermissionPromptCoordinator: @unchecked Sendable {
     static let shared = PermissionPromptCoordinator()
 
     /// Pages this coordinator registered, so a page is never attached twice.
+    ///
+    /// Touched on the engine thread only: `attach` is called from
+    /// `Page.installPermissionPromptHandler`, inside the engine queue, because
+    /// `sf_page_set_permission_handler` is thread-confined.
     private var attached: Set<OpaquePointer> = []
 
     private init() {}

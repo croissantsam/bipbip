@@ -120,7 +120,11 @@ final class RendererDeathTests: XCTestCase {
         renderer.withCString { setenv("SF_RENDERER_BIN", $0, 1) }
 
         let engine = Engine(userAgent: "SwiftForge/test (Macintosh)", diagnostics: false)
-        let controller = BrowserViewController(engine: engine, home: document.absoluteString)
+        let controller = BrowserViewController(
+            engine: engine,
+            home: document.absoluteString,
+            history: temporaryHistoryStore()
+        )
         controller.loadViewIfNeeded()
 
         await Waiting.until {

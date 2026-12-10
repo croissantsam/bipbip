@@ -194,6 +194,12 @@ where
     // the identity checks.
     page.set_fetcher(Rc::new(broker.clone()));
     page.set_page_url(final_url.clone());
+    // `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` together
+    // make the document cross-origin isolated. That is what lets its scripts
+    // build a `SharedArrayBuffer`, and it is read here, before any script runs.
+    if swiftforge_origin::isolation::cross_origin_isolated(&response_headers) {
+        page.set_cross_origin_isolated(true);
+    }
     // CSP: the response header is the document's policy, and a `<meta>` can add
     // one only when the response carried none (ADR 0010, phase 5).
     if let Some(policy) = csp_header(&response_headers) {

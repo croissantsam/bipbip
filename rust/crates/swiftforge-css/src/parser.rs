@@ -3,7 +3,7 @@
 
 use crate::selector::{AttrOp, AttrSelector, Combinator, Compound, Selector};
 use crate::stylesheet::{
-    ContainerQuery, Declaration, MediaQuery, RegisteredProperty, Rule, Stylesheet,
+    ContainerQuery, Declaration, FontFace, MediaQuery, RegisteredProperty, Rule, Stylesheet,
 };
 
 /// The at-rule nesting a rule inherits from its ancestors: the `@media` blocks
@@ -47,7 +47,7 @@ pub use conditions::{media_query_matches, parse_container_query};
 use conditions::parse_media_query;
 
 use crate::tokenizer::{tokenize, CssToken};
-use crate::value::parse_value;
+use crate::value::{parse_value, Value};
 
 /// Parse CSS source into a [`Stylesheet`].
 pub fn parse_stylesheet(input: &str) -> Stylesheet {
@@ -68,7 +68,85 @@ pub fn parse_stylesheet(input: &str) -> Stylesheet {
         u32::MAX,
         &mut layers,
     );
-    Stylesheet { rules, keyframes, properties }
+    // `@font-face` carries no selector, so it is read in its own pass: the
+    // cascade needs the declared families while it computes styles.
+    let fonts = collect_font_faces(&tokens);
+    Stylesheet { rules, keyframes, properties, fonts }
+}
+
+/// Every `@font-face` a stylesheet declares, keyed by the lowercased family.
+///
+/// Only a face at the top level is collected: one nested inside `@media` or
+/// `@layer` is skipped, which is a stated limit of this engine rather than a
+/// silent half-application (see `docs/standards/css.md`).
+fn collect_font_faces(
+    tokens: &[CssToken],
+) -> std::collections::HashMap<String, FontFace> {
+    let mut fonts = std::collections::HashMap::new();
+    let mut i = 0;
+    let mut depth = 0i32;
+    while i < tokens.len() && tokens[i] != CssToken::Eof {
+        match tokens[i] {
+            CssToken::Delim('{') => depth += 1,
+            CssToken::Delim('}') => depth -= 1,
+            CssToken::Delim('@') if depth == 0 => {
+                let mut j = i + 1;
+                let mut name = String::new();
+                while j < tokens.len()
+                    && tokens[j] != CssToken::Delim('{')
+                    && tokens[j] != CssToken::Delim(';')
+                    && tokens[j] != CssToken::Eof
+                {
+                    push_token_text(&mut name, &tokens[j]);
+                    j += 1;
+                }
+                if j < tokens.len() && tokens[j] == CssToken::Delim('{') {
+                    j += 1; // consume '{'
+                    let body = take_block_body(tokens, &mut j);
+                    if name.trim().eq_ignore_ascii_case("font-face") {
+                        if let Some(face) = parse_font_face(&body) {
+                            fonts.insert(face.family.to_ascii_lowercase(), face);
+                        }
+                    }
+                    i = j;
+                    continue;
+                }
+                i = j;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    fonts
+}
+
+/// Read one `@font-face` body: the family it declares and the source it names.
+///
+/// A face with no `font-family` declares nothing the cascade can honour, so it
+/// is dropped rather than registered under an empty name.
+fn parse_font_face(body: &[CssToken]) -> Option<FontFace> {
+    let decls = parse_declarations(body);
+    let family = decls
+        .iter()
+        .find(|d| d.name.eq_ignore_ascii_case("font-family"))
+        .map(|d| css_text(&d.value))
+        .map(|s| s.trim_matches(|c| c == '"' || c == '\'').trim().to_string())
+        .filter(|s| !s.is_empty())?;
+    let src = decls
+        .iter()
+        .find(|d| d.name.eq_ignore_ascii_case("src"))
+        .map(|d| css_text(&d.value))
+        .unwrap_or_default();
+    Some(FontFace { family, src })
+}
+
+/// A declaration's value as CSS text, for descriptors the engine keeps as text.
+fn css_text(value: &Value) -> String {
+    match value {
+        Value::Ident(s) | Value::Raw(s) => s.trim().to_string(),
+        other => format!("{other:?}"),
+    }
 }
 
 /// Parse a @keyframes block body into (offset%, declarations).

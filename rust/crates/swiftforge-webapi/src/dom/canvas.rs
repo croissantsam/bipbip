@@ -6,9 +6,9 @@
 //! a method either changes pixels or is absent from this table.
 //!
 //! Text goes through `canvas_text`, which shapes with `swiftforge-text` — the
-//! same shaper layout uses. Deliberately absent (documented in
-//! `docs/standards/compat.md`): gradients and patterns. WebGL has its own
-//! clear-only context in `webgl.rs`.
+//! same shaper layout uses. Gradients are in `canvas_gradient`. Deliberately
+//! absent (documented in `docs/standards/compat.md`): `createPattern`. WebGL
+//! has its own clear-only context in `webgl.rs`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -16,6 +16,7 @@ use std::rc::Rc;
 
 use tiny_skia::{BlendMode, FilterQuality, IntRect, IntSize, Pixmap, PixmapPaint, Transform};
 
+use super::canvas_gradient;
 use super::canvas_state::{Draw, PathOp, SAVED_PROPS};
 use super::canvas_text;
 use super::*;
@@ -196,7 +197,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// Wrap a native closure as a JS function value.
-fn native<F>(f: F) -> Value
+pub(crate) fn native<F>(f: F) -> Value
 where
     F: Fn(&mut swiftforge_js::Interpreter, Value, Vec<Value>) -> swiftforge_js::Result<Value>
         + 'static,
@@ -883,6 +884,33 @@ pub(crate) fn context_2d(
                         b.set("fontBoundingBoxDescent", Value::Number(f64::from(descent)));
                     }
                     Ok(m)
+                }),
+            );
+        }
+        // Gradients. The object keeps its own stops, so `fillStyle = g` holds a
+        // reference and a stop added afterwards is part of the next fill.
+        for (name, kind) in [
+            ("createLinearGradient", "linear"),
+            ("createRadialGradient", "radial"),
+        ] {
+            o.set(
+                name,
+                native(move |_i, _t, a| {
+                    // Stored as `x0, y0, x1, y1, r0, r1`; the radial call passes
+                    // `x0, y0, r0, x1, y1, r1`, so two arguments swap.
+                    let coords = if kind == "radial" {
+                        [
+                            num(&a, 0),
+                            num(&a, 1),
+                            num(&a, 3),
+                            num(&a, 4),
+                            num(&a, 2),
+                            num(&a, 5),
+                        ]
+                    } else {
+                        [num(&a, 0), num(&a, 1), num(&a, 2), num(&a, 3), 0.0, 0.0]
+                    };
+                    Ok(canvas_gradient::create(kind, coords))
                 }),
             );
         }

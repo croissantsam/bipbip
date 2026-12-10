@@ -77,6 +77,40 @@ final class AccessibilityTreeTests: XCTestCase {
         XCTAssertEqual(node.frame.width, 200)
     }
 
+    func testTheFrameFollowsTheScrollOffset() {
+        // The engine's box is in document space with y growing downwards; the
+        // view is unflipped and shows the scrolled document. A button 10 pt from
+        // the document's top sits near the top of a 400 pt view, and leaves it
+        // when the reader scrolls past it — the reader must not be sent to where
+        // the button was before the scroll.
+        let frame = CGRect(x: 10, y: 10, width: 120, height: 40)
+        XCTAssertEqual(
+            AccessibilityGeometry.parentRect(of: frame, scrollY: 0, viewHeight: 400),
+            CGRect(x: 10, y: 350, width: 120, height: 40),
+            "an unscrolled view flips the box"
+        )
+        XCTAssertEqual(
+            AccessibilityGeometry.parentRect(of: frame, scrollY: 50, viewHeight: 400),
+            CGRect(x: 10, y: 400, width: 120, height: 40),
+            "scrolling 50 pt moves the box down by 50 pt in the unflipped view"
+        )
+        // A box that starts below the fold is below the view's bottom edge after
+        // the flip, not above its top: the sign is the part a reader notices.
+        let below = AccessibilityGeometry.parentRect(
+            of: CGRect(x: 0, y: 500, width: 60, height: 20),
+            scrollY: 0,
+            viewHeight: 400
+        )
+        XCTAssertLessThan(below.maxY, 0, "content below the fold maps below the view")
+        // And scrolling to it brings it back on screen.
+        let scrolledTo = AccessibilityGeometry.parentRect(
+            of: CGRect(x: 0, y: 500, width: 60, height: 20),
+            scrollY: 500,
+            viewHeight: 400
+        )
+        XCTAssertEqual(scrolledTo.minY, 380)
+    }
+
     func testAMalformedTreeYieldsNothing() {
         XCTAssertNil(AccessibilityNode.parse(nil))
         XCTAssertNil(AccessibilityNode.parse("not json"))

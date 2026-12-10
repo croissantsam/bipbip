@@ -286,6 +286,17 @@ pub struct WebState {
     /// The host's colour scheme (`prefers-color-scheme: dark`). The embedder
     /// sets it from the system setting; `matchMedia` reads it.
     pub prefers_dark: std::cell::Cell<bool>,
+    /// Whether the document was served with a same-origin opener policy and a
+    /// cross-origin embedder policy together (`swiftforge_origin::isolation`).
+    /// Only then is it cross-origin isolated, and only then does
+    /// `SharedArrayBuffer` exist for its scripts. False until a navigation says
+    /// otherwise, which is what a document with no such headers gets.
+    pub cross_origin_isolated: std::cell::Cell<bool>,
+    /// The `SharedArrayBuffer` constructor the JS crate installed, kept because
+    /// isolation is adopted after the globals are installed: a document that is
+    /// not isolated gets `undefined` in that binding, and one later told it is
+    /// isolated gets the constructor back.
+    pub shared_array_buffer: RefCell<Option<Value>>,
     /// Each document's `Selection`, built on first use and returned by both
     /// `document.getSelection()` and `window.getSelection()` of that document
     /// (see `selection.rs`).

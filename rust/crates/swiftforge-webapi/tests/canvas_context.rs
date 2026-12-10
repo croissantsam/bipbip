@@ -295,3 +295,106 @@ expect(alpha(g, 1, 1) === 255, 'the crop is opaque');
 expect(alpha(g, 3, 1) === 0, 'the crop stops at its destination width');
 ");
 }
+
+#[test]
+fn a_linear_gradient_paints_its_start_colour_and_its_end_colour() {
+    // The gradient runs left to right across the surface, so the first pixel is
+    // the first stop's colour and the last is the second's. A canvas that read
+    // the gradient as a plain black colour, or ignored the stops, fails here.
+    let (ctx, mut interp) = setup("<canvas id='c' width='20' height='4'></canvas>");
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var g = document.getElementById('c').getContext('2d');
+var grad = g.createLinearGradient(0, 0, 20, 0);
+grad.addColorStop(0, '#ff0000');
+grad.addColorStop(1, '#0000ff');
+g.fillStyle = grad;
+g.fillRect(0, 0, 20, 4);
+var left = g.getImageData(0, 0, 1, 1).data;
+if (left[0] < 200 || left[2] > 60) { throw new Error('the start is ' + left[0] + ',' + left[1] + ',' + left[2]); }
+var right = g.getImageData(19, 0, 1, 1).data;
+if (right[2] < 190 || right[0] > 60) { throw new Error('the end is ' + right[0] + ',' + right[1] + ',' + right[2]); }
+",
+    );
+}
+
+#[test]
+fn a_radial_gradient_is_bright_at_its_centre_and_dark_past_its_radius() {
+    let (ctx, mut interp) = setup("<canvas id='c' width='21' height='21'></canvas>");
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var g = document.getElementById('c').getContext('2d');
+var grad = g.createRadialGradient(10.5, 10.5, 0, 10.5, 10.5, 10);
+grad.addColorStop(0, '#ffffff');
+grad.addColorStop(1, '#000000');
+g.fillStyle = grad;
+g.fillRect(0, 0, 21, 21);
+var centre = g.getImageData(10, 10, 1, 1).data;
+if (centre[0] < 200) { throw new Error('the centre is ' + centre[0]); }
+var corner = g.getImageData(0, 0, 1, 1).data;
+if (corner[0] > 60) { throw new Error('past the radius the colour is ' + corner[0]); }
+if (corner[3] !== 255) { throw new Error('the fill outside the radius is transparent: alpha ' + corner[3]); }
+",
+    );
+}
+
+#[test]
+fn a_stop_added_after_the_assignment_is_part_of_the_fill() {
+    // A page often assigns `fillStyle` and then adds its stops. The style holds
+    // the page's gradient object, so the stops written afterwards apply; a
+    // copy taken at assignment would paint nothing here.
+    let (ctx, mut interp) = setup("<canvas id='c' width='10' height='2'></canvas>");
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var g = document.getElementById('c').getContext('2d');
+var grad = g.createLinearGradient(0, 0, 10, 0);
+g.fillStyle = grad;
+grad.addColorStop(0, '#00ff00');
+grad.addColorStop(1, '#00ff00');
+g.fillRect(0, 0, 10, 2);
+var px = g.getImageData(5, 0, 1, 1).data;
+if (px[1] < 200 || px[0] > 60 || px[2] > 60) { throw new Error('the stop added later did not paint: ' + px[0] + ',' + px[1] + ',' + px[2]); }
+",
+    );
+}
+
+#[test]
+fn a_gradient_with_no_stop_paints_nothing() {
+    // The specification says a gradient with no stop paints nothing; falling
+    // back to the last solid colour would hide a page's mistake.
+    let (ctx, mut interp) = setup("<canvas id='c' width='4' height='4'></canvas>");
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var g = document.getElementById('c').getContext('2d');
+g.fillStyle = '#ff0000';
+g.fillStyle = g.createLinearGradient(0, 0, 4, 0);
+g.fillRect(0, 0, 4, 4);
+var px = g.getImageData(1, 1, 1, 1).data;
+if (px[3] !== 0) { throw new Error('an empty gradient painted alpha ' + px[3]); }
+",
+    );
+}
+
+#[test]
+fn an_out_of_range_stop_offset_is_refused() {
+    let (ctx, mut interp) = setup("<canvas id='c' width='4' height='4'></canvas>");
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var g = document.getElementById('c').getContext('2d');
+var grad = g.createLinearGradient(0, 0, 4, 0);
+var refused = false;
+try { grad.addColorStop(2, '#ff0000'); } catch (e) { refused = true; }
+if (!refused) { throw new Error('an offset of 2 was accepted'); }
+",
+    );
+}

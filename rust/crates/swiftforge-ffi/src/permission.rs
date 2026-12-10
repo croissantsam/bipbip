@@ -107,12 +107,18 @@ pub extern "C" fn sf_page_set_permission_handler(
     if page.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null page");
     }
-    let page = unsafe { &*page };
+    let page = unsafe { &mut *page };
+    if page.remote.is_some() {
+        // A renderer page asks its questions in its own process (ADR 0010). The
+        // prompt crosses the protocol as a message, so this side only keeps the
+        // callback and shows whatever the renderer already raised.
+        page.permission_handler = handler.map(|handler| (handler, user_data));
+        page.pump_permission_prompts();
+        return ok();
+    }
+    page.permission_handler = None;
     let Some(in_process) = page.page.as_ref() else {
-        // A page in a renderer process asks its questions in that process, and
-        // the protocol has no permission message yet. Failing closed keeps the
-        // promise that a page without a host is never granted anything.
-        return err(SF_ERR_UNIMPLEMENTED, REMOTE_MESSAGE);
+        return err(SF_ERR_UNIMPLEMENTED, "this page has no engine");
     };
     match handler {
         Some(handler) => permissions::set_host(
@@ -144,10 +150,7 @@ pub extern "C" fn sf_page_resolve_permission(
     if page.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null page");
     }
-    let page = unsafe { &*page };
-    let Some(in_process) = page.page.as_ref() else {
-        return err(SF_ERR_UNIMPLEMENTED, REMOTE_MESSAGE);
-    };
+    let page = unsafe { &mut *page };
     let payload = if payload.is_null() {
         None
     } else {
@@ -155,6 +158,21 @@ pub extern "C" fn sf_page_resolve_permission(
             Ok(text) => Some(text),
             Err(_) => return err(SF_ERR_INVALID_ARG, "payload not utf-8"),
         }
+    };
+    if let Some(renderer) = page.remote.as_mut() {
+        // The answer is a message to the renderer, which settles the prompt on
+        // its own page; the page's callbacks then run at its next task.
+        return if renderer.answer_permission(request_id, granted, payload) {
+            ok()
+        } else {
+            err(
+                SF_ERR_INVALID_ARG,
+                "no permission request with that id waits on this page",
+            )
+        };
+    }
+    let Some(in_process) = page.page.as_ref() else {
+        return err(SF_ERR_UNIMPLEMENTED, "this page has no engine");
     };
     if permissions::resolve_host_answer(in_process, request_id, granted, payload) {
         ok()
@@ -165,7 +183,3 @@ pub extern "C" fn sf_page_resolve_permission(
         )
     }
 }
-
-/// Why a remote page has no prompt path.
-const REMOTE_MESSAGE: &str =
-    "permission prompts need the in-process engine: the renderer protocol has no permission message yet";

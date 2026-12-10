@@ -56,7 +56,12 @@ optional = true
 [dependencies.tokio]
 version = "1"
 optional = true
-features = ["rt", "net", "io-util", "time"]
+# `rt-multi-thread` is what keeps a pooled HTTP/2 connection driven between
+# requests: a current-thread runtime pauses its tasks when `block_on` returns,
+# and a paused connection task closes its socket (measured in
+# `tests/http2.rs::two_requests_to_one_authority_share_a_connection`). One
+# worker thread per client, named `swiftforge-http2`.
+features = ["rt", "rt-multi-thread", "net", "io-util", "time"]
 
 [dependencies.tokio-rustls]
 version = "0.26"

@@ -10,7 +10,7 @@ use crate::ast::{BinaryOp, UnaryOp};
 use crate::error::{Error, Result};
 use crate::runtime::objects::unboxed;
 use crate::runtime::Interpreter;
-use crate::value::{apply_unary, Value};
+use crate::value::{apply_unary, to_property_key, Value};
 
 use super::{Chunk, Instr};
 
@@ -23,6 +23,13 @@ impl<'a> Interpreter<'a> {
     /// the tier covers calls and member access.
     pub fn run_bytecode(&mut self, chunk: &Chunk) -> Result<Value> {
         let env = self.global.clone();
+        // The walker's own hoist instantiates each top-level declaration in the
+        // global scope before the first statement runs, so a call above the
+        // declaration sees the same function object a tree-walked program would.
+        // The chunk reaches it through the ordinary global lookup.
+        for decl in &chunk.functions {
+            self.hoist_stmt(decl, &env);
+        }
         let mut frame = vec![Value::Undefined; chunk.slots];
         let mut stack: Vec<Value> = Vec::with_capacity(16);
         let mut last = Value::Undefined;
@@ -82,6 +89,12 @@ impl<'a> Interpreter<'a> {
                 Instr::Pop => {
                     pop(&mut stack)?;
                 }
+                Instr::Swap => {
+                    let top = pop(&mut stack)?;
+                    let next = pop(&mut stack)?;
+                    stack.push(top);
+                    stack.push(next);
+                }
                 Instr::Unary(op) => {
                     let v = pop(&mut stack)?;
                     let r = self.unary_value(op, v)?;
@@ -133,6 +146,53 @@ impl<'a> Interpreter<'a> {
                         pc = jump_to(chunk, target)?;
                     }
                 }
+                Instr::GetMember => {
+                    let key = pop(&mut stack)?;
+                    let object = pop(&mut stack)?;
+                    let key = to_property_key(&key);
+                    let v = self.get_member(&object, &key)?;
+                    stack.push(v);
+                }
+                Instr::SetMember => {
+                    let value = pop(&mut stack)?;
+                    let key = pop(&mut stack)?;
+                    let object = pop(&mut stack)?;
+                    let key = to_property_key(&key);
+                    // The write, then the value back on the stack: an assignment
+                    // expression answers what it stored.
+                    self.set_member(&object, &key, value.clone())?;
+                    stack.push(value);
+                }
+                Instr::Call { argc, line } => {
+                    let args = take_args(&mut stack, argc)?;
+                    let callee = pop(&mut stack)?;
+                    // The walker records where a call is made for its stack
+                    // trace; the chunk carries the same line.
+                    self.last_call_line = line;
+                    self.last_call_offset = 0;
+                    let v = self.call(callee, args)?;
+                    stack.push(v);
+                }
+                Instr::CallMember { argc, line } => {
+                    let args = take_args(&mut stack, argc)?;
+                    let key = pop(&mut stack)?;
+                    let receiver = pop(&mut stack)?;
+                    let key = to_property_key(&key);
+                    self.last_call_line = line;
+                    self.last_call_offset = 0;
+                    // The walker's order, exactly: the host's own method first,
+                    // then the member lookup, then the call with the receiver
+                    // as `this`. A method on a string or a number is found by
+                    // `get_member` and called with that receiver, as there.
+                    let v = match self.ctx.call_method(&receiver, &key, args.clone()) {
+                        Some(result) => result?,
+                        None => {
+                            let f = self.get_member(&receiver, &key)?;
+                            self.call_with_this(receiver, f, args)?
+                        }
+                    };
+                    stack.push(v);
+                }
                 Instr::Halt => break,
             }
         }
@@ -158,6 +218,17 @@ impl<'a> Interpreter<'a> {
             apply_unary(op, &v)
         }
     }
+}
+
+/// Pop the `argc` arguments of a call, in source order: they were pushed left
+/// to right, so the last one is on top.
+fn take_args(stack: &mut Vec<Value>, argc: u16) -> Result<Vec<Value>> {
+    let mut args = Vec::with_capacity(argc as usize);
+    for _ in 0..argc {
+        args.push(pop(stack)?);
+    }
+    args.reverse();
+    Ok(args)
 }
 
 fn pop(stack: &mut Vec<Value>) -> Result<Value> {

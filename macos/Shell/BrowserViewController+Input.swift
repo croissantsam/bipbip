@@ -128,6 +128,8 @@ extension BrowserViewController {
         if page.scrollChild(x: Float(p.x), y: Float(p.y), dy: -Float(deltaY)) {
             lastScrollAt = Date()
             presentCurrentFrame()
+            // The accessible frames move with the content, not with the document.
+            presentAccessibilityAtCurrentScroll()
             return
         }
         // Engine-side scroll only re-rasterizes its cached layout (~1.5 ms), so
@@ -140,5 +142,7 @@ extension BrowserViewController {
         page.setScroll(Float(next))
         lastScrollAt = Date()
         presentCurrentFrame()
+        // What a screen reader reads has to follow the page it reads.
+        presentAccessibilityAtCurrentScroll()
     }
 }

@@ -27,7 +27,28 @@ pub(super) fn compile(program: &Program) -> Option<Chunk> {
     // `var` is function-scoped: the parser's desugaring can put a `var` inside
     // a block, so slot 0 (the program's frame) must know about it up front.
     c.hoist(&program.body);
+    // A top-level function declaration is not code here: the walker's hoist
+    // instantiates it in the global scope before the first instruction, and the
+    // chunk reads it by name. A nested declaration refuses the program (see
+    // `stmt`), because its scope would have to be entered first.
+    let functions: Vec<Stmt> = program
+        .body
+        .iter()
+        .filter(|stmt| matches!(stmt, Stmt::FunctionDecl { .. }))
+        .cloned()
+        .collect();
+    // A declared function runs on the tree walker, with the global scope as its
+    // closure. The chunk keeps its own bindings in frame slots, so a callee
+    // reading a top-level name would not find it — and would throw, or read a
+    // stale global. Until the tier shares one environment with the walker, a
+    // program that has both is outside the subset.
+    if !functions.is_empty() && declares_bindings(&program.body) {
+        return None;
+    }
     for stmt in &program.body {
+        if matches!(stmt, Stmt::FunctionDecl { .. }) {
+            continue;
+        }
         c.stmt(stmt)?;
     }
     c.emit(Instr::Halt);
@@ -36,6 +57,31 @@ pub(super) fn compile(program: &Program) -> Option<Chunk> {
         constants: c.constants,
         names: c.names,
         slots: c.slots,
+        functions,
+    })
+}
+
+/// Whether any statement below `body` declares a binding in the program's own
+/// frame (`var` anywhere, or a `let`/`const` at the top level).
+fn declares_bindings(body: &[Stmt]) -> bool {
+    body.iter().any(|stmt| match stmt {
+        Stmt::VarDecl { .. } => true,
+        Stmt::Block(inner) | Stmt::NoScopeBlock(inner) => declares_bindings(inner),
+        Stmt::If {
+            consequent,
+            alternate,
+            ..
+        } => {
+            declares_bindings(std::slice::from_ref(consequent.as_ref()))
+                || alternate
+                    .as_ref()
+                    .map(|alt| declares_bindings(std::slice::from_ref(alt.as_ref())))
+                    .unwrap_or(false)
+        }
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => {
+            declares_bindings(std::slice::from_ref(body.as_ref()))
+        }
+        _ => false,
     })
 }
 
@@ -406,8 +452,70 @@ impl Compiler {
                 self.patch(to_end, end)
             }
             Expr::Assign { op, target, value } => self.assign(*op, target, value),
+            Expr::Member {
+                object,
+                property,
+                computed,
+            } => {
+                self.expr(object)?;
+                self.member_key(property, *computed)?;
+                self.emit(Instr::GetMember);
+                Some(())
+            }
+            Expr::Call { callee, args, line } => self.call(callee, args, *line),
             _ => None,
         }
+    }
+
+    /// Push the key of a member read or write: the property expression when the
+    /// access is computed, or the literal name of a dotted one.
+    fn member_key(&mut self, property: &Expr, computed: bool) -> Option<()> {
+        if computed {
+            return self.expr(property);
+        }
+        match property {
+            Expr::String(name) => self.constant(Value::string(name.clone())),
+            // A dotted access the parser did not resolve to a name is not a
+            // member this compiler knows how to key.
+            _ => None,
+        }
+    }
+
+    /// A call: the method form pushes the receiver and its key first, so the
+    /// arguments are evaluated with the receiver already known — the order the
+    /// walker uses, where a getter runs after the arguments.
+    fn call(&mut self, callee: &Expr, args: &[Expr], line: u32) -> Option<()> {
+        let argc = u16::try_from(args.len()).ok()?;
+        if let Expr::Member {
+            object,
+            property,
+            computed,
+        } = callee
+        {
+            // The walker special-cases these three on a host node before any
+            // member lookup; a bytecode copy of that would be a second
+            // semantics, so such a program stays on the walker.
+            if !*computed {
+                if let Expr::String(name) = property.as_ref() {
+                    if matches!(name.as_str(), "dispatchEvent" | "click" | "attachShadow") {
+                        return None;
+                    }
+                }
+            }
+            self.expr(object)?;
+            self.member_key(property, *computed)?;
+            for arg in args {
+                self.expr(arg)?;
+            }
+            self.emit(Instr::CallMember { argc, line });
+            return Some(());
+        }
+        self.expr(callee)?;
+        for arg in args {
+            self.expr(arg)?;
+        }
+        self.emit(Instr::Call { argc, line });
+        Some(())
     }
 
     fn load(&mut self, name: &str, offset: u32) -> Option<()> {
@@ -460,10 +568,31 @@ impl Compiler {
     }
 
     fn assign(&mut self, op: AssignOp, target: &Expr, value: &Expr) -> Option<()> {
+        // The walker resolves a member target (object, then key) before it
+        // evaluates the value, so a side effect in either sees the same order
+        // here. A compound assignment to a member is left to the walker: it
+        // reads the target back, which a second stack copy would have to model.
+        if let Expr::Member {
+            object,
+            property,
+            computed,
+        } = target
+        {
+            if !matches!(op, AssignOp::Assign) {
+                return None;
+            }
+            self.expr(object)?;
+            self.member_key(property, *computed)?;
+            self.expr(value)?;
+            // `SetMember` writes and leaves the value on the stack: the
+            // assignment's value is the assignment's result.
+            self.emit(Instr::SetMember);
+            return Some(());
+        }
         let (name, offset) = match target {
             Expr::Ident(name) => (name.as_str(), 0u32),
             Expr::IdentAt(name, off) => (name.as_str(), u32::try_from(*off).ok()?),
-            // A member or destructuring target needs the walker's resolution.
+            // A destructuring target needs the walker's resolution.
             _ => return None,
         };
         let slot = self.resolve(name);
@@ -492,9 +621,12 @@ impl Compiler {
                     _ => return None,
                 };
                 // The walker evaluates the right-hand side *before* it reads the
-                // target, so the log order of a side effect matches.
+                // target, so the log order of a side effect matches. The operator
+                // wants the target on the left, so the two swap places: without
+                // it `x <<= 3` would compute `3 << x`.
                 self.expr(value)?;
                 self.load(name, offset)?;
+                self.emit(Instr::Swap);
                 self.emit(Instr::Binary(binary));
                 self.store(name, offset, slot)
             }

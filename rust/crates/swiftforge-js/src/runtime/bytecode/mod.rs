@@ -21,21 +21,33 @@
 //! The subset: number/string/boolean/null/undefined literals, identifiers
 //! (a compiler slot, or the same global lookup `eval_ident` does), unary
 //! operators except `delete`, binary operators except `in`/`instanceof`,
-//! `&&`/`||`/`??`, the conditional and comma operators, `=` and the arithmetic
-//! compound assignments, `var`/`let`/`const` declarations, `if`/`else`,
-//! `while`, `do-while`, `for` (the parser desugars it), blocks, and unlabeled
-//! `break`/`continue`.
+//! `&&`/`||`/`??`, the conditional and comma operators, `=` (on a binding or a
+//! member) and the arithmetic compound assignments on a binding, `var`/`let`/
+//! `const` declarations, `if`/`else`, `while`, `do-while`, `for` (the parser
+//! desugars it), blocks, unlabeled `break`/`continue`, member reads (`a.b`,
+//! `a[k]`), calls (`f(x)`, `a.b(x)`) and a top-level function declaration.
 //!
-//! Everything else — any call, member access, object/array/function literal,
-//! `new`, `delete`, `in`, `instanceof`, `++`/`--`, the logical assignments,
-//! `try`, `switch`, a label, `for..in`/`for..of`, `with`, a module, a
-//! generator, `await`/`yield` — keeps the program on the tree walker. See
-//! `docs/standards/js.md` for the row this fills.
+//! A call is not a second evaluator: the callee runs on the tree walker. A
+//! top-level `function f(){}` is instantiated by the walker's own hoist into the
+//! global scope — the same object, with the same identity, that a tree-walked
+//! program would see — and the chunk reaches it through the ordinary global
+//! lookup. A method call goes through the same three steps the walker's call arm
+//! takes in that order: the host's own method (`Context::call_method`), then the
+//! member lookup, then `call_with_this` with the receiver as `this`.
+//!
+//! Everything else — an object, array or function literal, `new`, `delete`,
+//! `in`, `instanceof`, `++`/`--`, the logical assignments, `try`, `switch`, a
+//! label, `for..in`/`for..of`, `with`, a module, a generator, `await`/`yield`,
+//! a function declaration below the top level, and a method call named
+//! `dispatchEvent`, `click` or `attachShadow` (the walker special-cases those on
+//! a host node before any member lookup) — keeps the program on the tree
+//! walker. See `docs/standards/js.md` for the row this fills.
 //!
 //! Limits, stated because they matter: locals live in one frame of slots per
-//! program, so two iterations of a loop share a slot — invisible here only
-//! because no closure can be created inside the subset. The frame is a flat
-//! `Vec<Value>`, not a traced root set, so ADR 0042 step 2 is only partially
+//! program, so two iterations of a loop share a slot, and a closure created
+//! *inside* the program would capture that one frame rather than one per call —
+//! which is why a function literal is still outside the subset. The frame is a
+//! flat `Vec<Value>`, not a traced root set, so ADR 0042 step 2 is only partially
 //! done; a value in a slot is an ordinary reference-counted value.
 
 use crate::ast;
@@ -64,6 +76,10 @@ pub enum Instr {
     StoreGlobal { name: u32, offset: u32 },
     /// Duplicate the top of the stack (an assignment leaves its value behind).
     Dup,
+    /// Exchange the top two values. A compound assignment evaluates its
+    /// right-hand side first, as the walker does, so the target has to move
+    /// below it before the operator runs.
+    Swap,
     Pop,
     Unary(ast::UnaryOp),
     Binary(ast::BinaryOp),
@@ -80,6 +96,16 @@ pub enum Instr {
     JumpIfTruthyKeep(u32),
     /// Keep the value; jump when it is not null or undefined — `??`.
     JumpIfNotNullishKeep(u32),
+    /// Pop the key, then the object, and push `get_member(object, key)`.
+    GetMember,
+    /// Pop the value, then the key, then the object, and write the member. The
+    /// value goes back on the stack: an assignment answers what it stored.
+    SetMember,
+    /// Pop `argc` arguments, then the callee; call it with no receiver.
+    Call { argc: u16, line: u32 },
+    /// Pop `argc` arguments, then the key, then the receiver; call the member
+    /// with the receiver as `this`.
+    CallMember { argc: u16, line: u32 },
     Halt,
 }
 
@@ -91,6 +117,12 @@ pub struct Chunk {
     pub(crate) names: Vec<String>,
     /// Number of local slots the program needs.
     pub(crate) slots: usize,
+    /// The top-level function declarations of the program, in source order.
+    ///
+    /// They are instantiated by the walker's own hoist before the first
+    /// instruction runs, so a call above the declaration sees the same object
+    /// a tree-walked program would, and the chunk reaches it by name.
+    pub(crate) functions: Vec<ast::Stmt>,
 }
 
 impl Chunk {

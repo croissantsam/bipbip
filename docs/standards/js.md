@@ -212,30 +212,49 @@ Implemented in `swiftforge-webapi`; see `docs/standards/html.md` and the
   the next `run`.
 - **Bytecode tier: partial, and not yet `run`'s path** (ADR 0043). The compiler in
   `runtime/bytecode/` turns a program into a linear instruction stream with an
-  operand stack, which `Interpreter::run_bytecode` executes. It covers the pure
+  operand stack, which `Interpreter::run_bytecode` executes. It covers the
   computational subset: number/string/boolean/`null`/`undefined` literals,
   declared slots and global reads, unary operators except `delete`, binary
   operators except `in`/`instanceof`, `&&`/`||`/`??`, the conditional and comma
-  operators, `=` and the arithmetic compound assignments, `var`/`let`/`const`,
-  `if`, `while`, `do-while`, `for` (the parser's desugaring), blocks and
-  unlabeled `break`/`continue`. Compilation is **all-or-nothing**: one call,
-  member access, literal object/array/function, `new`, `++`, `try`, `switch`,
-  label, `for..in`/`for..of`, `with`, module, generator, `await` or `yield`
-  anywhere keeps the whole program on the tree walker, so no program is ever
-  half-run by one engine and half by the other. Operators, name lookup and
+  operators, `=` (on a binding or a member) and the arithmetic compound
+  assignments on a binding, `var`/`let`/`const`, `if`, `while`, `do-while`,
+  `for` (the parser's desugaring), blocks, unlabeled `break`/`continue`, member
+  reads (`a.b`, `a[k]`), calls (`f(x)` and `a.b(x)`) and a top-level function
+  declaration. A call is not a second evaluator: the callee runs on the tree
+  walker — a method call takes the same three steps the walker takes, in the
+  same order (the host's own method, then the member lookup, then the call with
+  the receiver as `this`) — and a top-level `function f(){}` is instantiated by
+  the walker's own hoist into the global scope, so a call above the declaration
+  sees the same function object. Compilation is **all-or-nothing**: a literal
+  object/array/function, `new`, `++`, `try`, `switch`, a label,
+  `for..in`/`for..of`, `with`, a module, a generator, `await` or `yield`
+  anywhere, a function declaration below the top level, a method call named
+  `dispatchEvent`/`click`/`attachShadow` (the walker special-cases those on a
+  host node before any lookup), or **a top-level function declaration together
+  with any top-level binding** (the callee sees the global scope, where a frame
+  slot is not) keeps the whole program on the tree walker, so no program is
+  ever half-run by one engine and half by the other. Operators, name lookup and
   error text are the walker's own helpers (`add_values`, `binary_values`,
-  `eval_ident`, `to_number_primitive`), so the two agree by construction:
+  `eval_ident`, `to_number_primitive`, `get_member`, `set_member`, `call`,
+  `call_with_this`), so the two agree by construction:
   `tests/bytecode.rs::the_bytecode_vm_agrees_with_the_tree_walker_on_the_corpus`
-  runs 17 programs through both engines and pins each expected answer, so a
+  runs 31 programs through both engines and pins each expected answer, so a
   corpus both engines answer `undefined` cannot look like agreement;
+  `a_loop_that_calls_a_function_agrees_with_the_tree_walker` and
+  `a_method_call_sees_its_receiver_as_this` pin the call shapes;
   `an_error_in_bytecode_carries_the_same_position_as_in_the_tree_walker` shows a
   missing global reports the same `ReferenceError`, offset included;
-  `an_unsupported_construct_keeps_the_whole_program_on_the_tree_walker` pins
-  the refusal rule. Limits: `run` still uses the tree walker (the tier is not
-  the default path), locals live in one flat frame per program — two loop
-  iterations share a slot, invisible only because no closure can be created in
-  the subset — and that frame is not a traced root set, so ADR 0042 step 2 is
-  partial. **No speed number is claimed**: a dated run in
+  `a_function_literal_keeps_the_program_on_the_tree_walker` and
+  `an_unsupported_construct_keeps_the_whole_program_on_the_tree_walker` pin the
+  refusal rule. Limits: `run` still uses the tree walker. Measured on
+  2026-12-10 with the tier as `run`'s path, `swiftforge-js` and
+  `swiftforge-webapi` pass, but `swiftforge-page` could not be run (a sibling
+  stream's layout change did not compile that day), so the flip has no evidence
+  for the page path and is not adopted; it is one line in
+  `Interpreter::run_program`. Locals live in one flat frame per program — two
+  loop iterations share a slot, which is why a closure created inside the
+  subset is still refused — and that frame is not a traced root set, so ADR
+  0042 step 2 is partial. **No speed number is claimed**: a dated run in
   `docs/performance/speedometer-run.md` would have to come with it.
 - **No JIT**; an inline cache and a profiler exist and are
   tested (`tests/m9.rs::ic_miss_then_hit`, `profiler_counts_work`). The cache

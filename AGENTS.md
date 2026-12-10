@@ -129,7 +129,7 @@ sit next to the code with `#[cfg(test)]`.
 - Check the line count before you finish: `wc -l <file>`. A file at or above
   1000 lines needs a split, not more lines.
 - Doc comments explain the invariant or the trap. Do not restate the code.
-- Docs are in English, except the dated plans in `docs/plans/`.
+- Docs are in English`.
 - Commit messages: a lowercase area prefix and a short sentence, for example
   `js: keep a hoisted var when var x has no initializer`. One commit = one
   change.

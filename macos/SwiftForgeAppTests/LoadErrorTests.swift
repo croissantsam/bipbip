@@ -29,7 +29,11 @@ final class LoadErrorTests: XCTestCase {
 
     func testAFailedLoadShowsTheErrorAndTryAgainReloadsTheSameFile() async throws {
         let engine = Engine(userAgent: "SwiftForge/test (Macintosh)", diagnostics: false)
-        let controller = BrowserViewController(engine: engine, home: file.absoluteString)
+        let controller = BrowserViewController(
+            engine: engine,
+            home: file.absoluteString,
+            history: temporaryHistoryStore()
+        )
         controller.loadViewIfNeeded()
 
         await Waiting.until {
@@ -98,7 +102,11 @@ final class LoadErrorTests: XCTestCase {
             diagnostics: false,
             allowInProcess: false
         )
-        let controller = BrowserViewController(engine: engine, home: file.absoluteString)
+        let controller = BrowserViewController(
+            engine: engine,
+            home: file.absoluteString,
+            history: temporaryHistoryStore()
+        )
         controller.loadViewIfNeeded()
         // Restore before awaiting, so no other test can observe this mode.
         restore()

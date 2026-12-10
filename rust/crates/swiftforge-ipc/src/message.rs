@@ -257,6 +257,18 @@ pub enum Message {
     /// answer for the system theme. The renderer keeps it for documents loaded
     /// after this message and repaints the one it has.
     SetColorScheme { dark: bool },
+    /// The user's answer to [`Message::NeedPermission`]: settle the prompt
+    /// `request_id` on the document that raised it. `payload` carries the text
+    /// of a granted clipboard read, or `latitude,longitude,accuracy` for a
+    /// granted position; it is unused otherwise.
+    ///
+    /// The renderer resolves the prompt on its own page; the page's callbacks
+    /// then run at its next task, as they do for an in-process page.
+    PermissionAnswer {
+        request_id: u64,
+        granted: bool,
+        payload: Option<String>,
+    },
     /// Answer to `Query`.
     QueryResult {
         request_id: RequestId,
@@ -294,7 +306,17 @@ pub enum Message {
     /// must arbitrate.
     SetCookie { url: String, header: String },
     /// A feature needs a permission decision (camera, clipboard, …).
-    NeedPermission { origin: String, feature: String },
+    ///
+    /// `request_id` is the id the page's own permission table gave the request,
+    /// so the answer settles exactly that one and nothing else. `detail` is the
+    /// part a prompt must show (a notification's text, the text a clipboard
+    /// write wants to store); it is empty for the rest.
+    NeedPermission {
+        request_id: u64,
+        origin: String,
+        feature: String,
+        detail: String,
+    },
     Console { level: ConsoleLevel, text: String },
     /// The renderer committed a new document at `url`.
     DidCommit {
@@ -386,7 +408,8 @@ impl Message {
             | Message::Attach { .. }
             | Message::Query { .. }
             | Message::SetFrameIsolation { .. }
-            | Message::SetColorScheme { .. }
+            |             Message::SetColorScheme { .. }
+            | Message::PermissionAnswer { .. }
             | Message::ToTarget { .. }
             | Message::CloseTarget { .. }
             | Message::Stop
@@ -447,6 +470,7 @@ impl Message {
             Message::SetCookie { .. } => "SetCookie",
             Message::Attach { .. } => "Attach",
             Message::NeedPermission { .. } => "NeedPermission",
+            Message::PermissionAnswer { .. } => "PermissionAnswer",
             Message::Console { .. } => "Console",
             Message::DidCommit { .. } => "DidCommit",
             Message::FrameState { .. } => "FrameState",
@@ -563,8 +587,15 @@ pub fn sample_messages() -> Vec<Message> {
             header: "sid=1; Path=/".into(),
         },
         Message::NeedPermission {
+            request_id: 7,
             origin: "https://a.example".into(),
             feature: "clipboard-read".into(),
+            detail: String::new(),
+        },
+        Message::PermissionAnswer {
+            request_id: 7,
+            granted: false,
+            payload: None,
         },
         Message::Console {
             level: ConsoleLevel::Warn,
@@ -653,7 +684,8 @@ mod tests {
             let expected = match msg.name() {
                 "LoadDocument" | "Navigate" | "Commit" | "Resize" | "Input" | "ResourceReady"
                 | "ResourceFailed" | "Attach" | "Query" | "SetFrameIsolation"
-                | "SetColorScheme" | "Stop" | "Shutdown" | "ToTarget" | "CloseTarget" => {
+                | "SetColorScheme" | "PermissionAnswer" | "Stop" | "Shutdown" | "ToTarget"
+                | "CloseTarget" => {
                     Direction::BrowserToRenderer
                 }
                 _ => Direction::RendererToBrowser,

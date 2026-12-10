@@ -949,6 +949,8 @@ pub(crate) fn make_text_box(
         children: Vec::new(),
         hidden: false,
         overflow: 0,
+        columns: 0,
+        column_gap: 0.0,
         tx: 0.0,
         tx_pct: 0.0,
         ty_pct: 0.0,

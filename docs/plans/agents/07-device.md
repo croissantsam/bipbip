@@ -3,32 +3,45 @@
 Mission: let a page ask for the camera, a position, a notification or the
 clipboard — through a prompt the user answers, never on its own.
 
-Own: new `swiftforge-webapi/src/{permissions,geolocation,notifications,clipboard,webrtc}*`,
-`rust/crates/swiftforge-page/src/permissions.rs`,
-`rust/crates/swiftforge-ffi/**` **for this round**,
-new `macos/Shell/PermissionPrompt.swift`, and new tests under
-`swiftforge-webapi/tests/` and `swiftforge-page/tests/`.
+Own: `rust/crates/swiftforge-ffi/**`, `rust/crates/swiftforge-ipc/**`,
+`rust/crates/swiftforge-browser/src/**`, `rust/crates/swiftforge-renderer/**`,
+`swiftforge-page/src/permissions.rs`,
+`swiftforge-webapi/src/context/install/fullscreen.rs`,
+`swiftforge-webapi/tests/{geolocation,notifications,clipboard,webrtc}.rs`,
+`swiftforge-page/tests/{permissions,fullscreen}.rs`,
+`macos/Shell/PermissionPrompt.swift`.
 
-Do not touch: `macos/Shell/BrowserViewController.swift` (stream 08), the
-engine crates owned by other streams.
+Do not touch: `macos/Shell/EngineBridge.swift` and the rest of the shell (stream
+08; report the wrapper), `swiftforge-page/src/interactive.rs`, `swiftforge-net`,
+the engine crates owned by other streams.
+
+## Status on 2026-12-10 — done
+
+| Item | Test |
+|---|---|
+| Geolocation, notifications and clipboard behind the in-process prompt | `swiftforge-webapi/tests/geolocation.rs::a_granted_position_request_reports_the_host_position`, `a_denied_position_request_reports_permission_denied_and_no_fix`, `notifications.rs::a_granted_notification_reaches_the_shell_once`, `clipboard.rs::text_written_by_the_page_reads_back_from_the_host_clipboard` |
+| **The prompt of a real (out-of-process) page, end to end**: `NeedPermission` carries a request id and a detail, `PermissionAnswer` answers it, the renderer defers while it waits, the browser queues unshown prompts, the FFI pumps them to the shell's callback and sends the answer back | `swiftforge-renderer/tests/ffi_remote.rs::a_prompt_from_a_renderer_page_reaches_the_shell_and_its_denial_returns` (a real renderer process; the denial reaches the page's own error callback; no prompt is shown before a handler exists; an id settled twice is refused) |
+| The shell installs the handler on every page | `Page.installPermissionPromptHandler` in `EngineBridge.swift`, called from `makePage()`; `macos/Shell/PermissionPrompt.swift` shows the alert and answers |
+
+`swiftforge-renderer/src/lib.rs` gave up 352 lines to a new `damage.rs` while
+this landed (1894 → 1542).
 
 ## Work, in this order
 
-1. **The permission path, end to end.** A new pair:
-   `sf_page_set_permission_handler`, `sf_page_resolve_permission`; regenerate the
-   header with `./scripts/build-engine.sh`; add the Swift wrapper in
-   `EngineBridge.swift` (a 3-line call is fine here; stream 08 owns the rest of
-   that file — say so in your report).
-   Test: `swiftforge-page/tests/permissions.rs::a_prompt_the_user_denies_reaches_the_page_as_an_error`.
-2. **Geolocation** through that path.
-   Test: `swiftforge-webapi/tests/geolocation.rs::a_granted_position_request_reports_the_host_position`.
-3. **Notifications**, one prompt, one delivery.
-   Test: `swiftforge-webapi/tests/notifications.rs::a_granted_notification_reaches_the_shell_once`.
-4. **Clipboard** read/write behind the same prompt.
-   Test: `swiftforge-webapi/tests/clipboard.rs::text_written_by_the_page_reads_back_from_the_host_clipboard`.
-5. **Fullscreen** (no permission, but the same shell routing).
+1. **Fullscreen.** Needs three files that are outside this brief's hold this
+   round: `swiftforge-webapi/src/dom/handle.rs` (the element method table and the
+   document property table must carry `requestFullscreen`, `exitFullscreen`,
+   `fullscreenElement`), `swiftforge-webapi/src/context.rs` (`WebState` holds the
+   current element), and Escape in `swiftforge-page/src/interactive.rs`.
+   The install side has no `fullscreen.rs` yet: make one by the pattern of the
+   other `install/` modules and call it once from `install_globals` in
+   `context/install.rs`.
    Test: `swiftforge-page/tests/fullscreen.rs::an_element_enters_fullscreen_and_leaves_it_on_escape`.
-6. **WebRTC** last: two peers on loopback, one data channel message.
+2. **A granted notification on a renderer page** is not forwarded to the shell:
+   the renderer's host leaves `deliver_notification` at its default. The
+   in-process path still delivers it once.
+3. **WebRTC** last: a data channel needs DTLS, SCTP and ICE, none of which
+   exists.
    Test: `swiftforge-webapi/tests/webrtc.rs::a_data_channel_delivers_a_message_to_the_other_peer`.
 
 ## Traps
@@ -36,19 +49,19 @@ engine crates owned by other streams.
 - The renderer is sandboxed (ADR 0010): it cannot open the camera, the position
   or a socket. The browser answers and passes back only what was granted.
 - A denied request must never touch the device. Assert that, not just the error.
-- A new `sf_*` call = header regenerated + committed + Swift wrapper. The build
-  writes `swiftforge_ffi.h`; do not hand-edit it.
+- A new `sf_*` call = `./scripts/build-engine.sh` regenerates the header, the
+  lead commits it, and stream 08 writes the Swift wrapper.
 
 ## Commands
 
 ```sh
 ./scripts/build-engine.sh
-cargo test -p swiftforge-page --test permissions
-cargo test -p swiftforge-webapi --test geolocation
-./scripts/build-app.sh     # the prompt must still launch the app
+cargo test -p swiftforge-renderer --test ffi_remote
+cargo test -p swiftforge-ffi --test permissions
+cargo test -p swiftforge-webapi --test geolocation --test notifications --test clipboard
 ```
 
 ## Done when
 
-- Each test passes with a test handler, and the app builds with the prompt wired.
-- The header is regenerated and committed with the change.
+- Each test passes with a test handler, and a renderer page can be prompted.
+- The header is regenerated with the change.

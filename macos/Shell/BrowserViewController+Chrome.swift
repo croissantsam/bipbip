@@ -297,6 +297,60 @@ extension BrowserViewController {
         entry.submenu = AppMainMenu.bookmarksMenu(items)
     }
 
+    // MARK: - History and downloads
+
+    /// ⌘Y: the history sheet. The list is read from the store each time, so a
+    /// visit recorded a moment ago is on it.
+    @objc func showHistory(_ sender: Any?) {
+        openHistorySheet()
+    }
+
+    func openHistorySheet() {
+        historySheet.onOpen = { [weak self] url in
+            self?.dismissSheet()
+            self?.go(to: url)
+        }
+        historySheet.onClear = { [weak self] in
+            guard let self else { return }
+            do {
+                try self.history.clear()
+                self.historySheet.show(entries: [])
+                self.setStatus("Historique effacé")
+            } catch {
+                self.setStatus("Historique non effacé : \(error.localizedDescription)")
+            }
+        }
+        historySheet.show(entries: history.entries)
+        presentSheet(historySheet)
+    }
+
+    /// ⌥⌘L: the downloads sheet, with every file this session saved.
+    @objc func showDownloads(_ sender: Any?) {
+        downloadsSheet.show(items: downloads)
+        presentSheet(downloadsSheet)
+    }
+
+    /// ⌥⌘S: save the page on screen into the Downloads folder.
+    @objc func downloadCurrentPage(_ sender: Any?) {
+        guard let url = currentPageURL else { return }
+        startDownload(url: url)
+        setStatus("Téléchargement de \(url)…")
+    }
+
+    /// Put `sheet` over the window. With no window (a test, or before the window
+    /// exists) there is nothing to show over, so the sheet is only brought up to
+    /// date: its model is the part a test can check.
+    func presentSheet(_ sheet: NSViewController) {
+        guard let window = view.window, presentedViewControllers?.isEmpty ?? true else { return }
+        presentAsSheet(sheet)
+        window.makeFirstResponder(sheet.view)
+    }
+
+    func dismissSheet() {
+        guard let presented = presentedViewControllers?.last else { return }
+        dismiss(presented)
+    }
+
     // Menu items target the responder chain; re-validation keeps Back and
     // Forward greyed out exactly when the engine has nowhere to go, and the
     // bookmark commands greyed out when there is no page to bookmark.
@@ -319,6 +373,9 @@ extension BrowserViewController {
         }
         if menuItem.action == #selector(openBookmark(_:)) {
             return true
+        }
+        if menuItem.action == #selector(downloadCurrentPage(_:)) {
+            return currentPageURL != nil
         }
         return true
     }

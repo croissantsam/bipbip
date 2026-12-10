@@ -6,6 +6,7 @@
 //! paint stages read. Unsupported syntax is ignored, never faked.
 
 mod cascade;
+mod fonts;
 pub mod gradient;
 mod parser;
 mod selector;
@@ -25,12 +26,12 @@ pub use parser::{
     parse_stylesheet,
 };
 pub use selector::{
-    matches_selector, set_active_chain, set_focus_chain, set_hover_chain, set_target, AnB,
-    AttrOp, AttrSelector, Selector,
+    matches_selector, set_active_chain, set_focus_chain, set_hover_chain, set_scope, set_target,
+    AnB, AttrOp, AttrSelector, Selector,
 };
 pub use stylesheet::{
-    ContainerQuery, ContainerSize, Declaration, MediaContext, MediaQuery, RegisteredProperty,
-    Rule, Stylesheet,
+    ContainerQuery, ContainerSize, Declaration, FontFace, MediaContext, MediaQuery,
+    RegisteredProperty, Rule, Stylesheet,
 };
 pub use tokenizer::tokenize;
 pub use value::parse_value;

@@ -103,6 +103,24 @@ pub(crate) fn parse_media_query(prelude: &str) -> MediaQuery {
     } else {
         None
     };
+    mq.prefers_contrast = if lower.contains("(prefers-contrast:more)") {
+        Some(2)
+    } else if lower.contains("(prefers-contrast:less)") {
+        Some(3)
+    } else if lower.contains("(prefers-contrast:custom)") {
+        Some(4)
+    } else if lower.contains("(prefers-contrast:no-preference)") {
+        Some(1)
+    } else {
+        None
+    };
+    mq.forced_colors = if lower.contains("(forced-colors:active)") {
+        Some(true)
+    } else if lower.contains("(forced-colors:none)") {
+        Some(false)
+    } else {
+        None
+    };
     mq
 }
 
@@ -122,7 +140,9 @@ pub fn media_query_matches(query: &str, ctx: &MediaContext) -> bool {
             || parsed.max_height.is_some()
             || parsed.orientation.is_some()
             || parsed.prefers_color_scheme.is_some()
-            || parsed.prefers_reduced_motion.is_some();
+            || parsed.prefers_reduced_motion.is_some()
+            || parsed.prefers_contrast.is_some()
+            || parsed.forced_colors.is_some();
         known && parsed.matches_media(ctx)
     })
 }

@@ -225,7 +225,11 @@ final class Engine {
         guard let raw else {
             fatalError("sf_page_create failed: \(SFResult.lastError() ?? "unknown")")
         }
-        return Page(engine: self, handle: raw)
+        let page = Page(engine: self, handle: raw)
+        // A new page has no prompt handler until it is registered, and a page
+        // without one is never granted a device request.
+        page.installPermissionPromptHandler()
+        return page
     }
 
     func pageCount() -> Int {
@@ -280,6 +284,19 @@ final class Page {
             url.withCString { sf_page_load_url(eng, handle, $0).code }
         }
         return SFResult(code: SFStatus(rawValue: code) ?? .internalError)
+    }
+
+    /// Register the shell's permission prompts for this page.
+    ///
+    /// The FFI is thread-confined, so the registration runs on the engine
+    /// thread like every other engine call. Without it a page's prompt never
+    /// reaches the user, and a renderer page is therefore never granted
+    /// anything (`macos/Shell/PermissionPrompt.swift`).
+    func installPermissionPromptHandler() {
+        guard let handle else { return }
+        SFEngineThread.sync {
+            PermissionPromptCoordinator.shared.attach(page: handle)
+        }
     }
 
     /// Load a URL on the engine queue and report the failure message (nil on

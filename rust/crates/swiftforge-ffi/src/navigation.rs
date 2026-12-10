@@ -69,16 +69,19 @@ pub extern "C" fn sf_page_load_url_with_referrer_policy(
         return err(SF_ERR_IO, failure);
     }
 
-    if let Some(path) = url.strip_prefix("file://") {
-        return load_file(page, path);
-    }
-    if url.starts_with("http://") || url.starts_with("https://") {
-        return load_http(page, url, referrer_policy);
-    }
-    err(
-        SF_ERR_UNIMPLEMENTED,
-        "only file://, http:// and https:// URLs are supported",
-    )
+    let status = if let Some(path) = url.strip_prefix("file://") {
+        load_file(page, path)
+    } else if url.starts_with("http://") || url.starts_with("https://") {
+        load_http(page, url, referrer_policy)
+    } else {
+        return err(
+            SF_ERR_UNIMPLEMENTED,
+            "only file://, http:// and https:// URLs are supported",
+        );
+    };
+    // A page's script may have asked for a device while it loaded.
+    page.pump_permission_prompts();
+    status
 }
 
 /// Navigate to an HTTP(S) URL, loading subresources, then render.
@@ -148,7 +151,9 @@ pub extern "C" fn sf_page_load_file(
         Err(_) => return err(SF_ERR_INVALID_UTF8, "path not utf-8"),
     };
     let page = unsafe { &mut *page };
-    load_file(page, path)
+    let status = load_file(page, path);
+    page.pump_permission_prompts();
+    status
 }
 
 pub(crate) fn load_file(page: &mut SFPage, path: &str) -> SFStatus {

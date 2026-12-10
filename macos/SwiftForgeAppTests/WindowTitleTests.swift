@@ -73,7 +73,11 @@ final class WindowTitleTests: XCTestCase {
             .write(to: file, atomically: true, encoding: .utf8)
 
         let engine = Engine(userAgent: "SwiftForge/test (Macintosh)", diagnostics: false)
-        let controller = BrowserViewController(engine: engine, home: file.absoluteString)
+        let controller = BrowserViewController(
+            engine: engine,
+            home: file.absoluteString,
+            history: temporaryHistoryStore()
+        )
         controller.loadViewIfNeeded()
 
         await Waiting.until { controller.currentTitle == "A Loaded Title" }

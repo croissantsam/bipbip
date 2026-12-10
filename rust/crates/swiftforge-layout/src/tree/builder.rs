@@ -1,3 +1,4 @@
+use super::columns;
 use super::*;
 
 impl<'a> Builder<'a> {
@@ -90,6 +91,8 @@ impl<'a> Builder<'a> {
                     children: Vec::new(),
                     hidden: false,
                     overflow: 0,
+                    columns: 0,
+                    column_gap: 0.0,
                     tx: 0.0,
                     tx_pct: 0.0,
                     ty_pct: 0.0,
@@ -454,6 +457,8 @@ impl<'a> Builder<'a> {
                 children: Vec::new(),
                 hidden: false,
                 overflow: 0,
+                columns: 0,
+                column_gap: 0.0,
                 tx: 0.0,
                 tx_pct: 0.0,
                 ty_pct: 0.0,
@@ -551,6 +556,8 @@ impl<'a> Builder<'a> {
             children: Vec::new(),
             hidden: false,
             overflow: 0,
+            columns: 0,
+            column_gap: 0.0,
             tx: 0.0,
             tx_pct: 0.0,
             ty_pct: 0.0,
@@ -872,6 +879,18 @@ impl<'a> Builder<'a> {
             if child.kind == BoxKind::Text {
                 child.rect.width = child.rect.width.max(content_width);
             }
+        }
+        // Multi-column: how many columns this box asks for, resolved once its
+        // content width is final. The fragmentation itself runs after the
+        // children are positioned (`tree/columns.rs`), because a column's place
+        // depends on the box's content origin. A box with an explicit height is
+        // left alone: it would overflow its columns rather than balance them.
+        if declared_height.is_none() && !inline_hidden {
+            let gap = columns::column_gap(&style, font_size, layout.rect.width);
+            layout.column_gap = gap;
+            layout.columns = columns::column_count(&style, layout.rect.width, gap)
+                .filter(|count| *count >= 2)
+                .unwrap_or(0) as u8;
         }
         // visibility:hidden — skip painting this box (children may override).
         layout.hidden = inline_hidden || matches!(style.get("visibility"), Some(swiftforge_css::Value::Ident(s)) if s.trim() == "hidden");

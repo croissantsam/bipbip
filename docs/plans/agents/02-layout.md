@@ -4,51 +4,48 @@ Mission: give a page the boxes and the writing directions it assumes: real
 scroll containers, columns, logical properties, bidi and vertical text.
 
 Own: `rust/crates/swiftforge-layout/**`, `rust/crates/swiftforge-display/**`,
-`docs/standards/layout.md`, and these **new** files:
+`docs/standards/layout.md`, `swiftforge-page/src/{interactive,scroll}.rs`, new
+files under `swiftforge-page/src/`, and
 `swiftforge-page/tests/{scroll_containers,multicol,bidi,writing_modes,hyphenation}.rs`.
 
-Do not touch: `swiftforge-css` (stream 01), `swiftforge-js` (stream 03),
-`swiftforge-text` (stream 03 for Intl; ask before changing its API), the FFI,
-the shell.
+Do not touch: `swiftforge-css` (stream 01), `swiftforge-js`, `swiftforge-text`
+(report the API you need; no owner is named yet), the FFI, the shell.
+
+## Status on 2026-12-10 — done
+
+| Item | Test |
+|---|---|
+| Scroll containers: `overflow: auto/scroll` scrolls the box's own clipped content, the page does not move, the offset clamps, a click lands on what is on screen | `swiftforge-page/tests/scroll_containers.rs::a_short_box_scrolls_only_its_own_overflow`, `the_offset_stops_at_the_boxs_own_extent`, `a_point_outside_the_container_scrolls_nothing`, `a_click_after_a_scroll_lands_on_what_is_on_screen` |
+| One wheel routing rule: over a container it scrolls that container, at its end it scrolls the page | `scroll_containers.rs::a_wheel_over_a_container_scrolls_only_the_container`, `a_wheel_at_the_end_of_a_container_scrolls_the_page` |
+| Multi-column: a long paragraph splits into balanced columns, `column-width` chooses the count | `swiftforge-page/tests/multicol.rs::a_long_paragraph_splits_into_two_balanced_columns`, `one_column_keeps_the_paragraph_its_full_height`, `column_width_chooses_the_count_the_box_has_room_for`; `swiftforge-layout/tests/multicol.rs` (4 tests) |
+| Logical properties (in the tree before this round) | `swiftforge-layout/tests/logical_properties.rs` (7 tests) |
+
+Two fixes came with it: a child overflowing a clipped box no longer wins a click
+outside it, and a clipped overflow no longer grows the document's scroll range.
 
 ## Work, in this order
 
-1. **Scroll containers.** `overflow: auto`/`scroll` makes the box scroll its own
-   content; the page does not move.
-   Test: `swiftforge-page/tests/scroll_containers.rs::a_short_box_scrolls_only_its_own_overflow`.
-2. **Multi-column.** A long paragraph splits into balanced columns.
-   Test: `swiftforge-page/tests/multicol.rs::a_long_paragraph_splits_into_two_balanced_columns`.
-3. **Logical properties.** `inline-size`/`block-size`/`inset-inline-*` map onto
-   the physical sides for a horizontal mode.
-   Test: `swiftforge-layout/tests/logical_properties.rs::inline_size_becomes_width_in_a_horizontal_writing_mode`.
-4. **Bidi.** A Hebrew or Arabic run sits right-to-left inside an English line.
-   Test: `swiftforge-layout/tests/bidi.rs::a_hebrew_run_sits_right_to_left_inside_its_line`.
-5. **Vertical writing.** A `vertical-rl` line stacks characters downwards.
-   Test: `swiftforge-layout/tests/writing_modes.rs::a_vertical_rl_line_stacks_downwards`.
-6. **Hyphenation** only after 1–5: a word breaks at its language point.
-   Test: `swiftforge-layout/tests/hyphenation.rs::a_word_breaks_at_its_language_hyphenation_point`.
-
-## Traps
-
-- Scroll containers change hit-testing and the damage path
-  (`InteractivePage::last_damage`). Reuse the existing frame copy; do not add a
-  second scroll model.
-- Bidi and vertical text must go through the text shaper
-  (`swiftforge-text`, ADR 0011), not a private reordering pass.
-- A sticky or fixed box already disables the pixel copy. A scroll container may
-  need a new flag of its own: name it and test it.
+1. **Bidi, vertical writing, hyphenation — blocked on `swiftforge-text`.** The
+   three calls needed are a run reordering (`reorder_runs(&mut [Run],
+   base_direction)`), a vertical line-box mode, and a break-opportunity call.
+   The lead must name an owner for the shaper before this starts; nothing was
+   written rather than a private reordering pass.
+2. **Grid and tables**: template areas, explicit rows, `minmax()`,
+   `grid-column` start lines, subgrid. One test each in `swiftforge-layout`.
+3. **Paint the new pseudo boxes** from stream 01: `::first-line`,
+   `::first-letter`, `::selection` and `::marker` are cascaded but not painted.
+4. **`float`** stays out of scope until 1–3 are done.
 
 ## Commands
 
 ```sh
 cargo test -p swiftforge-layout
 cargo test -p swiftforge-page
-cargo test --workspace --no-fail-fast
 ```
 
 ## Done when
 
-- The six tests pass by layout + paint, not by asserting a struct field.
-- `docs/standards/layout.md` rows carry the test names; `float` and
-  "Margin collapsing" stay out of scope for this stream.
-- Every touched file is under 1000 lines.
+- A test passes by layout + paint, not by asserting a struct field.
+- `docs/standards/layout.md` rows carry the test names.
+- Every touched file is under 1000 lines; `interactive.rs` is 3189 today, so it
+  may shrink but must not grow.

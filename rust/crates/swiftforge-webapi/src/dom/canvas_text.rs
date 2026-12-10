@@ -9,6 +9,7 @@
 
 use std::rc::Rc;
 
+use swiftforge_js::Value;
 use swiftforge_text::{FontSpec, PlatformShaper, ShapedText, Shaper};
 use tiny_skia::{
     Color, FillRule, Mask, Paint, PathBuilder, Pixmap, Shader, Stroke, Transform,
@@ -87,6 +88,9 @@ pub(crate) fn measure(text: &str, font: &Font) -> (f32, f32, f32) {
 #[derive(Clone)]
 pub(crate) struct TextPaint {
     pub(crate) colour: [f32; 4],
+    /// A gradient `fillStyle`/`strokeStyle` when the page assigned one. It
+    /// replaces the solid colour, and `alpha` is folded into its stops.
+    pub(crate) gradient: Option<Value>,
     pub(crate) alpha: f32,
     pub(crate) line_width: f32,
     pub(crate) transform: [f32; 6],
@@ -165,8 +169,16 @@ pub(crate) fn draw(
     ) else {
         return false;
     };
-    let shader = Paint {
-        shader: Shader::SolidColor(colour),
+    // A gradient replaces the colour; one with no usable stop paints no ink.
+    let shader = match paint.gradient.as_ref() {
+        Some(gradient) => match super::canvas_gradient::shader(gradient, alpha) {
+            Some(shader) => shader,
+            None => return false,
+        },
+        None => Shader::SolidColor(colour),
+    };
+    let brush = Paint {
+        shader,
         anti_alias: true,
         force_hq_pipeline: false,
         blend_mode: tiny_skia::BlendMode::SourceOver,
@@ -177,9 +189,9 @@ pub(crate) fn draw(
             width: paint.line_width,
             ..Stroke::default()
         };
-        pixmap.stroke_path(&path, &shader, &stroke, transform, mask);
+        pixmap.stroke_path(&path, &brush, &stroke, transform, mask);
     } else {
-        pixmap.fill_path(&path, &shader, FillRule::Winding, transform, mask);
+        pixmap.fill_path(&path, &brush, FillRule::Winding, transform, mask);
     }
     true
 }

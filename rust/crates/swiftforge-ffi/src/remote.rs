@@ -274,6 +274,27 @@ impl RemotePage {
         }
     }
 
+    /// The prompts this page raised and the shell has not shown yet.
+    ///
+    /// The renderer sends a `NeedPermission` while a script runs, so a prompt can
+    /// arrive in the middle of a load, an evaluation or a click. The browser
+    /// holds it here until the shell asks.
+    pub fn take_permissions(&mut self) -> Vec<swiftforge_browser::PermissionPrompt> {
+        self.session.take_permissions()
+    }
+
+    /// Send the user's answer for `request_id` to the renderer. `false` when no
+    /// prompt with that id waits.
+    pub fn answer_permission(
+        &mut self,
+        request_id: u64,
+        granted: bool,
+        payload: Option<&str>,
+    ) -> bool {
+        self.session
+            .answer_permission(request_id, granted, payload.map(str::to_string))
+    }
+
     /// The accessibility tree of the renderer's document, as its own JSON.
     pub fn accessibility_json(&mut self) -> Result<String, String> {
         match self.ask(QueryKind::AccessibilityJson)? {

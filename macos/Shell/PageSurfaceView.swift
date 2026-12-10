@@ -195,15 +195,13 @@ final class PageSurfaceView: NSView {
 
     /// A node's box in this view's coordinates: the engine's document-space
     /// rectangle, flipped (this view is unflipped) and moved by the page's
-    /// scroll offset.
+    /// scroll offset. The arithmetic lives in `AccessibilityGeometry` so a test
+    /// can pin it without a window.
     private func parentRect(of node: AccessibilityNode, scrollY: CGFloat) -> NSRect {
-        let rect = node.frame
-        let top = rect.minY - scrollY
-        return NSRect(
-            x: rect.minX,
-            y: bounds.height - top - rect.height,
-            width: rect.width,
-            height: rect.height
+        AccessibilityGeometry.parentRect(
+            of: node.frame,
+            scrollY: scrollY,
+            viewHeight: bounds.height
         )
     }
 

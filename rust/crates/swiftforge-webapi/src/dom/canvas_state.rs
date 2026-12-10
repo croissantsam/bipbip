@@ -12,6 +12,7 @@ use tiny_skia::{
     Transform,
 };
 
+use super::canvas_gradient;
 use super::canvas_text::TextPaint;
 use super::*;
 
@@ -22,10 +23,16 @@ fn parse_colour(v: &Value) -> Option<[f32; 4]> {
     }
 }
 
-#[derive(Clone, Copy)]
+/// The style. Not `Copy`: a gradient style holds the page's own object, so the
+/// stops added after the assignment are seen at the next paint.
+#[derive(Clone)]
 pub(crate) struct Style {
     fill: [f32; 4],
     stroke: [f32; 4],
+    /// The gradient a page assigned to `fillStyle`/`strokeStyle`, kept as the
+    /// page's object; `None` means the solid colour applies.
+    fill_gradient: Option<Value>,
+    stroke_gradient: Option<Value>,
     line_width: f32,
     pub(crate) alpha: f32,
 }
@@ -82,6 +89,8 @@ impl Draw {
             style: Style {
                 fill: [0.0, 0.0, 0.0, 1.0],
                 stroke: [0.0, 0.0, 0.0, 1.0],
+                fill_gradient: None,
+                stroke_gradient: None,
                 line_width: 1.0,
                 alpha: 1.0,
             },
@@ -101,13 +110,19 @@ impl Draw {
     pub(crate) fn set_prop(&mut self, key: &str, v: &Value) {
         match key {
             "fillStyle" => {
-                if let Some(c) = parse_colour(v) {
+                if canvas_gradient::is_gradient(v) {
+                    self.style.fill_gradient = Some(v.clone());
+                } else if let Some(c) = parse_colour(v) {
                     self.style.fill = c;
+                    self.style.fill_gradient = None;
                 }
             }
             "strokeStyle" => {
-                if let Some(c) = parse_colour(v) {
+                if canvas_gradient::is_gradient(v) {
+                    self.style.stroke_gradient = Some(v.clone());
+                } else if let Some(c) = parse_colour(v) {
                     self.style.stroke = c;
+                    self.style.stroke_gradient = None;
                 }
             }
             "lineWidth" => {
@@ -145,6 +160,11 @@ impl Draw {
     pub(crate) fn text_paint(&self, stroke: bool) -> TextPaint {
         TextPaint {
             colour: if stroke { self.style.stroke } else { self.style.fill },
+            gradient: if stroke {
+                self.style.stroke_gradient.clone()
+            } else {
+                self.style.fill_gradient.clone()
+            },
             alpha: self.style.alpha,
             line_width: self.style.line_width,
             transform: self.transform,
@@ -176,7 +196,7 @@ impl Draw {
         ];
     }
 
-    fn paint(&self, colour: [f32; 4], clear: bool) -> Option<Paint<'static>> {
+    fn paint(&self, gradient: Option<&Value>, colour: [f32; 4], clear: bool) -> Option<Paint<'static>> {
         let alpha = (colour[3] * self.style.alpha).clamp(0.0, 1.0);
         let a = if clear { 1.0 } else { alpha };
         let c = tiny_skia::Color::from_rgba(
@@ -185,8 +205,19 @@ impl Draw {
             (colour[2] / 255.0).clamp(0.0, 1.0),
             a,
         )?;
+        // A gradient replaces the colour. One with no usable stop paints
+        // nothing, which is the specification's rule: falling back to the last
+        // solid colour would hide the page's mistake.
+        let shader = if clear {
+            Shader::SolidColor(c)
+        } else {
+            match gradient {
+                Some(g) => canvas_gradient::shader(g, self.style.alpha)?,
+                None => Shader::SolidColor(c),
+            }
+        };
         Some(Paint {
-            shader: Shader::SolidColor(c),
+            shader,
             blend_mode: if clear {
                 BlendMode::Clear
             } else {
@@ -226,14 +257,19 @@ impl Draw {
 
     pub(crate) fn fill_rect(&self, pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, clear: bool) -> bool {
         let Some(path) = self.rect_path(x, y, w, h) else { return false };
-        let Some(paint) = self.paint(self.style.fill, clear) else { return false };
+        let Some(paint) = self.paint(self.style.fill_gradient.as_ref(), self.style.fill, clear) else {
+            return false;
+        };
         pixmap.fill_path(&path, &paint, FillRule::Winding, self.matrix(), self.mask());
         true
     }
 
     pub(crate) fn stroke_rect(&self, pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32) -> bool {
         let Some(path) = self.rect_path(x, y, w, h) else { return false };
-        let Some(paint) = self.paint(self.style.stroke, false) else { return false };
+        let Some(paint) = self.paint(self.style.stroke_gradient.as_ref(), self.style.stroke, false)
+        else {
+            return false;
+        };
         let stroke = Stroke {
             width: self.style.line_width,
             ..Stroke::default()
@@ -244,14 +280,19 @@ impl Draw {
 
     pub(crate) fn fill(&self, pixmap: &mut Pixmap) -> bool {
         let Some(path) = self.path() else { return false };
-        let Some(paint) = self.paint(self.style.fill, false) else { return false };
+        let Some(paint) = self.paint(self.style.fill_gradient.as_ref(), self.style.fill, false) else {
+            return false;
+        };
         pixmap.fill_path(&path, &paint, FillRule::Winding, self.matrix(), self.mask());
         true
     }
 
     pub(crate) fn stroke(&self, pixmap: &mut Pixmap) -> bool {
         let Some(path) = self.path() else { return false };
-        let Some(paint) = self.paint(self.style.stroke, false) else { return false };
+        let Some(paint) = self.paint(self.style.stroke_gradient.as_ref(), self.style.stroke, false)
+        else {
+            return false;
+        };
         let stroke = Stroke {
             width: self.style.line_width,
             ..Stroke::default()

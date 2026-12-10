@@ -42,7 +42,8 @@ fn a_printed_page_becomes_a_pdf_with_its_heading_text() {
          </body></html>",
     );
 
-    let bytes = print::pdf(&page);
+    let mut page = page;
+    let bytes = print::pdf(&mut page);
     let text = String::from_utf8_lossy(&bytes).into_owned();
 
     assert!(text.starts_with("%PDF-1.7"), "a PDF header: {text:.80}");
@@ -68,13 +69,85 @@ fn a_printed_page_becomes_a_pdf_with_its_heading_text() {
 }
 
 #[test]
+fn a_tall_page_prints_on_as_many_pages_as_its_content_needs() {
+    // Sixty lines at the default size reach past one 400 px page box, so the
+    // document is three pages: a reader keeps the whole page, not the first
+    // screenful of it.
+    let mut html = String::from("<html><body style='margin:0'>");
+    for index in 0..60 {
+        html.push_str(&format!("<p style='margin:0'>Line {index}</p>"));
+    }
+    html.push_str("</body></html>");
+    let mut page = page(&html);
+
+    let bytes = print::pdf(&mut page);
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+
+    let pages = text.matches("/Type /Page ").count();
+    assert_eq!(pages, 3, "sixty lines need three 400 px page boxes");
+    assert!(
+        text.contains("/Count 3"),
+        "the page tree counts the pages it lists: {}",
+        &text[..400.min(text.len())]
+    );
+    // The print layout is not the screen one: text below the first screenful is
+    // in the file, and the page is back as it was afterwards.
+    assert_eq!(
+        page.viewport(),
+        Viewport {
+            width: 600.0,
+            height: 400.0
+        },
+        "printing puts the screen viewport back"
+    );
+    // Every line lands on exactly one page, so no line is printed twice and
+    // none is dropped at a page boundary.
+    for index in 0..60 {
+        let once = format!("(Line {index}) Tj");
+        assert_eq!(
+            text.matches(&once).count(),
+            1,
+            "line {index} is printed once"
+        );
+    }
+    // The last line is near the top of the third page: the text matrix's y is
+    // measured from that page's own bottom.
+    let at = text.find("(Line 59) Tj").expect("the last line");
+    let line = &text[..at];
+    let tm = line.rsplit("1 0 0 1 ").next().unwrap_or("");
+    let y: f32 = tm.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(f32::NAN);
+    assert!(
+        (0.0..=400.0).contains(&y),
+        "the last line sits inside its own page box, not past it: {y}"
+    );
+}
+
+#[test]
+fn a_short_page_stays_one_page() {
+    let mut page = page("<html><body style='margin:0'><p style='margin:0'>Only line</p></body></html>");
+    let text = String::from_utf8_lossy(&print::pdf(&mut page)).into_owned();
+    assert!(text.contains("/Count 1"), "one page when the text fits one");
+    assert_eq!(text.matches("/Type /Page ").count(), 1);
+}
+
+#[test]
+fn a_printed_run_keeps_the_size_the_page_gave_it() {
+    let mut page = page("<html><body style='margin:0'><p style='margin:0;font-size:18px'>Big</p></body></html>");
+    let text = String::from_utf8_lossy(&print::pdf(&mut page)).into_owned();
+    assert!(
+        text.contains("/F1 18.00 Tf"),
+        "the run sets the size the page gave it, not one of the printer's: {text:.400}"
+    );
+}
+
+#[test]
 fn a_printed_page_keeps_its_lines_apart() {
-    let page = page(
+    let mut page = page(
         "<html><body style='margin:0'>\
          <p style='margin:0'>first line</p><p style='margin:0'>second line</p>\
          </body></html>",
     );
-    let text = String::from_utf8_lossy(&print::pdf(&page)).into_owned();
+    let text = String::from_utf8_lossy(&print::pdf(&mut page)).into_owned();
     let first = text.find("(first line)").expect("the first line");
     let second = text.find("(second line)").expect("the second line");
     assert!(second > first, "the lines are written in reading order");

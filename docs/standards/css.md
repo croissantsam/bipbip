@@ -28,7 +28,8 @@ are the evidence for the row.
 | `:hover` | ✅ | `swiftforge-page/tests/hover_rules.rs` |
 | `:active` | ⚠️ | `selectors_full.rs::hover_and_active_read_their_own_chains`; driven by `set_active_chain`, which the page does not set yet (a press has no event of its own in the shell) |
 | `:focus`, `:focus-visible`, `:focus-within` | ✅ | `selectors_full.rs::focus_matches_the_set_focus_chain`, `focus_within_matches_an_ancestor_of_the_focused_element`; the page rebuilds the chain from the element the last click focused (`InteractivePage::focus_chain`) |
-| `:target` | ⚠️ | `selectors_full.rs::target_matches_the_element_the_fragment_points_at`; the hook (`set_target`) exists, but the page does not map the URL fragment onto it yet |
+| `:target` | ⚠️ | `selectors_full.rs::target_matches_the_element_the_fragment_points_at`, `pseudo_elements.rs::a_target_rule_matches_only_the_element_the_url_names` (the target moves and clears with `set_target`); the hook exists, but the page does not map the URL fragment onto it yet |
+| `:scope` | ⚠️ | `pseudo_elements.rs::a_scope_rule_matches_the_element_the_caller_named`; `set_scope` names the root, and with none named `:scope` is the document's root element. The page does not pass a query scope to `querySelector` yet |
 | `:checked`, `:disabled`, `:enabled`, `:required`, `:optional` | ✅ | `selectors_full.rs::checked_matches_a_checked_input_and_a_selected_option`, `disabled_and_enabled_split_on_the_attribute`; read from the `checked`/`selected`/`disabled`/`required` attributes the form layer maintains |
 | `:visited` | ❌ | Visitedness lives in the embedder's session history, which the cascade cannot see, so it never matches rather than lying |
 | `:is()`, `:where()` | ✅ | `selectors_full.rs::is_matches_any_selector_of_its_list`, `is_keeps_a_space_inside_its_argument`, `where_contributes_no_specificity_but_is_does`; `:where()` contributes no specificity, `:is()` carries its most specific argument's |
@@ -36,7 +37,7 @@ are the evidence for the row.
 | `:empty`, `:only-child`, `:first-of-type` / `:last-of-type` / `:only-of-type`, `:nth-of-type` / `:nth-last-of-type` | ✅ | `selectors_full.rs::empty_means_no_children_and_no_text`, `only_child_requires_a_single_element_sibling`, `of_type_pseudo_classes_ignore_other_tags`; `:empty` counts whitespace text as content, as CSS does |
 | `::before` / `::after` | ✅ | `swiftforge-layout/tests/layout.rs::before_after_content_generated` |
 | `::marker`, `::placeholder` | ⚠️ | `pseudo_elements.rs::a_marker_rule_reaches_the_list_item_and_not_the_paragraph_next_to_it`, `a_placeholder_rule_reaches_the_control_and_leaves_its_own_text_colour_alone`. The declarations are stored under a per-pseudo key (`__marker:`, `__placeholder:`) and never overwrite the element's own property; `::marker` matches an `li` and `::placeholder` an `input`/`textarea`, so the rule reaches no other element. **Gap:** nothing paints the two boxes yet, and `li` is the only list item recognised — an element made `display: list-item` by author CSS is not matched |
-| `::first-line`, `::first-letter`, `::selection` | ❌ | |
+| `::first-line`, `::first-letter`, `::selection` | ⚠️ | `pseudo_elements.rs::a_first_line_rule_reaches_the_block_and_not_an_inline_span`, `a_first_letter_rule_reaches_the_block_and_leaves_its_text_colour_alone`, `a_selection_rule_reaches_a_text_holder_and_not_a_replaced_element`. The declarations are stored under a per-pseudo key (`__first-line:`, `__first-letter:`, `__selection:`) and never overwrite the element's own property; `::first-line`/`::first-letter` match a block container only (an inline span has neither), and `::selection` matches a box that has text of its own (not an image or a control). **Gap:** nothing paints the three boxes yet |
 
 ## At-rules
 
@@ -48,8 +49,8 @@ are the evidence for the row.
 | Nested rules (CSS nesting) | ✅ | `cascade_extra.rs::nesting_descendant` |
 | `@supports (…)` | ✅ | `supports.rs` unit tests and `at_rules.rs::supports_applies_a_condition_the_engine_meets`, `supports_skips_a_property_the_engine_does_not_implement`, `supports_skips_a_function_the_engine_does_not_implement`, `supports_composes_with_not_and_and_and_or`, `supports_selector_asks_the_selector_parser`. The answer comes from the property and function lists the engine implements, not from an assumption |
 | `@layer` | ✅ | `at_rules.rs::a_later_layer_wins_at_equal_specificity`, `an_unlayered_rule_beats_every_layer`, `a_layer_statement_fixes_the_order_before_the_blocks_appear`, `important_reverses_the_layer_order`, `a_normal_layered_rule_does_not_beat_an_unlayered_important_one`. A named layer keeps one index for the whole sheet, `@layer a, b;` fixes the order, and `!important` reverses it. Nested layers and `revert-layer` are not implemented |
-| `@media` other features | ✅ | `at_rules.rs::orientation_follows_the_viewport_shape`, `a_medium_only_applies_to_its_own_output`, `screen_and_a_width_feature_both_have_to_hold`, `prefers_color_scheme_reads_the_context`, `prefers_reduced_motion_reads_the_context`, `height_features_are_evaluated`, `nested_media_blocks_must_both_match`, `color_scheme.rs::a_dark_scheme_selects_the_dark_media_query`, `color_scheme.rs::match_media_reports_the_scheme_the_host_named`: `orientation`, `prefers-color-scheme`, `prefers-reduced-motion`, `min`/`max-height`, the `screen`/`print`/`all` media types, and nested blocks. `prefers-color-scheme` follows the host theme through `sf_page_set_color_scheme`, not only a hand-built `MediaContext` |
-| `@font-face` | ❌ | No web fonts: system fonts only |
+| `@media` other features | ✅ | `at_rules.rs::orientation_follows_the_viewport_shape`, `a_medium_only_applies_to_its_own_output`, `screen_and_a_width_feature_both_have_to_hold`, `prefers_color_scheme_reads_the_context`, `prefers_reduced_motion_reads_the_context`, `height_features_are_evaluated`, `nested_media_blocks_must_both_match`, `color_scheme.rs::a_dark_scheme_selects_the_dark_media_query`, `color_scheme.rs::match_media_reports_the_scheme_the_host_named`: `orientation`, `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-contrast` (no-preference/more/less/custom), `forced-colors` (active/none), `min`/`max-height`, the `screen`/`print`/`all` media types, and nested blocks. `prefers-color-scheme` follows the host theme through `sf_page_set_color_scheme`, not only a hand-built `MediaContext`; the two contrast features read `MediaContext::prefers_contrast` and `MediaContext::forced_colors` (`pseudo_elements.rs::a_prefers_contrast_query_follows_the_host_preference`, `a_forced_colors_query_follows_the_host_flag`), and no shell call sets them yet |
+| `@font-face` | ⚠️ | `pseudo_elements.rs::a_font_face_that_never_loads_falls_back_to_the_next_family`, `a_family_no_font_face_declares_is_left_alone`. The block is parsed (`font-family` and `src` kept, in `Stylesheet::fonts`), and the cascade drops a declared family from `font-family` because no web font is fetched yet: the next family applies, so a page is never styled with a font it did not get. **Gaps:** a face is never loaded or painted, and a `@font-face` nested inside `@media`/`@layer` is not collected |
 | `@container` | ⚠️ | The block is kept with its condition and applies only when the subject's nearest container, as the layout stage reports it, satisfies it: `at_rules.rs::a_container_query_matches_by_the_containers_own_width` (a 600px container satisfies `min-width: 500px` on a 100px viewport; 400px does not; a query that names a container only matches a container with that `container-name`; with no measured container nothing applies). A feature this engine cannot read skips the block (`a_container_query_this_engine_cannot_read_skips_the_block`). **Gap:** the page's layout stage does not measure containers and call `cascade_with_container` yet, so on a live page the block still does not apply |
 | `@property` | ⚠️ | `at_rules.rs::a_registered_property_does_not_inherit_and_falls_back_to_its_initial_value`, `a_registered_property_inherits_unless_it_says_otherwise`. `inherits` and `initial-value` are honoured; `syntax` is parsed and **not** enforced, so a value that does not fit the syntax is accepted |
 | `@scope` | ⚠️ | `at_rules.rs::a_scoped_rule_reaches_only_the_descendants_of_its_root`. The inner rules apply only where a scope root is a strict ancestor (the implicit `:where(:scope)` descendant prefix), and the root adds no specificity. A nested `@scope` and a `to (…)` limit are **not** implemented: the block is skipped instead of applied past its limit (`a_scope_limit_skips_the_block_instead_of_reaching_past_it`) |
@@ -113,7 +114,7 @@ are the evidence for the row.
 | `white-space` (`normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`) | ✅ | `swiftforge-layout/tests/text_properties.rs`; newlines are hard breaks, `pre` keeps them and never wraps, `nowrap` never wraps. Interior spaces are not collapsed yet |
 | `overflow-wrap: break-word` / `word-break: break-all` | ✅ | `swiftforge-layout/tests/text_properties.rs`; a word with no break opportunity is cut at the line edge. `overflow-wrap: anywhere` behaves like `break-word` |
 | `text-overflow` | ✅ | `swiftforge-display/tests/text_overflow.rs::an_ellipsis_replaces_the_text_that_does_not_fit`, `text_overflow_clip_cuts_without_an_ellipsis`; `swiftforge-layout/tests/text_overflow.rs::an_ellipsized_run_stays_inside_its_clip`. `ellipsis` only on a single line with `overflow: hidden`: the kept run still indexes the source text, and the `…` is reserved inside the clip |
-| `@font-face`, emoji fallback, bidi, `writing-mode`/`direction` | ❌ | |
+| `@font-face` loading, emoji fallback, bidi, `writing-mode`/`direction` | ⚠️ | `@font-face` is parsed and its family dropped until a face can load (see the at-rules table); nothing fetches a web font, so every page paints with a system font. Emoji fallback, bidi and `writing-mode`/`direction` are absent |
 
 ### Flexbox
 
@@ -175,11 +176,12 @@ are the evidence for the row.
 ## Not supported
 
 `float`, transitions,
-per-corner and elliptical radii, web fonts (`@font-face`), `object-fit`,
+per-corner and elliptical radii, `object-fit`,
 `filter`/`backdrop-filter`, blend modes, masks,
-`grid-template-areas`, the `::first-line`/`::first-letter`/`::selection`
-pseudo-elements, bidi and writing modes. A `@container` query still needs the
-layout stage to report container sizes (see the at-rules table).
+`grid-template-areas`, bidi and writing modes. `@font-face` is parsed and its
+downloaded faces are never loaded; the `::first-line`/`::first-letter`/`::selection`
+boxes are styled but not painted (see the selector table). A `@container` query
+still needs the layout stage to report container sizes (see the at-rules table).
 
 ## Reproducing
 

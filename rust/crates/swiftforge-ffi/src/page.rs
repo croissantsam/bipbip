@@ -389,6 +389,8 @@ pub extern "C" fn sf_page_dispatch_event(
     let page = unsafe { &mut *page };
     if let Some(renderer) = &mut page.remote {
         renderer.dispatch(node_id, ty);
+        // A handler that asks for a device must reach the shell now.
+        page.pump_permission_prompts();
         return ok();
     }
     if let Some(ip) = &mut page.page {
@@ -585,10 +587,12 @@ pub extern "C" fn sf_page_eval(page: *mut SFPage, utf8_src: *const c_char) -> SF
     };
     let page = unsafe { &mut *page };
     if let Some(renderer) = &mut page.remote {
-        return match renderer.eval(src) {
+        let status = match renderer.eval(src) {
             Ok(()) => ok(),
             Err(e) => err(SF_ERR_INTERNAL, &e),
         };
+        page.pump_permission_prompts();
+        return status;
     }
     if let Some(ip) = &mut page.page {
         match ip.run_script(src) {
@@ -651,20 +655,34 @@ pub extern "C" fn sf_page_eval_string(page: *mut SFPage, utf8_src: *const c_char
         Err(_) => return ptr::null(),
     };
     let page = unsafe { &mut *page };
-    let out = if let Some(renderer) = &mut page.remote {
-        match renderer.eval_string(src) {
-            Ok(text) => text,
-            Err(e) => {
-                set_error(&e);
-                String::new()
-            }
-        }
-    } else if let Some(ip) = &mut page.page {
-        match ip.run_script(src) {
+    if page.remote.is_some() {
+        // Run first, then hand any prompt the script raised to the shell, before
+        // the answer string is copied out of the page.
+        let out = match page.remote.as_mut() {
+            Some(renderer) => match renderer.eval_string(src) {
+                Ok(text) => text,
+                Err(e) => {
+                    set_error(&e);
+                    String::new()
+                }
+            },
+            None => String::new(),
+        };
+        page.pump_permission_prompts();
+        return BUF.with(|b| {
+            *b.borrow_mut() = CString::new(out).ok();
+            b.borrow().as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null())
+        });
+    }
+    // Only a page without a renderer reaches here: the remote path returned
+    // above, after handing the shell any prompt the script raised.
+    let out = match &mut page.page {
+        Some(ip) => match ip.run_script(src) {
             Ok(v) => v.to_string(),
             Err(e) => { set_error(&e); String::new() }
-        }
-    } else { String::new() };
+        },
+        None => String::new(),
+    };
     BUF.with(|b| {
         *b.borrow_mut() = CString::new(out).ok();
         b.borrow().as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null())

@@ -11,7 +11,7 @@
 //! shell can display. The same pipeline serves fixtures and navigation.
 
 use std::cell::RefCell;
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
 
 use swiftforge_core::{Browser, BrowserConfig, PageId};
@@ -58,6 +58,10 @@ pub struct SFPage {
     /// The host's colour scheme, for the documents this page loads. A remote
     /// renderer keeps its own copy; an in-process page takes it at creation.
     prefers_dark: bool,
+    /// The shell's prompt callback for a page in a renderer process, with the
+    /// pointer it passed. An in-process page keeps its host in the page's own
+    /// state instead, so this stays empty there.
+    permission_handler: Option<(SFPermissionCallback, *mut c_void)>,
 }
 
 /// Stored page source for re-rendering on resize.
@@ -194,6 +198,36 @@ fn in_process_requested(engine: &SFEngine) -> bool {
             .unwrap_or(false)
 }
 
+impl SFPage {
+    /// Show the shell every prompt the renderer raised since the last call.
+    ///
+    /// A renderer page asks its questions in its own process, so a prompt
+    /// arrives between two shell calls, not inside one. With no handler the
+    /// prompts stay queued: a prompt nobody shows is not a grant, and nothing on
+    /// a renderer page is ever allowed by default.
+    pub(crate) fn pump_permission_prompts(&mut self) {
+        let Some((handler, user_data)) = self.permission_handler else {
+            return;
+        };
+        let Some(renderer) = self.remote.as_mut() else {
+            return;
+        };
+        for prompt in renderer.take_permissions() {
+            let feature = CString::new(prompt.feature).unwrap_or_default();
+            let origin = CString::new(prompt.origin).unwrap_or_default();
+            let detail = CString::new(prompt.detail).unwrap_or_default();
+            handler(
+                user_data,
+                self as *mut SFPage,
+                prompt.request_id,
+                feature.as_ptr(),
+                origin.as_ptr(),
+                detail.as_ptr(),
+            );
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
     if engine.is_null() {
@@ -229,6 +263,7 @@ pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
         history_pos: 0,
         failure,
         prefers_dark: false,
+        permission_handler: None,
     }))
 }
 
@@ -328,7 +363,9 @@ pub extern "C" fn sf_page_key(page: *mut SFPage, utf8_key: *const c_char) -> boo
     };
     let page = unsafe { &mut *page };
     if let Some(renderer) = &mut page.remote {
-        return renderer.key(key);
+        let consumed = renderer.key(key);
+        page.pump_permission_prompts();
+        return consumed;
     }
     if let Some(ip) = &mut page.page {
         let before = ip.dom_signature();
@@ -370,6 +407,10 @@ pub extern "C" fn sf_page_render(page: *mut SFPage) {
     let page = unsafe { &mut *page };
     if let Some(renderer) = &mut page.remote {
         renderer.render();
+        // Rendering is also the renderer's next task: a prompt answered since
+        // the last call runs the page's callback here, and a script run by that
+        // task can raise a new one.
+        page.pump_permission_prompts();
         return;
     }
     if let Some(ip) = &mut page.page {

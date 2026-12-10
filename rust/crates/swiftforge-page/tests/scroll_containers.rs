@@ -144,6 +144,95 @@ fn a_click_after_a_scroll_lands_on_what_is_on_screen() {
     );
 }
 
+/// A tall page with one inner scroller: a wheel must pick the box under it.
+const WHEEL: &str = "<div id='box' style='overflow: auto; width: 100px; height: 100px'>\
+<div style='height: 100px; background: #ff0000'></div>\
+<div style='height: 100px; background: #0000ff'></div>\
+<div style='height: 200px; background: #ffff00'></div></div>\
+<div style='height: 900px; background: #00ff00'></div>";
+
+#[test]
+fn a_wheel_over_a_container_scrolls_only_the_container() {
+    let mut page = InteractivePage::new(
+        WHEEL,
+        Viewport {
+            width: 200.0,
+            height: 300.0,
+        },
+    );
+    page.add_author_css("body{margin:0}");
+    page.render();
+    let node = {
+        let dom = page.dom();
+        let doc = dom.borrow();
+        doc.descendants(doc.root())
+            .into_iter()
+            .find(|id| doc.node(*id).attributes().get("id") == Some("box"))
+            .expect("the scroll box")
+    };
+
+    // A wheel over the box scrolls the box, and the page stays where it is.
+    assert!(
+        page.wheel(50.0, 50.0, 0.0, 60.0),
+        "the box under the point takes the wheel"
+    );
+    assert_eq!(page.scroll_y(), 0.0, "the document did not move");
+    assert_eq!(
+        page.scroll_offset(node.0),
+        (0.0, 60.0),
+        "the box scrolled by the wheel's distance"
+    );
+    {
+        let canvas = page.canvas().expect("canvas");
+        assert_eq!(pixel(canvas, 50, 20), RED, "60 px in, the red block still fills the top");
+        assert_eq!(pixel(canvas, 50, 45), BLUE, "and the blue block follows it");
+        assert_eq!(
+            pixel(canvas, 150, 50),
+            WHITE,
+            "nothing paints beside the box"
+        );
+    }
+
+    // A wheel beside the box scrolls the document instead, and leaves the box
+    // where it was.
+    assert!(
+        page.wheel(150.0, 200.0, 0.0, 100.0),
+        "a point outside the box scrolls the page"
+    );
+    assert_eq!(page.scroll_y(), 100.0, "the document took the wheel");
+    assert_eq!(
+        page.scroll_offset(node.0),
+        (0.0, 60.0),
+        "the box kept its own offset"
+    );
+    let canvas = page.canvas().expect("canvas");
+    assert_eq!(
+        pixel(canvas, 50, 20),
+        GREEN,
+        "the whole box scrolled off the top with the page, so only the block below it is left"
+    );
+}
+
+#[test]
+fn a_wheel_at_the_end_of_a_container_scrolls_the_page() {
+    let mut page = InteractivePage::new(
+        WHEEL,
+        Viewport {
+            width: 200.0,
+            height: 300.0,
+        },
+    );
+    page.add_author_css("body{margin:0}");
+    page.render();
+    // Park the box at its end (200 px of overflow), then ask for more.
+    assert!(page.scroll_container_at(50.0, 50.0, 0.0, 10_000.0));
+    assert!(
+        page.wheel(50.0, 50.0, 0.0, 40.0),
+        "a box with nothing left hands the wheel to the page"
+    );
+    assert_eq!(page.scroll_y(), 40.0);
+}
+
 #[test]
 fn a_point_outside_the_container_scrolls_nothing() {
     let mut page = page();

@@ -103,6 +103,12 @@ impl ComputedStyle {
         self.props.insert(name.to_string(), value);
     }
 
+    /// Remove a property, so whatever stands behind it applies: a tag default, an
+    /// inherited value on the next cascade, or nothing at all.
+    pub fn remove(&mut self, name: &str) {
+        self.props.remove(name);
+    }
+
     /// Resolve `var(--name, fallback)` references against custom properties on
     /// this element, including references nested inside other functions
     /// (e.g. `calc(var(--spacing) * 4)` and theme aliases like
@@ -383,6 +389,9 @@ fn compute_subtree(
                         "after" => Some(2u8),
                         "marker" => Some(3u8),
                         "placeholder" => Some(4u8),
+                        "first-line" => Some(5u8),
+                        "first-letter" => Some(6u8),
+                        "selection" => Some(7u8),
                         _ => None,
                     }))
                     .unwrap_or(0);
@@ -426,7 +435,10 @@ fn compute_subtree(
                         1 => "__before:",
                         2 => "__after:",
                         3 => "__marker:",
-                        _ => "__placeholder:",
+                        4 => "__placeholder:",
+                        5 => "__first-line:",
+                        6 => "__first-letter:",
+                        _ => "__selection:",
                     };
                     let name = format!("{prefix}{}", decl.name);
                     apply_declaration(&mut style, parent, &name, decl.value.clone());
@@ -492,6 +504,12 @@ fn compute_subtree(
     // What text falls back to once neither the author nor the parent said
     // anything. It waits until here because `color` and `font-size` inherit.
     apply_text_fallback(&mut style);
+
+    // A family an `@font-face` declared is not the one this engine can paint:
+    // no web font is fetched yet, so a declared face is never loaded. Dropping
+    // it here lets the next family in the list apply, which is what a browser
+    // shows while the font is still missing.
+    crate::fonts::drop_unloaded_font_family(&mut style, sheet);
 
     for &child in doc.node(id).children() {
         if doc.node(child).kind() == NodeKind::Element {
@@ -730,7 +748,7 @@ fn apply_ua_margins(tag: &str, style: &mut ComputedStyle) {
 }
 
 /// Serialize a value back to CSS text (used for var() substitution).
-fn value_to_css(v: &Value) -> String {
+pub(crate) fn value_to_css(v: &Value) -> String {
     match v {
         Value::Var(n, fb) => match fb {
             Some(f) => format!("var(--{n}, {})", value_to_css(f)),

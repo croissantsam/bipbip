@@ -50,10 +50,15 @@ fn on_the_bytecode_tier(src: &str) -> swiftforge_js::Result<String> {
     interp.run_bytecode(&chunk).map(|v| v.to_string())
 }
 
-/// Programs whose every node is inside the subset: no call, no member access,
-/// no literal object, array or function, each with the answer it must give.
-/// The expected value is stated so a corpus that both engines answer
-/// `undefined` cannot look like agreement.
+/// Programs whose every node is inside the subset: no literal object, array or
+/// function, each with the answer it must give. The expected value is stated so
+/// a corpus that both engines answer `undefined` cannot look like agreement.
+///
+/// The subset covers calls and member access, so the last entries exercise the
+/// three shapes that matter: a native builtin, a method on a primitive (its
+/// receiver is the string or number itself), and a user function declared at
+/// the top level, which the walker's hoist instantiates and the chunk reaches
+/// by name.
 const CORPUS: &[(&str, &str)] = &[
     // Precedence, and a division that must not become integer arithmetic.
     ("1 + 2 * 3 - 4 / 2", "5"),
@@ -92,6 +97,34 @@ const CORPUS: &[(&str, &str)] = &[
     ("let a = 0; let b = (a = 7); a * 10 + b", "77"),
     // An assignment to an undeclared name creates a global binding.
     ("q = 4; q + 1", "5"),
+    // A call to a native builtin.
+    ("Math.max(1, 2)", "2"),
+    // Arguments are evaluated left to right, and a call's result is a value.
+    ("let a = 2; let b = 7; Math.max(a, b) * 2", "14"),
+    // A dotted read of a builtin object, and `typeof` of a function value.
+    ("Math.PI > 3", "true"),
+    ("typeof Math.max", "function"),
+    // A method call on a primitive: the receiver is the string itself, which is
+    // what makes `toLowerCase` see neither `undefined` nor a wrapper.
+    ("let s = 'ABC'; s.toLowerCase()", "abc"),
+    ("let t = 'abc'; t.length", "3"),
+    // A computed member read.
+    ("let t = 'abc'; t[1]", "b"),
+    // A call with no arguments, on a number.
+    ("let n = 12; n.toString()", "12"),
+    // A user function: a top-level declaration is hoisted into the global scope
+    // before the first instruction, so the call above it finds the function.
+    // Such a program declares nothing else: the callee runs on the walker, and
+    // a top-level binding of the chunk lives in a frame slot it cannot see.
+    ("function twice(n) { return n * 2; } twice(21)", "42"),
+    ("later(2); function later(n) { return n + 1; }", "3"),
+    // A member write: the assignment's value is the assignment's result.
+    ("Math.bipbip = 5; Math.bipbip + 1", "6"),
+    // A non-commutative compound assignment: `x <<= 3` is `x << 3`, not
+    // `3 << x`. The addition cases above cannot tell the two apart.
+    ("var y = 1; y <<= 3; y", "8"),
+    ("let d = 10; d -= 4; d", "6"),
+    ("let q = 32; q >>>= 3; q", "4"),
 ];
 
 #[test]
@@ -107,6 +140,55 @@ fn the_bytecode_vm_agrees_with_the_tree_walker_on_the_corpus() {
         assert_eq!(&walker, expected, "the oracle itself answers wrong on: {src}");
         let tier = on_the_bytecode_tier(src).expect("bytecode");
         assert_eq!(walker, tier, "the two engines disagree on: {src}");
+    }
+}
+
+#[test]
+fn a_loop_that_calls_a_function_agrees_with_the_tree_walker() {
+    // The shape the tier exists for: a loop whose body calls something. The
+    // call itself is not compiled — the callee runs on the walker — so this is
+    // the test that the two engines agree about a call's result inside a
+    // compiled loop, as well as about the loop.
+    let src = "let i = 0; let s = 0; while (i < 10) { s = s + Math.max(0, i); i = i + 1; } s";
+    let program = swiftforge_js::parse(src).expect("parse");
+    let chunk = bytecode::compile(&program).expect("the loop and its call are in the subset");
+    assert!(chunk.len() > 1, "a chunk too small to be a run");
+    let walker = on_the_tree_walker(src).expect("tree walker");
+    assert_eq!(walker, "45", "the oracle itself answers wrong");
+    let tier = on_the_bytecode_tier(src).expect("bytecode");
+    assert_eq!(walker, tier, "the two engines disagree on a loop that calls");
+}
+
+#[test]
+fn a_method_call_sees_its_receiver_as_this() {
+    // A method on a string is the case a missing `this` breaks: `get_member`
+    // finds `toUpperCase` on the primitive, and the call must carry the string
+    // itself, not `undefined`.
+    let src = "let s = 'ab'; s.toUpperCase() + s.length";
+    assert_eq!(
+        on_the_bytecode_tier(src).expect("bytecode"),
+        on_the_tree_walker(src).expect("tree walker")
+    );
+    assert_eq!(on_the_tree_walker(src).expect("tree walker"), "AB2");
+}
+
+#[test]
+fn a_function_literal_keeps_the_program_on_the_tree_walker() {
+    // A closure created inside the program would capture the one flat frame,
+    // so two calls would share its slots. Until the tier has a frame per call
+    // (ADR 0042 step 2's traced frame), a function literal refuses the program
+    // instead of answering something the walker would not.
+    for src in [
+        "let f = function () { return 1; }; f()",
+        "let f = () => 1; f()",
+        "let o = { n: 1 }; o.n",
+        "let a = [1, 2]; a[0]",
+    ] {
+        let program = swiftforge_js::parse(src).expect("parse");
+        assert!(
+            bytecode::compile(&program).is_none(),
+            "this program must not be claimed by the tier: {src}"
+        );
     }
 }
 
@@ -133,8 +215,10 @@ fn an_error_in_bytecode_carries_the_same_position_as_in_the_tree_walker() {
 
 #[test]
 fn an_unsupported_construct_keeps_the_whole_program_on_the_tree_walker() {
-    let program = swiftforge_js::parse("let f = 1; f.toString()").expect("parse");
-    assert!(bytecode::compile(&program).is_none(), "a call is outside the subset");
+    // A call is inside the subset now; a construction is not. One node outside
+    // it still refuses the whole program, which is the rule this test guards.
+    let program = swiftforge_js::parse("let t = new Date(0).getTime()").expect("parse");
+    assert!(bytecode::compile(&program).is_none(), "`new` is outside the subset");
 
     // Not even one statement deep: a `try` in a loop body refuses the loop.
     let program = swiftforge_js::parse("let n = 0; while (n < 1) { try { n = 1; } catch (e) {} } n")

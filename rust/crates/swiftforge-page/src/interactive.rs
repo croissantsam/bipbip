@@ -693,6 +693,22 @@ impl InteractivePage {
             || self.ctx.state.connect_policy.borrow().is_some()
     }
 
+    /// Adopt the document's cross-origin isolation, which the navigation reads
+    /// from `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy`.
+    ///
+    /// `crossOriginIsolated` and the presence of `SharedArrayBuffer` both follow
+    /// it. The navigation calls this before the document's scripts run, so a
+    /// script never sees one value and then another.
+    pub fn set_cross_origin_isolated(&mut self, isolated: bool) {
+        self.ctx
+            .set_cross_origin_isolated(&mut self.interp, isolated);
+    }
+
+    /// Whether this document is cross-origin isolated.
+    pub fn is_cross_origin_isolated(&self) -> bool {
+        self.ctx.cross_origin_isolated()
+    }
+
     /// Adopt the document's `Referrer-Policy` for the requests its script
     /// makes (`fetch`). Subresource loads are the broker's job and get the same
     /// policy where the document is loaded.

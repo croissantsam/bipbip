@@ -7,18 +7,30 @@
 //! cookie and deadline rules stay in [`crate::UreqFetcher`], which asks here
 //! only for the bytes of a single request.
 //!
-//! The ALPN result is remembered per authority: a server that answered
-//! `http/1.1` is not probed again, so an HTTP/1.1 site pays one extra
-//! handshake in total rather than one per request.
+//! Two things outlive one request, and both are the point of keeping a client
+//! on the fetcher rather than building one per call:
+//!
+//! - The ALPN result per authority: a server that answered `http/1.1` is not
+//!   probed again, so an HTTP/1.1 site pays one extra handshake in total rather
+//!   than one per request.
+//! - The connection itself: a second request to the same authority reuses the
+//!   open connection, which is what HTTP/2 exists for (one handshake, many
+//!   streams). A pooled connection that has gone away is dropped and the request
+//!   is retried once **only** when repeating it cannot change the outcome
+//!   (`GET`, `HEAD`, `OPTIONS`); a `POST` reports the failure instead of risking
+//!   a second write.
 //!
 //! TLS validation is the same as the HTTP/1.1 path — the platform's webpki
 //! roots plus any root the caller added. A certificate error is a transport
 //! error here too; it is never downgraded to a retry over another protocol.
 //!
 //! Not covered: h2 for a streaming body ([`crate::UreqFetcher::open`], SSE,
-//! downloads), server push, and HTTP/3.
+//! downloads), server push, and HTTP/3. The connection pool keeps one
+//! connection per authority and never closes it early: it ends when the server
+//! does or the client is dropped.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,15 +45,18 @@ pub struct HopResponse {
 }
 
 /// The HTTP/2 client: the ALPN policy, the async runtime the connection runs
-/// on, and the set of authorities already known to prefer HTTP/1.1.
+/// on, the authorities already known to prefer HTTP/1.1, and the live
+/// connection of each authority that speaks HTTP/2.
 ///
 /// The runtime is a single-threaded one driven per request. The engine is a
-/// blocking caller and stays one: nothing here leaves a background thread
-/// running once a response is in hand.
+/// blocking caller and stays one: a spawned connection task only makes progress
+/// while a request blocks on the runtime, so nothing here leaves a thread
+/// running on its own.
 pub struct Http2Client {
     config: Arc<rustls::ClientConfig>,
     runtime: tokio::runtime::Runtime,
     plain: Mutex<HashSet<String>>,
+    pool: Mutex<HashMap<String, h2::client::SendRequest<bytes::Bytes>>>,
 }
 
 impl Http2Client {
@@ -58,7 +73,9 @@ impl Http2Client {
 
     fn build(extra_root: Option<Vec<u8>>) -> Result<Self, FetchError> {
         let config = build_config(extra_root)?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("swiftforge-http2")
             .enable_all()
             .build()
             .map_err(|e| FetchError::Transport(format!("no async runtime: {e}")))?;
@@ -66,6 +83,7 @@ impl Http2Client {
             config,
             runtime,
             plain: Mutex::new(HashSet::new()),
+            pool: Mutex::new(HashMap::new()),
         })
     }
 
@@ -73,8 +91,8 @@ impl Http2Client {
     ///
     /// `Ok(None)` means the server did not select `h2` — the caller must send
     /// the request over HTTP/1.1 instead. `Err` is a real failure of a server
-    /// that did select `h2`, and is not retried: silently answering from
-    /// another protocol would hide the defect.
+    /// that did select `h2`, and is not retried over another protocol:
+    /// silently answering from one would hide the defect.
     pub fn request(
         &self,
         url: &str,
@@ -106,29 +124,74 @@ impl Http2Client {
             return Ok(None);
         }
 
-        let config = Arc::clone(&self.config);
         let uri = format!("https://{authority}{target}");
-        let method = method.as_str().to_string();
-        let headers = headers.to_vec();
-        let body = body.unwrap_or(&[]).to_vec();
-        let hop = speak(config, host, port, uri, method, headers, body);
+        let method = method.as_str();
+        let body = body.unwrap_or(&[]);
+        // Repeating a write on a fresh connection could duplicate it; a read
+        // cannot. Only the reads get the retry a stale pool entry needs.
+        let safe_to_retry = matches!(method, "GET" | "HEAD" | "OPTIONS");
 
-        let answer = match timeout {
-            Some(limit) => self
-                .runtime
-                .block_on(async { tokio::time::timeout(limit, hop).await })
-                .map_err(|_| FetchError::Timeout)?,
-            None => self.runtime.block_on(hop),
-        }?;
+        let pooled = self
+            .pool
+            .lock()
+            .ok()
+            .and_then(|pool| pool.get(&authority).cloned());
+        if let Some(sender) = pooled {
+            // `drive` answers the future's own result, so the two layers are
+            // flattened: a timeout and a protocol error are both failures here.
+            let answer = self
+                .drive(exchange(sender, &uri, method, headers, body), timeout)
+                .and_then(|answer| answer);
+            match answer {
+                Ok(response) => return Ok(Some(response)),
+                Err(e) => {
+                    // The connection a server closed (GOAWAY, a restart) is
+                    // still in the map; forget it so the next request dials.
+                    if let Ok(mut pool) = self.pool.lock() {
+                        pool.remove(&authority);
+                    }
+                    if !safe_to_retry {
+                        return Err(e);
+                    }
+                }
+            }
+        }
 
-        match answer {
-            Some(response) => Ok(Some(response)),
+        let config = Arc::clone(&self.config);
+        let connected = self
+            .drive(
+                connect_and_ask(config, &host, port, &uri, method, headers, body),
+                timeout,
+            )
+            .and_then(|connected| connected)?;
+        match connected {
+            Some((sender, response)) => {
+                if let Ok(mut pool) = self.pool.lock() {
+                    pool.insert(authority, sender);
+                }
+                Ok(Some(response))
+            }
             None => {
                 if let Ok(mut seen) = self.plain.lock() {
                     seen.insert(authority);
                 }
                 Ok(None)
             }
+        }
+    }
+
+    /// Run one future on the client's runtime, under `timeout` when the caller
+    /// named one. A timeout is the same answer the HTTP/1.1 path gives.
+    fn drive<F>(&self, future: F, timeout: Option<Duration>) -> Result<F::Output, FetchError>
+    where
+        F: Future,
+    {
+        match timeout {
+            Some(limit) => self
+                .runtime
+                .block_on(async { tokio::time::timeout(limit, future).await })
+                .map_err(|_| FetchError::Timeout),
+            None => Ok(self.runtime.block_on(future)),
         }
     }
 }
@@ -163,47 +226,19 @@ fn transport(e: impl std::fmt::Display) -> FetchError {
     FetchError::Transport(format!("http/2: {e}"))
 }
 
-/// Handshake, ask, and read one response to its end.
-///
-/// `Ok(None)` is an ALPN result that is not `h2`: the connection is dropped
-/// unread, because HTTP/1.1 needs the socket from its start.
-async fn speak(
-    config: Arc<rustls::ClientConfig>,
-    host: String,
-    port: u16,
-    uri: String,
-    method: String,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-) -> Result<Option<HopResponse>, FetchError> {
-    let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
-        .await
-        .map_err(|e| FetchError::Transport(format!("connect {host}:{port}: {e}")))?;
-    let _ = tcp.set_nodelay(true);
-    let server_name = rustls::pki_types::ServerName::try_from(host.clone())
-        .map_err(|_| FetchError::BadUrl(format!("{host} is not a server name")))?;
-    let tls = tokio_rustls::TlsConnector::from(config)
-        .connect(server_name, tcp)
-        .await
-        .map_err(|e| FetchError::Transport(format!("tls: {e}")))?;
-    if tls.get_ref().1.alpn_protocol() != Some(b"h2".as_ref()) {
-        return Ok(None);
-    }
-
-    let (mut send_request, connection) = h2::client::handshake(tls).await.map_err(transport)?;
-    // The connection future drives framing for both directions; it ends when
-    // the socket closes or the peer sends GOAWAY.
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
-
+/// The request head both paths send. Hop-by-hop headers are forbidden in
+/// HTTP/2 and belong to the HTTP/1.1 transport; the engine never sets one, but
+/// a caller that does must not turn into a protocol error.
+fn build_request(
+    uri: &str,
+    method: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<http::Request<()>, FetchError> {
     let http_method =
         http::Method::from_bytes(method.as_bytes()).map_err(|e| transport(e.to_string()))?;
     let mut builder = http::Request::builder().method(http_method).uri(uri);
-    for (name, value) in &headers {
-        // Hop-by-hop headers are forbidden in HTTP/2 and are for the
-        // HTTP/1.1 transport anyway; the engine never sets one, but a caller
-        // that does must not turn into a protocol error.
+    for (name, value) in headers {
         if matches!(
             name.to_ascii_lowercase().as_str(),
             "connection" | "keep-alive" | "proxy-connection" | "transfer-encoding" | "upgrade"
@@ -215,13 +250,62 @@ async fn speak(
     if !body.is_empty() && !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("content-length")) {
         builder = builder.header("content-length", body.len());
     }
-    let request = builder.body(()).map_err(|e| transport(e.to_string()))?;
+    builder.body(()).map_err(|e| transport(e.to_string()))
+}
 
-    let (response, mut send) = send_request
+/// Handshake, ask, and read one response to its end.
+///
+/// `Ok(None)` is an ALPN result that is not `h2`: the connection is dropped
+/// unread, because HTTP/1.1 needs the socket from its start.
+async fn connect_and_ask(
+    config: Arc<rustls::ClientConfig>,
+    host: &str,
+    port: u16,
+    uri: &str,
+    method: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<Option<(h2::client::SendRequest<bytes::Bytes>, HopResponse)>, FetchError> {
+    let tcp = tokio::net::TcpStream::connect((host, port))
+        .await
+        .map_err(|e| FetchError::Transport(format!("connect {host}:{port}: {e}")))?;
+    let _ = tcp.set_nodelay(true);
+    let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|_| FetchError::BadUrl(format!("{host} is not a server name")))?;
+    let tls = tokio_rustls::TlsConnector::from(config)
+        .connect(server_name, tcp)
+        .await
+        .map_err(|e| FetchError::Transport(format!("tls: {e}")))?;
+    if tls.get_ref().1.alpn_protocol() != Some(b"h2".as_ref()) {
+        return Ok(None);
+    }
+
+    let (sender, connection) = h2::client::handshake(tls).await.map_err(transport)?;
+    // The connection future drives framing for both directions; it ends when
+    // the socket closes or the peer sends GOAWAY. It runs only while a request
+    // blocks on the runtime, which is why the client keeps the runtime alive.
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+
+    let response = exchange(sender.clone(), uri, method, headers, body).await?;
+    Ok(Some((sender, response)))
+}
+
+/// Send one request over an open connection and read its answer.
+async fn exchange(
+    mut sender: h2::client::SendRequest<bytes::Bytes>,
+    uri: &str,
+    method: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Result<HopResponse, FetchError> {
+    let request = build_request(uri, method, headers, body)?;
+    let (response, mut send) = sender
         .send_request(request, body.is_empty())
         .map_err(transport)?;
     if !body.is_empty() {
-        send.send_data(bytes::Bytes::from(body), true)
+        send.send_data(bytes::Bytes::copy_from_slice(body), true)
             .map_err(transport)?;
     }
 
@@ -245,9 +329,9 @@ async fn speak(
         let _ = recv.flow_control().release_capacity(chunk.len());
         out.extend_from_slice(&chunk);
     }
-    Ok(Some(HopResponse {
+    Ok(HopResponse {
         status,
         headers,
         body: out,
-    }))
+    })
 }

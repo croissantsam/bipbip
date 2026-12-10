@@ -42,6 +42,12 @@ impl<'a> Interpreter<'a> {
 
     fn run_program(&mut self, program: &Program) -> Result<Value> {
         self.thrown_values.clear();
+        // `run` stays on the tree walker: the tier is opt-in through
+        // `run_bytecode`. Measured on 2026-12-10 with the tier as this path,
+        // `swiftforge-js` and `swiftforge-webapi` pass, but `swiftforge-page`
+        // could not be run (a sibling stream's layout change did not compile),
+        // so the flip has no evidence for the page path yet. See
+        // `docs/standards/js.md`.
         let env = self.global.clone();
         let value = self.run_in(program, &env)?;
         // The end of a program is a safepoint: the script has returned, and the

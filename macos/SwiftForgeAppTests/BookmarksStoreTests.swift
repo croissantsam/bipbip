@@ -123,7 +123,8 @@ final class BookmarkCommandTests: XCTestCase {
         let controller = BrowserViewController(
             engine: engine,
             home: "https://home.test/",
-            bookmarks: store
+            bookmarks: store,
+            history: temporaryHistoryStore()
         )
         XCTAssertNil(controller.page, "no tab was opened, so there is no page")
 

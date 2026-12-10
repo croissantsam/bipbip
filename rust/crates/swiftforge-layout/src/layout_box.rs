@@ -222,6 +222,14 @@ pub struct LayoutBox {
     pub opacity: f32,
     /// `overflow`: 0 = visible, 1 = hidden (paint is clipped to the padding box).
     pub overflow: u8,
+    /// `column-count` this box asked for, or the count `column-width` implies;
+    /// 0 or 1 means one column. The fragmentation itself runs after the box's
+    /// children are positioned (`tree/columns.rs`), because a column's place
+    /// depends on the box's final content origin.
+    pub columns: u8,
+    /// `column-gap` between the columns, in px, resolved from the cascade when
+    /// the style was read (1 em when unset).
+    pub column_gap: f32,
 }
 
 /// One styled stretch of a text box's text: a byte range, and the face and

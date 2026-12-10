@@ -40,6 +40,26 @@ chain_state!(hover_chain);
 chain_state!(focus_chain);
 chain_state!(active_chain);
 
+pub(crate) mod scope_id {
+    use super::*;
+
+    thread_local! {
+        static SCOPE: RefCell<Option<NodeId>> = const { RefCell::new(None) };
+    }
+
+    /// Set the element `:scope` matches. The caller is whoever knows the scoping
+    /// root: `querySelectorAll` on an element, or a test that wants one. `None`
+    /// means the document's root element, the spec's default.
+    pub fn set(node: Option<NodeId>) {
+        SCOPE.with(|c| *c.borrow_mut() = node);
+    }
+
+    /// The current scope root, if one was named.
+    pub fn get() -> Option<NodeId> {
+        SCOPE.with(|c| *c.borrow())
+    }
+}
+
 pub(crate) mod target_id {
     use super::*;
 

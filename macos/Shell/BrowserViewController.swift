@@ -32,6 +32,9 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     /// The bookmark list the Signets menu shows; the store is the persistent
     /// one, and every write of it happens on a menu action, never in a frame.
     let bookmarks: BookmarksStore
+    /// The visit list the history sheet shows. A visit is recorded when a load
+    /// settles, never per frame.
+    let history: HistoryStore
 
     /// Every tab, in strip order; the active one is what the chrome shows.
     var tabs: [ShellTab] = []
@@ -138,10 +141,15 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     /// The search the bar is showing, and which of its matches is current.
     var findResults: FindResults?
     /// The engine's accessibility tree as last read. Kept so a redraw does not
-    /// re-run the page's layout for it: the tree costs one layout pass.
+    /// re-run the page's layout for it: the tree costs one layout pass, and a
+    /// scroll only moves the frames it already holds.
     var accessibilityTree: AccessibilityNode?
-    /// The engine's accessibility tree as last read. Kept so a redraw does not
-    /// re-run the page's layout for it: the tree costs one layout pass.
+    /// The downloads this session started, newest last. The sheet shows them.
+    var downloads: [DownloadItem] = []
+    /// The history sheet, created when the menu first asks for it.
+    lazy var historySheet = HistorySheet()
+    /// The downloads sheet, created when the menu first asks for it.
+    lazy var downloadsSheet = DownloadsSheet()
 
     /// The document a new tab opens when nothing else names one.
     static let homeURL = "https://browserbench.org/Speedometer3.1/"
@@ -149,11 +157,13 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     init(
         engine: Engine,
         home: String = BrowserViewController.homeURL,
-        bookmarks: BookmarksStore = BookmarksStore()
+        bookmarks: BookmarksStore = BookmarksStore(),
+        history: HistoryStore = HistoryStore()
     ) {
         self.engine = engine
         self.home = home
         self.bookmarks = bookmarks
+        self.history = history
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -520,6 +530,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
             // entry without creating one — so the tab and the address bar follow
             // the entry shown, not the URL that was asked for.
             tab.url = tab.page.currentURL() ?? tab.url
+            self.recordHistoryVisit(url: tab.url, title: tab.page.title)
             self.refreshAddress()
             // The new document may have a new viewport requirement.
             self.lastViewportSize = .zero
@@ -630,13 +641,86 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     /// Rebuild the surface's accessibility children from the engine's tree.
     ///
     /// The engine recomputes style and layout to build the tree, so this runs
-    /// when the document or the tab changes, not per frame. A reader that
-    /// scrolls far after that reads frames that are off by the scroll offset:
-    /// the next load or tab switch corrects it.
+    /// when the document or the tab changes, not per frame.
     func refreshAccessibility() {
         guard let page, !loading else { return }
         accessibilityTree = AccessibilityNode.parse(page.accessibilityJSON())
+        presentAccessibilityAtCurrentScroll()
+    }
+
+    /// Move the exposed frames to where the page is now scrolled.
+    ///
+    /// The tree is unchanged by a scroll — the elements are the same elements —
+    /// so only the offset moves. This is the cheap half of
+    /// `refreshAccessibility`, and it is what keeps VoiceOver's boxes on the
+    /// text after the reader scrolls instead of leaving them a screenful behind.
+    func presentAccessibilityAtCurrentScroll() {
+        guard let page, !loading else { return }
         contentView.presentAccessibility(accessibilityTree, scrollY: CGFloat(page.scrollY))
+    }
+
+    /// Record the visit a load settled on. A page with no address is not a
+    /// visit; a write failure is reported on the status line and never stops the
+    /// page from showing.
+    func recordHistoryVisit(url: String, title: String) {
+        guard !url.isEmpty else { return }
+        do {
+            try history.record(url: url, title: title)
+        } catch {
+            statusText = "History not saved: \(error.localizedDescription)"
+        }
+    }
+
+    /// Where a download lands: the user's Downloads folder, or the home
+    /// directory's when the system names none.
+    static var downloadsDirectory: URL {
+        FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory())
+                .appendingPathComponent("Downloads", isDirectory: true)
+    }
+
+    /// Save `url` into the Downloads folder and show it in the downloads sheet.
+    ///
+    /// The engine's download is synchronous and holds the engine's own thread
+    /// while it runs, so it runs on a background queue: the window stays
+    /// responsive, and an engine call made meanwhile waits behind it. A truly
+    /// parallel download needs an engine path of its own; that is reported, not
+    /// faked here.
+    func startDownload(url: String) {
+        let directory = Self.downloadsDirectory
+        let target = DownloadList.destination(
+            directory: directory,
+            filename: DownloadList.filename(for: url)
+        ) { FileManager.default.fileExists(atPath: $0.path) }
+        let item = DownloadList.item(url: url, path: target)
+        downloads.append(item)
+        downloadsSheet.show(items: downloads)
+        guard let page else {
+            updateDownload(item.id, state: .failed("no page to download through"))
+            return
+        }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = page.download(url: url, to: target.path) { received in
+                DispatchQueue.main.async {
+                    self?.updateDownload(item.id, state: .running(received))
+                }
+            }
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let bytes):
+                    self?.updateDownload(item.id, state: .finished(bytes))
+                case .failure(let failure):
+                    self?.updateDownload(item.id, state: .failed(failure.message))
+                }
+            }
+        }
+    }
+
+    /// Record one download's new state and redraw its row.
+    func updateDownload(_ id: UUID, state: DownloadItem.State) {
+        guard let index = downloads.firstIndex(where: { $0.id == id }) else { return }
+        downloads[index].state = state
+        downloadsSheet.update(downloads[index])
     }
 
     /// Re-apply the system theme after it changed, then show the pixels the new

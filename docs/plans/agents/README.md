@@ -5,21 +5,48 @@ streams that different agents can run **at the same time** without editing the
 same file.
 
 Read in this order: `AGENTS.md` (the contract), `docs/plans/chrome-parity.md`
-(the plan), then **your** stream file.
+(the plan), then **your** stream file. Each brief carries a `Status on
+2026-12-10` section — what is already done, with test names — and a `Work, in
+this order` list of what is left. Start from the status, not from the mission.
 
 ## The streams
 
-| Stream | Plan step | Owns (files only it edits) |
-|---|---|---|
-| `01-parser.md` | 8 (parser half) | `rust/crates/swiftforge-html/**`, `rust/crates/swiftforge-css/**`, `docs/standards/html.md`, `docs/standards/css.md` |
-| `02-layout.md` | 8 (layout half), 14 (layout part) | `rust/crates/swiftforge-layout/**`, `rust/crates/swiftforge-display/**`, `docs/standards/layout.md`, new `rust/crates/swiftforge-page/tests/{scroll_containers,multicol,bidi,writing_modes,hyphenation}.rs` |
-| `03-js.md` | 9, 14 (Intl part) | `rust/crates/swiftforge-js/**`, `docs/standards/js.md`, `scripts/run-test262.sh` |
-| `04-graphics-media.md` | 10 | `rust/crates/swiftforge-render/**`, `swiftforge-webapi/src/dom/canvas.rs`, new `swiftforge-webapi/src/{dom/webgl,media}*`, new `swiftforge-page/tests/{webgl,canvas_text,media}.rs` |
-| `05-network.md` | 13 | `rust/crates/swiftforge-net/**`, `rust/crates/swiftforge-browser/**`, `docs/standards/networking.md` |
-| `06-storage.md` | 11 | new `swiftforge-webapi/src/{service_worker,cache_storage,opfs}.rs`, `rust/crates/swiftforge-origin/**`, new `swiftforge-webapi/tests/{service_worker,cache_storage,opfs}.rs`, new `swiftforge-page/tests/coop.rs` |
-| `07-device.md` | 12 | new `swiftforge-webapi/src/{permissions,geolocation,notifications,clipboard,webrtc}*`, `swiftforge-page/src/permissions.rs`, `rust/crates/swiftforge-ffi/**` (this round), new `macos/Shell/PermissionPrompt.swift` |
-| `08-a11y-shell.md` | 14 (a11y), 15 | new `swiftforge-page/src/a11y.rs`, `macos/SwiftForgeAppTests/**`, new `macos/Shell/*` files, new `swiftforge-page/tests/{a11y,devtools,print,reader_mode}.rs`, new `swiftforge-webapi/src/extensions*` |
-| `09-bench.md` | — (fix a false pass) | `rust/crates/swiftforge-bench/**`, `docs/performance/speedometer-run.md` |
+| Stream | Plan step | Owns (files only it edits) | State on 2026-12-10 |
+|---|---|---|---|
+| `01-parser.md` | 8 (parser half) | `rust/crates/swiftforge-html/**`, `rust/crates/swiftforge-css/**`, `docs/standards/html.md`, `docs/standards/css.md` | done, except `@container` on a live page |
+| `02-layout.md` | 8 (layout half), 14 (layout part) | `rust/crates/swiftforge-layout/**`, `rust/crates/swiftforge-display/**`, `swiftforge-page/src/interactive.rs`, `docs/standards/layout.md` | scroll containers and multicol done; bidi, vertical, hyphenation left |
+| `03-js.md` | 9, 14 (Intl part) | `rust/crates/swiftforge-js/**`, `docs/standards/js.md`, `scripts/run-test262.sh` | shared memory, Wasm, bytecode, Intl done; no test262 score, no JIT |
+| `04-graphics-media.md` | 10 | `rust/crates/swiftforge-render/**`, `swiftforge-webapi/src/dom/{canvas,webgl}.rs`, `swiftforge-webapi/src/media*` | WebP, AVIF, Web Audio, canvas text and gradients done; WebGL and video left |
+| `05-network.md` | 13 | `rust/crates/swiftforge-net/**`, `rust/crates/swiftforge-browser/**`, `docs/standards/networking.md` | HTTP/2 with connection reuse, cache, charsets, SSE done; streaming bodies, HTTP/3 left |
+| `06-storage.md` | 11 | `swiftforge-webapi/src/{service_worker,cache_storage,opfs}.rs`, `swiftforge-webapi/src/context/install*`, `rust/crates/swiftforge-origin/**` | registrations, Cache Storage, OPFS, quota done; a worker that runs and intercepts is left |
+| `07-device.md` | 12 | `swiftforge-webapi/src/{permissions,geolocation,notifications,clipboard,webrtc}*`, `swiftforge-page/src/permissions.rs`, `rust/crates/swiftforge-ffi/**`, `macos/Shell/PermissionPrompt.swift` | in-process prompt done; the renderer prompt, fullscreen, WebRTC left |
+| `08-a11y-shell.md` | 14 (a11y), 15 | `swiftforge-page/src/{a11y,find,print}.rs`, `swiftforge-page/tests/{a11y,devtools,print,reader_mode,find_in_page,zoom}.rs`, `swiftforge-webapi/src/extensions*`, `macos/SwiftForgeAppTests/**`, `macos/Shell/**` | tree, VoiceOver model, find bar, print (many pages), history and downloads sheets done; dev tools console, extensions and sync are left |
+
+`09-bench.md` was **removed on 2026-12-10**: its work is finished (the pass rule
+is fixed, a fifth dated run is recorded in `docs/performance/speedometer-run.md`,
+and each failure names the gap behind it). A brief is deleted when its work list
+is empty; its matrix rows and its test names stay in `docs/standards/`.
+
+## What is done in this repository, one line each
+
+Two rounds of agents ran on 2026-12-10. The second round finished: the parser's
+new pseudo-elements, `:scope`/`:target`, `@font-face` parsing and the contrast
+media features; multi-column layout and wheel routing; the bytecode tier's calls
+and member access; canvas text, gradients and a real `toDataURL`; the
+`swiftforge-browser` split and HTTP/2 connection reuse; the `install.rs` split
+and COOP/COEP isolation; the permission prompt for a **renderer** page end to
+end; the history and downloads sheets, multi-page print and an accessibility
+tree that follows the scroll; and a fifth Speedometer run.
+
+Each of those is written as a test name in its brief's status table and in the
+matching matrix under `docs/standards/`. The three C calls the shell needed
+(`sf_page_accessibility_json`, `sf_page_find_json`, `sf_page_download`) and the
+splits of `swiftforge-ffi/src/lib.rs`, `swiftforge-browser/src/lib.rs` and
+`swiftforge-webapi/src/context/install.rs` came with them, so every file that
+was over 1000 lines is under it now — except
+`swiftforge-page/src/interactive.rs` (3189) and
+`swiftforge-renderer/src/lib.rs` (1542), which shrink one responsibility at a
+time and must not grow.
 
 ## Shared files and who touches them
 
@@ -27,36 +54,45 @@ These are **not** owned by any stream. Do not edit them; report the change a
 lead must make:
 
 - `docs/standards/compat.md`, `docs/standards/parity.md` (they summarize every
-  stream), `AGENTS.md`, `README.md`, `docs/decisions/**`.
+  stream), `AGENTS.md`, `README.md`, `docs/decisions/**`, `docs/security/**`.
 - `Cargo.toml` (workspace): a stream that needs a dependency adds **one** line,
   says so in its report, and checks the licence (`MIT OR Apache-2.0`).
-- `rust/crates/swiftforge-ffi/**` belongs to `07-device` this round. Another
-  stream that needs a new `sf_*` call stops and says so.
+- `rust/crates/swiftforge-ffi/**` belongs to `07-device`. Another stream that
+  needs a new `sf_*` call stops and says so. On 2026-12-10 the lead split
+  `lib.rs` and added three calls; the header is regenerated by
+  `./scripts/build-engine.sh`.
 - `macos/Shell/BrowserViewController.swift` belongs to `08-a11y-shell`. Other
   streams add new Swift files only.
 
-Two crates are **shared by design**: `swiftforge-webapi` and
-`swiftforge-page`. In those two, a stream creates **new files only** (its own
-`src/<feature>.rs` and its own `tests/<feature>.rs`), and never edits an
-existing file there unless the table names it for that stream. That is why the
-owner table lists `tests/` files one by one.
+Two crates are **shared by design**: `swiftforge-webapi` and `swiftforge-page`.
+In those two, a stream creates **new files only** (its own `src/<feature>.rs`
+and its own `tests/<feature>.rs`), and never edits an existing file there unless
+the table names it for that stream.
 
 If you need a file another stream owns: **stop and write it in your report.**
 Two agents on one file is worse than one agent waiting.
 
 ## Waves
 
-- **Wave 1 (start now, no dependency):** `01-parser`, `03-js`, `09-bench`.
-- **Wave 2 (needs the broker and the policy hooks):** `04-graphics-media`,
-  `05-network`, `06-storage`.
-- **Wave 3 (needs the FFI and the a11y tree):** `02-layout` (bidi needs `03`'s
-  text work), `07-device`, `08-a11y-shell`.
+The three original waves are done. What is left is **not** parallel-safe as a
+whole: several items wait on a file that must be split first.
+
+- **Ready now, no dependency:** `01-parser` (item 1 needs layout, see below),
+  `04` canvas text, `05` connection reuse, `09` the fresh run.
+- **Needs a split first:** `07` item 1 and `06` item 1 both go through
+  `swiftforge-browser/src/lib.rs` (2238 lines) and
+  `swiftforge-webapi/src/context/install.rs` (2029 lines); `05` owns the first
+  split, the lead the second. `05`'s split comes before either stream starts.
+- **Needs a decision first:** `04` item 3 (video codec), `06` item 4
+  (`IndexedDB`), `08` item 4 (content-script world), `08` item 6 (sync),
+  `02` items 3 (who owns `swiftforge-text`).
+- **Needs the text shaper:** `02` bidi, vertical writing and hyphenation.
 
 A stream may start early if its first test does not need another stream.
 
 ## Rules every stream follows
 
-1. **A test first, red.** The test name is already in the plan; write it, watch
+1. **A test first, red.** The test name is already in the brief; write it, watch
    it fail, then make it pass through the normal engine path.
 2. **No fake result.** No skipped workload, no site or suite special case, no
    number without a dated run.
@@ -80,6 +116,9 @@ blocked on: <file or stream, or "nothing">
 
 ## Merge order
 
-`09-bench` first (it changes what "pass" means for every later run), then wave
-1, then wave 2, then wave 3. A lead updates `compat.md` and `parity.md` after
-each merged stream, from the reports.
+The pass rule from `09-bench` was merged first (it changes what "pass" means for
+every later run), then waves 1 and 2, then wave 3, then the second round of
+2026-12-10. A lead updates `compat.md` and `parity.md` after each merged stream,
+from the reports. A brief is rewritten when its status
+changes; an item that is done is moved into the status table with its test name,
+and the work list drops it.

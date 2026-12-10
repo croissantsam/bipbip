@@ -7,47 +7,48 @@ engine's design.
 Own: `rust/crates/swiftforge-html/**`, `rust/crates/swiftforge-css/**`,
 `docs/standards/html.md`, `docs/standards/css.md`.
 
-Do not touch: `swiftforge-layout` (stream 02 owns geometry), `swiftforge-page`
-(stream 02 and 08 own its new files), `swiftforge-webapi` (streams 04, 06, 07
-own its new files), the FFI, the shell.
+Do not touch: `swiftforge-layout` (stream 02), `swiftforge-page` (streams 02 and
+08), `swiftforge-webapi`, the FFI, the shell.
+
+## Status on 2026-12-10 — done
+
+First round (already committed before it ran): foster parenting, adoption
+agency, namespaces, `@container` matching, `@property`/`@scope`/`@starting-style`,
+`::marker`/`::placeholder`.
+
+Second round, all green in `swiftforge-css`:
+
+| Item | Test |
+|---|---|
+| `::first-line`, `::first-letter`, `::selection` reach their box and nothing else | `tests/pseudo_elements.rs::a_first_line_rule_reaches_the_block_and_not_an_inline_span`, `a_first_letter_rule_reaches_the_block_and_leaves_its_text_colour_alone`, `a_selection_rule_reaches_a_text_holder_and_not_a_replaced_element` |
+| `:target` and `:scope` | `a_target_rule_matches_only_the_element_the_url_names`, `a_scope_rule_matches_the_element_the_caller_named` |
+| `@font-face` parsed; a family with no loadable face is dropped, so the next family applies | `a_font_face_that_never_loads_falls_back_to_the_next_family`, `a_family_no_font_face_declares_is_left_alone` |
+| `@media (prefers-contrast)` and `(forced-colors)` | `a_prefers_contrast_query_follows_the_host_preference`, `a_forced_colors_query_follows_the_host_flag` |
 
 ## Work, in this order
 
-1. **Foster parenting.** A table or a cell opened inside a paragraph moves
-   before it instead of closing it.
-   Test: `swiftforge-html/tests/html.rs::a_cell_opened_inside_a_paragraph_is_moved_before_the_table`.
-2. **Adoption agency.** `<b><i></b></i>` leaves no orphan element.
-   Test: `swiftforge-html/tests/html.rs::a_misnested_bold_tag_closes_with_its_ancestor`.
-3. **Namespaces.** A foreign element keeps its SVG/MathML namespace, and an
-   unknown prefix on an attribute is dropped, not mis-nested.
-   Test: `swiftforge-html/tests/html.rs::a_foreign_element_keeps_its_namespace_and_an_unknown_prefix_is_dropped`.
-4. **`@container`.** A container query matches by the container's own width, not
-   the viewport.
-   Test: `swiftforge-css/tests/at_rules.rs::a_container_query_matches_by_the_containers_own_width`.
-5. **`@property`, `@scope`, `@starting-style`** parse and are ignored or applied
-   as documented, never silently half-applied. One test each, named for what it
-   proves.
-6. **The missing pseudo-elements**: `::marker`, `::placeholder` at the parser
-   level (do not paint them; stream 02 paints). Test that the rule reaches the
-   element it names and nowhere else.
+1. **`@container` on a live page.** `cascade_with_container` exists but only the
+   tests call it, so a real page applies no container query. Needs a layout pass
+   that reports each container's own box before the cascade. Agree the hand-off
+   with stream 02 (it owns layout).
+   Test: `swiftforge-page/tests/container_queries.rs::a_wide_container_applies_its_own_query_on_a_narrow_viewport`.
+2. **`@font-face` loading.** The rule is parsed and a face that cannot load is
+   dropped; nothing fetches a face yet. Fetching one needs the broker (stream
+   05) and a decision on which font formats to accept.
+3. **Parser gaps that still break pages**: fragment parsing
+   (`DOMParser`/`innerHTML` on a template), complete character references, and
+   `application/xhtml+xml`. One test each.
+4. Painting `::first-line` and friends is stream 02's job, not this one's.
 
 ## Commands
 
 ```sh
-cargo test -p swiftforge-html
 cargo test -p swiftforge-css
-cargo test --workspace --no-fail-fast   # when a parser change crosses crates
+cargo test -p swiftforge-html
 ```
 
 ## Done when
 
-- Each test above passes through `swiftforge-html` / `swiftforge-css`'s normal
-  parse path (not a hand-built DOM in the test).
-- `docs/standards/html.md` and `css.md` rows name the tests; the ❌ rows that
-  moved are deleted, not left behind.
-- `cargo test --workspace --no-fail-fast` is green.
-
-## Report the exact row text
-
-Send the lead the new matrix rows for `compat.md` and `parity.md` (section 3.1
-and 3.2). Do not edit those two files yourself.
+- Each test passes through the normal parse path, not a hand-built DOM.
+- `docs/standards/{html,css}.md` name the new tests; a row that moved loses its ❌.
+- Every touched file is under 1000 lines.

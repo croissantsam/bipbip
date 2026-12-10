@@ -32,6 +32,11 @@ pub struct MediaQuery {
     pub prefers_color_scheme: Option<u8>,
     /// `(prefers-reduced-motion: reduce)` = 1, `no-preference` = 2.
     pub prefers_reduced_motion: Option<u8>,
+    /// `(prefers-contrast: no-preference)` = 1, `more` = 2, `less` = 3,
+    /// `custom` = 4.
+    pub prefers_contrast: Option<u8>,
+    /// `(forced-colors: active)` = true, `none` = false.
+    pub forced_colors: Option<bool>,
 }
 
 /// What the engine knows about the device a document is being laid out for.
@@ -49,6 +54,11 @@ pub struct MediaContext {
     pub prefers_dark: bool,
     /// `prefers-reduced-motion: reduce`.
     pub prefers_reduced_motion: bool,
+    /// The contrast the host asks for: 1 no-preference (the default), 2 more,
+    /// 3 less, 4 custom. A host that sets nothing gets the default.
+    pub prefers_contrast: u8,
+    /// Whether the host paints in forced colours (`forced-colors: active`).
+    pub forced_colors: bool,
 }
 
 impl MediaContext {
@@ -60,6 +70,8 @@ impl MediaContext {
             print: false,
             prefers_dark: false,
             prefers_reduced_motion: false,
+            prefers_contrast: 1,
+            forced_colors: false,
         }
     }
 }
@@ -125,6 +137,16 @@ impl MediaQuery {
         }
         if let Some(motion) = self.prefers_reduced_motion {
             if (motion == 1) != ctx.prefers_reduced_motion {
+                return false;
+            }
+        }
+        if let Some(contrast) = self.prefers_contrast {
+            if contrast != ctx.prefers_contrast {
+                return false;
+            }
+        }
+        if let Some(forced) = self.forced_colors {
+            if forced != ctx.forced_colors {
                 return false;
             }
         }
@@ -242,10 +264,25 @@ pub struct Rule {
     pub scope: Option<Vec<Selector>>,
 }
 
+/// One `@font-face`: the family it declares and the source it names.
+///
+/// The engine fetches no web font yet, so a declared face is never the one used:
+/// the cascade drops its family from `font-family`, and the next family in the
+/// list takes over (see `docs/standards/css.md`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontFace {
+    /// The `font-family` descriptor as written, without its quotes.
+    pub family: String,
+    /// The `src` descriptor, unparsed: nothing loads it yet.
+    pub src: String,
+}
+
 /// A parsed stylesheet: an ordered list of rules.
 #[derive(Debug, Clone, Default)]
 pub struct Stylesheet {
     pub rules: Vec<Rule>,
+    /// `@font-face` faces, keyed by the lowercased family they declare.
+    pub fonts: HashMap<String, FontFace>,
     /// @keyframes: name -> (offset%, declarations). Final (100%/to) state applied statically.
     pub keyframes: HashMap<String, Vec<(f32, Vec<Declaration>)>>,
     /// `@property` registrations, keyed by the property name (`--brand`).

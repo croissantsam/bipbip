@@ -128,6 +128,30 @@ impl InteractivePage {
         true
     }
 
+    /// One wheel event at a viewport point: the innermost scroll container under
+    /// it takes the scroll, and the document moves only when no container did.
+    ///
+    /// This is the one routing rule a browser has, kept here so the shell does
+    /// not have to guess: a wheel over a chat log scrolls the log, a wheel over
+    /// the page scrolls the page. `dy` is positive when the wheel turns down.
+    /// Answers whether anything moved.
+    pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        if !x.is_finite() || !y.is_finite() || !dx.is_finite() || !dy.is_finite() {
+            return false;
+        }
+        if self.scroll_container_at(x, y, dx, dy) {
+            return true;
+        }
+        // No container under the point, or it was already at its end: the page
+        // scrolls, clamped to the range the last render measured.
+        let next = (self.scroll_y() + dy).clamp(0.0, max_scroll_y(self));
+        if next == self.scroll_y() {
+            return false;
+        }
+        self.scroll_to(next);
+        true
+    }
+
     /// The offset a scroll container is scrolled to, as `(x, y)` CSS pixels.
     /// `(0, 0)` for a box that was never scrolled.
     pub fn scroll_offset(&self, node: u32) -> (f32, f32) {
@@ -167,6 +191,12 @@ fn shift_subtree(b: &mut LayoutBox, dx: f32, dy: f32) {
     for child in &mut b.children {
         shift_subtree(child, dx, dy);
     }
+}
+
+/// How far the document itself can scroll, from the last render.
+fn max_scroll_y(page: &InteractivePage) -> f32 {
+    let viewport = page.viewport().height;
+    (page.content_height() - viewport).max(0.0)
 }
 
 /// The deepest scroll container whose padding box holds the point, in document

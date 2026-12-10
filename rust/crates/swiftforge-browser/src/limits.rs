@@ -1,0 +1,116 @@
+//! `Session` — Node, memory and CPU limits, the watchdog, and the resource handler the
+//! browser answers fetches with.
+//!
+//! Split out of `lib.rs` so that file stays under the 1000-line limit
+//! (`AGENTS.md` rule 6). The behaviour is the one that lived there: these are
+//! inherent methods of the same `Session`, which is why an `impl` block lives in
+//! more than one module.
+
+use super::*;
+
+impl Session {
+    /// Install the broker that answers subresource requests. Until then the
+    /// renderer gets `ResourceFailed` and renders without them.
+    pub fn set_resource_handler(
+        &mut self,
+        handler: Box<dyn FnMut(&ResourceRequest) -> Result<ResourceReply, String>>,
+    ) {
+        self.resource_handler = Some(Rc::new(RefCell::new(handler)));
+    }
+
+    /// Kill the renderer when a limit the browser owns has been crossed;
+    /// `true` when a kill happened (the pump's state is no longer this process).
+
+    /// Kill the renderer when a limit the browser owns has been crossed;
+    /// `true` when a kill happened (the pump's state is no longer this process).
+    pub(crate) fn enforce_limits(&mut self) -> bool {
+        // The borrow ends before the kill: `limit_hit` takes `&mut self`.
+        let breach = self.host.borrow_mut().limit_breach();
+        match breach {
+            Some(reason) => {
+                self.limit_hit(reason);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Kill a renderer whose writes have piled up past the budget: bytes queued
+    /// behind the frame in hand, which is what grows without limit when the peer
+    /// stops. Checked on every pump, so an idle tab — where the hang timeout
+    /// does not apply — is bounded too, and the kill takes the path the shell
+    /// already knows: crash page, then reload.
+
+    /// Kill a renderer whose writes have piled up past the budget: bytes queued
+    /// behind the frame in hand, which is what grows without limit when the peer
+    /// stops. Checked on every pump, so an idle tab — where the hang timeout
+    /// does not apply — is bounded too, and the kill takes the path the shell
+    /// already knows: crash page, then reload.
+    pub(crate) fn check_backlog(&mut self) -> bool {
+        let (pending, budget) = {
+            let host = self.host.borrow();
+            (host.transport.pending_bytes(), host.limits.max_backlog_bytes)
+        };
+        if pending <= budget {
+            return false;
+        }
+        self.limit_hit(format!(
+            "renderer stopped reading ({:.1} MiB of writes waiting for it)",
+            pending as f64 / (1024.0 * 1024.0)
+        ));
+        true
+    }
+
+    /// Whether the renderer has said nothing for its whole hang timeout.
+
+    /// Whether the renderer has said nothing for its whole hang timeout.
+    pub(crate) fn watchdog_expired(&self) -> bool {
+        let host = self.host.borrow();
+        host.last_activity.elapsed() >= host.limits.hang_timeout
+    }
+
+    /// A document the renderer was given is still loading and nothing has come
+    /// back: silence while an answer is owed means the process is stuck. An
+    /// idle tab owes nothing, so it is never killed for being quiet.
+
+    /// A document the renderer was given is still loading and nothing has come
+    /// back: silence while an answer is owed means the process is stuck. An
+    /// idle tab owes nothing, so it is never killed for being quiet.
+    pub(crate) fn check_watchdog(&mut self) -> bool {
+        if !matches!(self.state, SessionState::Loading) || !self.watchdog_expired() {
+            return false;
+        }
+        let silence = self.host.borrow().last_activity.elapsed();
+        self.limit_hit(format!(
+            "renderer stopped responding (nothing for {:.1} s)",
+            silence.as_secs_f32()
+        ));
+        true
+    }
+
+    /// A limit was crossed: this is a crash the browser caused, so it takes the
+    /// same path as a renderer that died — kill, crash page, reload.
+
+    /// A limit was crossed: this is a crash the browser caused, so it takes the
+    /// same path as a renderer that died — kill, crash page, reload.
+    pub(crate) fn limit_hit(&mut self, reason: String) {
+        self.console.push(("error".into(), reason.clone()));
+        let _ = self.host.borrow_mut().kill();
+        self.renderer_died(reason);
+    }
+
+    /// The renderer is gone, unless this session already knows: the first reason
+    /// is the one the user sees, so a limit kill is not relabelled "pipe closed"
+    /// by the next read of the dead process.
+
+    /// The renderer is gone, unless this session already knows: the first reason
+    /// is the one the user sees, so a limit kill is not relabelled "pipe closed"
+    /// by the next read of the dead process.
+    pub(crate) fn renderer_gone(&mut self, reason: String) {
+        if matches!(self.state, SessionState::Crashed(_)) {
+            return;
+        }
+        self.renderer_died(reason);
+    }
+
+}
