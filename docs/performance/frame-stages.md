@@ -1,0 +1,186 @@
+# Frame stages — what one mutation frame costs, per pass
+
+Dated log of `rust/crates/swiftforge-bench/tests/frame_stages.rs`. The test
+renders ten mutation frames per scenario, prints the median of each stage, and
+asserts that a damaged frame is pixel-identical to a full repaint. It measures
+fixtures on the developer machine, not a site and not a browser benchmark: **no
+Speedometer figure comes from this file.**
+
+```sh
+cargo test -p swiftforge-bench --release --test frame_stages -- --nocapture --test-threads=1
+```
+
+The cascade stage is split by `swiftforge-css/src/timing.rs`. That split is **off
+by default**: a normal frame reads one flag per cascade and takes no clock read.
+The test turns it on with `page.set_cascade_timing(true)`, so the `cascade`
+totals below include the extra clock reads and are **not** comparable to a run
+taken without them. Compare the split, not the totals, across passes.
+
+What the parts mean (the counters as they stand today; the first pass below had
+one `setup` counter, which the third pass split in three):
+
+- **tag** — the user agent's presentation for the element's tag.
+- **inh** — copying the inherited properties from the parent.
+- **cus** — copying the parent's custom properties and applying `@property`
+  initial values.
+- **match** — deciding which rules apply to each element.
+- **apply** — writing the winning declarations, inline `style`, keyframes,
+  `var()` resolution and the fallbacks.
+- **css** — `collect_css`, which rebuilds the document's `<style>` text and
+  compares it to the cached sheet. Always measured.
+- **clean** — `cascade` measured on ten further frames with the split **off**,
+  so the column above it carries the counters' own cost. Added in the third
+  pass; absent from earlier sections.
+
+Append a section per pass. Do not rewrite an earlier one.
+
+## 2026-12-10 — fourth pass: custom properties are shared, not copied
+
+Hardware: Apple M4, 10 cores, macOS 27.2.1. Release build. All ten tests passed.
+
+**Change.** `ComputedStyle` now keeps custom properties in a map shared with the
+parent (`Rc<PropMap>`), copied only when an element writes one. Inheriting is a
+reference-count bump instead of a per-element copy of every `--x` on the path.
+The third pass named this as the fix candidate.
+
+| Scenario | cascade | clean | tag | inh | cus | match | apply | css |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| google early | **5.09 ms** | 5.23 | 0.04 | 0.17 | **1.72** | 1.95 | **1.03** | 0.01 |
+| google early 2x | 5.14 | 5.07 | 0.04 | 0.18 | 1.74 | 1.96 | 1.04 | 0.01 |
+| cards | 1.88 | 1.84 | 0.02 | 0.07 | 0.01 | 0.01 | 1.73 | 0.00 |
+| cards 2x | 1.85 | 1.79 | 0.02 | 0.06 | 0.01 | 0.01 | 1.70 | 0.00 |
+| cards early | 2.20 | 1.80 | 0.03 | 0.07 | 0.01 | 0.01 | 2.02 | 0.00 |
+| cards early 2x | 1.87 | 1.93 | 0.02 | 0.06 | 0.01 | 0.01 | 1.72 | 0.00 |
+| cards insert | 1.86 | 1.81 | 0.02 | 0.06 | 0.01 | 0.01 | 1.71 | 0.00 |
+| cards insert 2x | 1.86 | 1.79 | 0.02 | 0.06 | 0.01 | 0.01 | 1.70 | 0.00 |
+| sticky | 0.12 | 0.10 | 0.01 | 0.02 | 0.00 | 0.00 | 0.08 | 0.00 |
+| sticky 2x | 0.12 | 0.10 | 0.01 | 0.01 | 0.00 | 0.00 | 0.08 | 0.00 |
+
+**Finding 1 — a real gain, on the page that had the problem.** `google early`
+cascade: **8.08 to 5.09 ms (−37 %)**; frame total 11.63 to 8.16 ms (−30 %).
+The card grid is unchanged (1.85 to 1.88 ms, inside noise); its custom map is
+empty, so there was nothing to share.
+
+**Finding 2 — the copy fell, and so did the writing.** `cus` went from 3.33 to
+**1.72 ms** and `apply` from 2.00 to **1.03 ms**. The second drop was not the
+target: custom properties no longer sit in the ordinary property map, so every
+hash lookup and insert on that map now does less work.
+
+**Finding 3 — 1.72 ms is still in `cus`, and it is not the copy.** What remains
+is per element: one reference-count bump, plus `Rc::make_mut` copying the shared
+map for each element that declares a custom property while the parent's copy is
+still shared. That second part is not split out yet; no figure is claimed for it.
+
+**Behaviour.** Unchanged: the full workspace suite passed (302 suites, exit 0),
+including the `var()` tests, and `cascade::tests::
+a_child_without_custom_properties_shares_the_parents_map` pins that a child that
+declares none shares the parent's map by reference.
+
+**Claim limit.** One machine, one fixture, ten frames per scenario, medians. The
+absolute numbers move by 0.1 to 0.3 ms between passes; the `google early` drop is
+about ten times that, so it is the change, not the machine.
+
+## 2026-12-10 — third pass: custom properties are the whole setup, and the clocks are free
+
+Hardware: Apple M4, 10 cores, macOS 27.2.1. Release build. All ten tests passed.
+
+`cascade` is now printed twice: with the split on, then `clean` with it off.
+`tag`/`inh`/`cus` replace the single `setup` counter.
+
+| Scenario | cascade | clean | tag | inh | cus | match | apply | css |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| google early | 7.69 ms | 7.96 | 0.04 | 0.17 | **3.33** | 1.97 | 2.00 | 0.01 |
+| google early 2x | 7.73 | 7.85 | 0.04 | 0.16 | **3.34** | 2.01 | 1.99 | 0.01 |
+| cards | 1.85 | 1.89 | 0.02 | 0.06 | 0.01 | 0.01 | 1.71 | 0.00 |
+| cards 2x | 1.81 | 1.76 | 0.02 | 0.05 | 0.01 | 0.01 | 1.67 | 0.00 |
+| cards early | 2.27 | 1.80 | 0.02 | 0.07 | 0.01 | 0.01 | 2.08 | 0.00 |
+| cards early 2x | 1.83 | 1.78 | 0.02 | 0.06 | 0.01 | 0.01 | 1.69 | 0.00 |
+| cards insert | 1.80 | 1.86 | 0.02 | 0.06 | 0.01 | 0.01 | 1.66 | 0.00 |
+| cards insert 2x | 1.80 | 1.88 | 0.02 | 0.06 | 0.01 | 0.01 | 1.66 | 0.00 |
+| sticky | 0.11 | 0.10 | 0.00 | 0.01 | 0.00 | 0.00 | 0.08 | 0.00 |
+| sticky 2x | 0.11 | 0.10 | 0.00 | 0.01 | 0.00 | 0.00 | 0.08 | 0.00 |
+
+**Finding 1 — the clocks are free in practice.** `clean` is not lower than the
+instrumented column: 7.96 against 7.69 ms on Google, 1.89 against 1.85 on the
+card grid. Both differences are inside the run-to-run spread of a ten-frame
+median, so the instrumentation's own cost is below the noise floor. The `cascade`
+rise seen between the first and second pass (7.55 to 8.2 ms) was **machine
+noise, not the counters**, and is retracted here.
+
+**Finding 2 — custom properties are the whole setup.** Of the 3.54 ms the three
+setup counters total on Google (0.04 + 0.17 + 3.33), the custom-property copy is
+**3.33 ms, 43 % of the cascade stage**. Tag defaults and inheritance together
+are 0.21 ms. The card grid has almost no custom properties and shows the same
+shape from the other side: its `cus` is 0.01 ms.
+
+**What the code does to earn that.** For every element, the custom-property loop
+walks the parent's whole `HashMap<String, Value>`, skips every key that does not
+start with `--`, then copies each surviving entry into the child with a newly
+allocated key `String` and a cloned value. A page with a design-token theme puts
+tens of custom properties on the root, so its whole tree pays for them on every
+frame.
+
+**Next.** The fix candidate is to carry the custom properties in one shared,
+copy-on-write map per subtree instead of copying them per element, or to copy
+only the names the stylesheet's `var()` references can read. Neither is written
+yet, and no figure is claimed for either.
+
+## 2026-12-10 — the setup counter: the pre-match half is the cost
+
+Hardware: Apple M4, 10 cores, macOS 27.2.1. Release build. All ten tests passed.
+
+| Scenario | cascade | setup | match | apply | css | sum | rest |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| google early | 8.08 ms | **3.68** | 2.11 | 2.10 | 0.01 | 7.90 | 0.18 |
+| google early 2x | 8.14 | 3.66 | 2.14 | 2.14 | 0.02 | 7.96 | 0.18 |
+| cards | 1.80 | 0.07 | 0.01 | 1.69 | 0.00 | 1.77 | 0.03 |
+| cards 2x | 1.80 | 0.07 | 0.01 | 1.68 | 0.00 | 1.76 | 0.04 |
+| cards early | 1.96 | 0.08 | 0.01 | 1.84 | 0.00 | 1.93 | 0.03 |
+| cards early 2x | 1.81 | 0.08 | 0.01 | 1.69 | 0.00 | 1.78 | 0.03 |
+| cards insert | 1.82 | 0.07 | 0.01 | 1.70 | 0.00 | 1.78 | 0.04 |
+| cards insert 2x | 1.83 | 0.07 | 0.01 | 1.72 | 0.00 | 1.80 | 0.03 |
+| sticky | 0.10 | 0.02 | 0.00 | 0.08 | 0.00 | 0.10 | 0.00 |
+| sticky 2x | 0.11 | 0.02 | 0.00 | 0.08 | 0.00 | 0.10 | 0.01 |
+
+**Finding.** On the real Google fixture (287 KB of markup, 585 elements, 89.6 KB
+of CSS in 46 `<style>` blocks, about 1 232 rules) the pre-match setup takes
+**3.68 ms of 8.08 ms — 46 % of the cascade stage**. Selector matching and
+declaration writing are equal at about 2.1 ms each. `collect_css` is 0.01 ms, so
+it is not a cost. The same split, same fixture, without the setup counter, put
+2.18 + 2.17 + 0.01 ms inside an 8.39 ms stage and left 4.03 ms unexplained; that
+unexplained time is this setup.
+
+**Not measured yet.** How much of the 3.68 ms is tag defaults, how much is
+inheritance, and how much is copying the parent's custom properties. The next
+counter splits those three.
+
+**What looks expensive, from the code.** The setup is per element and it clones
+strings: inherited values are cloned per node, and every custom property of the
+parent is copied into the child through a `HashMap<String, Value>`, which
+allocates a key `String` and clones the value for each one.
+
+## 2026-12-10 — match/apply split, and collect_css ruled out
+
+Hardware: Apple M4, 10 cores, macOS 27.2.1. Release build. All ten tests passed.
+
+| Scenario | cascade | match | apply | css |
+|---|---:|---:|---:|---:|
+| google early | 8.39 ms | 2.18 | 2.17 | 0.01 |
+| google early 2x | 8.31 | 2.15 | 2.12 | 0.02 |
+| cards | 1.84 | 0.01 | 1.73 | 0.00 |
+| sticky | 0.11 | 0.00 | 0.08 | 0.00 |
+
+**Finding.** On the card grid the matching is free (0.01 ms) and the declaration
+writing is the stage. On the Google fixture the two halves are equal, and 48 % of
+the stage is in neither: it is the setup, named by the pass above. `collect_css`
+costs 10 to 20 microseconds on 89.6 KB, so the rebuild-and-compare step is not
+worth optimizing.
+
+## A rejected change, same day
+
+Caching the rule index in `Stylesheet` (one build per sheet instead of per frame)
+was measured and **did not help**: `google early` cascade went from 7.55 ms to
+7.55 ms and the card grid stayed at 1.76 ms. The change was reverted; the
+measurement is kept here so nobody rebuilds it. The dead `rule_order` list it was
+bundled with — a per-rule specificity vector computed every frame and never read
+— was removed and stays removed.

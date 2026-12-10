@@ -13,13 +13,17 @@ mod selector;
 mod selector_state;
 mod stylesheet;
 pub mod supports;
+mod timing;
 mod tokenizer;
+mod ua_defaults;
 mod value;
 
 pub use cascade::{
     cascade, cascade_with_container, cascade_with_media, cascade_with_viewport, set_anim_time,
     set_inline_styles, ComputedStyle,
 };
+pub use timing::{last_split_ms as last_cascade_split_ms, CascadeSplit};
+pub use timing::set_enabled as set_cascade_timing_enabled;
 pub use gradient::{Gradient, GradientKind};
 pub use parser::{
     media_query_matches, parse_container_query, parse_inline_style, parse_selector,

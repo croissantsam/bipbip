@@ -34,6 +34,7 @@ use crate::selector::Selector;
 use crate::stylesheet::{
     ContainerQuery, ContainerSize, Declaration, MediaContext, Stylesheet,
 };
+use crate::ua_defaults::apply_tag_defaults;
 use std::cell::Cell;
 
 thread_local! {
@@ -73,19 +74,31 @@ const INHERITED: &[&str] = &[
     "text-transform",
 ];
 
-/// Computed style for one element: a property map.
+/// Computed style for one element: an ordinary property map and the custom
+/// properties (`--x`) inherited along its path.
+///
+/// The custom map is shared with the parent. A subtree that declares no custom
+/// property therefore copies nothing — inheriting is a reference-count bump —
+/// and the first declaration on a path copies the map once, on write. Copying
+/// every custom property into every element was 3.3 ms of an 8 ms cascade on a
+/// themed page (`docs/performance/frame-stages.md`, 2026-12-10).
 #[derive(Debug, Clone, Default)]
 pub struct ComputedStyle {
     props: PropMap,
+    custom: std::rc::Rc<PropMap>,
 }
 
 impl ComputedStyle {
     pub fn get(&self, name: &str) -> Option<&Value> {
-        self.props.get(name)
+        if name.starts_with("--") {
+            self.custom.get(name)
+        } else {
+            self.props.get(name)
+        }
     }
 
     pub fn get_ident(&self, name: &str) -> Option<&str> {
-        match self.props.get(name) {
+        match self.get(name) {
             Some(Value::Ident(s)) => Some(s),
             _ => None,
         }
@@ -100,13 +113,27 @@ impl ComputedStyle {
     }
 
     pub fn set(&mut self, name: &str, value: Value) {
-        self.props.insert(name.to_string(), value);
+        if name.starts_with("--") {
+            std::rc::Rc::make_mut(&mut self.custom).insert(name.to_string(), value);
+        } else {
+            self.props.insert(name.to_string(), value);
+        }
+    }
+
+    /// Take the parent's custom properties. Shared, not copied: a node that
+    /// declares none keeps the parent's map by reference.
+    fn inherit_custom(&mut self, parent: &ComputedStyle) {
+        self.custom = std::rc::Rc::clone(&parent.custom);
     }
 
     /// Remove a property, so whatever stands behind it applies: a tag default, an
     /// inherited value on the next cascade, or nothing at all.
     pub fn remove(&mut self, name: &str) {
-        self.props.remove(name);
+        if name.starts_with("--") {
+            std::rc::Rc::make_mut(&mut self.custom).remove(name);
+        } else {
+            self.props.remove(name);
+        }
     }
 
     /// Resolve `var(--name, fallback)` references against custom properties on
@@ -134,7 +161,7 @@ impl ComputedStyle {
                 continue;
             }
             let text = value_to_css(&val);
-            let replaced = substitute_vars(&text, &self.props, 0);
+            let replaced = substitute_vars(&text, &self.custom, 0);
             match crate::value::parse_value(&replaced) {
                 Some(Value::Var(..)) | None => {
                     self.props.remove(&key);
@@ -147,7 +174,7 @@ impl ComputedStyle {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.props.is_empty()
+        self.props.is_empty() && self.custom.is_empty()
     }
 }
 
@@ -194,31 +221,19 @@ pub fn cascade_with_container(
     containers: &HashMap<NodeId, ContainerSize>,
 ) -> HashMap<NodeId, ComputedStyle> {
     let mut out: HashMap<NodeId, ComputedStyle> = HashMap::new();
-    // Precompute each rule's specificity once.
-    let rule_order: Vec<(usize, (u32, u32, u32))> = sheet
-        .rules
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            let spec = r
-                .selectors
-                .iter()
-                .map(|s| s.specificity())
-                .max()
-                .unwrap_or((0, 0, 0));
-            (i, spec)
-        })
-        .collect();
-
     // M8 optimization: index rule indices by the subject compound's tag.
     // A rule whose subject requires a specific tag can only match that tag;
     // rules with no tag requirement go in the wildcard bucket. This avoids
     // testing every rule against every element while preserving results.
     let index = RuleIndex::build(sheet);
-
+    // The two halves of the walk are timed only when a caller asked for the
+    // split; see `timing.rs`. One flag read per cascade, no clock otherwise.
+    let timing = crate::timing::enabled();
+    crate::timing::reset();
     compute_subtree(
-        doc, doc.root(), sheet, &rule_order, None, &mut out, media, &index, containers,
+        doc, doc.root(), sheet, None, &mut out, media, &index, containers, timing,
     );
+    crate::timing::finish();
     out
 }
 
@@ -291,13 +306,15 @@ fn compute_subtree(
     doc: &Document,
     id: NodeId,
     sheet: &Stylesheet,
-    rule_order: &[(usize, (u32, u32, u32))],
     parent: Option<&ComputedStyle>,
     out: &mut HashMap<NodeId, ComputedStyle>,
     media: &MediaContext,
     index: &RuleIndex,
     containers: &HashMap<NodeId, ContainerSize>,
+    timing: bool,
 ) {
+    // Three setup segments, each timed only when the split was asked for.
+    let tag_clock = timing.then(std::time::Instant::now);
     let mut style = ComputedStyle::default();
 
     // The user agent's presentation comes first: an author rule overrides it,
@@ -306,6 +323,8 @@ fn compute_subtree(
     // from the body and every heading renders at body size.
     apply_tag_defaults(doc, id, &mut style);
 
+    let tag_ns = tag_clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
+    let inherit_clock = timing.then(std::time::Instant::now);
     // Start from inherited properties. Only a property nobody set yet inherits:
     // overwriting would replace the user agent's heading size with the body's.
     if let Some(p) = parent {
@@ -316,16 +335,22 @@ fn compute_subtree(
                 }
             }
         }
-        // Custom properties (--*) inherit too, unless `@property` registered
-        // one with `inherits: false`: that property starts fresh here.
-        for (k, v) in p.props.iter() {
-            if !k.starts_with("--") {
-                continue;
+    }
+
+    let inherit_ns = inherit_clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
+    let custom_clock = timing.then(std::time::Instant::now);
+    // Custom properties (--*) inherit too: the map is shared with the parent, not
+    // copied. A registered property with `inherits: false` must not reach the
+    // child, so a sheet that registers any pays a removal here. Most sheets
+    // register none, and then this costs one comparison per element.
+    if let Some(p) = parent {
+        style.inherit_custom(p);
+        if !sheet.properties.is_empty() {
+            for (name, reg) in sheet.properties.iter() {
+                if !reg.inherits && style.custom.contains_key(name) {
+                    std::rc::Rc::make_mut(&mut style.custom).remove(name);
+                }
             }
-            if sheet.properties.get(k).is_some_and(|reg| !reg.inherits) {
-                continue;
-            }
-            style.set(k, v.clone());
         }
     }
 
@@ -343,10 +368,15 @@ fn compute_subtree(
         }
     }
 
+    let custom_ns = custom_clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
     // Match rules into an ordered list of (rule, specificity, pseudo), then
     // apply their declarations twice: normal first, `!important` after, so
     // important declarations win regardless of specificity. This replaces a
     // per-declaration String allocation and a per-element sort.
+    //
+    // Clock reads per element, only when the split was asked for: a normal
+    // frame reads one flag and takes no clock read at all.
+    let match_started = timing.then(std::time::Instant::now);
     let mut matched: Vec<(usize, (u32, u32, u32), u8)> = Vec::new();
     let subject_tag = doc.node(id).tag();
     let subject_id = doc.node(id).attributes().get("id");
@@ -400,6 +430,8 @@ fn compute_subtree(
             }
         }
     }
+    let match_ns = match_started.map_or(0, |t| t.elapsed().as_nanos() as u64);
+    let apply_started = timing.then(std::time::Instant::now);
     // Normal declarations: an unlayered rule (`layer == u32::MAX`) beats every
     // layer, a later layer beats an earlier one, then specificity and source
     // order decide inside what is left.
@@ -511,10 +543,14 @@ fn compute_subtree(
     // shows while the font is still missing.
     crate::fonts::drop_unloaded_font_family(&mut style, sheet);
 
+    let apply_ns = apply_started.map_or(0, |t| t.elapsed().as_nanos() as u64);
+    if timing {
+        crate::timing::add(match_ns, apply_ns, tag_ns, inherit_ns, custom_ns);
+    }
     for &child in doc.node(id).children() {
         if doc.node(child).kind() == NodeKind::Element {
             compute_subtree(
-                doc, child, sheet, rule_order, Some(&style), out, media, index, containers,
+                doc, child, sheet, Some(&style), out, media, index, containers, timing,
             );
         }
     }
@@ -637,51 +673,6 @@ fn expand_box_shorthand(style: &mut ComputedStyle, name: &str, value: &Value) {
     style.set(&format!("{name}-left"), left);
 }
 
-fn apply_tag_defaults(doc: &Document, id: NodeId, style: &mut ComputedStyle) {
-    let tag = match doc.node(id).tag() {
-        Some(t) => t,
-        None => return,
-    };
-    let default_display = match tag {
-        // The table model: rows of cells, with header/footer groups as
-        // transparent containers. `col`/`colgroup` paint nothing.
-        "table" => "table",
-        "thead" | "tbody" | "tfoot" => "table-row-group",
-        "tr" => "table-row",
-        "td" | "th" => "table-cell",
-        "caption" => "table-caption",
-        "colgroup" | "col" => "none",
-        "html" | "body" | "div" | "p" | "section" | "article" | "header" | "footer" | "nav"
-        | "main" | "aside" | "ul" | "ol" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-        | "blockquote" | "pre" | "form" | "fieldset" | "figure" | "figcaption" => "block",
-        "span" | "a" | "em" | "strong" | "b" | "i" => "inline",
-        _ => "inline",
-    };
-    if style.get("display").is_none() {
-        style.set("display", Value::Ident(default_display.to_string()));
-    }
-    // Heading sizes, as a multiple of the 16px root the engine resolves `em`
-    // against: 32px for an `h1` down to 10.72px for an `h6`.
-    let default_font = match tag {
-        "h1" => Some(2.0),
-        "h2" => Some(1.5),
-        "h3" => Some(1.17),
-        "h4" => Some(1.0),
-        "h5" => Some(0.83),
-        "h6" => Some(0.67),
-        _ => None,
-    };
-    if let Some(scale) = default_font {
-        if style.get("font-size").is_none() {
-            style.set(
-                "font-size",
-                Value::Length(scale, crate::value::LengthUnit::Em),
-            );
-        }
-    }
-    apply_ua_margins(tag, style);
-}
-
 /// What text falls back to when neither the author nor the parent set it: black
 /// at 16px. This runs after the rules and after inheritance, because `color`
 /// and `font-size` inherit and an inherited value beats the fallback.
@@ -702,51 +693,6 @@ fn apply_text_fallback(style: &mut ComputedStyle) {
 /// paragraphs sit flush against each other, and every block on the page moves.
 /// A side the author set keeps the author's value. `em` is resolved in layout
 /// against the element's own font size, so a heading's margin scales with it.
-fn apply_ua_margins(tag: &str, style: &mut ComputedStyle) {
-    let em = |v: f32| Value::Length(v, crate::value::LengthUnit::Em);
-    let px = |v: f32| Value::Length(v, crate::value::LengthUnit::Px);
-    let auto = || Value::Ident("auto".to_string());
-    let (top, right, bottom, left) = match tag {
-        // The gutter a viewport keeps around the page.
-        "body" => (px(8.0), px(8.0), px(8.0), px(8.0)),
-        // One line of space above and below.
-        "p" | "dl" | "pre" | "figure" | "blockquote" | "fieldset" => {
-            (em(1.0), em(0.0), em(1.0), em(0.0))
-        }
-        // A heading's margin is a fraction of its own, larger font size.
-        "h1" => (em(0.67), em(0.0), em(0.67), em(0.0)),
-        "h2" => (em(0.83), em(0.0), em(0.83), em(0.0)),
-        "h3" => (em(1.0), em(0.0), em(1.0), em(0.0)),
-        "h4" => (em(1.33), em(0.0), em(1.33), em(0.0)),
-        "h5" => (em(1.67), em(0.0), em(1.67), em(0.0)),
-        "h6" => (em(2.33), em(0.0), em(2.33), em(0.0)),
-        // A list indents its markers with padding, and carries one line above
-        // and below like a paragraph.
-        "ul" | "ol" | "menu" => (em(1.0), em(0.0), em(1.0), em(0.0)),
-        // A description's value sits under its term.
-        "dd" => (em(0.0), em(0.0), em(0.0), px(40.0)),
-        // A rule is centred and takes half a line on each side.
-        "hr" => (em(0.5), auto(), em(0.5), auto()),
-        _ => return,
-    };
-    for (side, value) in [
-        ("top", top),
-        ("right", right),
-        ("bottom", bottom),
-        ("left", left),
-    ] {
-        style.set(&format!("margin-{side}"), value);
-    }
-    if matches!(tag, "ul" | "ol" | "menu")
-        && style.get("padding").is_none()
-        && style.get("padding-left").is_none()
-        && style.get("padding-inline").is_none()
-        && style.get("padding-inline-start").is_none()
-    {
-        style.set("padding-left", px(40.0));
-    }
-}
-
 /// Serialize a value back to CSS text (used for var() substitution).
 pub(crate) fn value_to_css(v: &Value) -> String {
     match v {
@@ -991,5 +937,39 @@ fn interp_value(a: &Value, b: &Value, f: f32) -> Value {
             }
             if f >= 1.0 { b.clone() } else { a.clone() }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Why: copying every custom property into every element cost 3.3 ms of an
+    /// 8 ms cascade on a themed page. A child that declares none must share the
+    /// parent's map by reference, and must still see the values.
+    #[test]
+    fn a_child_without_custom_properties_shares_the_parents_map() {
+        let doc = swiftforge_html::parse("<div class='outer'><p>x</p></div>");
+        let sheet = crate::parser::parse_stylesheet(
+            ".outer { --brand: red; color: var(--brand) } p { color: var(--brand) }",
+        );
+        let styles = cascade(&doc, &sheet);
+        let outer = doc
+            .descendants(doc.root())
+            .into_iter()
+            .find(|&i| doc.node(i).attributes().get("class") == Some("outer"))
+            .expect("the .outer div");
+        let child = doc
+            .descendants(outer)
+            .into_iter()
+            .find(|&i| doc.node(i).tag() == Some("p"))
+            .expect("the paragraph");
+        let parent_style = styles.get(&outer).expect("the parent style");
+        let child_style = styles.get(&child).expect("the child style");
+        assert!(
+            std::rc::Rc::ptr_eq(&parent_style.custom, &child_style.custom),
+            "the child copied the custom-property map"
+        );
+        assert_eq!(child_style.get("--brand"), parent_style.get("--brand"));
     }
 }

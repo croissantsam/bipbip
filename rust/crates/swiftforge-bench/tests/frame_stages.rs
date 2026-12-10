@@ -173,6 +173,12 @@ fn damaged_equals_full(page: &mut InteractivePage, label: &str, tick: &str) {
     );
 }
 
+/// Median of a sample, sorted in place. The frame medians use it too.
+fn median_f64(values: &mut [f64]) -> f64 {
+    values.sort_by(|a, b| a.partial_cmp(b).expect("finite timings"));
+    values[values.len() / 2]
+}
+
 /// Where the changed op is expected to sit in paint order.
 #[derive(Clone, Copy)]
 enum Position {
@@ -188,6 +194,9 @@ enum Position {
 
 fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, position: Position) {
     page.set_device_scale(scale);
+    // Ask the cascade for its match/apply split. Off by default in the engine,
+    // so this is the only place that pays for the two extra clock reads.
+    page.set_cascade_timing(true);
     // Warm-up: the stylesheet cache and the image cache are cold on frame one.
     let _ = page.render();
     page.run_script(tick).expect("the tick box");
@@ -242,6 +251,19 @@ fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, posit
         ),
         Position::Anywhere => {}
     }
+    // The same frames with the split off: `cascade` then carries no clock read
+    // from the cascade, so the gap to the number above is what the
+    // instrumentation costs. The push is read after each frame renders.
+    page.set_cascade_timing(false);
+    let mut clean: Vec<f64> = Vec::with_capacity(FRAMES);
+    for _ in 0..FRAMES {
+        page.run_script(tick).expect("the tick box");
+        let _ = page.render();
+        clean.push(page.last_frame_stages().cascade);
+    }
+    page.set_cascade_timing(true);
+    let cascade_clean = median_f64(&mut clean);
+
     let canvas = page.canvas().expect("a rendered frame");
     let (cw, ch) = (canvas.width, canvas.height);
     let damage = page
@@ -259,13 +281,23 @@ fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, posit
         values[values.len() / 2]
     };
     let cascade = median(|s| s.cascade);
+    // The two halves of the cascade: which rules applied, then writing them.
+    let c_match = median(|s| s.cascade_match);
+    let c_apply = median(|s| s.cascade_apply);
+    // The three setup segments, then the CSS collection, inside the stage too.
+    let c_tag = median(|s| s.cascade_tag);
+    let c_inherit = median(|s| s.cascade_inherit);
+    let c_custom = median(|s| s.cascade_custom);
+    let c_css = median(|s| s.cascade_css);
     let layout = median(|s| s.layout);
     let display = median(|s| s.display);
     let raster = median(|s| s.raster);
     let total = cascade + layout + display + raster;
     assert!(total > 0.0, "{label}: the stage marks must measure something");
     println!(
-        "{label:16} n={FRAMES} cascade {cascade:6.2} ms ({:3.0}%) | layout {layout:5.2} ms ({:3.0}%) | \
+        "{label:16} n={FRAMES} cascade {cascade:6.2} ms ({:3.0}%) [clean {cascade_clean:5.2}] \
+         [tag {c_tag:5.2} + inh {c_inherit:5.2} + cus {c_custom:5.2} + match {c_match:5.2} \
+         + apply {c_apply:5.2} + css {c_css:5.2}] | layout {layout:5.2} ms ({:3.0}%) | \
          display {display:5.2} ms ({:3.0}%) | raster {raster:6.2} ms ({:3.0}%) | total {total:6.2} ms | \
          damage {:.0}x{:.0} px",
         100.0 * cascade / total,

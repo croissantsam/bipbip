@@ -84,6 +84,22 @@ const MAX_FRAME_DEPTH: usize = 4;
 pub struct FrameStages {
     /// Collecting and parsing the CSS, then the cascade over every node.
     pub cascade: f64,
+    /// How much of `cascade` went to selector matching.
+    pub cascade_match: f64,
+    /// How much of `cascade` went to writing declarations.
+    pub cascade_apply: f64,
+    /// How much of `cascade` went to the user agent's tag defaults.
+    pub cascade_tag: f64,
+    /// How much of `cascade` went to copying the inherited properties.
+    pub cascade_inherit: f64,
+    /// How much of `cascade` went to the parent's custom properties and the
+    /// `@property` initial values.
+    pub cascade_custom: f64,
+    /// How much of `cascade` went to collecting the document's `<style>` text
+    /// and comparing it to the cached sheet. The other five cascade counters
+    /// are zero unless a caller turned the split on; this one is always
+    /// measured.
+    pub cascade_css: f64,
     /// Layout, the intrinsic `<img>` sizes, inline `<svg>` and the observer
     /// snapshot.
     pub layout: f64,

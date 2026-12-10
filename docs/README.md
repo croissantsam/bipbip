@@ -47,6 +47,9 @@ first.
 
 - `performance/speedometer.md` — the measurement protocol and the anti-cheating
   policy.
+- `performance/frame-stages.md` — dated runs of the frame-stage test: what a
+  mutation frame costs in cascade (setup, match, apply, CSS), layout, display
+  and raster. Log; append only.
 - `performance/speedometer-run.md` — dated run reports, one section per pass.
   That file is a log: the block under the title states the current state (14 of
   20 suites answer OK, 6 fail on an uncaught page error of their own,

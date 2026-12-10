@@ -25,6 +25,15 @@ impl InteractivePage {
     pub fn last_frame_stages(&self) -> FrameStages {
         self.frame_stages
     }
+
+    /// Turn the cascade's match/apply split on for this thread.
+    ///
+    /// Off by default: a normal frame takes no clock read in the cascade and
+    /// reports both counters as zero. Only a measurement host (the frame-stage
+    /// test) should turn it on.
+    pub fn set_cascade_timing(&self, on: bool) {
+        swiftforge_css::set_cascade_timing_enabled(on);
+    }
     /// The device-pixel region the last render actually repainted.
     ///
     /// `None` means the frame took the full path (first frame, resize, zoom, a
@@ -60,7 +69,13 @@ impl InteractivePage {
         // `style-src` without `'unsafe-inline'` suppresses `style` attributes;
         // `<style>` elements are skipped by `collect_css`.
         swiftforge_css::set_inline_styles(self.inline_styles_allowed());
+        // Collecting the `<style>` text rebuilds the whole document's CSS on
+        // every frame. It sits inside the cascade stage, so it is measured
+        // separately: two clock reads a frame, and the question is whether this
+        // is where the stage's unexplained time goes.
+        let css_started = std::time::Instant::now();
         let css = self.collect_css();
+        let cascade_css = css_started.elapsed().as_secs_f64() * 1000.0;
         let sheet = match self.sheet_cache.take() {
             Some((text, sheet)) if text == css => sheet,
             _ => parse_stylesheet(&css),
@@ -72,6 +87,11 @@ impl InteractivePage {
             let d = self.dom.borrow();
             swiftforge_css::cascade_with_media(&d, &sheet, &media)
         };
+        // Where the cascade just paid: setup, matching, or writing.
+        let split = swiftforge_css::last_cascade_split_ms();
+        let (cascade_match, cascade_apply) = (split.matching, split.applying);
+        let (cascade_tag, cascade_inherit, cascade_custom) =
+            (split.tag_defaults, split.inheritance, split.custom_properties);
         // The canvas takes the root element's background, or the body's when the
         // root has none. A browser paints it over the whole viewport, so a body
         // shorter than the window does not leave white under its content.
@@ -246,6 +266,12 @@ impl InteractivePage {
             self.last_canvas_scroll = 0.0;
             self.frame_stages = FrameStages {
                 cascade: ms(marks[0], marks[1]),
+                cascade_match,
+                cascade_apply,
+                cascade_tag,
+                cascade_inherit,
+                cascade_custom,
+                cascade_css,
                 layout: ms(marks[1], marks[2]),
                 display: ms(marks[2], marks[3]),
                 raster: ms(marks[3], std::time::Instant::now()),
@@ -265,6 +291,12 @@ impl InteractivePage {
         let raster = self.frame_stages.raster;
         self.frame_stages = FrameStages {
             cascade: ms(marks[0], marks[1]),
+            cascade_match,
+            cascade_apply,
+            cascade_tag,
+            cascade_inherit,
+            cascade_custom,
+            cascade_css,
             layout: ms(marks[1], marks[2]),
             display: ms(marks[2], marks[3]),
             raster,
