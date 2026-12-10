@@ -16,7 +16,7 @@ use std::rc::Rc;
 use swiftforge_js::{Function, Interpreter, Value};
 use swiftforge_origin::Origin;
 
-use crate::context::WebState;
+use crate::HostRef;
 
 use super::database::meta_options;
 use super::request::{self, Listeners};
@@ -24,7 +24,7 @@ use super::{keys, meta_get, meta_put, require_origin, with_store, Transaction};
 
 /// One object store handle, or an index over it.
 pub(crate) struct Store {
-    pub(crate) state: Rc<WebState>,
+    pub(crate) state: HostRef,
     pub(crate) database: String,
     pub(crate) name: String,
     pub(crate) key_path: String,
@@ -227,7 +227,7 @@ fn begin(store: &Store, source: &Value) -> (Value, Listeners, Done) {
 }
 
 fn succeed(
-    state: &Rc<WebState>,
+    state: &HostRef,
     request: &Value,
     listeners: &Listeners,
     done: Done,
@@ -240,7 +240,7 @@ fn succeed(
 }
 
 fn fail(
-    state: &Rc<WebState>,
+    state: &HostRef,
     request: &Value,
     listeners: &Listeners,
     done: Done,
@@ -258,7 +258,7 @@ fn fail(
 /// Answer a request with a refusal, choosing the error name from the message the
 /// store gave (`QuotaExceededError`, `DataError`, …).
 fn refuse(
-    state: &Rc<WebState>,
+    state: &HostRef,
     request: &Value,
     listeners: &Listeners,
     done: Done,
@@ -274,7 +274,7 @@ fn refuse(
 
 /// The origin this call belongs to, or the refusal a request should carry.
 fn origin_or_refuse(
-    state: &Rc<WebState>,
+    state: &HostRef,
     request: &Value,
     listeners: &Listeners,
     done: &Done,
@@ -606,7 +606,7 @@ fn count(it: &mut Interpreter, store: &Rc<Store>, source: &Value, query: Option<
 
 /// The cursor at `position` of `rows`, or `null` past the end.
 fn cursor(
-    state: &Rc<WebState>,
+    state: &HostRef,
     source: &Value,
     request: &Value,
     listeners: &Listeners,
@@ -658,7 +658,7 @@ fn args_step(_method: &str, step: usize) -> usize {
 
 /// Fire the cursor at `position` on `request`.
 fn fire_cursor(
-    state: &Rc<WebState>,
+    state: &HostRef,
     request: &Value,
     listeners: &Listeners,
     rows: &Rc<Vec<(String, Value)>>,

@@ -14,8 +14,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::canvas::{native, CanvasSurface};
-use super::*;
+use crate::{native, CanvasSurface};
+use crate::*;
 
 mod draw;
 mod shader;
@@ -72,7 +72,7 @@ fn location(v: &Value) -> Option<(u32, String)> {
 
 /// The WebGL context for one `<canvas>` element. One per element, like the 2D
 /// context: a second `getContext("webgl")` answers the same object.
-pub(crate) fn context_webgl(canvas: Value, surface: Rc<RefCell<CanvasSurface>>) -> Value {
+pub fn context_webgl(canvas: Value, surface: Rc<RefCell<CanvasSurface>>) -> Value {
     let obj = Rc::new(RefCell::new(Object::new("WebGLRenderingContext")));
     let value = Value::Object(obj.clone());
     let state = Rc::new(RefCell::new(GlState::new(surface)));

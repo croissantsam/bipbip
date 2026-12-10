@@ -25,5 +25,5 @@ pub use runtime::bytecode;
 pub use runtime::{Context, Interpreter, ListenerSpec, Profile, notify_mutation, take_pending_mutation_callbacks, take_observer_records};
 /// The container accounting and the cycle collector behind it (see
 /// `docs/decisions/0042-garbage-collection.md`).
-pub use runtime::gc::{collect as collect_garbage, stats as gc_stats, GcStats};
+pub use runtime::gc::{collect as collect_garbage, function as gc_function, stats as gc_stats, GcStats};
 pub use value::{Function, Object, PropertyKey, Value};

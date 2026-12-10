@@ -3,7 +3,7 @@
 
 use tiny_skia::{IntSize, Pixmap};
 
-use super::*;
+use crate::*;
 
 /// A colour as straight RGBA, 0–255 plus 0–1 alpha.
 /// `toDataURL`: the element's surface as a `data:` URL.
@@ -12,7 +12,7 @@ use super::*;
 /// it here would borrow the same `Document` twice and panic. PNG is the format
 /// the engine writes; a `type` it does not encode falls back to PNG instead of
 /// failing, which the spec allows the user agent to do.
-pub(crate) fn data_url(
+pub fn data_url(
     canvases: &SharedCanvases,
     doc_key: usize,
     node: NodeId,
@@ -111,10 +111,9 @@ pub(super) fn read_image_data(v: &Value) -> Option<(u32, u32, Vec<u8>)> {
 pub(super) fn source_pixels(
     src: &Value,
     canvases: &SharedCanvases,
-    docs: &DocRegistry,
+    nodes: &dyn NodeAccess,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    if let Some(node) = unwrap_node(src) {
-        let doc_key = unwrap_doc_key(src);
+    if let Some((doc_key, node)) = nodes.wrapped(src) {
         // A canvas: its own surface. The registry borrow is released before the
         // snapshot is taken, so a source that is the destination cannot clash.
         let surface = canvases.borrow().get(doc_key, node);
@@ -124,8 +123,7 @@ pub(super) fn source_pixels(
         }
         // An `<img>`: the host decodes the source, or finds it already decoded.
         let source = {
-            let doc = docs.borrow().get(doc_key).cloned()?;
-            drop(docs);
+            let doc = nodes.document(doc_key)?;
             let d = doc.borrow();
             if d.node(node).tag() != Some("img") {
                 return None;

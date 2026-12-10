@@ -1,0 +1,18 @@
+[package]
+name = "swiftforge-indexeddb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_indexeddb"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The JS value model: this crate builds the objects a page calls.
+swiftforge-js = { path = "../swiftforge-js" }
+# The origin partition and the quota, shared with Cache Storage and OPFS.
+swiftforge-origin = { path = "../swiftforge-origin" }

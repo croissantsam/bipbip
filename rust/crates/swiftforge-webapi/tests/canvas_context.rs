@@ -39,8 +39,8 @@ if (!g) { throw new Error('getContext(\"2d\") answered ' + g); }
 if (typeof g.fillRect !== 'function') { throw new Error('fillRect is ' + typeof g.fillRect); }
 if (g.canvas !== c) { throw new Error('the context does not report its canvas'); }
 if (c.getContext('2d') !== g) { throw new Error('a second getContext built another context'); }
-// WebGL answers the clear-only context in `dom::webgl`; its pixels are
-// proven by `swiftforge-page/tests/webgl.rs`.
+// WebGL answers the software subset in `swiftforge-canvas`; its pixels are
+// proven by `swiftforge-webapi/tests/webgl.rs`.
 var gl = c.getContext('webgl');
 if (!gl) { throw new Error('webgl answered ' + gl); }
 if (c.getContext('webgl') !== gl) { throw new Error('a second getContext built another webgl context'); }

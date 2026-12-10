@@ -2017,6 +2017,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftforge-canvas"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-css",
+ "swiftforge-dom",
+ "swiftforge-js",
+ "swiftforge-text",
+ "tiny-skia",
+]
+
+[[package]]
 name = "swiftforge-core"
 version = "0.1.0"
 dependencies = [
@@ -2074,6 +2085,14 @@ name = "swiftforge-html"
 version = "0.1.0"
 dependencies = [
  "swiftforge-dom",
+]
+
+[[package]]
+name = "swiftforge-indexeddb"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-js",
+ "swiftforge-origin",
 ]
 
 [[package]]
@@ -2224,17 +2243,25 @@ name = "swiftforge-text"
 version = "0.1.0"
 
 [[package]]
+name = "swiftforge-wasm"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-js",
+]
+
+[[package]]
 name = "swiftforge-webapi"
 version = "0.1.0"
 dependencies = [
+ "swiftforge-canvas",
  "swiftforge-css",
  "swiftforge-dom",
  "swiftforge-html",
+ "swiftforge-indexeddb",
  "swiftforge-js",
  "swiftforge-net",
  "swiftforge-origin",
- "swiftforge-text",
- "tiny-skia",
+ "swiftforge-wasm",
  "tracing",
 ]
 

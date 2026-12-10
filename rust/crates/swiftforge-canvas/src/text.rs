@@ -171,7 +171,7 @@ pub(crate) fn draw(
     };
     // A gradient replaces the colour; one with no usable stop paints no ink.
     let shader = match paint.gradient.as_ref() {
-        Some(gradient) => match super::canvas_gradient::shader(gradient, alpha) {
+        Some(gradient) => match crate::gradient::shader(gradient, alpha) {
             Some(shader) => shader,
             None => return false,
         },

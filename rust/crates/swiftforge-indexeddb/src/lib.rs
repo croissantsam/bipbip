@@ -1,8 +1,10 @@
 //! `indexedDB`: databases of records, per origin, behind the shared quota.
 //!
 //! IndexedDB is the storage real applications use (the `idb` wrapper, Dexie, and
-//! every offline-first app), and the engine had none. This module builds the
-//! objects a page calls. The records themselves live in
+//! every offline-first app), and the engine had none. This crate builds the
+//! objects a page calls; the host that owns the document reaches it through the
+//! [`Host`] trait at the bottom of this file, not through its own state type
+//! (ADR 0048). The records themselves live in
 //! [`swiftforge_origin::storage::StorageManager`], which owns the origin
 //! partition, the quota and the "a refused write changes nothing" rule — the
 //! same place Cache Storage and OPFS go through, so one origin can never read
@@ -31,6 +33,9 @@ mod keys;
 mod request;
 mod store;
 
+/// The `indexedDB` object a host installs on its global.
+pub use database::factory;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -40,7 +45,19 @@ use swiftforge_origin::storage::{
 };
 use swiftforge_origin::Origin;
 
-use crate::context::{WebContext, WebState};
+/// What this crate needs from the page that owns it: the origin a call belongs
+/// to, and a way to run a task later. The host owns both (`WebState` in
+/// `swiftforge-webapi`), so this crate never names `WebState` (ADR 0048).
+pub trait Host {
+    /// The origin of the document making the call; `None` before a load.
+    fn origin(&self) -> Option<Origin>;
+    /// Run `callback` as a later task, the task source `setTimeout(…, 0)` uses,
+    /// so an IndexedDB event and a timer keep the order the page sees.
+    fn schedule_task(&self, callback: Value);
+}
+
+/// A page's host, shared by every object this crate builds for it.
+pub type HostRef = Rc<dyn Host>;
 
 /// Where object-store and index metadata lives. A page never sees this name: the
 /// factory refuses to open it, so `@meta` cannot be a page's database.
@@ -77,28 +94,11 @@ pub(crate) fn type_error(message: impl Into<String>) -> swiftforge_js::Error {
 }
 
 /// The origin an IndexedDB call belongs to, or the message a page should see.
-pub(crate) fn require_origin(state: &Rc<WebState>) -> Result<Origin, String> {
-    match state.document_origin.borrow().clone() {
+pub(crate) fn require_origin(state: &HostRef) -> Result<Origin, String> {
+    match state.origin() {
         Some(origin) if !origin.is_opaque() => Ok(origin),
         Some(_) => Err("an opaque origin has no database".to_string()),
         None => Err("no document origin".to_string()),
-    }
-}
-
-impl WebContext {
-    /// Install `indexedDB`, as a global and as a `window` property.
-    pub(crate) fn install_indexed_db(
-        &self,
-        global: &swiftforge_js::runtime::Env,
-        window: &Value,
-    ) {
-        let factory = database::factory(&self.state);
-        global
-            .borrow_mut()
-            .define("indexedDB".to_string(), factory.clone());
-        if let Value::Object(o) = window {
-            o.borrow_mut().set("indexedDB", factory);
-        }
     }
 }
 
@@ -139,7 +139,7 @@ pub(crate) fn parse(it: &mut Interpreter, text: &str) -> Result<Value, String> {
 /// Store one metadata value under `<database>/<key>`.
 pub(crate) fn meta_put(
     it: &mut Interpreter,
-    state: &Rc<WebState>,
+    state: &HostRef,
     database: &str,
     table: &str,
     key: &str,
@@ -158,7 +158,7 @@ pub(crate) fn meta_put(
 /// Read one metadata value.
 pub(crate) fn meta_get(
     it: &mut Interpreter,
-    state: &Rc<WebState>,
+    state: &HostRef,
     database: &str,
     table: &str,
     key: &str,
@@ -171,7 +171,7 @@ pub(crate) fn meta_get(
 
 /// Forget one metadata value. A missing one is not an error: removing a store
 /// that was already gone leaves the same state.
-pub(crate) fn meta_delete(state: &Rc<WebState>, database: &str, table: &str, key: &str) {
+pub(crate) fn meta_delete(state: &HostRef, database: &str, table: &str, key: &str) {
     let Ok(origin) = require_origin(state) else {
         return;
     };
@@ -182,7 +182,7 @@ pub(crate) fn meta_delete(state: &Rc<WebState>, database: &str, table: &str, key
 /// Every metadata value of one database, in key order.
 pub(crate) fn meta_values(
     it: &mut Interpreter,
-    state: &Rc<WebState>,
+    state: &HostRef,
     database: &str,
     table: &str,
 ) -> Vec<Value> {
@@ -200,14 +200,14 @@ pub(crate) fn meta_values(
 /// A transaction: what it is called, how many requests are still in flight, and
 /// where `complete` goes when the last one has run.
 pub(crate) struct Transaction {
-    state: Rc<WebState>,
+    state: HostRef,
     target: RefCell<Option<Value>>,
     listeners: RefCell<Option<request::Listeners>>,
     pending: Cell<u32>,
 }
 
 impl Transaction {
-    pub(crate) fn new(state: Rc<WebState>) -> Rc<Transaction> {
+    pub(crate) fn new(state: HostRef) -> Rc<Transaction> {
         Rc::new(Transaction {
             state,
             target: RefCell::new(None),

@@ -38,6 +38,13 @@ embedded or linked. Speedometer 3.1 is a target, not a source of shortcuts.
    parser, evaluator) instead of appending. Do not grow a file that is already
    over 1000 lines; shrink it over time by moving one responsibility into its own
    module. Splitting must not change behaviour: the tests must pass unchanged.
+7. **A crate owns one family.** The 1000-line rule is per file, so it does not
+   keep a crate small. A crate holds one family, the family its map row names in
+   one line. When a second family appears (a second API surface, a second VM),
+   it gets its own crate and the dependency edge points one way (ADR 0044,
+   ADR 0047). Moving a module inside the catch-all does not answer it. A family
+   that still reads the host state object is debt: the map row names it and an
+   ADR says what move removes it, so it cannot pass as a design choice.
 
 ## Quick start
 
@@ -74,8 +81,11 @@ Cross-cutting test knobs:
 
 | Path | What lives there |
 | --- | --- |
-| `swiftforge-js` | Lexer, parser, AST, tree-walking interpreter, builtins, modules, cycle collector, profiler. Largest crate; start at `rust/crates/swiftforge-js/src/runtime.rs`. |
-| `swiftforge-webapi` | DOM bindings, events, timers, event loop, frames, forms, selection. Start at `rust/crates/swiftforge-webapi/src/context.rs` and `rust/crates/swiftforge-webapi/src/dom/`. |
+| `swiftforge-js` | Lexer, parser, AST, tree-walking interpreter, builtins, modules, cycle collector, profiler. No WebAssembly: that is `swiftforge-wasm`, installed by the host (ADR 0047). Start at `rust/crates/swiftforge-js/src/runtime.rs`. |
+| `swiftforge-wasm` | WebAssembly decoder, instantiator and interpreter. A host module of the engine, not a second runtime: `swiftforge-wasm/src/lib.rs` installs the global into an `Interpreter`. |
+| `swiftforge-webapi` | The page host layer: DOM bindings, events, timers, event loop, frames, forms, observers. Debt (ADR 0047): OPFS, Cache Storage, Web Audio, media elements and selection still live here; each is marked below the map. Start at `rust/crates/swiftforge-webapi/src/context.rs` and `rust/crates/swiftforge-webapi/src/dom/`. |
+| `swiftforge-canvas` | HTML canvas 2D and WebGL 1: the surface registry, the JS context objects, paths, text, gradients and the software triangle fill. `rust/crates/swiftforge-canvas/src/lib.rs` holds the surface and the `NodeAccess` contract. |
+| `swiftforge-indexeddb` | The `indexedDB` binding: factory, databases, object stores, indexes, cursors and requests. It takes the origin and a later task from the host through its own `Host` trait (ADR 0048); `swiftforge-webapi` implements it in `src/indexed_db_host.rs`. |
 | `swiftforge-dom` | Arena DOM, node handles, attributes. |
 | `swiftforge-html` | Tokenizer and tree builder. |
 | `swiftforge-css` | Tokenizer/parser, selectors, cascade, media, keyframes. |
@@ -98,6 +108,16 @@ Cross-cutting test knobs:
 | `macos/Shell` | AppKit UI: windows, tabs, menus, bookmarks store, engine bridge. |
 | `macos/SwiftForgeAppTests` | Swift unit tests. |
 | `scripts/` | Build, run, fetch fixtures, release smoke. |
+
+**Debt named by ADR 0047.** Five web API families still live in
+`swiftforge-webapi` because they read `WebState`: OPFS and Cache Storage
+(`src/opfs.rs`, `src/cache_storage.rs`), Web Audio (`src/media.rs`,
+`src/media/graph.rs`, `nodes.rs`, `bind.rs`), media elements
+(`src/media/element.rs`), and selection (`src/selection.rs`). Each leaves the
+way canvas and IndexedDB did: the family defines the small host surface it
+needs (the `swiftforge_canvas::NodeAccess` and `swiftforge_indexeddb::Host`
+shape), the bindings implement it, and the dependency edge points one way. A
+family cannot move before its host surface does.
 | `fixtures/` | Static HTML/CSS/JS inputs for tests. |
 | `docs/` | Architecture, ADRs, standards matrices, security, plans, performance. See `docs/README.md`. |
 

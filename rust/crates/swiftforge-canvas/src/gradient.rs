@@ -20,7 +20,7 @@ use tiny_skia::{
     Color, GradientStop, LinearGradient, Point, RadialGradient, Shader, SpreadMode, Transform,
 };
 
-use super::canvas::native;
+use crate::native;
 
 /// The class tag a gradient object carries.
 pub(crate) const CLASS: &str = "CanvasGradient";

@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use swiftforge_js::{Function, Interpreter, Value};
 
-use crate::context::WebState;
+use crate::HostRef;
 
 /// The listeners one object's `addEventListener` added, in registration order.
 pub(crate) type Listeners = Rc<RefCell<Vec<(String, Value)>>>;
@@ -151,7 +151,7 @@ pub(crate) fn emit(
 /// finished once the page's callback has returned — and only then decide that it
 /// is complete.
 pub(crate) fn fire_later(
-    state: &Rc<WebState>,
+    state: &HostRef,
     request: &Value,
     listeners: &Listeners,
     ty: &'static str,
@@ -170,5 +170,5 @@ pub(crate) fn fire_later(
         }
         Ok(Value::Undefined)
     }))));
-    state.timers.borrow_mut().schedule(0.0, None, task);
+    state.schedule_task(task);
 }

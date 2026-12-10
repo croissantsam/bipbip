@@ -17,6 +17,13 @@ impl<'a> Interpreter<'a> {
         self.global.clone()
     }
 
+    /// Define a global binding the host owns. The engine installs its own
+    /// builtins directly; a host module (`swiftforge-wasm`) comes in through
+    /// here so it needs no access to the scope.
+    pub fn define_global(&mut self, name: &str, value: Value) {
+        self.global.borrow_mut().define(name.to_string(), value);
+    }
+
     pub fn profile(&self) -> &Profile {
         &self.profile
     }
@@ -154,7 +161,9 @@ impl<'a> Interpreter<'a> {
         Error::new(msg)
     }
 
-    pub(crate) fn take_error_value(&mut self, e: &Error) -> Value {
+    /// The value a thrown error came from. Public because a host-installed
+    /// layer (`swiftforge-wasm`) rejects the promise it made from it.
+    pub fn take_error_value(&mut self, e: &Error) -> Value {
         // Recover the newest value whose message matches: errors unwind
         // innermost-first, so an exact match is nearly always the last entry.
         if let Some(pos) = self

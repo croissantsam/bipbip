@@ -28,10 +28,7 @@ macro_rules! bin_i64 {
         $stack.push($f(a, b) as u64);
     }};
 }
-use crate::error::{Error, Result};
-use crate::runtime::Interpreter;
-use crate::runtime::gc;
-use crate::value::{Function, Object, Value};
+use swiftforge_js::{gc_function, Error, Function, Interpreter, Object, Result, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -988,5 +985,5 @@ pub fn elements_len(v: &Value) -> usize {
 
 /// Mark a function as native so a module export can be built from it.
 pub(crate) fn native(f: impl Fn(&mut Interpreter, Value, Vec<Value>) -> Result<Value> + 'static) -> Value {
-    Value::Function(gc::function(Function::Native(Box::new(f))))
+    Value::Function(gc_function(Function::Native(Box::new(f))))
 }

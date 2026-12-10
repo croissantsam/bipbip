@@ -12,7 +12,10 @@ use crate::runtime::*;
 
 impl<'a> Interpreter<'a> {
 
-    pub(crate)     fn get_member(&mut self, o: &Value, key: &str) -> Result<Value> {
+    /// A property read through the interpreter, so a getter runs. Public
+    /// because the host-installed WebAssembly layer (`swiftforge-wasm`) reads a
+    /// descriptor's fields the way page code does.
+    pub fn get_member(&mut self, o: &Value, key: &str) -> Result<Value> {
         self.profile.member_gets += 1;
         // Proxy: the `get` trap decides; with no trap, forward to the target.
         if let Some((target, handler)) = crate::runtime::proxy::proxy_of(o) {

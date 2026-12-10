@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::super::canvas::CanvasSurface;
+use crate::CanvasSurface;
 use super::shader::Parsed;
 
 // The constants below are the values the WebGL specification fixes. A page

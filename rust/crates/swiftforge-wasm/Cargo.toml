@@ -1,0 +1,18 @@
+[package]
+name = "swiftforge-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_wasm"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The engine's value model and interpreter. A wasm function call runs in the
+# page's own JS values, so this is a host module of the engine, not a second
+# runtime: it depends on the engine, never the other way round.
+swiftforge-js = { path = "../swiftforge-js" }

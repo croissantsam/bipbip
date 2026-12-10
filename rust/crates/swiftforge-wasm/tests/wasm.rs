@@ -1,5 +1,6 @@
-//! WebAssembly end to end: the engine's own decoder, instantiator and
-//! interpreter, driven through the `WebAssembly` global a page sees.
+//! WebAssembly end to end: this crate's decoder, instantiator and interpreter,
+//! driven through the `WebAssembly` global a page sees. The host installs the
+//! global (`swiftforge-webapi/tests/wasm.rs` pins that path for a page).
 //!
 //! Why: a page that ships a `.wasm` module must get the same answer a browser
 //! gives, from the binary bytes, with no host engine and no shortcut. The
@@ -32,7 +33,10 @@ impl Context for NoCtx {
 
 fn interpreter() -> Interpreter<'static> {
     let ctx: &'static NoCtx = Box::leak(Box::new(NoCtx));
-    Interpreter::new(ctx)
+    let mut interp = Interpreter::new(ctx);
+    // This crate owns the global now: the engine installs no Web API by itself.
+    swiftforge_wasm::install(&mut interp);
+    interp
 }
 
 fn run(interp: &mut Interpreter<'_>, src: &str) -> Value {

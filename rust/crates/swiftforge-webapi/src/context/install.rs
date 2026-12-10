@@ -162,8 +162,27 @@ impl WebContext {
         wrap_node_keyed(&self.dom_handle.doc(doc_key), doc_key, node)
     }
 
+    /// Install `indexedDB`, as a global and as a `window` property.
+    ///
+    /// The binding itself is `swiftforge-indexeddb` (ADR 0048); this method
+    /// hands it the host surface it needs and nothing else of `WebState`.
+    fn install_indexed_db(&self, global: &swiftforge_js::runtime::Env, window: &Value) {
+        let host: Rc<dyn swiftforge_indexeddb::Host> = self.state.clone();
+        let factory = swiftforge_indexeddb::factory(&host);
+        global
+            .borrow_mut()
+            .define("indexedDB".to_string(), factory.clone());
+        if let Value::Object(o) = window {
+            o.borrow_mut().set("indexedDB", factory);
+        }
+    }
+
     /// Install global bindings into `interp`.
     pub fn install_globals(&self, interp: &mut Interpreter) {
+        // `WebAssembly` is a Web API, not a language feature: the JS engine does
+        // not install it (ADR 0047), so every interpreter this host runs — the
+        // main document and each iframe — gets it here.
+        swiftforge_wasm::install(interp);
         let global = interp.global();
         let _document = bind_dom(&self.state.dom, &global);
 

@@ -6,11 +6,11 @@ use std::rc::Rc;
 
 use tiny_skia::{BlendMode, FilterQuality, IntRect, PixmapPaint, Transform};
 
-use super::canvas_gradient;
-use super::canvas_state::{Draw, PathOp, SAVED_PROPS};
-use super::canvas_text;
-use super::image::{image_data, premultiplied, read_image_data, source_pixels};
-use super::*;
+use crate::gradient;
+use crate::state::{Draw, PathOp, SAVED_PROPS};
+use crate::text;
+use crate::image::{image_data, premultiplied, read_image_data, source_pixels};
+use crate::*;
 
 fn num(args: &[Value], i: usize) -> f32 {
     args.get(i).map(|v| v.to_number() as f32).unwrap_or(0.0)
@@ -21,11 +21,11 @@ fn num(args: &[Value], i: usize) -> f32 {
 /// Build the 2D context object. `canvas` is the element it draws into, and
 /// `surface` its backing store. The object is the single context for that
 /// element: `getContext("2d")` twice answers the same object.
-pub(crate) fn context_2d(
+pub fn context_2d(
     canvas: Value,
     surface: Rc<RefCell<CanvasSurface>>,
     canvases: SharedCanvases,
-    docs: DocRegistry,
+    nodes: Rc<dyn NodeAccess>,
 ) -> Value {
     let obj = Rc::new(RefCell::new(Object::new("CanvasRenderingContext2D")));
     let value = Value::Object(obj.clone());
@@ -476,12 +476,12 @@ pub(crate) fn context_2d(
             let surf = surface.clone();
             let st = state.clone();
             let canvases = canvases.clone();
-            let docs = docs.clone();
+            let nodes = nodes.clone();
             o.set(
                 "drawImage",
                 native(move |_i, _t, a| {
                     let Some(source) = a.first() else { return Ok(Value::Undefined) };
-                    let Some((sw, sh, pixels)) = source_pixels(source, &canvases, &docs) else {
+                    let Some((sw, sh, pixels)) = source_pixels(source, &canvases, &*nodes) else {
                         return Ok(Value::Undefined);
                     };
                     if sw == 0 || sh == 0 {
@@ -568,10 +568,10 @@ pub(crate) fn context_2d(
                     let d = st.borrow();
                     let paint = d.text_paint(stroke);
                     let (font, align, baseline) = d.text_state();
-                    let font = canvas_text::parse_font(font);
+                    let font = text::parse_font(font);
                     let (align, baseline) = (align.to_string(), baseline.to_string());
                     let mut s = surf.borrow_mut();
-                    if canvas_text::draw(
+                    if text::draw(
                         &mut s.pixmap,
                         &paint,
                         &font,
@@ -596,9 +596,9 @@ pub(crate) fn context_2d(
                     let text = a.first().map(|v| v.to_string()).unwrap_or_default();
                     let d = st.borrow();
                     let (font, _, _) = d.text_state();
-                    let font = canvas_text::parse_font(font);
+                    let font = text::parse_font(font);
                     drop(d);
-                    let (width, ascent, descent) = canvas_text::measure(&text, &font);
+                    let (width, ascent, descent) = text::measure(&text, &font);
                     let m = Value::object();
                     {
                         let mut b = m.as_object().borrow_mut();
@@ -637,7 +637,7 @@ pub(crate) fn context_2d(
                     } else {
                         [num(&a, 0), num(&a, 1), num(&a, 2), num(&a, 3), 0.0, 0.0]
                     };
-                    Ok(canvas_gradient::create(kind, coords))
+                    Ok(gradient::create(kind, coords))
                 }),
             );
         }

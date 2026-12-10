@@ -49,7 +49,7 @@ files over 1000 lines have since been split by responsibility:
 `swiftforge-webapi/src/context/context_impl.rs` (254 + `context_impl/*.rs`),
 `swiftforge-webapi/src/dom/handle.rs` (103 + `dom/handle/*.rs`),
 `swiftforge-webapi/src/media.rs` (80 + `media/graph.rs`, `bind.rs`, `nodes.rs`),
-`swiftforge-webapi/src/dom/canvas.rs` (164 + `dom/canvas/*.rs`),
+`swiftforge-canvas/src/lib.rs` (209 + `context.rs`, `webgl/*.rs`),
 `swiftforge-render/src/software.rs` (222 + `software/*.rs`) and
 `swiftforge-js/src/runtime/gc.rs` (405 + `runtime/gc/*.rs`) plus
 `runtime/generator.rs` (154 + `runtime/generator/*.rs`). No file under any

@@ -10,7 +10,7 @@ mod dom;
 mod event;
 mod eventloop;
 mod geolocation;
-mod indexed_db;
+mod indexed_db_host;
 mod media;
 mod notifications;
 mod observers;

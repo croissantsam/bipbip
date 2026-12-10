@@ -157,8 +157,9 @@ where
 }
 
 /// The backing stores and the source decoder canvas drawing shares with the
-/// host: one registry per `DOMHandle`, cloned into every binding.
-pub(crate) type SharedCanvases = Rc<RefCell<CanvasRegistry>>;
+/// host: one registry per `DOMHandle`, cloned into every binding. The surfaces
+/// and the rasteriser are `swiftforge-canvas` (ADR 0047: a crate owns one family).
+pub(crate) type SharedCanvases = swiftforge_canvas::SharedCanvases;
 
 /// Handle type for a DOM node in the web context. Holds the shared document
 /// registry keyed by `docKey`.
@@ -174,13 +175,9 @@ pub struct DOMHandle {
 
 pub(crate) mod attr_node;
 mod bind;
-pub(crate) mod canvas;
-mod canvas_gradient;
-mod canvas_state;
-mod canvas_text;
+mod canvas_handle;
 pub(crate) mod focus;
 mod html_document;
-pub(crate) mod webgl;
 pub(crate) use html_document::create_html_document;
 mod handle;
 mod selector;
@@ -189,7 +186,9 @@ mod snapshot;
 mod style;
 
 pub use bind::*;
-pub(crate) use canvas::{CanvasRegistry, CanvasSurface, ImageDecoder};
+pub(crate) use canvas_handle::CanvasNodes;
+pub(crate) use swiftforge_canvas::CanvasRegistry;
+pub use swiftforge_canvas::ImageDecoder;
 pub(crate) use selector::*;
 pub(crate) use serialize::*;
 pub(crate) use snapshot::*;

@@ -433,8 +433,8 @@ ne passe pas n'est pas finie, même si le code est écrit.
 
 **Étape 9 — WebAssembly, test262, JIT**
 
-- `swiftforge-js/tests/wasm.rs::an_exported_add_returns_the_sum_of_its_two_arguments`.
-- `swiftforge-js/tests/wasm.rs::memory_grown_by_the_module_is_visible_to_its_js_import`.
+- `swiftforge-wasm/tests/wasm.rs::an_exported_add_returns_the_sum_of_its_two_arguments`.
+- `swiftforge-wasm/tests/wasm.rs::memory_grown_by_the_module_is_visible_to_its_js_import`.
 - `swiftforge-js/tests/jit.rs::a_deoptimised_function_returns_what_the_interpreter_returns`
   (le second palier ne change jamais un résultat, seulement la vitesse).
 - Porte : `scripts/run-test262.sh` écrit un score daté, sans sous-ensemble choisi à la main.

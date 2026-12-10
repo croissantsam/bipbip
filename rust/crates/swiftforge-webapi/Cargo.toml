@@ -13,14 +13,17 @@ swiftforge-net = { path = "../swiftforge-net" }
 swiftforge-html = { path = "../swiftforge-html" }
 swiftforge-dom = { path = "../swiftforge-dom" }
 swiftforge-js = { path = "../swiftforge-js" }
+# The `WebAssembly` global. The engine does not install a Web API itself; the
+# host that owns a page does (ADR 0047).
+swiftforge-wasm = { path = "../swiftforge-wasm" }
 swiftforge-css = { path = "../swiftforge-css" }
+# The IndexedDB binding. It takes the origin and a later task from the host
+# through its own `Host` trait, so it does not depend on this crate (ADR 0048).
+swiftforge-indexeddb = { path = "../swiftforge-indexeddb" }
 swiftforge-origin = { path = "../swiftforge-origin" }
-# Canvas text measures with the shaper layout uses, so a canvas run and a page
-# run of the same string agree. Workspace crate, MIT OR Apache-2.0.
-swiftforge-text = { path = "../swiftforge-text" }
-# Canvas 2D rasterisation. Already in the workspace graph (swiftforge-render
-# draws with it); BSD-3-Clause, which the workspace's MIT OR Apache-2.0 allows.
-tiny-skia = "0.11"
+# The canvas family: 2D context, WebGL subset and their surfaces (ADR 0047).
+# The bindings stay here; the rasteriser and the JS context objects do not.
+swiftforge-canvas = { path = "../swiftforge-canvas" }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]

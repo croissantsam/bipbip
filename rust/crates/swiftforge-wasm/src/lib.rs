@@ -19,10 +19,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::error::{Error, Result};
-use crate::runtime::Interpreter;
-use crate::runtime::gc;
-use crate::value::{Function, Value};
+use swiftforge_js::{gc_function, Error, Interpreter, Result};
+use swiftforge_js::value::{Function, Value};
 use decode::{ExportKind, Module};
 use exec::{elements_len, new_array_buffer, Instance, PAGE};
 
@@ -73,7 +71,7 @@ fn bytes_arg(v: Option<&Value>) -> Result<Vec<u8>> {
 fn native(
     f: impl Fn(&mut Interpreter, Value, Vec<Value>) -> Result<Value> + 'static,
 ) -> Value {
-    Value::Function(gc::function(Function::Native(Box::new(f))))
+    Value::Function(gc_function(Function::Native(Box::new(f))))
 }
 
 /// A property of a descriptor object, read through the interpreter so a getter
@@ -183,8 +181,14 @@ fn memory_object(initial: usize, maximum: Option<usize>) -> Value {
     mem
 }
 
-impl<'a> Interpreter<'a> {
-    pub(crate) fn install_webassembly(&mut self) {
+/// Define the host's `WebAssembly` global on `interp`.
+///
+/// The JS engine no longer installs it: WebAssembly is a Web API, so the host
+/// that owns a page (`swiftforge-webapi`) calls this for every interpreter it
+/// runs, the main document and each iframe alike. An interpreter that never
+/// calls it simply has no `WebAssembly` binding.
+pub fn install(interp: &mut Interpreter<'_>) {
+    {
         let module_ctor = native(|_it, _t, a| {
             let bytes = bytes_arg(a.first())?;
             let m = decode::decode_module(&bytes)
@@ -310,6 +314,6 @@ impl<'a> Interpreter<'a> {
             o.set("instantiate", instantiate);
             o.set("validate", validate);
         }
-        self.global.borrow_mut().define("WebAssembly".to_string(), wasm);
+        interp.define_global("WebAssembly", wasm);
     }
 }

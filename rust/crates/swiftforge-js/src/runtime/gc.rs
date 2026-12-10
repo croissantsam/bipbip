@@ -339,7 +339,7 @@ pub(crate) fn object(o: Object) -> Rc<RefCell<Object>> {
 /// Allocate a function and register it as a collection candidate. Native
 /// functions are leaves; registering them costs one `Weak` and makes the live
 /// count complete.
-pub(crate) fn function(f: Function) -> Rc<Function> {
+pub fn function(f: Function) -> Rc<Function> {
     let rc = Rc::new(f);
     register(|reg| {
         reg.functions.push(Rc::downgrade(&rc));

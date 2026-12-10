@@ -13,7 +13,6 @@ use crate::value::{
 };
 
 mod promise; mod modules; mod exec; mod eval; mod member; mod calls; mod proxy; mod generator; mod dispatch;
-mod wasm;
 pub(crate) mod timezone;
 
 /// Allocation accounting and the reference-count cycle collector. See

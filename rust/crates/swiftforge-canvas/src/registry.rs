@@ -5,23 +5,23 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::*;
+use crate::*;
 
 /// The surfaces of one document set, and the host's image decoder.
-pub(crate) struct CanvasRegistry {
-    pub(super) entries: HashMap<(usize, NodeId), Rc<RefCell<CanvasSurface>>>,
+pub struct CanvasRegistry {
+    pub(crate) entries: HashMap<(usize, NodeId), Rc<RefCell<CanvasSurface>>>,
     decoder: Option<ImageDecoder>,
 }
 
 impl CanvasRegistry {
-    pub(crate) fn new() -> CanvasRegistry {
+    pub fn new() -> CanvasRegistry {
         CanvasRegistry {
             entries: HashMap::new(),
             decoder: None,
         }
     }
 
-    pub(crate) fn set_decoder(&mut self, decoder: ImageDecoder) {
+    pub fn set_decoder(&mut self, decoder: ImageDecoder) {
         self.decoder = Some(decoder);
     }
 
@@ -31,7 +31,7 @@ impl CanvasRegistry {
 
     /// The surface for `(doc_key, node)`, created at `width`x`height`. A change
     /// of size resets it, as assigning `canvas.width` does in a browser.
-    pub(crate) fn surface(
+    pub fn surface(
         &mut self,
         doc_key: usize,
         node: NodeId,

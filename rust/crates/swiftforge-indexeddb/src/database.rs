@@ -12,12 +12,12 @@ use std::rc::Rc;
 
 use swiftforge_js::{Function, Interpreter, Value};
 
-use crate::context::WebState;
+use crate::HostRef;
 
 use super::{meta_get, meta_values, request, store, require_origin, with_store, Transaction};
 
-/// The `indexedDB` object.
-pub(crate) fn factory(state: &Rc<WebState>) -> Value {
+/// The `indexedDB` object a host installs on its global (`window.indexedDB`).
+pub fn factory(state: &HostRef) -> Value {
     let indexed = Value::object();
     let source = indexed.clone();
 
@@ -108,7 +108,7 @@ pub(crate) fn factory(state: &Rc<WebState>) -> Value {
 
 /// Answer a request with an error, in a later task.
 fn fail(
-    state: &Rc<WebState>,
+    state: &HostRef,
     request: &Value,
     listeners: &request::Listeners,
     name: &str,
@@ -125,7 +125,7 @@ fn fail(
 /// `indexedDB.open(name, version)`.
 fn open(
     it: &mut Interpreter,
-    state: &Rc<WebState>,
+    state: &HostRef,
     source: &Value,
     name: &str,
     requested: f64,
@@ -195,7 +195,7 @@ fn open(
 }
 
 /// The object store names a database currently has.
-pub(crate) fn store_names(it: &mut Interpreter, state: &Rc<WebState>, database: &str) -> Value {
+pub(crate) fn store_names(it: &mut Interpreter, state: &HostRef, database: &str) -> Value {
     let names: Vec<Value> = meta_values(it, state, database, "stores")
         .into_iter()
         .filter_map(|meta| match &meta {
@@ -228,7 +228,7 @@ fn options(args: Option<&Value>) -> (String, bool) {
 /// The database handle `open` answers with.
 fn make_database(
     it: &mut Interpreter,
-    state: &Rc<WebState>,
+    state: &HostRef,
     name: &str,
     version: u64,
 ) -> swiftforge_js::Result<Value> {
@@ -393,7 +393,7 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
 /// A transaction object with its `objectStore(name)` handle.
 fn make_transaction(
     _it: &mut Interpreter,
-    state: &Rc<WebState>,
+    state: &HostRef,
     database: &str,
     names: Vec<String>,
     mode: &str,

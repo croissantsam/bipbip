@@ -308,7 +308,8 @@ impl DOMHandle {
             }
             "getContext" => {
                 // Only a `<canvas>` has a context. "2d" is the full drawing
-                // surface; "webgl" is the clear path in `dom::webgl`. Any other
+                // surface; "webgl" is the software subset in `swiftforge-canvas`.
+                // Any other
                 // type answers `null`, as a browser does for one it lacks.
                 let tag = d.node(node).tag().unwrap_or("").to_string();
                 if tag != "canvas" {
@@ -336,14 +337,14 @@ impl DOMHandle {
                 let h = attr("height").unwrap_or(150.0) as u32;
                 let surface = canvases.borrow_mut().surface(doc_key, node, w, h);
                 let ctx = if kind == "2d" {
-                    crate::dom::canvas::context_2d(
+                    swiftforge_canvas::context_2d(
                         canvas.clone(),
                         surface,
                         canvases.clone(),
-                        docs.clone(),
+                        std::rc::Rc::new(crate::dom::CanvasNodes::new(docs.clone())),
                     )
                 } else {
-                    crate::dom::webgl::context_webgl(canvas.clone(), surface)
+                    swiftforge_canvas::context_webgl(canvas.clone(), surface)
                 };
                 canvas.as_object().borrow_mut().set(slot, ctx.clone());
                 Ok(ctx)
@@ -361,7 +362,7 @@ impl DOMHandle {
                 let w = attr("width").unwrap_or(300.0) as u32;
                 let h = attr("height").unwrap_or(150.0) as u32;
                 let kind = args.first().map(|v| v.to_string()).unwrap_or_default();
-                Ok(Value::string(crate::dom::canvas::data_url(
+                Ok(Value::string(swiftforge_canvas::data_url(
                     canvases, doc_key, node, w, h, &kind,
                 )))
             }

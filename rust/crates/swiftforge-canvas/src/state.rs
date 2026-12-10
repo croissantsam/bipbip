@@ -12,9 +12,9 @@ use tiny_skia::{
     Transform,
 };
 
-use super::canvas_gradient;
-use super::canvas_text::TextPaint;
-use super::*;
+use crate::gradient;
+use crate::text::TextPaint;
+use crate::*;
 
 fn parse_colour(v: &Value) -> Option<[f32; 4]> {
     match v {
@@ -61,7 +61,7 @@ pub(crate) struct Draw {
     pub(crate) current: Option<(f32, f32)>,
     pub(crate) start: Option<(f32, f32)>,
     clip: Option<Rc<Mask>>,
-    /// The `font` property as the page wrote it; `canvas_text::parse_font`
+    /// The `font` property as the page wrote it; `text::parse_font`
     /// reads it at each text call, because a write can happen between calls.
     font: String,
     text_align: String,
@@ -110,7 +110,7 @@ impl Draw {
     pub(crate) fn set_prop(&mut self, key: &str, v: &Value) {
         match key {
             "fillStyle" => {
-                if canvas_gradient::is_gradient(v) {
+                if gradient::is_gradient(v) {
                     self.style.fill_gradient = Some(v.clone());
                 } else if let Some(c) = parse_colour(v) {
                     self.style.fill = c;
@@ -118,7 +118,7 @@ impl Draw {
                 }
             }
             "strokeStyle" => {
-                if canvas_gradient::is_gradient(v) {
+                if gradient::is_gradient(v) {
                     self.style.stroke_gradient = Some(v.clone());
                 } else if let Some(c) = parse_colour(v) {
                     self.style.stroke = c;
@@ -212,7 +212,7 @@ impl Draw {
             Shader::SolidColor(c)
         } else {
             match gradient {
-                Some(g) => canvas_gradient::shader(g, self.style.alpha)?,
+                Some(g) => gradient::shader(g, self.style.alpha)?,
                 None => Shader::SolidColor(c),
             }
         };
