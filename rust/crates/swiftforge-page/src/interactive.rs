@@ -88,6 +88,13 @@ pub struct FrameStages {
     pub cascade_match: f64,
     /// How much of `cascade` went to writing declarations.
     pub cascade_apply: f64,
+    /// Candidate rules the cascade visited, and selectors it tested, over the
+    /// whole walk. Counts, not milliseconds, and zero unless a caller turned
+    /// the split on.
+    pub cascade_candidates: u64,
+    /// Selector tests the walk ran. A rule is tested through each of its
+    /// selectors until one matches.
+    pub cascade_selector_tests: u64,
     /// How much of `cascade` went to the user agent's tag defaults.
     pub cascade_tag: f64,
     /// How much of `cascade` went to copying the inherited properties.

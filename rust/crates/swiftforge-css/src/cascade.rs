@@ -382,7 +382,10 @@ fn compute_subtree(
     let subject_id = doc.node(id).attributes().get("id");
     let class_attr = doc.node(id).attributes().get("class").unwrap_or("");
     let subject_classes: Vec<&str> = class_attr.split_ascii_whitespace().collect();
+    let mut candidate_rules = 0u64;
+    let mut selector_tests = 0u64;
     for rule_idx in index.candidates(subject_tag, subject_id, &subject_classes) {
+        candidate_rules += 1;
         let rule = &sheet.rules[rule_idx];
         if let Some(queries) = &rule.media {
             // Every enclosing @media must match; inside one query, every
@@ -407,6 +410,7 @@ fn compute_subtree(
             }
         }
         for selector in &rule.selectors {
+            selector_tests += 1;
             if selector.matches(doc, id) {
                 // The pseudo-element the subject compound names, if any. A rule
                 // for one of them styles that box, so its declarations are stored
@@ -546,6 +550,7 @@ fn compute_subtree(
     let apply_ns = apply_started.map_or(0, |t| t.elapsed().as_nanos() as u64);
     if timing {
         crate::timing::add(match_ns, apply_ns, tag_ns, inherit_ns, custom_ns);
+        crate::timing::add_match(candidate_rules, selector_tests);
     }
     for &child in doc.node(id).children() {
         if doc.node(child).kind() == NodeKind::Element {

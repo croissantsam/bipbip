@@ -289,6 +289,9 @@ fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, posit
     let c_inherit = median(|s| s.cascade_inherit);
     let c_custom = median(|s| s.cascade_custom);
     let c_css = median(|s| s.cascade_css);
+    // How much of the sheet each element had to look at: the rule index's job.
+    let c_rules = median(|s| s.cascade_candidates as f64);
+    let c_tests = median(|s| s.cascade_selector_tests as f64);
     let layout = median(|s| s.layout);
     let display = median(|s| s.display);
     let raster = median(|s| s.raster);
@@ -297,7 +300,8 @@ fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, posit
     println!(
         "{label:16} n={FRAMES} cascade {cascade:6.2} ms ({:3.0}%) [clean {cascade_clean:5.2}] \
          [tag {c_tag:5.2} + inh {c_inherit:5.2} + cus {c_custom:5.2} + match {c_match:5.2} \
-         + apply {c_apply:5.2} + css {c_css:5.2}] | layout {layout:5.2} ms ({:3.0}%) | \
+         + apply {c_apply:5.2} + css {c_css:5.2} | rules {c_rules:6.0} tests {c_tests:6.0}] | \
+         layout {layout:5.2} ms ({:3.0}%) | \
          display {display:5.2} ms ({:3.0}%) | raster {raster:6.2} ms ({:3.0}%) | total {total:6.2} ms | \
          damage {:.0}x{:.0} px",
         100.0 * cascade / total,

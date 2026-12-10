@@ -89,6 +89,7 @@ impl InteractivePage {
         };
         // Where the cascade just paid: setup, matching, or writing.
         let split = swiftforge_css::last_cascade_split_ms();
+        let (cascade_candidates, cascade_selector_tests) = swiftforge_css::last_match_counts();
         let (cascade_match, cascade_apply) = (split.matching, split.applying);
         let (cascade_tag, cascade_inherit, cascade_custom) =
             (split.tag_defaults, split.inheritance, split.custom_properties);
@@ -266,6 +267,8 @@ impl InteractivePage {
             self.last_canvas_scroll = 0.0;
             self.frame_stages = FrameStages {
                 cascade: ms(marks[0], marks[1]),
+                cascade_candidates,
+                cascade_selector_tests,
                 cascade_match,
                 cascade_apply,
                 cascade_tag,
@@ -291,6 +294,8 @@ impl InteractivePage {
         let raster = self.frame_stages.raster;
         self.frame_stages = FrameStages {
             cascade: ms(marks[0], marks[1]),
+            cascade_candidates,
+            cascade_selector_tests,
             cascade_match,
             cascade_apply,
             cascade_tag,

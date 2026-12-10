@@ -40,6 +40,11 @@ pub struct CascadeSplit {
 thread_local! {
     /// What the cascade running on this thread has accumulated.
     static CASCADE_SPLIT: Cell<Totals> = const { Cell::new((0, 0, 0, 0, 0)) };
+    /// Candidate rules visited, and selectors tested against an element, over
+    /// the same walk. Counted only when the split is on: they answer whether
+    /// the rule index narrows the search or hands over every rule.
+    static MATCH_COUNTS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    static LAST_MATCH: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     /// The totals of the last finished cascade, so a caller reads a stable
     /// number after the walk instead of a running one.
     static LAST_SPLIT: Cell<Totals> = const { Cell::new((0, 0, 0, 0, 0)) };
@@ -62,6 +67,21 @@ pub(crate) fn enabled() -> bool {
 /// Start a cascade: the accumulators count this walk only.
 pub(crate) fn reset() {
     CASCADE_SPLIT.with(|c| c.set((0, 0, 0, 0, 0)));
+    MATCH_COUNTS.with(|c| c.set((0, 0)));
+}
+
+/// Add one element's candidate rules and selector tests.
+pub(crate) fn add_match(rules: u64, tests: u64) {
+    MATCH_COUNTS.with(|c| {
+        let (r, t) = c.get();
+        c.set((r + rules, t + tests));
+    });
+}
+
+/// Candidate rules and selector tests the last walk counted, as
+/// `(rules, selector tests)`. Both zero when the split was not enabled.
+pub fn last_match_counts() -> (u64, u64) {
+    LAST_MATCH.with(|c| c.get())
 }
 
 /// Add one element's five parts, in nanoseconds.
@@ -81,6 +101,12 @@ pub(crate) fn finish() {
         (0, 0, 0, 0, 0)
     };
     LAST_SPLIT.with(|last| last.set(totals));
+    let counts = if enabled() {
+        MATCH_COUNTS.with(|c| c.get())
+    } else {
+        (0, 0)
+    };
+    LAST_MATCH.with(|last| last.set(counts));
 }
 
 /// How the last cascade on this thread split its time. All zero when the split
