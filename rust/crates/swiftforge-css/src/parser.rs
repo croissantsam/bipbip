@@ -2,7 +2,18 @@
 //! continues with the next, rather than failing the whole sheet.
 
 use crate::selector::{AttrOp, AttrSelector, Combinator, Compound, Selector};
-use crate::stylesheet::{Declaration, MediaQuery, Rule, Stylesheet};
+use crate::stylesheet::{
+    ContainerQuery, Declaration, MediaQuery, RegisteredProperty, Rule, Stylesheet,
+};
+
+/// The at-rule nesting a rule inherits from its ancestors: the `@media` blocks
+/// it sits in, the `@container` blocks it sits in, and the `@scope` root.
+#[derive(Default, Clone)]
+struct Nest {
+    media: Option<Vec<MediaQuery>>,
+    container: Option<Vec<ContainerQuery>>,
+    scope: Option<Vec<Selector>>,
+}
 
 /// Cascade-layer bookkeeping: every named layer keeps one index for the whole
 /// sheet, so a layer reopened later stays where it first appeared, and an
@@ -30,6 +41,11 @@ impl Layers {
         self.next
     }
 }
+mod conditions;
+
+pub use conditions::{media_query_matches, parse_container_query};
+use conditions::parse_media_query;
+
 use crate::tokenizer::{tokenize, CssToken};
 use crate::value::parse_value;
 
@@ -38,19 +54,21 @@ pub fn parse_stylesheet(input: &str) -> Stylesheet {
     let tokens = tokenize(input);
     let mut rules = Vec::new();
     let mut keyframes = std::collections::HashMap::new();
+    let mut properties = std::collections::HashMap::new();
     let mut layers = Layers::default();
     let mut i = 0;
     // Unlayered rules win over every layer; `u32::MAX` marks them.
     parse_rules(
         &tokens,
         &mut i,
-        None,
+        &Nest::default(),
         &mut rules,
         &mut keyframes,
+        &mut properties,
         u32::MAX,
         &mut layers,
     );
-    Stylesheet { rules, keyframes }
+    Stylesheet { rules, keyframes, properties }
 }
 
 /// Parse a @keyframes block body into (offset%, declarations).
@@ -121,7 +139,7 @@ fn frame_offset(selector: &str) -> f32 {
 
 /// Parse a run of rules until EOF or a closing brace (when inside a block).
 /// Parse a declaration block that may contain nested rules.
-fn parse_block_body(tokens: &[CssToken], parent: &[Selector], media: Option<Vec<MediaQuery>>, rules: &mut Vec<Rule>, keyframes: &mut std::collections::HashMap<String, Vec<(f32, Vec<Declaration>)>>, layer: u32) {
+fn parse_block_body(tokens: &[CssToken], parent: &[Selector], nest: &Nest, rules: &mut Vec<Rule>, keyframes: &mut std::collections::HashMap<String, Vec<(f32, Vec<Declaration>)>>, layer: u32) {
     // Split top-level by ';' into segments; a segment containing '{' is a nested rule.
     let mut seg: Vec<CssToken> = Vec::new();
     let mut segs: Vec<Vec<CssToken>> = Vec::new();
@@ -157,7 +175,7 @@ fn parse_block_body(tokens: &[CssToken], parent: &[Selector], media: Option<Vec<
                     combined.push(Selector { compounds: comps, combinators: combs });
                 }
             }
-            parse_block_body(&inner, &combined, media.clone(), rules, keyframes, layer);
+                                parse_block_body(&inner, &combined, nest, rules, keyframes, layer);
         } else {
             decl_tokens.extend(seg);
             decl_tokens.push(CssToken::Delim(';'));
@@ -165,16 +183,24 @@ fn parse_block_body(tokens: &[CssToken], parent: &[Selector], media: Option<Vec<
     }
     let declarations = parse_declarations(&decl_tokens);
     if !parent.is_empty() && !declarations.is_empty() {
-        rules.push(Rule { selectors: parent.to_vec(), declarations, media, layer });
+        rules.push(Rule {
+            selectors: parent.to_vec(),
+            declarations,
+            media: nest.media.clone(),
+            layer,
+            container: nest.container.clone(),
+            scope: nest.scope.clone(),
+        });
     }
 }
 
 fn parse_rules(
     tokens: &[CssToken],
     i: &mut usize,
-    media: Option<Vec<MediaQuery>>,
+    nest: &Nest,
     rules: &mut Vec<Rule>,
     keyframes: &mut std::collections::HashMap<String, Vec<(f32, Vec<Declaration>)>>,
+    properties: &mut std::collections::HashMap<String, RegisteredProperty>,
     layer: u32,
     layers: &mut Layers,
 ) {
@@ -222,9 +248,11 @@ fn parse_rules(
                 let pl = trimmed.to_ascii_lowercase();
                 if pl.starts_with("media") {
                     // Nested queries accumulate: every enclosing @media must match.
-                    let mut queries = media.clone().unwrap_or_default();
+                    let mut inner = nest.clone();
+                    let mut queries = nest.media.clone().unwrap_or_default();
                     queries.push(parse_media_query(trimmed));
-                    parse_rules(tokens, i, Some(queries), rules, keyframes, layer, layers);
+                    inner.media = Some(queries);
+                    parse_rules(tokens, i, &inner, rules, keyframes, properties, layer, layers);
                 } else if pl.starts_with("keyframes") || pl.starts_with("-webkit-keyframes") {
                     let name = trimmed.splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim().to_string();
                     parse_keyframes(tokens, i, name, keyframes);
@@ -235,41 +263,71 @@ fn parse_rules(
                     } else {
                         layers.named(name)
                     };
-                    parse_rules(tokens, i, media.clone(), rules, keyframes, idx, layers);
+                    parse_rules(tokens, i, nest, rules, keyframes, properties, idx, layers);
                 } else if pl.starts_with("supports") {
                     // Ask the engine what it implements instead of assuming yes.
                     let condition = trimmed.get(8..).unwrap_or("");
                     if crate::supports::evaluate(condition) {
-                        parse_rules(tokens, i, media.clone(), rules, keyframes, layer, layers);
+                        parse_rules(tokens, i, nest, rules, keyframes, properties, layer, layers);
                     } else {
                         skip_block(tokens, i);
                     }
+                } else if pl.starts_with("container") {
+                    // A container query asks about the container's own width, so
+                    // the block is kept with its condition and the cascade applies
+                    // it only when the layout stage reports a matching container.
+                    // A condition this engine cannot read skips the block.
+                    match parse_container_query(trimmed.get(9..).unwrap_or("")) {
+                        Some(query) => {
+                            let mut inner = nest.clone();
+                            inner
+                                .container
+                                .get_or_insert_with(Vec::new)
+                                .push(query);
+                            parse_rules(
+                                tokens, i, &inner, rules, keyframes, properties, layer, layers,
+                            );
+                        }
+                        None => skip_block(tokens, i),
+                    }
+                } else if pl.starts_with("property") {
+                    // `@property --brand { … }`: register a custom property. The
+                    // descriptors are read here; the cascade honours `inherits`
+                    // and `initial-value` (`syntax` is parsed, not enforced).
+                    let name = trimmed.get(8..).unwrap_or("").trim().to_string();
+                    let body = take_block_body(tokens, i);
+                    if name.starts_with("--") {
+                        properties.insert(name, parse_registered_property(&body));
+                    }
+                } else if pl.starts_with("scope") {
+                    // `@scope (.card) { … }`: the inner rules apply only under the
+                    // scope root. A nested `@scope`, or a `to (…)` limit, needs a
+                    // boundary this engine does not implement: the block is
+                    // skipped rather than applied past its limit.
+                    let prelude = trimmed.get(5..).unwrap_or("");
+                    match parse_scope_root(prelude) {
+                        Some(roots) if nest.scope.is_none() => {
+                            let mut inner = nest.clone();
+                            inner.scope = Some(roots);
+                            parse_rules(
+                                tokens, i, &inner, rules, keyframes, properties, layer, layers,
+                            );
+                        }
+                        _ => skip_block(tokens, i),
+                    }
+                } else if pl.starts_with("starting-style") {
+                    // `@starting-style` gives a freshly inserted element the style
+                    // an entry transition starts from. The engine runs no
+                    // transitions on insertion, so the block is read and has no
+                    // effect: applying it as the resting style would be a fake.
+                    skip_block(tokens, i);
                 } else if pl.starts_with("theme") {
                     // Tailwind v4 `@theme`: design tokens are custom properties
                     // that apply to :root. Parse the body as a :root rule so
                     // `var(--token)` references resolve.
-                    let mut body_tokens: Vec<CssToken> = Vec::new();
-                    let mut depth = 0i32;
-                    while *i < tokens.len() {
-                        if tokens[*i] == CssToken::Delim('{') {
-                            depth += 1;
-                            body_tokens.push(tokens[*i].clone());
-                            *i += 1;
-                            continue;
-                        }
-                        if tokens[*i] == CssToken::Delim('}') {
-                            if depth == 0 { *i += 1; break; }
-                            depth -= 1;
-                            body_tokens.push(tokens[*i].clone());
-                            *i += 1;
-                            continue;
-                        }
-                        if tokens[*i] == CssToken::Eof { break; }
-                        body_tokens.push(tokens[*i].clone());
-                        *i += 1;
-                    }
+                    let body_tokens = take_block_body(tokens, i);
                     let selectors = parse_selector_list(":root");
-                    parse_block_body(&body_tokens, &selectors, media.clone(), rules, keyframes, layer);
+                    parse_block_body(&body_tokens, &selectors, nest, rules, keyframes, layer);
                 } else {
                     // Unsupported at-rule: skip its block.
                     skip_block(tokens, i);
@@ -313,7 +371,7 @@ fn parse_rules(
         }
 
         let selectors = parse_selector_list(&selector_text);
-        parse_block_body(&body_tokens, &selectors, media.clone(), rules, keyframes, layer);
+        parse_block_body(&body_tokens, &selectors, nest, rules, keyframes, layer);
     }
 }
 
@@ -330,124 +388,114 @@ fn skip_block(tokens: &[CssToken], i: &mut usize) {
     }
 }
 
-/// Parse a media query prelude like `@media (min-width: 600px)`.
-fn parse_media_query(prelude: &str) -> crate::stylesheet::MediaQuery {
-    let mut mq = MediaQuery::default();
-    let normalized: String = prelude.chars().filter(|c| !c.is_whitespace()).collect();
-    let lower = normalized.to_ascii_lowercase();
-
-    // The medium: the first word of the query, before `and` or a feature.
-    let head = lower.strip_prefix("media").unwrap_or(&lower).trim();
-    let head_end = head.find(|c: char| c == '(' || c == ':').unwrap_or(head.len());
-    let medium = head[..head_end]
-        .split("and")
-        .next()
-        .unwrap_or("")
-        .trim();
-    if matches!(medium, "screen" | "print" | "all") {
-        mq.media_type = Some(medium.to_string());
-    }
-
-    // Legacy syntax: (min-width: 600px) / (max-height: 40em).
-    mq.min_width = feature_length(&normalized, &lower, "min-width");
-    mq.max_width = feature_length(&normalized, &lower, "max-width");
-    mq.min_height = feature_length(&normalized, &lower, "min-height");
-    mq.max_height = feature_length(&normalized, &lower, "max-height");
-
-    // Media Queries Level 4 range syntax, emitted by Tailwind v4:
-    // (width >= 48rem) / (height < 40rem).
-    for (op, feature) in [(">=", "width"), (">", "width")] {
-        if mq.min_width.is_none() {
-            mq.min_width = range_length(&normalized, &lower, feature, op);
+/// Read a `{ … }` block body after the caller consumed the prelude and the
+/// opening brace. The closing brace is consumed, not returned.
+fn take_block_body(tokens: &[CssToken], i: &mut usize) -> Vec<CssToken> {
+    let mut body: Vec<CssToken> = Vec::new();
+    let mut depth = 0i32;
+    while *i < tokens.len() {
+        if tokens[*i] == CssToken::Delim('{') {
+            depth += 1;
+            body.push(tokens[*i].clone());
+            *i += 1;
+            continue;
         }
-    }
-    for (op, feature) in [("<=", "width"), ("<", "width")] {
-        if mq.max_width.is_none() {
-            mq.max_width = range_length(&normalized, &lower, feature, op);
+        if tokens[*i] == CssToken::Delim('}') {
+            if depth == 0 {
+                *i += 1;
+                break;
+            }
+            depth -= 1;
+            body.push(tokens[*i].clone());
+            *i += 1;
+            continue;
         }
-    }
-    for (op, feature) in [(">=", "height"), (">", "height")] {
-        if mq.min_height.is_none() {
-            mq.min_height = range_length(&normalized, &lower, feature, op);
+        if tokens[*i] == CssToken::Eof {
+            break;
         }
+        body.push(tokens[*i].clone());
+        *i += 1;
     }
-    for (op, feature) in [("<=", "height"), ("<", "height")] {
-        if mq.max_height.is_none() {
-            mq.max_height = range_length(&normalized, &lower, feature, op);
-        }
-    }
-
-    mq.orientation = if lower.contains("(orientation:landscape)") {
-        Some(1)
-    } else if lower.contains("(orientation:portrait)") {
-        Some(2)
-    } else {
-        None
-    };
-    mq.prefers_color_scheme = if lower.contains("(prefers-color-scheme:dark)") {
-        Some(2)
-    } else if lower.contains("(prefers-color-scheme:light)") {
-        Some(1)
-    } else {
-        None
-    };
-    mq.prefers_reduced_motion = if lower.contains("(prefers-reduced-motion:reduce)") {
-        Some(1)
-    } else if lower.contains("(prefers-reduced-motion:no-preference)") {
-        Some(2)
-    } else {
-        None
-    };
-    mq
+    body
 }
 
-/// Whether a `matchMedia` query list matches a device context.
+/// Parse the prelude of an `@scope` block: `(.card)` or `(.card, .panel)`.
 ///
-/// This is the same parse the stylesheet cascade uses, so a page gets one
-/// answer from `@media` and from `matchMedia`. A query whose features this
-/// parser does not know never matches, as an unknown feature does not in a
-/// browser; a comma-separated list matches when any one query does.
-pub fn media_query_matches(query: &str, ctx: &crate::stylesheet::MediaContext) -> bool {
-    query.split(',').any(|part| {
-        let parsed = parse_media_query(part);
-        let known = parsed.media_type.is_some()
-            || parsed.min_width.is_some()
-            || parsed.max_width.is_some()
-            || parsed.min_height.is_some()
-            || parsed.max_height.is_some()
-            || parsed.orientation.is_some()
-            || parsed.prefers_color_scheme.is_some()
-            || parsed.prefers_reduced_motion.is_some();
-        known && parsed.matches_media(ctx)
-    })
-}
-
-/// Read `(feature: value)` from a whitespace-stripped media query.
-fn feature_length(normalized: &str, lower: &str, feature: &str) -> Option<f32> {
-    let needle = format!("({feature}:");
-    let idx = lower.find(&needle)?;
-    let rest = &normalized[idx + needle.len()..];
-    parse_px(rest.split(')').next().unwrap_or(rest))
-}
-
-/// Read `(feature>=value)` / `(feature<value)` (Media Queries Level 4).
-fn range_length(normalized: &str, lower: &str, feature: &str, op: &str) -> Option<f32> {
-    let needle = format!("({feature}{op}");
-    let idx = lower.find(&needle)?;
-    let rest = &normalized[idx + needle.len()..];
-    parse_px(rest.split(')').next().unwrap_or(rest))
-}
-
-fn parse_px(s: &str) -> Option<f32> {
-    let s = s.trim();
-    if let Some(v) = s.strip_suffix("px") {
-        return v.trim().parse().ok();
+/// `None` when the prelude carries a `to (…)` scope limit or anything else this
+/// engine does not implement: the caller then skips the block, because applying
+/// it would reach elements past the limit.
+fn parse_scope_root(prelude: &str) -> Option<Vec<Selector>> {
+    let text = prelude.trim();
+    if !text.starts_with('(') {
+        return None;
     }
-    // Root font size is 16px (rem) in this engine.
-    if let Some(v) = s.strip_suffix("rem").or_else(|| s.strip_suffix("em")) {
-        return v.trim().parse::<f32>().ok().map(|n| n * 16.0);
+    let mut depth = 0i32;
+    let mut end = None;
+    for (idx, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
     }
-    s.parse().ok()
+    let end = end?;
+    if !text[end + 1..].trim().is_empty() {
+        return None;
+    }
+    let roots = parse_selector_list(&text[1..end]);
+    if roots.is_empty() {
+        None
+    } else {
+        Some(roots)
+    }
+}
+
+/// Read the descriptors of an `@property` block.
+///
+/// `inherits` defaults to true, as the spec says. `syntax` is kept as written
+/// and is not enforced; `css.md` states that limit.
+fn parse_registered_property(body: &[CssToken]) -> RegisteredProperty {
+    let mut reg = RegisteredProperty {
+        syntax: None,
+        inherits: true,
+        initial_value: None,
+    };
+    let mut text = String::new();
+    for token in body {
+        match token {
+            CssToken::Delim(';') => {
+                take_descriptor(&text, &mut reg);
+                text.clear();
+            }
+            // A value that carries braces (`syntax: '<image>'` with a block) is
+            // not a descriptor this engine reads; the braces are dropped, not
+            // the descriptor.
+            CssToken::Delim('{') | CssToken::Delim('}') => {}
+            _ => push_token_text(&mut text, token),
+        }
+    }
+    take_descriptor(&text, &mut reg);
+    reg
+}
+
+fn take_descriptor(text: &str, reg: &mut RegisteredProperty) {
+    let Some((name, value)) = text.split_once(':') else {
+        return;
+    };
+    let name = name.trim().to_ascii_lowercase();
+    let value = value.trim();
+    match name.as_str() {
+        "syntax" => reg.syntax = Some(value.to_string()),
+        "inherits" => reg.inherits = !value.eq_ignore_ascii_case("false"),
+        "initial-value" => reg.initial_value = Some(value.to_string()),
+        _ => {}
+    }
 }
 
 fn push_token_text(out: &mut String, token: &CssToken) {

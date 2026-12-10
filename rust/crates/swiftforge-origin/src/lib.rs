@@ -16,6 +16,18 @@
 //!   safe direction; the PSL is a tracked dependency for a later phase.
 //! - No policy is applied here. This crate only *identifies* origins; whether a
 //!   cross-origin access is allowed belongs to the layer enforcing it.
+//!
+//! Origin-keyed storage sits here as well, because every one of its rules is an
+//! origin rule: [`storage`] holds Cache Storage and the origin private file
+//! system partitioned by [`Origin::key`], [`service_worker`] keeps one
+//! registration per origin and decides which requests fall in its scope, and
+//! [`isolation`] reads COOP/COEP and answers whether a document may share
+//! memory. None of them hands out a global: the binding layer decides what the
+//! page sees, and storage lives in the browser process (ADR 0010).
+
+pub mod isolation;
+pub mod service_worker;
+pub mod storage;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

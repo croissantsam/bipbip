@@ -18,6 +18,8 @@ use swiftforge_core::{Browser, BrowserConfig, PageId};
 use swiftforge_ipc::LinkInfo;
 use swiftforge_page::{InteractivePage, Viewport};
 
+mod permission;
+pub use permission::*;
 mod remote;
 use remote::RemotePage;
 

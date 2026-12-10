@@ -86,6 +86,24 @@ impl TimerQueue {
         self.fire_id(id)
     }
 
+    /// Advance the virtual clock by `ms`, for a host that draws frames in real
+    /// time: a `setTimeout(…, 50)` then fires about 50 ms later, not after a
+    /// fixed number of frames.
+    pub fn advance_by(&mut self, ms: f64) {
+        if ms.is_finite() && ms > 0.0 {
+            self.now += ms;
+        }
+    }
+
+    /// Take the callbacks queued for the next animation frame without moving
+    /// the clock: the host already advanced it by the real frame time.
+    pub fn take_raf(&mut self) -> Vec<swiftforge_js::Value> {
+        std::mem::take(&mut self.raf)
+            .into_iter()
+            .map(|(_, cb)| cb)
+            .collect()
+    }
+
     /// Advance the virtual clock to the earliest pending timer's due time.
     pub fn advance_to_next_due(&mut self) -> bool {
         let Some(id) = self.next_due() else {

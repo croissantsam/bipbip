@@ -178,6 +178,23 @@ impl<'a> Interpreter<'a> {
                     },
                 )))));
             }
+            // A view over a `SharedArrayBuffer` keeps no elements: `length`
+            // and every index answer from the shared bytes, so a store made by
+            // another view (or another interpreter) is visible at once.
+            if obj_ref.shared.is_some() {
+                if let Some(len) = crate::runtime::builtins::shared_memory::shared_length(&obj_ref) {
+                    if key == "length" {
+                        return Ok(Value::Number(len as f64));
+                    }
+                    if let Ok(idx) = key.parse::<usize>() {
+                        if let Some(v) =
+                            crate::runtime::builtins::shared_memory::shared_element(&obj_ref, idx)
+                        {
+                            return Ok(v);
+                        }
+                    }
+                }
+            }
             if obj_ref.is_array {
                 if key == "length" {
                     return Ok(Value::Number(obj_ref.elements.len() as f64));

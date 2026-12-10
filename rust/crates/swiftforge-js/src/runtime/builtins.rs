@@ -45,6 +45,7 @@ mod object;
 mod intl;
 mod proxy;
 mod typedarray;
+pub(crate) mod shared_memory;
 mod headers;
 
 pub(crate) use headers::*;

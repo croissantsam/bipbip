@@ -37,6 +37,16 @@ pub fn layout_document_in_viewport(
     layout_with_viewport(doc, styles, viewport_width, Some(viewport_height))
 }
 
+/// Move a box by its `transform` translate, including the `%` part: a CSS
+/// percentage there is a share of the box's own border box, so it can only be
+/// resolved once the box is sized. The box keeps its layout slot either way.
+fn apply_translate_offsets(child: &mut LayoutBox) {
+    let border_w = child.rect.width + child.padding.horizontal() + child.border.horizontal();
+    let border_h = child.rect.height + child.padding.vertical() + child.border.vertical();
+    child.rect.x += child.tx + child.tx_pct * border_w;
+    child.rect.y += child.ty + child.ty_pct * border_h;
+}
+
 fn layout_with_viewport(
     doc: &Document,
     styles: &HashMap<NodeId, ComputedStyle>,
@@ -60,7 +70,11 @@ fn layout_with_viewport(
     if root_box.rect.width <= 0.0 {
         root_box.rect.width = viewport_width;
     }
-    position_children(&mut root_box, 0.0, 0.0);
+    // The root is the initial containing block: a percentage `top`/`bottom` of
+    // an absolutely positioned box with no positioned ancestor is a share of the
+    // viewport height.
+    let initial_cb_height = viewport_height.unwrap_or(root_box.rect.height.max(0.0));
+    position_children(&mut root_box, 0.0, 0.0, initial_cb_height);
     // A fixed box anchored by `bottom` needs a bottom edge. Without a viewport
     // height, the document's own laid-out height is the only honest one.
     let bottom_edge = viewport_height.unwrap_or_else(|| root_box.rect.height.max(0.0));
@@ -76,20 +90,8 @@ fn layout_with_viewport(
 fn position_fixed_boxes(plant: &mut LayoutBox, viewport_width: f32, viewport_height: f32) {
     for child in &mut plant.children {
         if child.fixed {
-            let top = if !child.off_top.is_nan() {
-                Some(child.off_top)
-            } else if !child.off_bottom.is_nan() {
-                Some(viewport_height - child.off_bottom - child.rect.height)
-            } else {
-                None
-            };
-            let left = if !child.off_left.is_nan() {
-                Some(child.off_left)
-            } else if !child.off_right.is_nan() {
-                Some(viewport_width - child.off_right - child.rect.width)
-            } else {
-                None
-            };
+            let top = absolute_content_top(child, viewport_height);
+            let left = absolute_content_left(child, viewport_width);
             let dx = left.map(|x| x - child.rect.x).unwrap_or(0.0);
             let dy = top.map(|y| y - child.rect.y).unwrap_or(0.0);
             shift_subtree(child, dx, dy);
@@ -110,6 +112,60 @@ fn shift_subtree(plant: &mut LayoutBox, dx: f32, dy: f32) {
     }
 }
 
+/// A `top` offset in px: a length when one was given, otherwise a percentage of
+/// the containing block's height. `None` when the property is absent.
+fn offset_from_top(b: &LayoutBox, height: f32) -> Option<f32> {
+    if !b.off_top.is_nan() {
+        Some(b.off_top)
+    } else if !b.off_top_pct.is_nan() {
+        Some(b.off_top_pct * height)
+    } else {
+        None
+    }
+}
+
+/// A `bottom` offset in px, as a percentage of the containing block's height
+/// when it was written that way. `None` when the property is absent.
+fn offset_from_bottom(b: &LayoutBox, height: f32) -> Option<f32> {
+    if !b.off_bottom.is_nan() {
+        Some(b.off_bottom)
+    } else if !b.off_bottom_pct.is_nan() {
+        Some(b.off_bottom_pct * height)
+    } else {
+        None
+    }
+}
+
+/// The content-box top of an absolutely positioned box, measured from the
+/// containing block's top edge. `top`/`bottom` place the box's *margin* edge, so
+/// its margin, border and padding are added on the way in — a negative margin
+/// pulls the box back, which is how a card centres itself. `None` when neither
+/// offset is written.
+fn absolute_content_top(b: &LayoutBox, height: f32) -> Option<f32> {
+    let inset = b.margin.top + b.border.top + b.padding.top;
+    if let Some(top) = offset_from_top(b, height) {
+        return Some(top + inset);
+    }
+    let bottom = offset_from_bottom(b, height)?;
+    let border_box = b.rect.height + b.padding.vertical() + b.border.vertical();
+    Some((height - bottom - b.margin.bottom - border_box).max(0.0) + inset)
+}
+
+/// The content-box left of an absolutely positioned box, measured from the
+/// containing block's left edge, with the same margin/border/padding rule as
+/// [`absolute_content_top`]. `None` when neither `left` nor `right` is written.
+fn absolute_content_left(b: &LayoutBox, width: f32) -> Option<f32> {
+    let inset = b.margin.left + b.border.left + b.padding.left;
+    if !b.off_left.is_nan() {
+        return Some(b.off_left + inset);
+    }
+    if b.off_right.is_nan() {
+        return None;
+    }
+    let border_box = b.rect.width + b.padding.horizontal() + b.border.horizontal();
+    Some((width - b.off_right - b.margin.right - border_box).max(0.0) + inset)
+}
+
 /// Two adjoining vertical margins collapse into a single gap: the largest
 /// positive margin plus the most negative one. They never add, so two stacked
 /// paragraphs keep one line of space, and a negative margin pulls the next box
@@ -120,31 +176,56 @@ pub(crate) fn collapse_vertical_margins(a: f32, b: f32) -> f32 {
 
 /// Assign absolute coordinates to a box's children given the box's content
 /// origin. Children stack vertically (block flow) with margins/padding/border.
-fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
+fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32, cb_height: f32) {
+    // The containing block for this box's absolutely positioned children: the
+    // box itself when it is positioned, otherwise whatever contains it.
+    // `top`/`left` are measured from its **padding box** (one padding inward
+    // from the content origin), and a percentage `top`/`bottom` is a share of its
+    // height.
+    let positioned = plant.position != 0;
+    let cb_x = if positioned {
+        content_x - plant.padding.left
+    } else {
+        content_x
+    };
+    let cb_y = if positioned {
+        content_y - plant.padding.top
+    } else {
+        content_y
+    };
+    let cb_width = if positioned {
+        plant.rect.width + plant.padding.horizontal()
+    } else {
+        plant.rect.width
+    };
+    let child_cb_height = if positioned {
+        plant.rect.height + plant.padding.vertical()
+    } else {
+        cb_height
+    };
     if plant.kind == BoxKind::Grid {
-        position_grid(plant, content_x, content_y);
+        position_grid(plant, content_x, content_y, child_cb_height);
         return;
     }
     if plant.kind == BoxKind::Table {
-        position_table(plant, content_x, content_y);
+        position_table(plant, content_x, content_y, child_cb_height);
         return;
     }
     if plant.kind == BoxKind::Flex {
-        position_flex(plant, content_x, content_y);
+        position_flex(plant, content_x, content_y, child_cb_height);
         // handle absolute children inside flex
         for child in &mut plant.children {
             if child.position == 2 || child.position == 3 {
-                let top = if !child.off_top.is_nan() { child.off_top }
-                    else if !child.off_bottom.is_nan() { (plant.rect.height - child.off_bottom - child.rect.height).max(0.0) }
-                    else { 0.0 };
-                let left = if !child.off_left.is_nan() { child.off_left }
-                    else if !child.off_right.is_nan() { (plant.rect.width - child.off_right - child.rect.width).max(0.0) }
-                    else { 0.0 };
-                child.rect.x = content_x + left;
-                child.rect.y = content_y + top;
+                let top = absolute_content_top(child, child_cb_height).unwrap_or(0.0);
+                let left = absolute_content_left(child, cb_width).unwrap_or(0.0);
+                child.rect.x = cb_x + left;
+                child.rect.y = cb_y + top;
                 let cx = child.rect.x;
                 let cy = child.rect.y;
-                position_children(child, cx, cy);
+                position_children(child, cx, cy, child_cb_height);
+                apply_translate_offsets(child);
+                child.rect.width *= child.sx;
+                child.rect.height *= child.sy;
             }
         }
         return;
@@ -157,17 +238,19 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
     for child in &mut plant.children {
         if child.position == 2 || child.position == 3 {
             // absolute/fixed: remove from flow
-            let top = if !child.off_top.is_nan() { child.off_top }
-                else if !child.off_bottom.is_nan() { (plant.rect.height - child.off_bottom - child.rect.height).max(0.0) }
-                else { 0.0 };
-            let left = if !child.off_left.is_nan() { child.off_left }
-                else if !child.off_right.is_nan() { (plant.rect.width - child.off_right - child.rect.width).max(0.0) }
-                else { 0.0 };
-            child.rect.x = content_x + left;
-            child.rect.y = content_y + top;
+            let top = absolute_content_top(child, child_cb_height).unwrap_or(0.0);
+            let left = absolute_content_left(child, cb_width).unwrap_or(0.0);
+            child.rect.x = cb_x + left;
+            child.rect.y = cb_y + top;
             let cx = child.rect.x;
             let cy = child.rect.y;
-            position_children(child, cx, cy);
+            position_children(child, cx, cy, child_cb_height);
+            // An out-of-flow box carries its own transform too; without this an
+            // absolutely positioned `translate(-50%,-50%)` box stays in the
+            // bottom-right quadrant (Speedometer's test frame did).
+            apply_translate_offsets(child);
+            child.rect.width *= child.sx;
+            child.rect.height *= child.sy;
             continue;
         }
         let child_x = if child.margin_auto_left && child.margin_auto_right {
@@ -189,10 +272,10 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         child.rect.y = y + top_margin + child.padding.top + child.border.top;
         let child_content_x = child.rect.x;
         let child_content_y = child.rect.y;
-        position_children(child, child_content_x, child_content_y);
-        // transform (translate/scale) applies to the rendered box.
-        child.rect.x += child.tx;
-        child.rect.y += child.ty;
+        position_children(child, child_content_x, child_content_y, child_cb_height);
+        // transform (translate/scale) applies to the rendered box. A `%`
+        // translate is a share of the box's own border box, known only here.
+        apply_translate_offsets(child);
         child.rect.width *= child.sx;
         child.rect.height *= child.sy;
         // A relative offset moves the box from where it was laid out. A sticky
@@ -200,7 +283,11 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
         // list does that), so in layout it stays exactly where the flow put it and
         // the rest of the flow is not disturbed.
         if child.position == 1 {
-            if !child.off_top.is_nan() { child.rect.y += child.off_top; }
+            // A relative box moves from where the flow put it; a percentage
+            // `top` is a share of the containing block's height, as above.
+            if let Some(dy) = offset_from_top(child, plant.rect.height) {
+                child.rect.y += dy;
+            }
             if !child.off_left.is_nan() { child.rect.x += child.off_left; }
         }
         y += top_margin
@@ -217,7 +304,12 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
 /// row and cell relative to the table's content origin (it is the only place
 /// that knows the column widths and row heights, spans included), so this pass
 /// only moves them into absolute coordinates and lays out what each cell holds.
-fn position_table(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
+fn position_table(plant: &mut LayoutBox, content_x: f32, content_y: f32, cb_height: f32) {
+    let child_cb_height = if plant.position != 0 {
+        plant.rect.height
+    } else {
+        cb_height
+    };
     for row in &mut plant.children {
         row.rect.x += content_x;
         row.rect.y += content_y;
@@ -226,13 +318,18 @@ fn position_table(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             cell.rect.y += content_y;
             let cx = cell.rect.x;
             let cy = cell.rect.y;
-            position_children(cell, cx, cy);
+            position_children(cell, cx, cy, child_cb_height);
         }
     }
 }
 
 /// Position flex children along the main axis (row or column).
-fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
+fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32, cb_height: f32) {
+    let child_cb_height = if plant.position != 0 {
+        plant.rect.height
+    } else {
+        cb_height
+    };
     let column = plant.flex_column;
     let _ = plant.flex_wrap;
     let gap = plant.gap;
@@ -301,9 +398,8 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             child.rect.y = content_y + offset + child.margin.top + child.padding.top + child.border.top;
             let cx = child.rect.x;
             let cy = child.rect.y;
-            position_children(child, cx, cy);
-            child.rect.x += child.tx;
-            child.rect.y += child.ty;
+            position_children(child, cx, cy, child_cb_height);
+            apply_translate_offsets(child);
             child.rect.width *= child.sx;
                 child.rect.height *= child.sy;
             offset += child.margin.top + child.border.top + child.padding.top
@@ -527,7 +623,7 @@ fn position_flex(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
             child.rect.y = content_y + y_offset + cross_offset + child.margin.top + child.padding.top + child.border.top;
             let cx = child.rect.x;
             let cy = child.rect.y;
-            position_children(child, cx, cy);
+            position_children(child, cx, cy, child_cb_height);
             let w = child.rect.width + child.margin.horizontal() + child.padding.horizontal() + child.border.horizontal();
             offset += w;
             if child.margin_auto_right {
@@ -587,6 +683,7 @@ struct Builder<'a> {
 mod builder;
 mod flex;
 mod inline;
+mod logical;
 mod values;
 
 /// The colour a style paints as its background (`background-color`, or the

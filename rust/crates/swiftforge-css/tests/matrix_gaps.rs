@@ -140,6 +140,21 @@ fn a_plain_gradient_ends_on_its_last_stop() {
 }
 
 #[test]
+fn calc_reads_a_negative_divisor_as_a_sign() {
+    // `calc(650px / -2 - 21px)` is how a centred card pulls itself back; the
+    // minus belongs to the divisor, it is not a subtraction.
+    assert_eq!(
+        Value::Raw("calc(650px / -2 - 15px - 6px)".into()).to_px(16.0, 0.0),
+        -346.0
+    );
+    assert_eq!(Value::Raw("calc(-10px + 4px)".into()).to_px(16.0, 0.0), -6.0);
+    assert_eq!(
+        Value::Raw("calc((100% - 20px) / 2)".into()).to_px(16.0, 200.0),
+        90.0
+    );
+}
+
+#[test]
 fn a_second_unit_animation_samples_at_its_midpoint() {
     // `animation-duration: 1s` is the form pages write; the engine's own unit is
     // milliseconds, so the time must convert rather than fall back to zero.

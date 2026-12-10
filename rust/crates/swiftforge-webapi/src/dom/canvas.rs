@@ -5,20 +5,19 @@
 //! box. Nothing here knows about layout, and nothing here fakes a drawing call:
 //! a method either changes pixels or is absent from this table.
 //!
-//! Deliberately absent (documented in `docs/standards/compat.md`): `fillText`,
-//! `strokeText` (the engine shapes text in the host, not here), gradients and
-//! patterns, `toDataURL`, and WebGL. `measureText` answers a zero width for the
-//! same reason.
+//! Text goes through `canvas_text`, which shapes with `swiftforge-text` — the
+//! same shaper layout uses. Deliberately absent (documented in
+//! `docs/standards/compat.md`): gradients and patterns. WebGL has its own
+//! clear-only context in `webgl.rs`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use tiny_skia::{
-    BlendMode, FillRule, FilterQuality, IntRect, IntSize, Mask, Paint, Path, PathBuilder, Pixmap,
-    PixmapPaint, Rect as SkRect, Shader, Stroke, Transform,
-};
+use tiny_skia::{BlendMode, FilterQuality, IntRect, IntSize, Pixmap, PixmapPaint, Transform};
 
+use super::canvas_state::{Draw, PathOp, SAVED_PROPS};
+use super::canvas_text;
 use super::*;
 
 /// Decoded pixels a `drawImage` may copy: `(width, height, straight RGBA)`.
@@ -55,11 +54,27 @@ impl CanvasSurface {
         CanvasSurface { pixmap, version: 1 }
     }
 
-    fn width(&self) -> u32 {
+    pub(crate) fn width(&self) -> u32 {
         self.pixmap.width()
     }
 
-    fn height(&self) -> u32 {
+    /// Fill the whole surface with one colour, which is what a WebGL `clear`
+    /// does to its drawing buffer. `tiny-skia` premultiplies, so a half-alpha
+    /// clear reads back as the page would paint it.
+    pub(crate) fn clear(&mut self, colour: [f32; 4]) {
+        let c = tiny_skia::Color::from_rgba(
+            colour[0].clamp(0.0, 1.0),
+            colour[1].clamp(0.0, 1.0),
+            colour[2].clamp(0.0, 1.0),
+            colour[3].clamp(0.0, 1.0),
+        );
+        if let Some(c) = c {
+            self.pixmap.fill(c);
+            self.version += 1;
+        }
+    }
+
+    pub(crate) fn height(&self) -> u32 {
         self.pixmap.height()
     }
 
@@ -130,287 +145,54 @@ impl CanvasRegistry {
 }
 
 /// A colour as straight RGBA, 0–255 plus 0–1 alpha.
-fn parse_colour(v: &Value) -> Option<[f32; 4]> {
-    match v {
-        Value::String(s) => swiftforge_css::gradient::color_rgba(s),
-        _ => None,
+/// `toDataURL`: the element's surface as a `data:` URL.
+///
+/// The size comes from the caller because it already holds the document; taking
+/// it here would borrow the same `Document` twice and panic. PNG is the format
+/// the engine writes; a `type` it does not encode falls back to PNG instead of
+/// failing, which the spec allows the user agent to do.
+pub(crate) fn data_url(
+    canvases: &SharedCanvases,
+    doc_key: usize,
+    node: NodeId,
+    width: u32,
+    height: u32,
+    _kind: &str,
+) -> String {
+    let surface = canvases.borrow_mut().surface(doc_key, node, width, height);
+    let png = surface.borrow().pixmap.encode_png().ok();
+    match png {
+        Some(bytes) => format!("data:image/png;base64,{}", base64(&bytes)),
+        None => "data:,".to_string(),
     }
 }
 
-#[derive(Clone, Copy)]
-struct Style {
-    fill: [f32; 4],
-    stroke: [f32; 4],
-    line_width: f32,
-    alpha: f32,
-}
-
-/// One path command. Kept as commands so `save`/`restore` can copy the state
-/// without building tiny-skia's path until a `fill`/`stroke` asks for it.
-#[derive(Clone)]
-enum PathOp {
-    Move(f32, f32),
-    Line(f32, f32),
-    Quad(f32, f32, f32, f32),
-    Cubic(f32, f32, f32, f32, f32, f32),
-    Close,
-}
-
-/// The drawing state: the transform, the current path, the clip and the style.
-#[derive(Clone)]
-struct Draw {
-    style: Style,
-    transform: [f32; 6],
-    ops: Vec<PathOp>,
-    current: Option<(f32, f32)>,
-    start: Option<(f32, f32)>,
-    clip: Option<Rc<Mask>>,
-}
-
-/// Properties `save`/`restore` put back, in the order the object holds them.
-const SAVED_PROPS: &[&str] = &[
-    "fillStyle",
-    "strokeStyle",
-    "lineWidth",
-    "globalAlpha",
-    "lineCap",
-    "lineJoin",
-    "miterLimit",
-    "font",
-    "textAlign",
-    "textBaseline",
-    "imageSmoothingEnabled",
-];
-
-impl Draw {
-    fn new() -> Draw {
-        Draw {
-            style: Style {
-                fill: [0.0, 0.0, 0.0, 1.0],
-                stroke: [0.0, 0.0, 0.0, 1.0],
-                line_width: 1.0,
-                alpha: 1.0,
-            },
-            transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            ops: Vec::new(),
-            current: None,
-            start: None,
-            clip: None,
-        }
-    }
-
-    /// Mirror one property write into the drawing state. An unusable value is
-    /// ignored, exactly as a browser ignores an invalid `fillStyle`.
-    fn set_prop(&mut self, key: &str, v: &Value) {
-        match key {
-            "fillStyle" => {
-                if let Some(c) = parse_colour(v) {
-                    self.style.fill = c;
-                }
-            }
-            "strokeStyle" => {
-                if let Some(c) = parse_colour(v) {
-                    self.style.stroke = c;
-                }
-            }
-            "lineWidth" => {
-                let n = v.to_number();
-                if n.is_finite() && n > 0.0 {
-                    self.style.line_width = n as f32;
-                }
-            }
-            "globalAlpha" => {
-                let n = v.to_number();
-                if n.is_finite() {
-                    self.style.alpha = (n as f32).clamp(0.0, 1.0);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn matrix(&self) -> Transform {
-        let m = self.transform;
-        Transform::from_row(m[0], m[1], m[2], m[3], m[4], m[5])
-    }
-
-    /// `self ∘ other`: `other` applies first, then the canvas transform.
-    fn concat(&mut self, other: [f32; 6]) {
-        let m = self.transform;
-        let n = other;
-        self.transform = [
-            m[0] * n[0] + m[2] * n[1],
-            m[1] * n[0] + m[3] * n[1],
-            m[0] * n[2] + m[2] * n[3],
-            m[1] * n[2] + m[3] * n[3],
-            m[0] * n[4] + m[2] * n[5] + m[4],
-            m[1] * n[4] + m[3] * n[5] + m[5],
+/// Standard base64, padded. The engine has no base64 dependency and this is
+/// the only place it needs one.
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
         ];
-    }
-
-    fn paint(&self, colour: [f32; 4], clear: bool) -> Option<Paint<'static>> {
-        let alpha = (colour[3] * self.style.alpha).clamp(0.0, 1.0);
-        let a = if clear { 1.0 } else { alpha };
-        let c = tiny_skia::Color::from_rgba(
-            (colour[0] / 255.0).clamp(0.0, 1.0),
-            (colour[1] / 255.0).clamp(0.0, 1.0),
-            (colour[2] / 255.0).clamp(0.0, 1.0),
-            a,
-        )?;
-        Some(Paint {
-            shader: Shader::SolidColor(c),
-            blend_mode: if clear {
-                BlendMode::Clear
-            } else {
-                BlendMode::SourceOver
-            },
-            anti_alias: true,
-            force_hq_pipeline: false,
-        })
-    }
-
-    fn mask(&self) -> Option<&Mask> {
-        self.clip.as_ref().map(|m| m.as_ref())
-    }
-
-    fn path(&self) -> Option<Path> {
-        let mut pb = PathBuilder::new();
-        for op in &self.ops {
-            match *op {
-                PathOp::Move(x, y) => pb.move_to(x, y),
-                PathOp::Line(x, y) => pb.line_to(x, y),
-                PathOp::Quad(x1, y1, x2, y2) => pb.quad_to(x1, y1, x2, y2),
-                PathOp::Cubic(x1, y1, x2, y2, x3, y3) => pb.cubic_to(x1, y1, x2, y2, x3, y3),
-                PathOp::Close => pb.close(),
-            }
-        }
-        pb.finish()
-    }
-
-    fn rect_path(&self, x: f32, y: f32, w: f32, h: f32) -> Option<Path> {
-        let (x0, x1) = if w < 0.0 { (x + w, x) } else { (x, x + w) };
-        let (y0, y1) = if h < 0.0 { (y + h, y) } else { (y, y + h) };
-        let rect = SkRect::from_ltrb(x0, y0, x1, y1)?;
-        let mut pb = PathBuilder::new();
-        pb.push_rect(rect);
-        pb.finish()
-    }
-
-    fn fill_rect(&self, pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, clear: bool) -> bool {
-        let Some(path) = self.rect_path(x, y, w, h) else { return false };
-        let Some(paint) = self.paint(self.style.fill, clear) else { return false };
-        pixmap.fill_path(&path, &paint, FillRule::Winding, self.matrix(), self.mask());
-        true
-    }
-
-    fn stroke_rect(&self, pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32) -> bool {
-        let Some(path) = self.rect_path(x, y, w, h) else { return false };
-        let Some(paint) = self.paint(self.style.stroke, false) else { return false };
-        let stroke = Stroke {
-            width: self.style.line_width,
-            ..Stroke::default()
-        };
-        pixmap.stroke_path(&path, &paint, &stroke, self.matrix(), self.mask());
-        true
-    }
-
-    fn fill(&self, pixmap: &mut Pixmap) -> bool {
-        let Some(path) = self.path() else { return false };
-        let Some(paint) = self.paint(self.style.fill, false) else { return false };
-        pixmap.fill_path(&path, &paint, FillRule::Winding, self.matrix(), self.mask());
-        true
-    }
-
-    fn stroke(&self, pixmap: &mut Pixmap) -> bool {
-        let Some(path) = self.path() else { return false };
-        let Some(paint) = self.paint(self.style.stroke, false) else { return false };
-        let stroke = Stroke {
-            width: self.style.line_width,
-            ..Stroke::default()
-        };
-        pixmap.stroke_path(&path, &paint, &stroke, self.matrix(), self.mask());
-        true
-    }
-
-    /// `clip()`: the current path becomes the clip, intersected with any clip
-    /// already in force (a mask is coverage, so intersecting multiplies).
-    fn clip(&mut self, pixmap: &Pixmap) -> bool {
-        let Some(path) = self.path() else { return false };
-        let (w, h) = (pixmap.width(), pixmap.height());
-        let Some(mut mask) = Mask::new(w, h) else { return false };
-        mask.fill_path(&path, FillRule::Winding, true, self.matrix());
-        if let Some(old) = &self.clip {
-            for (a, b) in mask.data_mut().iter_mut().zip(old.data()) {
-                *a = ((u16::from(*a) * u16::from(*b)) / 255) as u8;
-            }
-        }
-        self.clip = Some(Rc::new(mask));
-        true
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        if self.current.is_none() {
-            self.ops.push(PathOp::Move(x, y));
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
         } else {
-            self.ops.push(PathOp::Line(x, y));
-        }
-        self.current = Some((x, y));
-        if self.start.is_none() {
-            self.start = Some((x, y));
-        }
-    }
-
-    /// An elliptical arc, sampled into line segments: the context keeps no
-    /// analytic arc, and 32 segments per turn is below one pixel of error for
-    /// the radii a canvas uses.
-    fn arc(
-        &mut self,
-        cx: f32,
-        cy: f32,
-        rx: f32,
-        ry: f32,
-        start: f32,
-        end: f32,
-        counter_clockwise: bool,
-    ) {
-        let rx = rx.abs();
-        let ry = ry.abs();
-        if rx == 0.0 || ry == 0.0 {
-            self.line_to(cx, cy);
-            return;
-        }
-        let mut sweep = end - start;
-        if counter_clockwise {
-            while sweep > 0.0 {
-                sweep -= std::f32::consts::TAU;
-            }
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63] as char
         } else {
-            while sweep < 0.0 {
-                sweep += std::f32::consts::TAU;
-            }
-        }
-        if sweep.abs() >= std::f32::consts::TAU - f32::EPSILON {
-            sweep = if counter_clockwise {
-                -std::f32::consts::TAU
-            } else {
-                std::f32::consts::TAU
-            };
-        }
-        let steps = ((sweep.abs() / (std::f32::consts::TAU / 32.0)).ceil() as usize).max(1);
-        let first = (cx + rx * start.cos(), cy + ry * start.sin());
-        if self.current.is_none() {
-            self.ops.push(PathOp::Move(first.0, first.1));
-        } else {
-            self.ops.push(PathOp::Line(first.0, first.1));
-        }
-        for i in 1..=steps {
-            let a = start + sweep * (i as f32 / steps as f32);
-            let p = (cx + rx * a.cos(), cy + ry * a.sin());
-            self.ops.push(PathOp::Line(p.0, p.1));
-            self.current = Some(p);
-        }
-        self.start = Some(first);
+            '='
+        });
     }
+    out
 }
 
 /// Wrap a native closure as a JS function value.
@@ -1045,23 +827,65 @@ pub(crate) fn context_2d(
             );
         }
 
-        // Text measurement: the host shapes text, so a page asking here gets a
-        // zero advance. `fillText` is absent on purpose (see the module doc).
-        o.set(
-            "measureText",
-            native(move |_i, _t, _a| {
-                let m = Value::object();
-                {
-                    let mut b = m.as_object().borrow_mut();
-                    b.set("width", Value::Number(0.0));
-                    b.set("actualBoundingBoxLeft", Value::Number(0.0));
-                    b.set("actualBoundingBoxRight", Value::Number(0.0));
-                    b.set("actualBoundingBoxAscent", Value::Number(0.0));
-                    b.set("actualBoundingBoxDescent", Value::Number(0.0));
-                }
-                Ok(m)
-            }),
-        );
+        // Text: fill, stroke and measurement all go through the engine's
+        // shaper, so a canvas run and a page run of the same string agree.
+        for name in ["fillText", "strokeText"] {
+            let (surf, st) = (surface.clone(), state.clone());
+            let stroke = name == "strokeText";
+            o.set(
+                name,
+                native(move |_i, _t, a| {
+                    let text = a.first().map(|v| v.to_string()).unwrap_or_default();
+                    let (x, y) = (num(&a, 1), num(&a, 2));
+                    let d = st.borrow();
+                    let paint = d.text_paint(stroke);
+                    let (font, align, baseline) = d.text_state();
+                    let font = canvas_text::parse_font(font);
+                    let (align, baseline) = (align.to_string(), baseline.to_string());
+                    let mut s = surf.borrow_mut();
+                    if canvas_text::draw(
+                        &mut s.pixmap,
+                        &paint,
+                        &font,
+                        &align,
+                        &baseline,
+                        &text,
+                        x,
+                        y,
+                        stroke,
+                    ) {
+                        s.version += 1;
+                    }
+                    Ok(Value::Undefined)
+                }),
+            );
+        }
+        {
+            let st = state.clone();
+            o.set(
+                "measureText",
+                native(move |_i, _t, a| {
+                    let text = a.first().map(|v| v.to_string()).unwrap_or_default();
+                    let d = st.borrow();
+                    let (font, _, _) = d.text_state();
+                    let font = canvas_text::parse_font(font);
+                    drop(d);
+                    let (width, ascent, descent) = canvas_text::measure(&text, &font);
+                    let m = Value::object();
+                    {
+                        let mut b = m.as_object().borrow_mut();
+                        b.set("width", Value::Number(f64::from(width)));
+                        b.set("actualBoundingBoxLeft", Value::Number(0.0));
+                        b.set("actualBoundingBoxRight", Value::Number(f64::from(width)));
+                        b.set("actualBoundingBoxAscent", Value::Number(f64::from(ascent)));
+                        b.set("actualBoundingBoxDescent", Value::Number(f64::from(descent)));
+                        b.set("fontBoundingBoxAscent", Value::Number(f64::from(ascent)));
+                        b.set("fontBoundingBoxDescent", Value::Number(f64::from(descent)));
+                    }
+                    Ok(m)
+                }),
+            );
+        }
         o.set(
             "setLineDash",
             native(move |_i, _t, _a| Ok(Value::Undefined)),

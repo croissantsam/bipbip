@@ -87,6 +87,58 @@ fn text_decoration_none_does_not_underline() {
 }
 
 #[test]
+fn an_authored_transparent_background_beats_the_form_default() {
+    // A button that asks to be see-through must show the page behind it, not the
+    // browser's grey control fill.
+    let (doc, root) = layout(
+        "<button class='b'>Start</button>",
+        ".b{background-color:transparent}",
+    );
+    let button = find(&root, "button", &doc).expect("the button");
+    assert!(button.background.is_none(), "the button paints no fill");
+}
+
+#[test]
+fn a_button_without_author_css_still_gets_visible_chrome() {
+    let (doc, root) = layout("<button class='b'>Start</button>", "");
+    let button = find(&root, "button", &doc).expect("the button");
+    assert!(button.background.is_some(), "an unstyled button keeps its fill");
+}
+
+#[test]
+fn a_centred_button_puts_its_label_in_the_middle() {
+    // The Speedometer start page centres a 200px button inside a flex row. The
+    // flex item is a shrink-to-fit box, so its `min-width` arrives after the
+    // label was laid out: a label box that kept its text width (102px) would sit
+    // at the left edge instead of the middle.
+    let (doc, root) = layout(
+        "<div class='buttons'><div class='button-row'><button class='b'>Start Test</button></div></div>",
+        "button{margin:0;padding:0;border:none;background-color:transparent;text-align:center}\n\
+         .buttons{display:flex;flex-direction:column}\n\
+         .button-row{display:flex;flex-wrap:wrap;justify-content:space-around}\n\
+         .buttons button{min-width:200px;padding:5px 0;font-size:25px;\n\
+                         border:3px solid #ebebeb;background-color:transparent}",
+    );
+    let button = find(&root, "button", &doc).expect("the button");
+    let label = button
+        .children
+        .iter()
+        .find(|c| !c.lines.is_empty())
+        .expect("the label box");
+    assert_eq!(label.text_align, 1, "the label carries the centring");
+    // `rect` is the content box, and `min-width: 200px` is content-box sized.
+    assert!(
+        (label.rect.width - button.rect.width).abs() < 0.5,
+        "the label box fills the 200px content box, got {}",
+        label.rect.width
+    );
+    assert!(
+        label.lines[0].width < label.rect.width,
+        "the line is narrower than its box, so it can centre"
+    );
+}
+
+#[test]
 fn visibility_hidden_hides_the_box_and_its_text() {
     let (doc, root) = layout(
         "<div class='h'><p>x</p></div>",

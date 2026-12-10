@@ -4,11 +4,13 @@
 //! case and accents according to `sensitivity` and compares digit runs
 //! numerically under `numeric`; number formatting honours `style`, the
 //! fraction-digit bounds, `useGrouping` and the common currency symbols;
-//! date/time formatting honours the component options, `hour12`, and the
-//! `en`/`fr` field order and names. There is no CLDR data and no time zones:
-//! the locale argument selects the `fr` tables when it starts with `fr` and
-//! the English ones otherwise, and every date is formatted in UTC (this
-//! engine's local time is UTC too).
+//! date/time formatting honours the component options, `hour12`, the `timeZone`
+//! option, and the `en`/`fr`/`ja` field order and names. The locale argument
+//! selects the `fr` tables when it starts with `fr`, the `ja` ones when it
+//! starts with `ja`, and the English ones otherwise; the names are the ones the
+//! engine carries, not a CLDR build, and the zones are the table in
+//! `runtime/timezone.rs`. Without a `timeZone` a date is formatted in UTC, which
+//! is also this engine's local time.
 use super::*;
 use crate::runtime::{ms_to_civil_utc, ms_to_utc_day};
 
@@ -403,6 +405,7 @@ fn currency_symbol(code: &str) -> String {
 enum Lang {
     En,
     Fr,
+    Ja,
 }
 
 /// A resolved `DateTimeFormat`: which components were asked for, in which
@@ -411,6 +414,8 @@ enum Lang {
 struct DateSpec {
     locale: String,
     lang: Lang,
+    /// The zone the civil fields are computed in (`UTC` unless asked for).
+    time_zone: String,
     weekday: Option<String>,
     year: Option<String>,
     month: Option<String>,
@@ -429,9 +434,17 @@ fn date_time_format_new(locales: Value, options: Value) -> Result<Value, Error> 
     let locale = locale_of(&locales);
     let lang = if locale.to_lowercase().starts_with("fr") {
         Lang::Fr
+    } else if locale.to_lowercase().starts_with("ja") {
+        Lang::Ja
     } else {
         Lang::En
     };
+    // A zone the table does not know is a RangeError, not a silent fall back to
+    // UTC: a page that asks for a zone must not get another one.
+    let time_zone = opt_string(&options, "timeZone").unwrap_or_else(|| "UTC".to_string());
+    if crate::runtime::timezone::offset_minutes(&time_zone, 0.0).is_none() {
+        return Err(Error::new(format!("RangeError: Invalid time zone: {time_zone}")));
+    }
     let date_style = opt_string(&options, "dateStyle");
     let time_style = opt_string(&options, "timeStyle");
     for (name, style) in [("dateStyle", &date_style), ("timeStyle", &time_style)] {
@@ -448,6 +461,7 @@ fn date_time_format_new(locales: Value, options: Value) -> Result<Value, Error> 
     let mut spec = DateSpec {
         locale,
         lang,
+        time_zone,
         weekday: component("weekday"),
         year: component("year"),
         month: component("month"),
@@ -545,7 +559,7 @@ fn date_time_format_new(locales: Value, options: Value) -> Result<Value, Error> 
                     r.set("locale", Value::string(ro.locale.clone()));
                     r.set("calendar", Value::string("gregory"));
                     r.set("numberingSystem", Value::string("latn"));
-                    r.set("timeZone", Value::string("UTC"));
+                    r.set("timeZone", Value::string(ro.time_zone.clone()));
                     for (key, style) in [
                         ("weekday", &ro.weekday),
                         ("year", &ro.year),
@@ -610,7 +624,11 @@ fn date_parts(ms: f64, spec: &DateSpec) -> Result<Vec<(String, String)>, Error> 
     if !ms.is_finite() {
         return Err(Error::new("RangeError: Invalid time value"));
     }
-    let (year, month, day, hour, minute, second, _) = ms_to_civil_utc(ms);
+    // Every field below is the zone's civil time: shift the instant by the
+    // zone's offset and read the UTC calendar of the result.
+    let offset = crate::runtime::timezone::offset_minutes(&spec.time_zone, ms).unwrap_or(0);
+    let zoned = ms + offset as f64 * 60_000.0;
+    let (year, month, day, hour, minute, second, _) = ms_to_civil_utc(zoned);
     // A requested weekday promotes a numeric month to its long name, which is
     // what browsers print for `{ weekday, year, month, day }`.
     let month_style = spec.month.as_ref().map(|m| {
@@ -634,6 +652,24 @@ fn date_parts(ms: f64, spec: &DateSpec) -> Result<Vec<(String, String)>, Error> 
 
     let mut date: Vec<(String, String)> = Vec::new();
     match spec.lang {
+        // ja-JP: 2024年1月15日, then the weekday with no separator.
+        Lang::Ja => {
+            if let Some(style) = &spec.year {
+                date.push(("year".to_string(), format!("{}年", year_field(year, style))));
+            }
+            if let Some(style) = &month_style {
+                date.push(("month".to_string(), format!("{}月", number_field(month, style))));
+            }
+            if let Some(style) = &spec.day {
+                date.push(("day".to_string(), format!("{}日", number_field(day, style))));
+            }
+            if let Some(style) = &spec.weekday {
+                date.push((
+                    "weekday".to_string(),
+                    weekday_name(zoned, style, Lang::Ja),
+                ));
+            }
+        }
         // en-US: month, day, year.
         Lang::En => {
             if let Some(style) = &month_style {
@@ -671,7 +707,7 @@ fn date_parts(ms: f64, spec: &DateSpec) -> Result<Vec<(String, String)>, Error> 
             }
         }
     }
-    if numeric_month {
+    if numeric_month && spec.lang != Lang::Ja {
         let mut joined: Vec<(String, String)> = Vec::new();
         for (i, part) in date.into_iter().enumerate() {
             if i > 0 {
@@ -681,8 +717,8 @@ fn date_parts(ms: f64, spec: &DateSpec) -> Result<Vec<(String, String)>, Error> 
         }
         date = joined;
     }
-    if let Some(style) = &spec.weekday {
-        let name = weekday_name(ms, style, spec.lang);
+    if let (Some(style), true) = (&spec.weekday, spec.lang != Lang::Ja) {
+        let name = weekday_name(zoned, style, spec.lang);
         if date.is_empty() {
             date.push(("weekday".to_string(), name));
         } else {
@@ -711,9 +747,14 @@ fn date_parts(ms: f64, spec: &DateSpec) -> Result<Vec<(String, String)>, Error> 
     }
     let zone_name = matches!(spec.time_style.as_deref(), Some("full") | Some("long"));
     if zone_name && !time.is_empty() {
-        // The only zone this engine has is UTC, so the long and short forms of
-        // the zone name coincide.
-        time.push(literal(" UTC"));
+        // The zone's long and short names coincide: the IANA identifier's offset
+        // label, which is what a reader needs and what the table can prove.
+        let label = if matches!(spec.time_zone.as_str(), "UTC" | "Etc/UTC" | "GMT") {
+            "UTC".to_string()
+        } else {
+            crate::runtime::timezone::gmt_label(offset)
+        };
+        time.push(literal(&format!(" {label}")));
     }
     if !date.is_empty() && !time.is_empty() {
         date.push(literal(if spec.lang == Lang::En { ", " } else { " " }));
@@ -765,9 +806,18 @@ fn month_name(month: i64, style: &str, lang: Lang) -> String {
         "oct.", "nov.", "déc.",
     ];
     let i = (month.clamp(1, 12) - 1) as usize;
+    if lang == Lang::Ja {
+        // A Japanese month name is the number and 月; the long, short and narrow
+        // forms differ only in whether the number is padded.
+        return match style {
+            "2-digit" => format!("{:02}月", month.clamp(1, 12)),
+            _ => format!("{}月", month.clamp(1, 12)),
+        };
+    }
     let (long, short) = match lang {
         Lang::En => (EN_LONG[i], EN_SHORT[i]),
         Lang::Fr => (FR_LONG[i], FR_SHORT[i]),
+        Lang::Ja => unreachable!("handled above"),
     };
     match style {
         "long" => long.to_string(),
@@ -786,10 +836,14 @@ fn weekday_name(ms: f64, style: &str, lang: Lang) -> String {
         "dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi",
     ];
     const FR_SHORT: [&str; 7] = ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."];
+    const JA_LONG: [&str; 7] = [
+        "日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日",
+    ];
     let i = ms_to_utc_day(ms).rem_euclid(7.0) as usize;
     let (long, short) = match lang {
         Lang::En => (EN_LONG[i], EN_SHORT[i]),
         Lang::Fr => (FR_LONG[i], FR_SHORT[i]),
+        Lang::Ja => (JA_LONG[i], JA_LONG[i]),
     };
     match style {
         "long" => long.to_string(),

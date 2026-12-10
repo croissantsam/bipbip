@@ -11,9 +11,16 @@ Beyond the probes, two real applications run unmodified through the engine:
 - **Croissant** (React 19 + TanStack Start): home/contact/explore/stack render
   real content (see `STREAMING_HYDRATION_STATUS.md`,
   `swiftforge-bench/tests/croissant_render.rs`).
-- **Speedometer 3.1**: the real `BenchmarkRunner` executes; 6 of 20 non-disabled
-  suites complete (TodoMVC-JavaScript-ES5, ES6-Webpack-Complex-DOM, Backbone,
-  jQuery, Editor-TipTap, Charts-observable-plot). No full score is claimed.
+- **Speedometer 3.1**: the real `BenchmarkRunner` executes (run of 2026-12-10,
+  third run, `cargo test -p swiftforge-bench --test speedometer_full`). **14 of
+  the 20 non-disabled suites answer OK and 6 fail**, each with its own page
+  error as the reason: `React-Redux`, `Editor-CodeMirror`, `Editor-TipTap`,
+  `Charts-observable-plot`, `React-Stockcharts-SVG` and `Perf-Dashboard`. The
+  editor suites never build an editor and their click listeners throw, so the
+  harness now counts a suite as OK only when no uncaught console error was
+  recorded and no fewer steps were recorded than the suite declares. No full
+  score is claimed: the official score needs 20 of 20
+  (`docs/performance/speedometer-run.md`, 2026-12-10 third run).
 
 ## Capability matrix (tested against the current engine)
 
@@ -47,6 +54,13 @@ Beyond the probes, two real applications run unmodified through the engine:
 | `fetch` + `Headers`/`Response` | apps, RPC | ✅ |
 | `localStorage` / `sessionStorage` (quota) | apps | ✅ |
 | MutationObserver | frameworks | ✅ |
+| `navigator.permissions.query`, and a prompt the host answers (`sf_page_set_permission_handler` / `sf_page_resolve_permission`) | every device API | ✅ one prompt per origin, the answer arrives at the page's next task, a denial is that API's own error (`swiftforge-page/tests/permissions.rs::a_prompt_the_user_denies_reaches_the_page_as_an_error`, `a_deferred_answer_reaches_the_page_at_the_next_frame`, `the_origin_answer_is_remembered_so_the_page_is_asked_once`) |
+| `navigator.geolocation.getCurrentPosition` / `watchPosition` | maps, delivery apps | ✅ real path; the fix is the host's to supply, and the shell sends none yet, so a granted request answers `POSITION_UNAVAILABLE` rather than a made-up position (`swiftforge-webapi/tests/geolocation.rs::a_granted_position_request_reports_the_host_position`, `a_denied_position_request_reports_permission_denied_and_no_fix`). `watchPosition` reports one fix and then stays quiet |
+| `new Notification` | mail, chat | ✅ delivered to the shell once, after the prompt (`swiftforge-webapi/tests/notifications.rs::a_granted_notification_reaches_the_shell_once`) |
+| `navigator.clipboard.readText` / `writeText` | copy buttons | ✅ behind the same prompt; the text is the host clipboard's (`swiftforge-webapi/tests/clipboard.rs::text_written_by_the_page_reads_back_from_the_host_clipboard`) |
+| Accessibility tree: role, name, value, states, live-region politeness, frame | screen readers, VoiceOver | ✅ built from the live document and its layout geometry; a `display: none` box is not exposed, an inline box folded into a paragraph reports its ancestor's frame with `exact_frame == false` (`swiftforge-page/tests/a11y.rs::a_button_exposes_its_role_its_name_and_its_frame`, `a_live_region_announces_its_change`) |
+| Page zoom | shell | ✅ re-lays out at the effective viewport width and clamps at 5x (`swiftforge-page/tests/zoom.rs::a_zoomed_page_lays_out_at_the_new_viewport_width`) |
+| Reader mode | shell | ✅ article text kept, menu dropped, no view for a page with no article (`swiftforge-page/tests/reader_mode.rs::reader_mode_keeps_the_article_text_and_drops_the_menu`) |
 | `Range` / `Selection` (`createRange`, `getSelection`) | text extraction, copy handlers | ✅ real boundary points over the DOM, text between them in document order (`selection.rs`; see `js.md`). No rects, no editing |
 | Caret in a text control, `contenteditable` | editors | ❌ |
 | `Canvas` 2D (`getContext("2d")`, `fillRect`/`strokeRect`/`clearRect`, paths with `moveTo`/`lineTo`/`quadraticCurveTo`/`bezierCurveTo`/`arc`/`ellipse`/`rect`/`closePath`, `fill`/`stroke`/`clip`, `save`/`restore`, translate/scale/rotate, `drawImage`, `getImageData`/`putImageData`/`createImageData`) | charts, drawing, games | ✅ real pixels, drawn by the element's own context and painted inside its box (`swiftforge-page/tests/canvas.rs::a_filled_rect_reaches_the_page_pixels`, `draw_image_copies_the_source_pixels`, `swiftforge-webapi/tests/canvas_context.rs::get_context_2d_returns_a_context_and_an_unknown_type_returns_null`, `a_drawn_rect_reads_back_through_get_image_data`, `a_stroked_rect_paints_its_outline_and_not_its_inside`, `clear_rect_erases_what_was_drawn`, `a_filled_path_covers_its_polygon`, `a_stroked_path_paints_its_segments`, `a_closed_path_strokes_its_outline`, `arc_and_ellipse_draw_curves`, `save_and_restore_put_the_style_back`, `translate_scale_and_rotate_move_the_drawing`, `clip_keeps_the_next_fill_inside_the_path`, `put_image_data_replaces_the_pixels_and_create_image_data_is_blank`, `draw_image_three_arguments_use_the_source_size`, `draw_image_nine_arguments_crop_the_source`). Limits: `fillText`/`strokeText` and `measureText` report nothing (the host shapes text), gradients/patterns and `toDataURL` are absent, `lineCap`/`lineJoin`/dashes are accepted but not painted, and a side above 4096 px is clamped |
@@ -61,6 +75,10 @@ Beyond the probes, two real applications run unmodified through the engine:
 | WebGL (Canvas 2D exists, with the limits in the table above) | 3D libraries, GPU-driven chart engines |
 | `Intl` locale data and time zones (only `en`/`fr` tables; dates always UTC) | localized dates/numbers, some UI libraries |
 | Tracing/generational GC (only a cycle collector exists) | long-running pages, tab stability |
+| VoiceOver: the accessibility tree has no `sf_*` call yet, so the shell cannot read it | any screen-reader use |
+| WebRTC, `getUserMedia`, camera and microphone, fullscreen | video calls, camera and mic apps, video sites |
+| No continuous position source (`watchPosition` stops after one fix) and no OS notification authorization at launch | turn-by-turn, live location, real banners |
+| A permission prompt cannot reach a renderer page yet: both `sf_page_*` permission calls answer `SF_ERR_UNIMPLEMENTED` because `swiftforge-ipc` has no permission message | every device API on a real (out-of-process) page, which is the production path |
 | CSS transitions | animated UI (`z-index`/stacking works; see `css.md`) |
 | `object-fit`, `filter`, `backdrop-filter` | image/video layouts, modern design systems |
 
@@ -77,8 +95,9 @@ Beyond the probes, two real applications run unmodified through the engine:
   DOM are implemented, so Lit suites are no longer blocked on the DOM layer.
 - **jQuery**: bundles load against a minimal stub; a full selector engine and
   the jQuery API surface are not provided.
-- **Web Components**: TodoMVC-WebComponents does not complete yet — its items
-  live in shadow roots and the suite's own lookup answers empty.
+- **Web Components**: TodoMVC-WebComponents completes (7.2 s on the 2026-12-10
+  run); its items live in shadow roots and the lookup that used to answer empty
+  now finds them.
 
 ## Reproducing
 

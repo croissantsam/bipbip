@@ -13,6 +13,8 @@ use crate::value::{
 };
 
 mod promise; mod modules; mod exec; mod eval; mod member; mod calls; mod proxy; mod generator; mod dispatch;
+mod wasm;
+pub(crate) mod timezone;
 
 /// Allocation accounting and the reference-count cycle collector. See
 /// `docs/decisions/0042-garbage-collection.md` and `docs/standards/gc.md`.
@@ -323,6 +325,17 @@ pub struct Interpreter<'a> {
     /// Set while the async driver pumps the host loop after a suspension, so a
     /// nested async call inside a pumped callback does not pump again.
     pub(crate) pumping_async: bool,
+    /// Whether an `async` body pumps the host loop while it waits for a promise.
+    ///
+    /// A load's scripts need that to settle inside the call, but a job the user
+    /// started (a benchmark run, a network chain) must hand control back so the
+    /// host can draw the frames it advances in. The host clears it around a
+    /// frame tick and an input dispatch.
+    pub pump_host_on_await: bool,
+    /// A real-time limit for `drain_microtasks`. The host sets it around a frame
+    /// tick and an input dispatch so that a long chain of `await`s hands the
+    /// frame back instead of running to its end inside one call.
+    pub microtask_deadline: Option<std::time::Instant>,
     /// A rejected promise awaiting resurfaces here so `try/catch` can see it.
     pending_throw: Option<Value>,
     /// The global `eval` function. A call spelled `eval(...)` compares the
@@ -439,6 +452,8 @@ impl<'a> Interpreter<'a> {
             await_suspends: false,
             settling_host: false,
             pumping_async: false,
+            pump_host_on_await: true,
+            microtask_deadline: None,
             pending_throw: None,
             new_target: None,
             builtin_eval: None,

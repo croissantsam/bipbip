@@ -1,5 +1,7 @@
 //! Resource and response types.
 
+use crate::charset;
+
 /// A fetched resource: the final URL, content type, and body bytes.
 #[derive(Debug, Clone)]
 pub struct Resource {
@@ -7,6 +9,9 @@ pub struct Resource {
     pub url: String,
     /// The response content type (e.g. "text/html"), lowercased, no params.
     pub content_type: String,
+    /// The charset the body was labelled with, if its `Content-Type` named one.
+    /// Kept beside the bytes so a decoded view never re-guesses it.
+    pub charset: Option<String>,
     /// The raw body bytes.
     pub body: Vec<u8>,
     /// The HTTP status code.
@@ -14,9 +19,9 @@ pub struct Resource {
 }
 
 impl Resource {
-    /// Decode the body as UTF-8 text (lossy).
+    /// Decode the body as text in its own charset (lossy, UTF-8 by default).
     pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.body).into_owned()
+        charset::decode(&self.body, self.charset.as_deref())
     }
 
     /// Whether this resource is HTML.
@@ -63,11 +68,23 @@ impl Response {
             .to_ascii_lowercase()
     }
 
+    /// The charset its `Content-Type` names, normalised.
+    pub fn charset(&self) -> Option<String> {
+        charset::charset_from_content_type(self.header("content-type").unwrap_or(""))
+    }
+
+    /// Decode the body as text in the charset the response named.
+    pub fn text(&self) -> String {
+        charset::decode(&self.body, self.charset().as_deref())
+    }
+
     pub fn into_resource(self) -> Resource {
         let content_type = self.content_type();
+        let charset = self.charset();
         Resource {
             url: self.url,
             content_type,
+            charset,
             body: self.body,
             status: self.status,
         }

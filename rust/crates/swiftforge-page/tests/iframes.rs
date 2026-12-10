@@ -534,3 +534,100 @@ fn a_nested_frame_must_be_allowed_by_every_ancestor() {
         "with both ancestors listed the frame renders"
     );
 }
+
+/// `iframe.src = url` from a script is how Speedometer 3.1 starts the suite it
+/// runs. The property reflects the attribute layout reads, so the frame document
+/// is fetched and painted; when it only landed on the JS wrapper the frame
+/// stayed an empty white box.
+#[test]
+fn a_script_set_iframe_src_loads_its_document() {
+    let mut mock = MockFetcher::new();
+    mock.route(
+        "https://site.test/frame.html",
+        "text/html",
+        "<html><body style=\"margin:0\"><div \
+         style=\"width:100px;height:80px;background-color:#00ff00\"></div></body></html>",
+    );
+    let mut page = page(
+        "<html><body style=\"margin:0\"><script>\
+         let f = document.createElement('iframe'); \
+         f.style.width = '100px'; f.style.height = '80px'; \
+         f.src = '/frame.html'; \
+         document.body.appendChild(f);</script></body></html>",
+    );
+    page.set_fetcher(Rc::new(mock));
+    // The document's own script creates the frame; a plain test page does not
+    // run its scripts, so this is the load step that does.
+    page.run_inline_scripts();
+    page.render();
+
+    assert_eq!(page.frame_count(), 1, "the script-set src did not load a frame");
+    assert_eq!(
+        page.eval_for_test("document.querySelector('iframe').getAttribute('src')"),
+        "/frame.html",
+        "`iframe.src = …` must reflect the attribute, as a browser does"
+    );
+    let green = count(page.canvas().expect("canvas"), [0, 255, 0]);
+    assert!(
+        green > 7000,
+        "the frame's document should paint 100x80 green, got {green} px"
+    );
+}
+
+/// The frame document the page's own scripts read (`iframe.contentDocument`)
+/// loads through the page's fetcher, not the local mirror. Speedometer 3.1's
+/// runner looks for the suite element there: with an empty document it waited
+/// for an element that never came and the first suite never started.
+#[test]
+fn the_frame_a_script_reads_through_content_document_loads_from_the_fetcher() {
+    let mut mock = MockFetcher::new();
+    mock.route(
+        "https://site.test/frame.html",
+        "text/html",
+        "<html><body><p id='suite'>ready</p></body></html>",
+    );
+    let mut page = page(
+        "<html><body><iframe id='f'></iframe><script>\
+         document.getElementById('f').src = '/frame.html';</script></body></html>",
+    );
+    page.set_fetcher(Rc::new(mock));
+    page.run_inline_scripts();
+
+    assert_eq!(
+        page.eval_for_test(
+            "document.getElementById('f').contentDocument.body.textContent.trim()"
+        ),
+        "ready",
+        "the document the page scripts see must be the fetched one"
+    );
+}
+
+/// `frame.onload = …` runs when the frame document loads, and again when the
+/// same `src` is set a second time. A browser fires the event on every load, and
+/// Speedometer's runner sets a fresh `onload` per iteration: when it never heard
+/// the second load the run stopped after the first iteration.
+#[test]
+fn an_iframe_onload_handler_runs_on_every_load() {
+    let mut mock = MockFetcher::new();
+    mock.route(
+        "https://site.test/frame.html",
+        "text/html",
+        "<html><body><p>frame</p></body></html>",
+    );
+    let mut page = page(
+        "<html><body><iframe id='f'></iframe><script>\
+         globalThis.__loads = 0; \
+         let f = document.getElementById('f'); \
+         f.onload = () => { globalThis.__loads = globalThis.__loads + 1; }; \
+         f.src = '/frame.html'; \
+         f.src = '/frame.html';</script></body></html>",
+    );
+    page.set_fetcher(Rc::new(mock));
+    page.run_inline_scripts();
+
+    assert_eq!(
+        page.eval_for_test("String(globalThis.__loads)"),
+        "2",
+        "each load of the frame must fire its `load` event"
+    );
+}

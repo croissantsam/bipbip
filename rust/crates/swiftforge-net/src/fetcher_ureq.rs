@@ -18,13 +18,47 @@
 //! Identity headers (`Origin`, `Referer`) come from [`FetchRequest`]; the page
 //! can never set them.
 
+use std::io::Read;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::download::{self, DownloadReport};
 use crate::fetcher::{FetchError, FetchRequest, Fetcher, HopJar, Method, RedirectPolicy};
 use crate::response::Response;
 
 /// How long a whole chain — every hop of it — has to finish.
 const CHAIN_TIMEOUT: Duration = Duration::from_secs(30);
+
+const UA: &str =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
+const ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+const ACCEPT_LANG: &str = "fr-FR,fr;q=0.9,en;q=0.8";
+
+/// A response whose body is still arriving.
+///
+/// Streaming is for a body that has no useful end: an event stream, a download
+/// of unknown length. A caller that wants the bytes in memory uses
+/// [`Fetcher::fetch`].
+pub struct StreamResponse {
+    pub status: u16,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    reader: Box<dyn Read>,
+}
+
+impl StreamResponse {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// The body, read as it arrives. Dropping it closes the connection.
+    pub fn into_reader(self) -> Box<dyn Read> {
+        self.reader
+    }
+}
 
 /// Whether a chain that has already made its request has spent its budget.
 ///
@@ -76,6 +110,57 @@ impl UreqFetcher {
         }
     }
 
+    /// Open `url` and hand back its head with the body still arriving.
+    ///
+    /// Redirects are not followed and no budget covers the body: a stream has
+    /// no natural end, so its reader ends at the end of the body (or when it is
+    /// dropped, which closes the connection). A body with no length — an event
+    /// stream — is why this exists.
+    pub fn open(&self, url: &str) -> Result<StreamResponse, FetchError> {
+        let parsed = url::Url::parse(url).map_err(|e| FetchError::BadUrl(e.to_string()))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(FetchError::UnsupportedScheme(parsed.scheme().to_string()));
+        }
+        let mut request = self.agent.get(url).config().build();
+        request = request.header("user-agent", UA);
+        request = request.header("accept", ACCEPT);
+        request = request.header("accept-language", ACCEPT_LANG);
+        let response = request.call().map_err(|e| match e {
+            ureq::Error::Timeout(_) => FetchError::Timeout,
+            other => FetchError::Transport(other.to_string()),
+        })?;
+        let status = response.status().as_u16();
+        let headers: Vec<(String, String)> = response
+            .headers()
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_str().unwrap_or("").to_string()))
+            .collect();
+        Ok(StreamResponse {
+            status,
+            url: url.to_string(),
+            headers,
+            reader: Box::new(response.into_body().into_reader()),
+        })
+    }
+
+    /// Stream `url` into `path`, calling `progress` with the running total.
+    pub fn download(
+        &self,
+        url: &str,
+        path: &Path,
+        progress: impl FnMut(u64),
+    ) -> Result<DownloadReport, FetchError> {
+        let response = self.open(url)?;
+        if !(200..300).contains(&response.status) {
+            return Err(FetchError::Transport(format!(
+                "{url} answered {} to a download",
+                response.status
+            )));
+        }
+        download::download(response.into_reader(), path, progress)
+            .map_err(|e| FetchError::Transport(e.to_string()))
+    }
+
     /// Shared implementation: fetch `url`, adding `extra` headers to every hop.
     ///
     /// What a redirect does to the request depends on its status, as in a
@@ -118,9 +203,6 @@ impl UreqFetcher {
             if !matches!(parsed.scheme(), "http" | "https") {
                 return Err(FetchError::UnsupportedScheme(parsed.scheme().to_string()));
             }
-            const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36";
-            const ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
-            const ACCEPT_LANG: &str = "fr-FR,fr;q=0.9,en;q=0.8";
             // ureq's builders are distinct types per method, so the header setup
             // is spelled out for each. With a jar, it answers for `current`: a
             // redirect may have set a cookie on the way here, or moved to a host
@@ -348,5 +430,3 @@ impl Fetcher for UreqFetcher {
             .0)
     }
 }
-
-use std::io::Read as _;

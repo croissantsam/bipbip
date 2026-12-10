@@ -1,0 +1,268 @@
+//! `navigator.serviceWorker`: registrations, their scope, and what controls the
+//! document.
+//!
+//! The registry is [`swiftforge_origin::service_worker::ServiceWorkerRegistry`]:
+//! one worker per origin, the scope check at a path boundary, and the state
+//! machine all live there. This module only builds the objects a page holds, so
+//! a page can never register a worker for another origin by writing a URL.
+//!
+//! Two limits are real and are not hidden:
+//!
+//! - No worker script is fetched or run yet. `register()` advances the
+//!   registration the way a browser does when its install has nothing to do —
+//!   Installing, then Activated as the next task — but there is no worker global
+//!   scope, so nothing can `respondWith` a fetch. `postMessage` is absent rather
+//!   than a no-op.
+//! - `controller` is computed when it is read (the document URL is not known
+//!   when the globals are installed), so two reads build two wrapper objects.
+//!   The state behind them is the registry's, one per origin.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use swiftforge_js::{Function, Interpreter, Value};
+use swiftforge_origin::service_worker::{
+    RegisterError, ServiceWorkerRegistry, WorkerState,
+};
+use swiftforge_origin::Origin;
+
+use crate::context::{resolve_against, WebState};
+
+thread_local! {
+    /// The registrations of this process, keyed by origin inside the registry.
+    static REGISTRY: RefCell<Option<ServiceWorkerRegistry>> = RefCell::new(None);
+}
+
+fn with_registry<R>(f: impl FnOnce(&mut ServiceWorkerRegistry) -> R) -> R {
+    REGISTRY.with(|slot| {
+        let missing = slot.borrow().is_none();
+        if missing {
+            *slot.borrow_mut() = Some(ServiceWorkerRegistry::new());
+        }
+        let mut guard = slot.borrow_mut();
+        f(guard.as_mut().expect("the registry was just created"))
+    })
+}
+
+fn require_origin(state: &Rc<WebState>) -> Result<Origin, String> {
+    match state.document_origin.borrow().clone() {
+        Some(origin) if !origin.is_opaque() => Ok(origin),
+        Some(_) => Err("SecurityError: an opaque origin cannot register a worker".to_string()),
+        None => Err("SecurityError: no document origin".to_string()),
+    }
+}
+
+/// What a refused registration reads as in script: a cross-origin script or
+/// scope is the spec's `SecurityError`, a scope outside the script's directory
+/// its `TypeError`.
+fn message(error: &RegisterError) -> String {
+    match error {
+        RegisterError::OpaqueOrigin
+        | RegisterError::ScriptNotSameOrigin { .. }
+        | RegisterError::ScopeNotSameOrigin { .. } => format!("SecurityError: {error}"),
+        RegisterError::ScopeOutsideScriptDirectory { .. } => format!("TypeError: {error}"),
+    }
+}
+
+fn reject(it: &mut Interpreter, why: String) -> swiftforge_js::Result<Value> {
+    let promise = it.new_promise();
+    it.reject_promise(promise.clone(), Value::string(why))?;
+    Ok(Value::Promise(promise))
+}
+
+fn resolve(it: &mut Interpreter, value: Value) -> swiftforge_js::Result<Value> {
+    let promise = it.new_promise();
+    it.resolve_promise(promise.clone(), value)?;
+    Ok(Value::Promise(promise))
+}
+
+/// The `ServiceWorker` object a registration reports.
+fn worker_object(script_url: &str, scope: &str) -> Value {
+    let worker = Value::object();
+    let mut b = worker.as_object().borrow_mut();
+    b.set("scriptURL", Value::string(script_url.to_string()));
+    b.set("scope", Value::string(scope.to_string()));
+    b.set("state", Value::string("activated"));
+    drop(b);
+    worker
+}
+
+/// A `ServiceWorkerRegistration`.
+fn make_registration(
+    state: &Rc<WebState>,
+    script_url: &str,
+    scope: &str,
+    active: bool,
+) -> Value {
+    let registration = Value::object();
+    {
+        let mut b = registration.as_object().borrow_mut();
+        b.set("scope", Value::string(scope.to_string()));
+        b.set("updateViaCache", Value::string("imports"));
+        b.set(
+            "installing",
+            if active {
+                Value::Null
+            } else {
+                worker_object(script_url, scope)
+            },
+        );
+        b.set("waiting", Value::Null);
+        b.set(
+            "active",
+            if active {
+                worker_object(script_url, scope)
+            } else {
+                Value::Null
+            },
+        );
+    }
+    let st = state.clone();
+    registration.as_object().borrow_mut().set(
+        "unregister",
+        Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, _a| {
+            let origin = match require_origin(&st) {
+                Ok(origin) => origin,
+                Err(why) => return reject(it, why),
+            };
+            let removed = with_registry(|registry| registry.unregister(&origin));
+            resolve(it, Value::Bool(removed))
+        })))),
+    );
+    registration
+}
+
+/// The registration this origin already has, for `getRegistration()`.
+fn existing_registration(state: &Rc<WebState>) -> Option<(String, String, bool)> {
+    let origin = require_origin(state).ok()?;
+    with_registry(|registry| {
+        registry.registration(&origin).map(|registration| {
+            (
+                registration.script_url.clone(),
+                registration.scope.clone(),
+                registration.state() == WorkerState::Activated,
+            )
+        })
+    })
+}
+
+/// Install `navigator.serviceWorker` on `navigator`.
+pub fn install(interp: &mut Interpreter, state: &Rc<WebState>, navigator: &Value) {
+    let service_worker = Value::object();
+    // `ready` settles with the first registration that activates, and stays
+    // pending until one does, as in a browser.
+    let ready = interp.new_promise();
+    let ready_value = Value::Promise(ready.clone());
+
+    // register(scriptURL, {scope})
+    let st = state.clone();
+    let ready_for_register = ready_value.clone();
+    service_worker.as_object().borrow_mut().set(
+        "register",
+        Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, args| {
+            let page = st.page_url.borrow().clone();
+            let raw = args.first().map(|v| v.to_string()).unwrap_or_default();
+            if raw.is_empty() {
+                return reject(it, "TypeError: a script URL is required".to_string());
+            }
+            let script = resolve_against(&page, &raw);
+            let scope_arg = match args.get(1) {
+                Some(Value::Object(o)) => o.borrow().get("scope").map(|v| v.to_string()),
+                _ => None,
+            };
+            let scope = scope_arg.map(|s| resolve_against(&page, &s));
+            let origin = match require_origin(&st) {
+                Ok(origin) => origin,
+                Err(why) => return reject(it, why),
+            };
+            let registered = with_registry(|registry| {
+                registry
+                    .register(&origin, &script, scope.as_deref())
+                    .map(|registration| (registration.script_url.clone(), registration.scope.clone()))
+            });
+            let (script_url, scope_url) = match registered {
+                Ok(pair) => pair,
+                Err(error) => return reject(it, message(&error)),
+            };
+            let registration = make_registration(&st, &script_url, &scope_url, false);
+            // The install has nothing to run, so it completes as the next
+            // task: this is a real state change in the registry, not a flag
+            // that says a worker exists.
+            let target = registration.clone();
+            let script_for_task = script_url.clone();
+            let scope_for_task = scope_url.clone();
+            let registered_origin = origin.clone();
+            let ready = ready_for_register.clone();
+            let task = Value::Function(Rc::new(Function::Native(Box::new(
+                move |it, _t, _a| {
+                    with_registry(|registry| {
+                        registry.advance(&registered_origin, WorkerState::Activated)
+                    });
+                    let worker = worker_object(&script_for_task, &scope_for_task);
+                    {
+                        let mut b = target.as_object().borrow_mut();
+                        b.set("installing", Value::Null);
+                        b.set("active", worker);
+                    }
+                    if let Value::Promise(p) = &ready {
+                        it.resolve_promise(p.clone(), target.clone())?;
+                    }
+                    Ok(Value::Undefined)
+                },
+            ))));
+            st.timers.borrow_mut().schedule(0.0, None, task);
+            resolve(it, registration)
+        })))),
+    );
+
+    // getRegistration() -> the origin's registration, or undefined.
+    let st = state.clone();
+    service_worker.as_object().borrow_mut().set(
+        "getRegistration",
+        Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, _a| {
+            match existing_registration(&st) {
+                Some((script, scope, active)) => {
+                    resolve(it, make_registration(&st, &script, &scope, active))
+                }
+                None => resolve(it, Value::Undefined),
+            }
+        })))),
+    );
+
+    // `controller`: the activated worker whose scope covers this document, or
+    // null. Computed on read because the document URL is not known yet when
+    // the globals are installed.
+    let st = state.clone();
+    let controller = Value::Function(Rc::new(Function::Native(Box::new(move |_it, _t, _a| {
+        let Ok(origin) = require_origin(&st) else {
+            return Ok(Value::Null);
+        };
+        let page = st.page_url.borrow().clone();
+        let controls = with_registry(|registry| {
+            registry
+                .controller_for(&origin, &page)
+                .map(|registration| (registration.script_url.clone(), registration.scope.clone()))
+        });
+        Ok(match controls {
+            Some((script, scope)) => worker_object(&script, &scope),
+            None => Value::Null,
+        })
+    }))));
+    service_worker
+        .as_object()
+        .borrow_mut()
+        .set_accessor("controller", controller);
+    service_worker
+        .as_object()
+        .borrow_mut()
+        .set("ready", ready_value);
+    service_worker
+        .as_object()
+        .borrow_mut()
+        .set("type", Value::string("serviceworker"));
+
+    navigator
+        .as_object()
+        .borrow_mut()
+        .set("serviceWorker", service_worker);
+}

@@ -370,3 +370,37 @@ fn multi_layer_radial_gradient_keeps_every_layer() {
         other => panic!("expected radial, got {other:?}"),
     }
 }
+
+/// Speedometer 3.1 centres its test frame with
+/// `left:50%; top:50%; transform:translate(-50%,-50%)`. A `%` in `translate`
+/// is a share of the box's own border box, so the frame lands centred and not
+/// in the bottom-right quadrant.
+#[test]
+fn a_percentage_translate_moves_a_box_by_its_own_size() {
+    let (doc, root) = layout(
+        "<div class='p'><span class='a'>a</span></div>",
+        ".p{position:relative;width:400px;height:300px}\
+         .a{display:block;position:absolute;left:50%;top:50%;width:200px;height:100px;\
+             transform:translate(-50%, -50%)}",
+        800.0,
+    );
+    let a = find(&root, "span", &doc).unwrap();
+    assert!((a.rect.x - 100.0).abs() < 1.0, "x={}", a.rect.x);
+    assert!((a.rect.y - 100.0).abs() < 1.0, "y={}", a.rect.y);
+}
+
+/// An out-of-flow box carries its own translate: a 200x100 box pinned to
+/// `left:50%; top:300px` of an 800px-wide document and shifted by half its own
+/// size sits at (300, 250), not against the right edge.
+#[test]
+fn an_absolute_box_carries_its_own_translate() {
+    let (doc, root) = layout(
+        "<span class='a'>a</span>",
+        ".a{display:block;position:absolute;left:50%;top:300px;width:200px;height:100px;\
+            transform:translate(-50%, -50%)}",
+        800.0,
+    );
+    let a = find(&root, "span", &doc).unwrap();
+    assert!((a.rect.x - 300.0).abs() < 1.0, "x={}", a.rect.x);
+    assert!((a.rect.y - 250.0).abs() < 1.0, "y={}", a.rect.y);
+}

@@ -23,4 +23,8 @@ ureq = ["dep:ureq"]
 version = "3"
 optional = true
 default-features = false
-features = ["rustls", "gzip"]
+features = ["rustls", "gzip", "brotli"]
+
+[dev-dependencies]
+# Encodes the body the compression test serves. BSD-3-Clause (brotli crate).
+brotli = "8"

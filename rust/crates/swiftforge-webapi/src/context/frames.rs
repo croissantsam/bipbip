@@ -312,12 +312,30 @@ pub fn load_frame(
     src: &str,
 ) -> swiftforge_js::Result<()> {
     let root = state.mirror_root.borrow().clone();
-    let fetcher = swiftforge_net::FileFetcher::new(&root);
-    // Resolve src relative to mirror root.
+    // The frame and its scripts load through the document's own fetcher — in an
+    // out-of-process renderer that is the browser — and only fall back to the
+    // local mirror when the page has none (a test page). Reading the mirror
+    // unconditionally left every frame of a real site empty, and Speedometer's
+    // runner then found no element in `contentDocument` and never started.
+    let page_fetcher = state.fetcher.borrow().clone();
+    let fetcher: Rc<dyn swiftforge_net::Fetcher> = match page_fetcher {
+        Some(f) => f,
+        None => Rc::new(swiftforge_net::FileFetcher::new(&root)),
+    };
+    let page_url = state.page_url.borrow().clone();
+    // A mirrored page resolves against the mirror root; a live page against its
+    // own URL.
+    let absolute = |u: &str| -> String {
+        if page_url.is_empty() {
+            normalize_src(u)
+        } else {
+            resolve_against(&page_url, u)
+        }
+    };
     let url = normalize_src(src);
     let html = match swiftforge_net::Fetcher::fetch(
-        &fetcher,
-        &url,
+        &*fetcher,
+        &absolute(src),
         swiftforge_net::RedirectPolicy::default(),
     ) {
         Ok(resp) => resp.into_resource().text(),
@@ -596,9 +614,9 @@ pub fn load_frame(
     };
     for (s_src, inline, is_module) in scripts {
         if !s_src.is_empty() {
-            let surl = join_url(&base_dir, &s_src);
+            let surl = absolute(&join_url(&base_dir, &s_src));
             if let Ok(resp) = swiftforge_net::Fetcher::fetch(
-                &fetcher,
+                &*fetcher,
                 &surl,
                 swiftforge_net::RedirectPolicy::default(),
             ) {
@@ -654,13 +672,15 @@ pub fn load_frame(
     for e in crate::event::fire_document_ready(it, &doc_val, &ready_handlers, Some(&frame_window)) {
         record_child_error(it, e);
     }
-    // frame `onload` callback is bound on iframe object in parent.
-    let onload = iframe_obj.as_object().borrow().get("onload").cloned();
-    if let Some(cb) = onload {
-        if !matches!(cb, Value::Undefined | Value::Null) {
-            // invoke with `this` = frame; capture frame value
-            it.invoke(iframe_obj.clone(), cb, Vec::new())?;
-        }
+    // The iframe's `load` event: `frame.onload = …` and
+    // `addEventListener('load')` both hear it, and both live in the host's
+    // registry (a wrapper is built again on demand). A browser fires it on every
+    // load, so a runner that sets a fresh `onload` and the same `src` for the
+    // next iteration hears it again; without that it waited for a load that
+    // never came and the run stopped after the first iteration.
+    let parent_dom = state.documents.borrow().get(parent_key).cloned();
+    if let Some(parent_dom) = parent_dom {
+        crate::event::dispatch_dom_event_with(it, &parent_dom, node, "load", &[]);
     }
     // Anything the frame's load handlers queued (an element's first render, a
     // router's bootstrap) runs before the frame is reported as loaded.

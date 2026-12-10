@@ -549,6 +549,16 @@ impl Renderer {
             .collect()
     }
 
+    /// Fire the document's `DOMContentLoaded` and `load` once its module scripts
+    /// have run. A module is deferred, so a page that adds its listeners there
+    /// (Speedometer's start button does) starts before these events. The page
+    /// fires them only once.
+    pub fn fire_load_events(&mut self) {
+        if let Some(page) = self.page.as_mut() {
+            page.fire_load_events_once();
+        }
+    }
+
     /// Render the current document into frame messages (empty when there is no
     /// document, or the canvas is too large to send over the pipe).
     pub fn render(&mut self) -> Vec<Message> {
@@ -1388,6 +1398,9 @@ impl Documents {
             for console in renderer.run_module_scripts() {
                 out.push(console);
             }
+            // The document's scripts are done, so its deferred work can start:
+            // `DOMContentLoaded` reaches a page that bootstraps from it.
+            renderer.fire_load_events();
             out.extend(renderer.render());
             // A script may have asked to navigate: the browser loads it.
             if let Some(navigation) = renderer.take_navigation() {

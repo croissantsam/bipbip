@@ -16,16 +16,22 @@ mod tokenizer;
 mod value;
 
 pub use cascade::{
-    cascade, cascade_with_media, cascade_with_viewport, set_anim_time, set_inline_styles,
-    ComputedStyle,
+    cascade, cascade_with_container, cascade_with_media, cascade_with_viewport, set_anim_time,
+    set_inline_styles, ComputedStyle,
 };
 pub use gradient::{Gradient, GradientKind};
-pub use parser::{media_query_matches, parse_inline_style, parse_selector, parse_stylesheet};
+pub use parser::{
+    media_query_matches, parse_container_query, parse_inline_style, parse_selector,
+    parse_stylesheet,
+};
 pub use selector::{
     matches_selector, set_active_chain, set_focus_chain, set_hover_chain, set_target, AnB,
     AttrOp, AttrSelector, Selector,
 };
-pub use stylesheet::{Declaration, MediaContext, MediaQuery, Rule, Stylesheet};
+pub use stylesheet::{
+    ContainerQuery, ContainerSize, Declaration, MediaContext, MediaQuery, RegisteredProperty,
+    Rule, Stylesheet,
+};
 pub use tokenizer::tokenize;
 pub use value::parse_value;
 pub use value::LengthUnit;

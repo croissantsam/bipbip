@@ -112,6 +112,25 @@ impl<'a> Interpreter<'a> {
             if obj_ref.frozen {
                 return Ok(());
             }
+            // A view over a `SharedArrayBuffer` writes the shared bytes, not an
+            // element list: every other view sees the store as it lands.
+            if obj_ref.shared.is_some() {
+                if let Some(len) = crate::runtime::builtins::shared_memory::shared_length(&obj_ref) {
+                    if let Ok(idx) = key.parse::<usize>() {
+                        if idx < len
+                            && crate::runtime::builtins::shared_memory::shared_store(&obj_ref, idx, &v)
+                        {
+                            return Ok(());
+                        }
+                    }
+                    // `length` and an out-of-range index are not writable on a
+                    // typed array: the store is ignored, as for a fixed-length
+                    // view in a browser.
+                    if key == "length" || key.parse::<usize>().is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
             if obj_ref.is_array {
                 if key == "length" {
                     let n = v.to_number().max(0.0) as usize;

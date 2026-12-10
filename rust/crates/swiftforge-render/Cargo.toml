@@ -12,7 +12,9 @@ workspace = true
 swiftforge-display = { path = "../swiftforge-display" }
 swiftforge-css = { path = "../swiftforge-css" }
 swiftforge-text = { path = "../swiftforge-text" }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+# WebP is what most sites send for photos; `image-webp` is MIT OR Apache-2.0,
+# already in the `image` crate's own tree.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 resvg = { version = "0.42", default-features = false }
 usvg = { version = "0.42", default-features = false, features = ["text"] }
 tiny-skia = "0.11"

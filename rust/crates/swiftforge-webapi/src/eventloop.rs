@@ -20,6 +20,10 @@ pub const PUMP_BUDGET: u64 = 1_000;
 /// with `SF_PUMP_MS`.
 pub const PUMP_MS: u64 = 100;
 
+/// How much of a pump's callbacks a resumed `await` chain may spend before it
+/// hands the frame back. Short, so a run started by a click stays responsive.
+const PUMP_MICROTASK_SLICE: Duration = Duration::from_millis(8);
+
 /// The allowance a document starts with, and gets back on a frame or an
 /// interaction (`SF_PUMP_TOTAL` wins over [`PUMP_BUDGET`]).
 pub fn default_pump_budget() -> u64 {
@@ -97,20 +101,34 @@ impl EventLoop {
     /// the slice is per call, so one expensive callback cannot eat it all.
     fn pump(interp: &mut Interpreter, ctx: &WebContext) -> swiftforge_js::Result<()> {
         let deadline = Instant::now() + pump_time_slice(ctx);
-        loop {
-            let remaining = ctx.state.pump_budget.get();
-            if remaining == 0 || Instant::now() >= deadline {
-                break;
+        // A chain that a timer or a promise resumes hands control back at its
+        // next `await` instead of running to its end inside this pump: the rest
+        // of it runs at the following pump, and a long job keeps the window
+        // drawing instead of holding one call for minutes.
+        let previous_pump = interp.pump_host_on_await;
+        let previous_deadline = interp.microtask_deadline;
+        interp.pump_host_on_await = false;
+        interp.microtask_deadline = Some(Instant::now() + PUMP_MICROTASK_SLICE);
+        let fired = (|| -> swiftforge_js::Result<()> {
+            loop {
+                let remaining = ctx.state.pump_budget.get();
+                if remaining == 0 || Instant::now() >= deadline {
+                    break;
+                }
+                let Some(cb) = ctx.state.timers.borrow_mut().fire_next() else {
+                    break;
+                };
+                ctx.state.pump_budget.set(remaining - 1);
+                ctx.state.pump_fires.set(ctx.state.pump_fires.get() + 1);
+                interp.invoke(Value::Undefined, cb, Vec::new())?;
+                interp.drain_microtasks()?;
             }
-            let Some(cb) = ctx.state.timers.borrow_mut().fire_next() else {
-                break;
-            };
-            ctx.state.pump_budget.set(remaining - 1);
-            ctx.state.pump_fires.set(ctx.state.pump_fires.get() + 1);
-            interp.invoke(Value::Undefined, cb, Vec::new())?;
             interp.drain_microtasks()?;
-        }
-        interp.drain_microtasks()?;
+            Ok(())
+        })();
+        interp.pump_host_on_await = previous_pump;
+        interp.microtask_deadline = previous_deadline;
+        fired?;
         // Observers report on the geometry the page just produced, so they run
         // after the pump's scripts and timers, once per pump.
         ctx.flush_observers(interp)?;

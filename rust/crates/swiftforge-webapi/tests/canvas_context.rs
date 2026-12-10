@@ -39,7 +39,15 @@ if (!g) { throw new Error('getContext(\"2d\") answered ' + g); }
 if (typeof g.fillRect !== 'function') { throw new Error('fillRect is ' + typeof g.fillRect); }
 if (g.canvas !== c) { throw new Error('the context does not report its canvas'); }
 if (c.getContext('2d') !== g) { throw new Error('a second getContext built another context'); }
-if (c.getContext('webgl') !== null) { throw new Error('webgl must be null'); }
+// WebGL answers the clear-only context in `dom::webgl`; its pixels are
+// proven by `swiftforge-page/tests/webgl.rs`.
+var gl = c.getContext('webgl');
+if (!gl) { throw new Error('webgl answered ' + gl); }
+if (c.getContext('webgl') !== gl) { throw new Error('a second getContext built another webgl context'); }
+if (gl.drawingBufferWidth !== 6 || gl.drawingBufferHeight !== 4) {
+  throw new Error('drawing buffer is ' + gl.drawingBufferWidth + 'x' + gl.drawingBufferHeight);
+}
+if (c.getContext('webgl2') !== null) { throw new Error('webgl2 answered a context'); }
 if (document.getElementById('d').getContext('2d') !== null) {
   throw new Error('a div answered a 2d context');
 }

@@ -525,59 +525,118 @@ fn named_color(s: &str) -> Option<NamedColor> {
     })
 }
 
-/// Evaluate a sum of terms (a + b - c) to px.
+/// Evaluate a `calc()` expression to px: sums, products, quotients, unary
+/// signs and parentheses, with each number carrying its own unit.
+///
+/// A plain split on `+`/`-` is wrong here: the minus of a negative divisor
+/// (`calc(650px / -2 - 21px)`, the way a centred card pulls itself back) is a
+/// sign, not a subtraction. This walks the expression instead.
 fn eval_sum(s: &str, fs: f32, c: f32) -> Option<f32> {
-    let mut total = 0.0;
-    let mut sign = 1.0;
-    for part in s.split(['+', '-']) {
-        let _ = part;
-    }
-    // simple split on + and - (no nested parens)
-    let mut tokens: Vec<(f32, f32)> = Vec::new(); // (sign, value)
-    let bytes: Vec<char> = s.chars().collect();
+    let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
-    let mut cur = String::new();
-    let mut ops: Vec<f32> = vec![1.0];
-    while i < bytes.len() {
-        let ch = bytes[i];
-        if ch == '+' || ch == '-' {
-            if !cur.trim().is_empty() {
-                let v = eval_term(cur.trim(), fs, c)?;
-                tokens.push((ops[ops.len()-1], v));
-                cur.clear();
-            }
-            ops.push(if ch=='+' {1.0} else {-1.0});
-        } else {
-            cur.push(ch);
-        }
-        i += 1;
+    let value = calc_sum(&chars, &mut i, fs, c)?;
+    skip_calc_space(&chars, &mut i);
+    if i != chars.len() {
+        return None; // trailing junk is not a valid expression
     }
-    if !cur.trim().is_empty() {
-        let v = eval_term(cur.trim(), fs, c)?;
-        tokens.push((ops[ops.len()-1], v));
-    }
-    for (s2, v) in tokens { total += s2 * v; }
-    let _ = sign;
-    Some(total)
+    Some(value)
 }
 
-/// Evaluate a single term (number/unit, number*number, number/number).
-fn eval_term(s: &str, fs: f32, c: f32) -> Option<f32> {
-    let s = s.trim();
-    if let Some(v) = parse_value(s) {
-        if !matches!(v, Value::Raw(_) | Value::Ident(_)) {
-            return Some(v.to_px(fs, c));
+fn skip_calc_space(chars: &[char], i: &mut usize) {
+    while *i < chars.len() && chars[*i].is_whitespace() {
+        *i += 1;
+    }
+}
+
+fn calc_sum(chars: &[char], i: &mut usize, fs: f32, c: f32) -> Option<f32> {
+    let mut total = calc_product(chars, i, fs, c)?;
+    loop {
+        skip_calc_space(chars, i);
+        match chars.get(*i) {
+            Some('+') => {
+                *i += 1;
+                total += calc_product(chars, i, fs, c)?;
+            }
+            Some('-') => {
+                *i += 1;
+                total -= calc_product(chars, i, fs, c)?;
+            }
+            _ => return Some(total),
         }
     }
-    // a * b or a / b
-    for op in ['*', '/'] {
-        if let Some(idx) = s.find(op) {
-            let a = eval_term(&s[..idx], fs, c)?;
-            let b = eval_term(&s[idx+1..], fs, c)?;
-            return Some(if op=='*' { a*b } else { if b==0.0 {0.0} else {a/b} });
+}
+
+fn calc_product(chars: &[char], i: &mut usize, fs: f32, c: f32) -> Option<f32> {
+    let mut value = calc_factor(chars, i, fs, c)?;
+    loop {
+        skip_calc_space(chars, i);
+        match chars.get(*i) {
+            Some('*') => {
+                *i += 1;
+                value *= calc_factor(chars, i, fs, c)?;
+            }
+            Some('/') => {
+                *i += 1;
+                let divisor = calc_factor(chars, i, fs, c)?;
+                // Division by zero is invalid at computed-value time; the whole
+                // expression is unusable rather than a made-up number.
+                if divisor == 0.0 {
+                    return None;
+                }
+                value /= divisor;
+            }
+            _ => return Some(value),
         }
     }
-    parse_value(s).and_then(|v| if matches!(v, Value::Raw(_)|Value::Ident(_)) { None } else { Some(v.to_px(fs,c)) })
+}
+
+fn calc_factor(chars: &[char], i: &mut usize, fs: f32, c: f32) -> Option<f32> {
+    skip_calc_space(chars, i);
+    match chars.get(*i) {
+        Some('-') => {
+            *i += 1;
+            Some(-calc_factor(chars, i, fs, c)?)
+        }
+        Some('+') => {
+            *i += 1;
+            calc_factor(chars, i, fs, c)
+        }
+        Some('(') => {
+            *i += 1;
+            let value = calc_sum(chars, i, fs, c)?;
+            skip_calc_space(chars, i);
+            if chars.get(*i) != Some(&')') {
+                return None;
+            }
+            *i += 1;
+            Some(value)
+        }
+        _ => calc_number(chars, i, fs, c),
+    }
+}
+
+fn calc_number(chars: &[char], i: &mut usize, fs: f32, c: f32) -> Option<f32> {
+    let start = *i;
+    while *i < chars.len() && (chars[*i].is_ascii_digit() || chars[*i] == '.') {
+        *i += 1;
+    }
+    if start == *i {
+        return None;
+    }
+    let number: f32 = chars[start..*i].iter().collect::<String>().parse().ok()?;
+    let unit_start = *i;
+    while *i < chars.len() && (chars[*i].is_ascii_alphabetic() || chars[*i] == '%') {
+        *i += 1;
+    }
+    let unit: String = chars[unit_start..*i].iter().collect();
+    Some(match unit.as_str() {
+        "" | "px" => number,
+        "em" => number * fs,
+        "rem" => number * 16.0,
+        "%" => number / 100.0 * c,
+        // An unknown unit makes the whole expression invalid, as in CSS.
+        _ => return None,
+    })
 }
 
 /// Parse `color-mix(in <space>, <c1> <p1>%, <c2> <p2>%)` → blended Color.

@@ -189,6 +189,9 @@ pub struct WebState {
     /// Registered DOM listeners: one record per `addEventListener`, carrying
     /// the node, the type, the callback and the options it was registered with.
     pub handlers: RefCell<Vec<crate::event::Listener>>,
+    /// Handlers set through `el.onclick = fn` (event handler IDL attributes).
+    /// One per node and event type: a second write replaces the first.
+    pub handler_props: RefCell<Vec<crate::event::HandlerProp>>,
     /// Registered custom element constructors by tag name.
     pub custom_elements: RefCell<std::collections::HashMap<String, Value>>,
     /// Shadow roots by (docKey, host NodeId).
@@ -287,6 +290,10 @@ pub struct WebState {
     /// `document.getSelection()` and `window.getSelection()` of that document
     /// (see `selection.rs`).
     pub(crate) selection: RefCell<std::collections::HashMap<usize, Value>>,
+    /// The document's permission prompts: the host that answers them, the
+    /// answers its origin remembered, and the requests still waiting. See
+    /// `permissions.rs`.
+    pub permissions: RefCell<crate::permissions::Permissions>,
     /// Canvas backing stores by (docKey, node), and the host's image decoder.
     /// It lives here, not in a `DOMHandle`, because a page has more than one
     /// context over the same state (`InteractivePage` keeps one for the host

@@ -30,7 +30,10 @@ pub type PropMap = HashMap<String, Value, BuildHasherDefault<FxHasher>>;
 
 use swiftforge_dom::{Document, NodeId, NodeKind};
 
-use crate::stylesheet::{Declaration, MediaContext, Stylesheet};
+use crate::selector::Selector;
+use crate::stylesheet::{
+    ContainerQuery, ContainerSize, Declaration, MediaContext, Stylesheet,
+};
 use std::cell::Cell;
 
 thread_local! {
@@ -159,10 +162,30 @@ pub fn cascade_with_viewport(
 
 /// Compute styles against a full device context: the viewport size, the medium
 /// (screen/print) and the two user preferences media queries can ask about.
+///
+/// No container is measured here, so a rule inside `@container` stays out: a
+/// container query answered against the viewport would be a fake. The layout
+/// stage calls [`cascade_with_container`] once it knows the container sizes.
 pub fn cascade_with_media(
     doc: &Document,
     sheet: &Stylesheet,
     media: &MediaContext,
+) -> HashMap<NodeId, ComputedStyle> {
+    cascade_with_container(doc, sheet, media, &HashMap::new())
+}
+
+/// Compute styles with the container sizes the layout stage measured.
+///
+/// `containers` maps a container element to the size of its own content box. A
+/// rule inside `@container` applies only when the subject's nearest such
+/// ancestor — the one the query names, if it names one — satisfies every
+/// enclosing query. An element with no entry is not a container, so the walk
+/// keeps going up; with no container found the rule does not apply.
+pub fn cascade_with_container(
+    doc: &Document,
+    sheet: &Stylesheet,
+    media: &MediaContext,
+    containers: &HashMap<NodeId, ContainerSize>,
 ) -> HashMap<NodeId, ComputedStyle> {
     let mut out: HashMap<NodeId, ComputedStyle> = HashMap::new();
     // Precompute each rule's specificity once.
@@ -187,7 +210,9 @@ pub fn cascade_with_media(
     // testing every rule against every element while preserving results.
     let index = RuleIndex::build(sheet);
 
-    compute_subtree(doc, doc.root(), sheet, &rule_order, None, &mut out, media, &index);
+    compute_subtree(
+        doc, doc.root(), sheet, &rule_order, None, &mut out, media, &index, containers,
+    );
     out
 }
 
@@ -265,6 +290,7 @@ fn compute_subtree(
     out: &mut HashMap<NodeId, ComputedStyle>,
     media: &MediaContext,
     index: &RuleIndex,
+    containers: &HashMap<NodeId, ContainerSize>,
 ) {
     let mut style = ComputedStyle::default();
 
@@ -284,11 +310,30 @@ fn compute_subtree(
                 }
             }
         }
-        // Custom properties (--*) inherit too.
+        // Custom properties (--*) inherit too, unless `@property` registered
+        // one with `inherits: false`: that property starts fresh here.
         for (k, v) in p.props.iter() {
-            if k.starts_with("--") {
-                style.set(k, v.clone());
+            if !k.starts_with("--") {
+                continue;
             }
+            if sheet.properties.get(k).is_some_and(|reg| !reg.inherits) {
+                continue;
+            }
+            style.set(k, v.clone());
+        }
+    }
+
+    // A registered property nothing set takes its `initial-value`. This is the
+    // lowest priority there is, so it runs before the author rules: any
+    // declaration or inheritance above already filled the property.
+    for (name, reg) in sheet.properties.iter() {
+        if style.get(name).is_some() {
+            continue;
+        }
+        if let Some(initial) = &reg.initial_value {
+            let value = crate::value::parse_value(initial)
+                .unwrap_or_else(|| Value::Raw(initial.clone()));
+            style.set(name, value);
         }
     }
 
@@ -310,14 +355,36 @@ fn compute_subtree(
                 continue;
             }
         }
+        // A `@container` rule needs the subject's nearest container, which only
+        // the layout stage can measure; `@scope` needs a matching ancestor.
+        if let Some(queries) = &rule.container {
+            if !queries
+                .iter()
+                .all(|q| container_query_holds(doc, id, q, containers))
+            {
+                continue;
+            }
+        }
+        if let Some(roots) = &rule.scope {
+            if !has_scope_ancestor(doc, id, roots) {
+                continue;
+            }
+        }
         for selector in &rule.selectors {
             if selector.matches(doc, id) {
-                // Detect ::before / ::after on the subject compound.
+                // The pseudo-element the subject compound names, if any. A rule
+                // for one of them styles that box, so its declarations are stored
+                // under a per-pseudo key and never touch the element's own value.
                 let pseudo = selector
                     .compounds
                     .last()
-                    .and_then(|c| c.pseudos.iter().find(|p| *p == "before" || *p == "after"))
-                    .map(|p| if p == "before" { 1u8 } else { 2u8 })
+                    .and_then(|c| c.pseudos.iter().find_map(|p| match p.as_str() {
+                        "before" => Some(1u8),
+                        "after" => Some(2u8),
+                        "marker" => Some(3u8),
+                        "placeholder" => Some(4u8),
+                        _ => None,
+                    }))
                     .unwrap_or(0);
                 matched.push((rule_idx, selector.specificity(), pseudo));
                 break; // one matching selector per rule is enough
@@ -355,7 +422,12 @@ fn compute_subtree(
                 if pseudo == 0 {
                     apply_declaration(&mut style, parent, &decl.name, decl.value.clone());
                 } else {
-                    let prefix = if pseudo == 1 { "__before:" } else { "__after:" };
+                    let prefix = match pseudo {
+                        1 => "__before:",
+                        2 => "__after:",
+                        3 => "__marker:",
+                        _ => "__placeholder:",
+                    };
                     let name = format!("{prefix}{}", decl.name);
                     apply_declaration(&mut style, parent, &name, decl.value.clone());
                 }
@@ -423,11 +495,63 @@ fn compute_subtree(
 
     for &child in doc.node(id).children() {
         if doc.node(child).kind() == NodeKind::Element {
-            compute_subtree(doc, child, sheet, rule_order, Some(&style), out, media, index);
+            compute_subtree(
+                doc, child, sheet, rule_order, Some(&style), out, media, index, containers,
+            );
         }
     }
     // Move the style into the map: children already borrowed it, so no clone.
     out.insert(id, style);
+}
+
+/// The nearest ancestor the layout stage measured as a container, and that the
+/// query names if it names one.
+fn nearest_container<'a>(
+    doc: &Document,
+    id: NodeId,
+    query: &ContainerQuery,
+    containers: &'a HashMap<NodeId, ContainerSize>,
+) -> Option<&'a ContainerSize> {
+    let mut current = doc.node(id).parent();
+    while let Some(node) = current {
+        if let Some(size) = containers.get(&node) {
+            let named = query
+                .name
+                .as_deref()
+                .map_or(true, |name| size.is_named(name));
+            if named {
+                return Some(size);
+            }
+        }
+        current = doc.node(node).parent();
+    }
+    None
+}
+
+/// Does the subject's nearest container satisfy the query? A query with no
+/// container above the subject never holds.
+fn container_query_holds(
+    doc: &Document,
+    id: NodeId,
+    query: &ContainerQuery,
+    containers: &HashMap<NodeId, ContainerSize>,
+) -> bool {
+    nearest_container(doc, id, query, containers).is_some_and(|size| query.matches(size.width))
+}
+
+/// Is one of the `@scope` roots a strict ancestor of `id`?
+///
+/// The root itself is not in scope: the spec's implicit `:where(:scope)` prefix
+/// carries a descendant combinator.
+fn has_scope_ancestor(doc: &Document, id: NodeId, roots: &[Selector]) -> bool {
+    let mut current = doc.node(id).parent();
+    while let Some(node) = current {
+        if roots.iter().any(|root| root.matches(doc, node)) {
+            return true;
+        }
+        current = doc.node(node).parent();
+    }
+    false
 }
 
 /// Apply one declaration, resolving the CSS-wide keywords. `inherit` (and

@@ -308,6 +308,12 @@ fn matches_pseudo(doc: &Document, id: NodeId, pseudo: &str) -> bool {
         }
         "" => true,                 // empty pseudo (from "::") — no-op
         "before" | "after" => true, // pseudo-elements: match the originating element
+        // `::marker` exists only on a list item, and `::placeholder` only on a
+        // control that has one. Any other element gets neither: the rule must
+        // not style a box that is not there. A `display: list-item` element that
+        // is not an `li` is not covered yet (see css.md).
+        "marker" => doc.node(id).tag() == Some("li"),
+        "placeholder" => matches!(doc.node(id).tag(), Some("input") | Some("textarea")),
         _ => {
             if let Some(inner) = argument(pseudo, "nth-child") {
                 return nth_matches(doc, id, inner, false, false);

@@ -1,18 +1,30 @@
 //! A mock fetcher for offline, deterministic tests.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 use crate::fetcher::{FetchError, FetchRequest, Fetcher, Method, RedirectPolicy};
 use crate::response::Response;
 
 /// An in-memory fetcher mapping URLs to responses. Supports a simple
 /// redirect form: a response with status 3xx and a `location` header.
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub struct MockFetcher {
     routes: HashMap<String, Response>,
-    /// Bodies a `post` sent, in order: `(url, body)`.
-    posts: RefCell<Vec<(String, String)>>,
+    /// Bodies a `post` sent, in order: `(url, body)`. Behind a lock so the
+    /// mock is `Sync` and can stand in for a transport on a worker thread.
+    posts: Mutex<Vec<(String, String)>>,
+}
+
+/// `Mutex` is not `Clone`, so a clone is written out: routes and the bodies
+/// posted so far are copied, exactly as the `RefCell` field copied before.
+impl Clone for MockFetcher {
+    fn clone(&self) -> Self {
+        MockFetcher {
+            routes: self.routes.clone(),
+            posts: Mutex::new(self.posts()),
+        }
+    }
 }
 
 impl MockFetcher {
@@ -36,7 +48,10 @@ impl MockFetcher {
 
     /// The bodies posted so far, as `(url, body)`.
     pub fn posts(&self) -> Vec<(String, String)> {
-        self.posts.borrow().clone()
+        self.posts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// Register a response with extra headers (e.g. `content-security-policy`).
@@ -77,10 +92,13 @@ impl MockFetcher {
 impl Fetcher for MockFetcher {
     fn fetch_request(&self, req: &FetchRequest) -> Result<Response, FetchError> {
         if req.method == Method::Post {
-            self.posts.borrow_mut().push((
-                req.url.clone(),
-                String::from_utf8_lossy(req.body.as_deref().unwrap_or(&[])).into_owned(),
-            ));
+            self.posts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((
+                    req.url.clone(),
+                    String::from_utf8_lossy(req.body.as_deref().unwrap_or(&[])).into_owned(),
+                ));
         }
         // Routes are keyed by URL only: a mock server answers a POST like a GET.
         self.fetch(&req.url, req.policy)

@@ -1,36 +1,68 @@
 # Accessibility foundations (M10)
 
 Full accessibility is a non-goal for early releases, but the engine is designed
-so it can be added without rearchitecting.
+so it can be added without rearchitecting. This page records what is exposed
+today, with the test that proves it, and what is still missing.
 
-## Foundations in place
+## The accessibility tree
 
-- **Stable node handles**: the DOM uses `NodeId` handles, so an accessibility
-  tree can reference nodes by id and stay valid across mutations.
-- **Node kinds**: elements/text/comments are tagged, enabling role/name/geometry
-  extraction later.
-- **Layout geometry**: every layout box has absolute geometry, which an a11y
-  tree needs for hit-testing and ordering.
-- **Event model**: DOM events + bubbling exist, so accessible actions (click via
-  keyboard) can be routed through the same handlers.
+`swiftforge-page/src/a11y.rs` builds a tree of nodes from the live document and
+its layout geometry: role, name, value, states, live-region politeness, and a
+frame in document coordinates.
 
-## Planned (future)
+| Capability | State | Test |
+| --- | --- | --- |
+| Role, name and frame from layout | ✅ | `a11y.rs::a_button_exposes_its_role_its_name_and_its_frame` |
+| A `display: none` box is not exposed | ✅ | same test (only one button is exposed) |
+| Live region change is announced | ✅ | `a11y.rs::a_live_region_announces_its_change` |
+| Role from tag (`button`, `a[href]`, `h1`–`h6`, `input`, `img`, …) | ✅ | same tests |
+| Role from an explicit `role=` attribute | ✅ | `a11y.rs::a_button_exposes_its_role_its_name_and_its_frame` |
+| Name from `aria-labelledby`, `aria-label`, text, `alt`, `<label>` | ✅ | same tests |
+| States: `aria-checked`, `aria-expanded`, `aria-pressed`, `aria-selected`, `disabled`, `required` | ✅ (parsed) | no test yet: the tree exposes them, nothing asserts them |
+| `aria-live="polite"` / `assertive`, `role=status` / `alert` | ✅ | `a11y.rs::a_live_region_announces_its_change` |
 
-- Build an accessibility tree from layout + semantics (roles, names, states).
-- Map macOS VoiceOver / NSAccessibility to the engine tree via the FFI.
-- Keyboard focus management and a focus ring in the display list.
-- ARIA attribute parsing and name computation.
+The tree is rebuilt from the document on request, so a script change is visible
+without a second copy of the page state. Style and layout are recomputed for it
+(the cost is one layout pass).
 
-## Explicit gaps
+### Limits of the tree
 
-- No accessibility tree yet, so nothing is exposed to VoiceOver.
-- No focus *system*: keyboard text entry into a focused form control works
-  (`swiftforge-page/tests/keyboard.rs`, `typed_text.rs`, `forms.rs`), and the
-  selector engine matches `:focus`, `:focus-visible` and `:focus-within` from
-  the element the last click focused (`swiftforge-page/tests/focus_rules.rs`,
-  `docs/standards/css.md`). But Tab / Shift-Tab do not move focus, and the
-  engine paints no focus ring of its own.
-- No ARIA support beyond `aria-hidden`/`aria-label` being consulted when naming
-  form controls; no role/name/state computation.
+- An inline element folded into a paragraph (`<a>` inside `<p>`) has no layout
+  box of its own, so it exposes its nearest laid-out ancestor's frame and sets
+  `exact_frame` to `false`. A host must not report that frame as the link's own.
+- A role or tag the engine does not know is exposed as `Generic`; nothing is
+  guessed from a class name.
+- Coverage is not claimed for the full ARIA name and description algorithm, nor
+  for `aria-describedby`, `aria-owns` or `aria-activedescendant`.
+- The state fields are parsed but no test asserts them yet.
+
+## Not exposed to VoiceOver yet
+
+The tree has no `sf_*` call, so the shell cannot read it and VoiceOver is told
+nothing. Stream `07-device` holds `swiftforge-ffi` this round; the call this
+needs is `sf_page_accessibility_json(handle) -> *const c_char` (the tree as
+JSON, node handles included), plus a Swift wrapper that builds the
+`NSAccessibility` elements. The Swift test named by the plan
+(`AccessibilityTreeTests.swift::testAButtonNodeKeepsItsRoleAndName`) is not
+written: a test of a Swift model fed by a hand-written JSON string would pass
+without proving that the engine reaches VoiceOver.
+
+Keyboard focus is still the element the last click focused
+(`swiftforge-page/tests/focus_rules.rs`, `keyboard.rs`). Tab and Shift-Tab do not
+move focus, `aria-activedescendant` is not followed, and the engine paints no
+focus ring.
+
+## Also not built in this stream
+
+- **Find in page:** needs exact match geometry, which needs the layout text
+  metrics in `swiftforge-page` (today `swiftforge-text` is only a dev
+  dependency) and a page-side state to hold the current match.
+- **Downloads:** no store and no download list; nothing starts a download.
+- **Print to PDF:** no PDF writer.
+- **Extensions:** no `swiftforge-webapi` extension surface, so no content script
+  and no `a_content_script_sees_only_the_document_it_declares` test.
+- **History:** the engine keeps back/forward entries; the shell has no visit
+  history list.
+- **Sync:** a later decision; nothing is stored off the machine.
 
 These are documented so nothing is silently claimed as accessible.

@@ -3,7 +3,8 @@
 //!
 //! Every non-disabled suite is run in its own fresh `InteractivePage` over the
 //! pristine `/tmp/speedo` mirror. Nothing is fabricated: a suite counts as OK
-//! only when the runner recorded at least one test and completed, and a full
+//! only when the runner completed, its page logged no uncaught error, and it
+//! recorded every step it declared (`swiftforge_bench::suite_verdict`). A full
 //! score is printed only when every suite completed.
 //!
 //! Reproduce: `cargo test -p swiftforge-bench --release --test speedometer_full -- --nocapture`.
@@ -13,6 +14,7 @@
 //! (default 20 000 000), `SF_SPEEDO_PUMP_BUDGET` (default 20 000 per
 //! iteration), `SF_SPEEDO_NO_BUDGET=1` to leave the engine's defaults.
 
+use swiftforge_bench::{expected_steps, suite_verdict, SuiteReport};
 use swiftforge_net::FileFetcher;
 use swiftforge_page::{load_module_graph, InteractivePage, Viewport};
 use std::time::Instant;
@@ -45,6 +47,9 @@ const client = {{
     async didRunTest(suite, test) {{ globalThis.__phase = 'didRunTest'; }},
 }};
 const suites = Suites.filter((s) => s.name === {suite_json});
+// The suite's own step count, so a run that records fewer can be told apart
+// from a suite that really has that many.
+globalThis.__declaredTests = suites.length && suites[0].tests ? suites[0].tests.length : 0;
 const runner = new BenchmarkRunner(suites, client);
 
 // Capture the timed path exactly where the official runner records it.
@@ -68,16 +73,6 @@ try {{
         suite_json = format!("\"{}\"", suite),
         iterations = iterations,
     )
-}
-
-#[derive(Clone)]
-struct SuiteReport {
-    name: String,
-    ok: bool,
-    total: Option<f64>,
-    tests: usize,
-    error: String,
-    elapsed: f64,
 }
 
 fn enabled_suites(fetcher: &FileFetcher) -> Vec<String> {
@@ -185,14 +180,19 @@ fn run_suite(fetcher: &FileFetcher, name: &str, iterations: u32) -> SuiteReport 
         .ok()
         .and_then(|v| v.as_array().map(|a| a.len()))
         .unwrap_or(0);
-    // The official runner calls `didRunSuites` from `_finishRunAllSuites` even
-    // when a suite threw, so an empty measurement set with no error text is a
-    // failure, not a pass: a suite that recorded no test is never a result.
-    if tests == 0 && error.is_empty() {
-        error = "no test recorded (runner finished with empty measurements)".to_string();
-    }
-    let ok = done == "1" && error.is_empty();
+    // `_recordTestResults` fires once per step per iteration, so the declared
+    // count is per iteration. 0 means the count could not be read.
+    let declared: usize = page
+        .eval_for_test("globalThis.__declaredTests || 0")
+        .parse()
+        .unwrap_or(0);
+    let expected = expected_steps(declared, iterations);
     let console = page.console_output();
+    // A throwing listener cannot fail a step on its own, and the runner never
+    // compares what it recorded with what the suite declared: the verdict
+    // checks both from facts already recorded.
+    let verdict = suite_verdict(done == "1", &error, tests, expected, &console);
+    let ok = verdict.ok;
     if !ok {
         eprintln!("  phase[{name}]: {}", page.eval_for_test("globalThis.__phase || ''"));
         for line in console.iter().rev().take(20).rev() {
@@ -204,7 +204,8 @@ fn run_suite(fetcher: &FileFetcher, name: &str, iterations: u32) -> SuiteReport 
         ok,
         total,
         tests,
-        error,
+        expected,
+        error: verdict.error,
         elapsed: started.elapsed().as_secs_f64() * 1000.0,
     }
 }
@@ -252,18 +253,7 @@ fn full_official_suite() {
     for (i, name) in suites.iter().enumerate() {
         eprintln!("[{}/{}] starting {} ...", i + 1, suites.len(), name);
         let report = run_suite(&fetcher, name, iterations);
-        if report.ok {
-            println!(
-                "[{}/{}] OK   {:<42} total={:>10.3} ms  tests={}  wall={:.1} ms",
-                i + 1, suites.len(), name,
-                report.total.unwrap_or(f64::NAN), report.tests, report.elapsed
-            );
-        } else {
-            println!(
-                "[{}/{}] FAIL {:<42} tests={} wall={:.1} ms error={}",
-                i + 1, suites.len(), name, report.tests, report.elapsed, report.error
-            );
-        }
+        println!("{}", report.line(i + 1, suites.len()));
         reports.push(report);
     }
 

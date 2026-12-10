@@ -26,6 +26,10 @@ the one for the layer you touch, then keep it true.
   and knobs.
 - `standards/accessibility.md` — what exists and what is a documented gap.
 - `standards/compat.md` — how real frameworks and Speedometer fare today.
+- `standards/parity.md` — **start here to see the direction**: one row per
+  feature area, what exists with its test and what is missing, and the
+  `plans/chrome-parity.md` step that closes each gap. The target is full Chrome
+  parity; no capability is excluded.
 
 ## Decisions (ADRs)
 
@@ -44,14 +48,19 @@ first.
 - `performance/speedometer.md` — the measurement protocol and the anti-cheating
   policy.
 - `performance/speedometer-run.md` — dated run reports, one section per pass.
-  That file is a log: read the newest section.
+  That file is a log: the block under the title states the current state (17 of
+  20 suites doing real work, 2 editor false passes, 1 failure, 2026-12-10); the
+  later sections are history.
 
 ## Plans
 
 - `plans/streaming-hydration.md` — React 19 / TanStack streaming hydration.
 - `plans/google-com.md` — the Google.com target and its phase checklist.
-- `plans/chrome-parity.md` — ordered steps toward Chrome-level coverage,
-  with the test that proves each one. Proposed, not started.
+- `plans/chrome-parity.md` — steps 1 to 15 toward full Chrome parity, with the
+  test that proves each one. Step 1 (Canvas 2D) is done; 2 to 15 are open.
+- `plans/agents/` — one brief per parallel agent: `README.md` (index, file
+  ownership, waves) plus one file per stream, so several can work at once
+  without touching the same file.
 
 ## Ground truth outside `docs/`
 

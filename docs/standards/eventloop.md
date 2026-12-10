@@ -10,6 +10,7 @@ built app, not from a benchmark harness.
 | Entry point | What it does |
 |---|---|
 | `EventLoop::run`, `EventLoop::run_module_source` | evaluate a program or a module, then `pump` |
+| `InteractivePage::render` | a frame boundary: advances the timer clock by the real time since the last frame, runs the queued `requestAnimationFrame` batch and the timers that are due (the page's and its frames'), then cascades, lays out and paints (`swiftforge-page/tests/animation_frames.rs`: the rAF callback runs at the next render, a timer it queues runs in the same frame, a self re-arming callback keeps the page ticking). `has_animations` stays true while a frame or a timer is pending, and the shell only keeps ticking such a page; without that a page that polls with rAF after its load froze |
 | `EventLoop::dispatch_with`, `dispatch_event` | run DOM listeners for an event |
 | `WebContext::pump_event_loop` (through `await`) | hand the interpreter one timer/rAF callback while a promise is pending |
 

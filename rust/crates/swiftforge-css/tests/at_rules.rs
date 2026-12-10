@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 
 use swiftforge_css::{
-    cascade, cascade_with_media, parse_stylesheet, set_anim_time, ComputedStyle, MediaContext,
-    Value,
+    cascade, cascade_with_container, cascade_with_media, parse_container_query, parse_stylesheet,
+    set_anim_time, ComputedStyle, ContainerSize, MediaContext, Value,
 };
 use swiftforge_dom::{Document, NodeId};
 use swiftforge_html::parse;
@@ -333,4 +333,152 @@ fn keyframes_interpolate_against_the_animation_clock() {
         Some(Value::Number(n)) => assert!((n - 0.5).abs() < 0.01, "opacity was {n}"),
         other => panic!("opacity was {other:?}, not a number"),
     }
+}
+
+// ---------------------------------------------------------------- @container
+
+#[test]
+fn a_container_query_matches_by_the_containers_own_width() {
+    // The width a `@container` query asks about is the container's own, never
+    // the viewport: a 600px card is 600px wide on a 100px viewport too. The
+    // layout stage measures the container; the cascade reads the size it is
+    // given here and never guesses one.
+    let doc = parse("<div class='card'><p class='x'>a</p></div>");
+    let sheet = parse_stylesheet(
+        "@container (min-width: 500px) { .x { color: red } } \
+         @container wide (min-width: 500px) { .x { background-color: blue } }",
+    );
+    let card = element(&doc, "div", Some("card"));
+    let x = element(&doc, "p", Some("x"));
+    // A viewport far narrower than the query: it must not decide anything.
+    let narrow = MediaContext::screen(100.0, 80.0);
+
+    let mut sizes = HashMap::new();
+    sizes.insert(card, ContainerSize::new(600.0));
+    let styles = cascade_with_container(&doc, &sheet, &narrow, &sizes);
+    assert_eq!(
+        color(&styles, x),
+        RED,
+        "a 600px container satisfies min-width 500px"
+    );
+    assert!(
+        styles[&x].get("background-color").is_none(),
+        "an unnamed container does not answer the query named `wide`"
+    );
+
+    let mut sizes = HashMap::new();
+    sizes.insert(card, ContainerSize::new(600.0).named("wide"));
+    let styles = cascade_with_container(&doc, &sheet, &narrow, &sizes);
+    assert!(
+        styles[&x].get("background-color").is_some(),
+        "a named container answers the query that names it"
+    );
+
+    // 400px is under the query, whatever the viewport says this time.
+    let mut sizes = HashMap::new();
+    sizes.insert(card, ContainerSize::new(400.0).named("wide"));
+    let wide_viewport = MediaContext::screen(1000.0, 800.0);
+    let styles = cascade_with_container(&doc, &sheet, &wide_viewport, &sizes);
+    assert_eq!(
+        color(&styles, x),
+        DEFAULT_BLACK,
+        "400px does not satisfy min-width 500px"
+    );
+
+    // With no measured container the block stays out: a query answered against
+    // the viewport would be a fake.
+    let styles = cascade(&doc, &sheet);
+    assert_eq!(color(&styles, x), DEFAULT_BLACK);
+}
+
+#[test]
+fn a_container_query_this_engine_cannot_read_skips_the_block() {
+    // A feature the parser does not read is not guessed into a width, and the
+    // rules around the block must still apply.
+    assert!(parse_container_query("(aspect-ratio: 1)").is_none());
+    let query = parse_container_query("sidebar (min-width: 30em)").expect("a width condition");
+    assert_eq!(query.name.as_deref(), Some("sidebar"));
+    assert_eq!(query.min_width, Some(480.0), "30em at the 16px root");
+
+    let (doc, styles) = styled(
+        "<p class='b'>a</p>",
+        "@container (aspect-ratio: 1) { .b { color: red } } .b { color: blue }",
+    );
+    assert_eq!(color(&styles, element(&doc, "p", Some("b"))), BLUE);
+}
+
+// ---------------------------------------------------------- @property / @scope
+
+#[test]
+fn a_registered_property_does_not_inherit_and_falls_back_to_its_initial_value() {
+    // `inherits: false` means the property starts fresh on every element: the
+    // outer box sets --brand: red, and the paragraph inside it still reads the
+    // registered initial value instead of inheriting red.
+    let (doc, styles) = styled(
+        "<div class='outer'><p class='x'>a</p></div>",
+        "@property --brand { syntax: '<color>'; inherits: false; initial-value: green } \
+         .outer { --brand: red; color: var(--brand) } \
+         .x { color: var(--brand) }",
+    );
+    assert_eq!(
+        color(&styles, element(&doc, "div", Some("outer"))),
+        RED,
+        "the element that sets the property reads its own value"
+    );
+    assert_eq!(
+        color(&styles, element(&doc, "p", Some("x"))),
+        GREEN,
+        "a property that does not inherit starts at its initial value"
+    );
+}
+
+#[test]
+fn a_registered_property_inherits_unless_it_says_otherwise() {
+    let (doc, styles) = styled(
+        "<div class='outer'><p class='x'>a</p></div>",
+        "@property --brand { syntax: '<color>'; initial-value: blue } \
+         .outer { --brand: red } \
+         .x { color: var(--brand) }",
+    );
+    assert_eq!(color(&styles, element(&doc, "p", Some("x"))), RED);
+}
+
+#[test]
+fn a_scoped_rule_reaches_only_the_descendants_of_its_root() {
+    let (doc, styles) = styled(
+        "<div class='card'><p class='a'>in</p></div><p class='b'>out</p>",
+        "@scope (.card) { p { color: red } }",
+    );
+    assert_eq!(color(&styles, element(&doc, "p", Some("a"))), RED);
+    assert_eq!(
+        color(&styles, element(&doc, "p", Some("b"))),
+        DEFAULT_BLACK,
+        "a paragraph outside the scope root is untouched"
+    );
+}
+
+#[test]
+fn a_scope_limit_skips_the_block_instead_of_reaching_past_it() {
+    // `to (.limit)` sets a boundary this engine does not implement. Applying the
+    // block without the boundary would reach elements the author excluded.
+    let (doc, styles) = styled(
+        "<div class='card'><p class='a'>x</p></div>",
+        "@scope (.card) to (.stop) { p { color: red } }",
+    );
+    assert_eq!(color(&styles, element(&doc, "p", Some("a"))), DEFAULT_BLACK);
+}
+
+#[test]
+fn a_starting_style_block_is_read_and_leaves_the_resting_style_alone() {
+    // `@starting-style` gives an element the style its entry transition starts
+    // from. The engine runs no transitions on insertion, so the block must not
+    // become the resting style — and the rules around it must still apply.
+    let sheet = parse_stylesheet("@starting-style { .c { opacity: 0 } }");
+    assert!(sheet.rules.is_empty(), "no resting rule comes out of the block");
+
+    let (doc, styles) = styled(
+        "<p class='x'>a</p>",
+        "@starting-style { .x { color: red } } .x { color: green }",
+    );
+    assert_eq!(color(&styles, element(&doc, "p", Some("x"))), GREEN);
 }

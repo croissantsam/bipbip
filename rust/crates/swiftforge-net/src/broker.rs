@@ -10,9 +10,14 @@
 //! broker (`navigate` creates one per navigation). Phase 3 moves ownership to
 //! the browser process, where one jar serves every renderer; the interface
 //! stays the same.
+//!
+//! The jar and the document context sit behind `Arc<Mutex<..>>`, not
+//! `Rc<RefCell<..>>`, so a broker can be handed to the subresource scheduler's
+//! worker threads: four requests in flight share the one jar, and a clone
+//! shares it too. A poisoned lock is recovered rather than propagated — a panic
+//! in one caller must not poison the cookie jar for the rest of the navigation.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use swiftforge_origin::{
     referrer_for_policy, referrer_policy_from_headers, Origin, ReferrerPolicy, Site,
@@ -118,24 +123,39 @@ struct Context {
 #[derive(Clone)]
 pub struct FetcherBroker<F> {
     fetcher: F,
-    jar: Rc<RefCell<CookieJar>>,
-    context: Rc<RefCell<Context>>,
+    jar: Arc<Mutex<CookieJar>>,
+    context: Arc<Mutex<Context>>,
 }
 
 impl<F: Fetcher> FetcherBroker<F> {
     pub fn new(fetcher: F) -> Self {
         FetcherBroker {
             fetcher,
-            jar: Rc::new(RefCell::new(CookieJar::new())),
-            context: Rc::new(RefCell::new(Context::default())),
+            jar: Arc::new(Mutex::new(CookieJar::new())),
+            context: Arc::new(Mutex::new(Context::default())),
         }
+    }
+
+    /// The document context. A poisoned lock is taken anyway: see the module
+    /// doc.
+    fn context(&self) -> MutexGuard<'_, Context> {
+        self.context
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The cookie jar, on the same terms.
+    fn jar(&self) -> MutexGuard<'_, CookieJar> {
+        self.jar
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Make `document_url` the document this broker serves: its origin becomes
     /// the request `Origin`, its URL the referrer source, and its site the
     /// cookie partition. Call again after a cross-origin navigation.
     pub fn set_document(&self, document_url: &str) {
-        let mut ctx = self.context.borrow_mut();
+        let mut ctx = self.context();
         ctx.origin = Some(Origin::from_page_url(document_url));
         ctx.url = Some(document_url.to_string());
         ctx.partition = Site::from_url_str(document_url);
@@ -155,12 +175,12 @@ impl<F: Fetcher> FetcherBroker<F> {
 
     /// Adopt the document's `Referrer-Policy`.
     pub fn set_referrer_policy(&self, policy: ReferrerPolicy) {
-        self.context.borrow_mut().referrer_policy = Some(policy);
+        self.context().referrer_policy = Some(policy);
     }
 
     /// Forget the current document (no identity headers will be sent).
     pub fn clear_document(&self) {
-        let mut ctx = self.context.borrow_mut();
+        let mut ctx = self.context();
         ctx.origin = None;
         ctx.url = None;
         ctx.partition = None;
@@ -169,21 +189,21 @@ impl<F: Fetcher> FetcherBroker<F> {
 
     /// Freeze the clock used to evaluate cookie expiry.
     pub fn set_now(&self, now: i64) {
-        self.context.borrow_mut().now = Some(now);
+        self.context().now = Some(now);
     }
 
     /// Inspect the jar (tests, diagnostics).
     pub fn with_jar<R>(&self, f: impl FnOnce(&CookieJar) -> R) -> R {
-        f(&self.jar.borrow())
+        f(&self.jar())
     }
 
     /// Replace the jar's contents (tests that start signed in).
     pub fn with_jar_mut<R>(&self, f: impl FnOnce(&mut CookieJar) -> R) -> R {
-        f(&mut self.jar.borrow_mut())
+        f(&mut self.jar())
     }
 
     fn now(&self) -> i64 {
-        if let Some(now) = self.context.borrow().now {
+        if let Some(now) = self.context().now {
             return now;
         }
         std::time::SystemTime::now()
@@ -234,7 +254,7 @@ impl<F: Fetcher> FetcherBroker<F> {
         // through untouched, as before.
         let is_network = matches!(scheme.as_deref(), Some("http") | Some("https"));
 
-        let ctx = self.context.borrow().clone();
+        let ctx = self.context().clone();
         let now = self.now();
         let mut request = match req.method {
             Method::Get => FetchRequest::get(req.url.clone()),
@@ -267,8 +287,7 @@ impl<F: Fetcher> FetcherBroker<F> {
             store_cookies = self.may_use_cookies(req, &ctx);
             if store_cookies {
                 if let Some(header) =
-                    self.jar
-                        .borrow()
+                    self.jar()
                         .request_header(&req.url, ctx.partition.as_ref(), now)
                 {
                     request = request.with_header("cookie", header);
@@ -300,7 +319,7 @@ impl<F: Fetcher> FetcherBroker<F> {
 /// Ownership, partitioning and expiry stay in the broker: a transport only asks
 /// and stores, and cannot see or replace the jar.
 struct BrokerJar<'a> {
-    jar: &'a Rc<RefCell<CookieJar>>,
+    jar: &'a Mutex<CookieJar>,
     partition: Option<&'a Site>,
     now: i64,
 }
@@ -317,17 +336,19 @@ impl HopJar for BrokerJar<'_> {
             return;
         }
         // Rejections are silent on the wire, as in browsers.
-        let _ = self
+        let mut jar = self
             .jar
-            .borrow_mut()
-            .store(value, answered_by, self.partition, self.now);
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = jar.store(value, answered_by, self.partition, self.now);
     }
 
     /// What the next hop should carry: the jar decides, so a hop on another host
     /// receives only what that host may see.
     fn header(&self, url: &str) -> Option<String> {
         self.jar
-            .borrow()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .request_header(url, self.partition, self.now)
     }
 }

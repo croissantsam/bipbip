@@ -2,6 +2,9 @@
 //! The M7 baseline runner is `src/bin/speedometer.rs`.
 
 pub fn placeholder() {}
+
+mod reporting;
+pub use reporting::{expected_steps, suite_verdict, SuiteReport, Verdict};
 /// The suite documents a Speedometer mirror must hold, read straight out of the
 /// official `resources/tests.mjs`: `(suite name, url relative to `resources/`)`.
 ///

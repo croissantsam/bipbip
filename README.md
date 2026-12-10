@@ -28,8 +28,9 @@ policy are open (see `docs/security/threat-model.md`).
 
 Recent: the engine renders the real **Croissant** app (React 19 + TanStack
 Start) — home, contact, explore and stack pages paint real content (see
-`STREAMING_HYDRATION_STATUS.md`) — and 6 of the 20 Speedometer 3.1 suites
-complete with real timings (see `docs/performance/speedometer-run.md`). No
+`STREAMING_HYDRATION_STATUS.md`) — and 17 of the 20 Speedometer 3.1 suites do
+real work; 2 editor suites answer OK without creating an editor, and
+`React-Stockcharts-SVG` fails (see `docs/performance/speedometer-run.md`). No
 full Speedometer score is claimed.
 
 The capability matrices are kept in step with the code:

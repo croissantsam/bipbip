@@ -36,6 +36,22 @@ pub struct Listener {
     pub passive: bool,
 }
 
+/// A handler set through an event handler IDL attribute (`el.onclick = fn`).
+///
+/// It cannot live on the DOM wrapper: the engine builds a wrapper on demand and
+/// drops it when JS stops holding it, so a handler written in one script is gone
+/// in the next (`Speedometer` wires its Start Test button this way). The record
+/// sits next to the listeners and `node_listeners` hands it to the dispatcher.
+#[derive(Clone)]
+pub struct HandlerProp {
+    /// Identity of this registration, from the same counter as a listener.
+    pub id: u64,
+    pub doc_key: usize,
+    pub node: NodeId,
+    pub event_type: String,
+    pub callback: Value,
+}
+
 thread_local! {
     static NEXT_LISTENER_ID: Cell<u64> = const { Cell::new(1) };
 }

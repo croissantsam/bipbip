@@ -72,6 +72,7 @@ impl<'a> Interpreter<'a> {
         self.install_object();
         self.install_reflect();
         self.install_typed_arrays();
+        self.install_webassembly();
         self.install_url_search_params();
         self.install_set_map();
         self.install_weak_collections();

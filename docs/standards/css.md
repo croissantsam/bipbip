@@ -35,7 +35,8 @@ are the evidence for the row.
 | `:has()` | ✅ | `selectors_full.rs::has_checks_descendants_and_children`, `has_checks_the_next_sibling`; descendant, `>`, `+` and `~`. A complex relative selector (`:has(> .a .b)`) is matched against the candidate subtree as a whole, so the leading combinator is not re-anchored |
 | `:empty`, `:only-child`, `:first-of-type` / `:last-of-type` / `:only-of-type`, `:nth-of-type` / `:nth-last-of-type` | ✅ | `selectors_full.rs::empty_means_no_children_and_no_text`, `only_child_requires_a_single_element_sibling`, `of_type_pseudo_classes_ignore_other_tags`; `:empty` counts whitespace text as content, as CSS does |
 | `::before` / `::after` | ✅ | `swiftforge-layout/tests/layout.rs::before_after_content_generated` |
-| `::first-line`, `::first-letter`, `::selection`, `::marker`, `::placeholder` | ❌ | |
+| `::marker`, `::placeholder` | ⚠️ | `pseudo_elements.rs::a_marker_rule_reaches_the_list_item_and_not_the_paragraph_next_to_it`, `a_placeholder_rule_reaches_the_control_and_leaves_its_own_text_colour_alone`. The declarations are stored under a per-pseudo key (`__marker:`, `__placeholder:`) and never overwrite the element's own property; `::marker` matches an `li` and `::placeholder` an `input`/`textarea`, so the rule reaches no other element. **Gap:** nothing paints the two boxes yet, and `li` is the only list item recognised — an element made `display: list-item` by author CSS is not matched |
+| `::first-line`, `::first-letter`, `::selection` | ❌ | |
 
 ## At-rules
 
@@ -49,7 +50,10 @@ are the evidence for the row.
 | `@layer` | ✅ | `at_rules.rs::a_later_layer_wins_at_equal_specificity`, `an_unlayered_rule_beats_every_layer`, `a_layer_statement_fixes_the_order_before_the_blocks_appear`, `important_reverses_the_layer_order`, `a_normal_layered_rule_does_not_beat_an_unlayered_important_one`. A named layer keeps one index for the whole sheet, `@layer a, b;` fixes the order, and `!important` reverses it. Nested layers and `revert-layer` are not implemented |
 | `@media` other features | ✅ | `at_rules.rs::orientation_follows_the_viewport_shape`, `a_medium_only_applies_to_its_own_output`, `screen_and_a_width_feature_both_have_to_hold`, `prefers_color_scheme_reads_the_context`, `prefers_reduced_motion_reads_the_context`, `height_features_are_evaluated`, `nested_media_blocks_must_both_match`, `color_scheme.rs::a_dark_scheme_selects_the_dark_media_query`, `color_scheme.rs::match_media_reports_the_scheme_the_host_named`: `orientation`, `prefers-color-scheme`, `prefers-reduced-motion`, `min`/`max-height`, the `screen`/`print`/`all` media types, and nested blocks. `prefers-color-scheme` follows the host theme through `sf_page_set_color_scheme`, not only a hand-built `MediaContext` |
 | `@font-face` | ❌ | No web fonts: system fonts only |
-| `@container` | ❌ | |
+| `@container` | ⚠️ | The block is kept with its condition and applies only when the subject's nearest container, as the layout stage reports it, satisfies it: `at_rules.rs::a_container_query_matches_by_the_containers_own_width` (a 600px container satisfies `min-width: 500px` on a 100px viewport; 400px does not; a query that names a container only matches a container with that `container-name`; with no measured container nothing applies). A feature this engine cannot read skips the block (`a_container_query_this_engine_cannot_read_skips_the_block`). **Gap:** the page's layout stage does not measure containers and call `cascade_with_container` yet, so on a live page the block still does not apply |
+| `@property` | ⚠️ | `at_rules.rs::a_registered_property_does_not_inherit_and_falls_back_to_its_initial_value`, `a_registered_property_inherits_unless_it_says_otherwise`. `inherits` and `initial-value` are honoured; `syntax` is parsed and **not** enforced, so a value that does not fit the syntax is accepted |
+| `@scope` | ⚠️ | `at_rules.rs::a_scoped_rule_reaches_only_the_descendants_of_its_root`. The inner rules apply only where a scope root is a strict ancestor (the implicit `:where(:scope)` descendant prefix), and the root adds no specificity. A nested `@scope` and a `to (…)` limit are **not** implemented: the block is skipped instead of applied past its limit (`a_scope_limit_skips_the_block_instead_of_reaching_past_it`) |
+| `@starting-style` | ⚠️ | `at_rules.rs::a_starting_style_block_is_read_and_leaves_the_resting_style_alone`. Read and skipped: it says where an entry transition starts, and the engine runs no transitions on insertion, so applying it as the resting style would be a fake |
 
 ## Properties
 
@@ -69,8 +73,8 @@ are the evidence for the row.
 | `position: absolute` | ✅ | `layout.rs::absolute_positioning_offsets` |
 | `position: sticky` | ✅ | `swiftforge-layout/tests/sticky.rs::a_sticky_box_stays_where_the_flow_put_it`; scroll behaviour in `page/tests/sticky.rs` |
 | `position: fixed` | ✅ | `swiftforge-layout/tests/position.rs::a_fixed_box_offsets_from_the_viewport_not_the_containing_block`, `fixed_right_and_bottom_measure_from_the_viewport_edges`, `position_fixed_is_out_of_flow_like_absolute` (out of flow like `absolute`, but offsets measure from the viewport); `swiftforge-page/tests/fixed.rs::a_fixed_box_does_not_move_when_the_page_scrolls`, `scrolling_with_a_fixed_box_matches_a_full_repaint`, `a_click_on_a_fixed_box_hits_it_after_scrolling`. The display list keeps its ops out of `translate_y` and `has_fixed_paint` disables the pixel copy |
-| `top` / `left` | ✅ | `layout.rs::absolute_positioning_offsets` |
-| `right` / `bottom` | ✅ | `swiftforge-layout/tests/position.rs::right_and_bottom_place_an_absolute_box_from_the_far_edges`; `left`/`top` win when both sides are given (`left_and_top_win_when_both_offsets_are_given`). Offsets are measured from the containing block's **content** box, so a padded container shifts the box inward by its padding |
+| `top` / `left` | ✅ | `layout.rs::absolute_positioning_offsets`; a percentage `top` is a share of the containing block's **height** and `left` of its width (`percentage_offsets.rs::a_percentage_top_measures_the_containing_block_height`, `a_percentage_top_inside_a_positioned_box_measures_that_box`, `a_relative_top_percentage_moves_the_box_inside_its_parent`) |
+| `right` / `bottom` | ✅ | `swiftforge-layout/tests/position.rs::right_and_bottom_place_an_absolute_box_from_the_far_edges`; `left`/`top` win when both sides are given (`left_and_top_win_when_both_offsets_are_given`). Offsets measure from the containing block's **padding box**; the box's own margin, border and padding come on top, so a negative margin pulls it back. A centred card built from `top/left: 50%` and `calc(… / -2)` margins lands where it should (`percentage_offsets.rs::a_half_offset_and_a_negative_half_margin_centre_a_card`) |
 | `width`, `height`, `min-*`, `max-*` | ✅ | `layout.rs::width_fills_container`, `explicit_width_and_padding`; `min_max_width.rs::min_width_grows_an_authored_width`, `max_width_caps_an_authored_width`; `min_max_height.rs::max_height_caps_an_authored_height`; content-driven height: `position.rs::height_follows_the_content_of_a_block` |
 | Units: px, em, `calc()`, `clamp()` | ✅ | `css.rs::length_units_resolve` (em), `cascade_extra.rs::calc_and_clamp` |
 | Units: `rem`, `%` | ✅ | `matrix_gaps.rs::a_rem_length_uses_the_sixteen_pixel_root` (2rem on an `h1` is 32px, not the heading size), `a_percent_length_is_a_fraction_of_its_container` (50% of 400px is 200px) |
@@ -103,7 +107,7 @@ are the evidence for the row.
 |---|---|---|
 | `font-family`, `font-size`, `font-style`, `font-weight` | ✅ | `font_properties.rs` (family, weight, italic), `real_text_metrics.rs`; metrics come from the platform shaper (CoreText on macOS, ADR 0011) |
 | `line-height` | ✅ | `line_boxes.rs::a_multiplier_sets_the_pitch`/`a_multiplier_and_a_length_agree`, `line_height_inherits` |
-| `text-align` | ✅ | `center` (`page/tests/text_metrics.rs`); `right`/`end` and the `left` default (`style_flags.rs::text_align_right_and_end_are_recorded_on_the_box`, `text_align_left_is_the_default`), including a value substituted through `var()` |
+| `text-align` | ✅ | `center` (`page/tests/text_metrics.rs`); `right`/`end` and the `left` default (`style_flags.rs::text_align_right_and_end_are_recorded_on_the_box`, `text_align_left_is_the_default`), including a value substituted through `var()`. A centred button puts its label in the middle even when `min-width` applied after the text was laid out (`a_centred_button_puts_its_label_in_the_middle`) |
 | `text-decoration` | ✅ | `style_flags.rs::text_decoration_underline_is_recorded_on_the_box`, `text_decoration_none_does_not_underline`; `underline` becomes a box flag (`swiftforge-layout/src/tree/builder.rs`) and an underline op (`swiftforge-display/src/builder.rs`) |
 | `letter-spacing`, `word-spacing` | ✅ | `swiftforge-layout/tests/text_properties.rs`; measured into run widths, wrapping and piece positions, carried through the display list to the host's text runs (`ls`/`ws`) and painted as CoreText tracking by the shell (`swiftforge-page/tests/device_scale.rs`) |
 | `white-space` (`normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`) | ✅ | `swiftforge-layout/tests/text_properties.rs`; newlines are hard breaks, `pre` keeps them and never wraps, `nowrap` never wraps. Interior spaces are not collapsed yet |
@@ -137,7 +141,7 @@ are the evidence for the row.
 
 | Property | Status | Notes |
 |---|---|---|
-| `transform` | ✅ | `layout.rs::transform_translate_offsets`, `transform_scale_scales_box`; `translate`/`scale` (2D), and `rotate`/`rotateZ` with `transform-origin` (`swiftforge-page/tests/transform_rotate.rs::a_quarter_turn_swings_the_box_around_its_centre`, `transform_origin_moves_the_pivot`, `a_rotated_text_run_carries_its_angle`). A turn is a paint-time transform: the box keeps its layout rect and its flow slot, and its whole subtree — fill, gradient, border, shadow, image and text — is rasterized turned about the origin (the raster turns the box's paint into its own tile, the host turns the text run with CoreText). No `skew`, `matrix`, 3D, `rotateX`/`rotateY`; a rotation nested inside another is not composed yet, the outer one applies. `transform-origin` takes keywords, `%`, `px` and `em` |
+| `transform` | ✅ | `layout.rs::transform_translate_offsets`, `transform_scale_scales_box`; `translate()`/`translateX`/`translateY` accept a `%`, a share of the box's **own** border box resolved once it is sized (`a_percentage_translate_moves_a_box_by_its_own_size`), and an out-of-flow box carries its transform too (`an_absolute_box_carries_its_own_translate` — Speedometer 3.1's test frame is `left:50%; top:50%; translate(-50%,-50%)` and sat in the corner without it); `translate`/`scale` (2D), and `rotate`/`rotateZ` with `transform-origin` (`swiftforge-page/tests/transform_rotate.rs::a_quarter_turn_swings_the_box_around_its_centre`, `transform_origin_moves_the_pivot`, `a_rotated_text_run_carries_its_angle`). A turn is a paint-time transform: the box keeps its layout rect and its flow slot, and its whole subtree — fill, gradient, border, shadow, image and text — is rasterized turned about the origin (the raster turns the box's paint into its own tile, the host turns the text run with CoreText). No `skew`, `matrix`, 3D, `rotateX`/`rotateY`; a rotation nested inside another is not composed yet, the outer one applies. `transform-origin` takes keywords, `%`, `px` and `em` |
 | `animation-name` / `animation-duration` + `@keyframes` | ✅ | `at_rules.rs::keyframes_interpolate_against_the_animation_clock`, `animation_timing_function_eases_each_segment`, `steps_quantize_the_fraction`; a CSS time (`1s`, `250ms`) converts to the engine's milliseconds (`matrix_gaps.rs::a_second_unit_animation_samples_at_its_midpoint`) |
 | `transition` | ❌ | Not parsed |
 
@@ -173,8 +177,9 @@ are the evidence for the row.
 `float`, transitions,
 per-corner and elliptical radii, web fonts (`@font-face`), `object-fit`,
 `filter`/`backdrop-filter`, blend modes, masks,
-`grid-template-areas`, `@container`, the `::first-line`/`::first-letter`/
-`::selection`/`::marker`/`::placeholder` pseudo-elements, bidi and writing modes.
+`grid-template-areas`, the `::first-line`/`::first-letter`/`::selection`
+pseudo-elements, bidi and writing modes. A `@container` query still needs the
+layout stage to report container sizes (see the at-rules table).
 
 ## Reproducing
 

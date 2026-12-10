@@ -1,38 +1,5 @@
 use super::*;
 
-/// `width: min-content | max-content | fit-content`: the box is as wide as its
-/// content asks for, not as the line it sits in.
-#[derive(Clone, Copy)]
-enum IntrinsicWidth {
-    Min,
-    Max,
-    Fit,
-}
-
-impl IntrinsicWidth {
-    /// How the measuring pass reads the content: unwrapped for `max-content`,
-    /// which `fit-content` also starts from (it clamps afterwards), and broken
-    /// at every word for `min-content`.
-    fn measure(self) -> Measure {
-        match self {
-            Self::Min => Measure::MinContent,
-            Self::Max | Self::Fit => Measure::Line,
-        }
-    }
-}
-
-fn intrinsic_width(style: &ComputedStyle) -> Option<IntrinsicWidth> {
-    match style.get("width")? {
-        Value::Ident(s) | Value::Raw(s) => match s.trim() {
-            "min-content" => Some(IntrinsicWidth::Min),
-            "max-content" => Some(IntrinsicWidth::Max),
-            "fit-content" => Some(IntrinsicWidth::Fit),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 impl<'a> Builder<'a> {
     pub(crate) fn style(&self, id: NodeId) -> Option<&ComputedStyle> {
         self.styles.get(&id)
@@ -113,15 +80,19 @@ impl<'a> Builder<'a> {
                     fixed: false,
                     text_overflow: 0,
                     off_top: f32::NAN,
+                    off_top_pct: f32::NAN,
                     off_left: f32::NAN,
                     off_right: f32::NAN,
                     off_bottom: f32::NAN,
+                    off_bottom_pct: f32::NAN,
                     text: String::new(),
                     lines: Vec::new(),
                     children: Vec::new(),
                     hidden: false,
                     overflow: 0,
                     tx: 0.0,
+                    tx_pct: 0.0,
+                    ty_pct: 0.0,
                     ty: 0.0,
                     sx: 1.0,
                     sy: 1.0,
@@ -131,7 +102,10 @@ impl<'a> Builder<'a> {
                 };
             }
         }
-        let style = self.style(id).cloned().unwrap_or_default();
+        // Logical properties are resolved here, once, before any size or offset
+        // is read: `inline-size` becomes `width` (`height` in a vertical mode)
+        // and the rest of layout only sees physical names.
+        let style = logical::with_physical_aliases(self.style(id).cloned().unwrap_or_default());
         let display = style.display().to_string();
         // An intrinsic keyword is not a length, so it takes two passes: measure
         // the content at an intrinsic width, then lay the box out at the width
@@ -169,7 +143,13 @@ impl<'a> Builder<'a> {
         let mut background = resolve_background(&style);
         let background_gradients = resolve_gradients(&style);
         // Default chrome for form controls so they are visible without author CSS.
-        if background.is_none() {
+        // An authored `background-color: transparent` (resolved to no fill) is a
+        // real choice, not a missing one: a transparent button on a dark card
+        // must show the card, not the browser's grey chrome.
+        let author_background = ["background", "background-color", "background-image"]
+            .iter()
+            .any(|name| style.get(name).is_some());
+        if background.is_none() && !author_background {
             match self.doc.node(id).tag() {
                 Some("input") | Some("textarea") | Some("select") => background = Some((0xF1, 0xF3, 0xF4, 1.0)),
                 Some("button") => background = Some((0xE8, 0xEA, 0xED, 1.0)),
@@ -287,11 +267,23 @@ impl<'a> Builder<'a> {
             Some(swiftforge_css::Value::Ident(s)) if s == "sticky" => 4,
             _ => 0,
         };
-        // outer not yet defined; use avail_width
-        let off_top = style.get("top").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN);
+        // A percentage `top`/`bottom` is a fraction of the containing block's
+        // height, which is not known while the box is built (a height follows its
+        // content). Keep those as fractions and resolve them when the parent is
+        // placed; `left`/`right` already know their basis, the width.
+        let vertical_offset = |name: &str| -> (f32, f32) {
+            match style.get(name) {
+                Some(swiftforge_css::Value::Length(n, swiftforge_css::LengthUnit::Percent)) => {
+                    (f32::NAN, n / 100.0)
+                }
+                Some(v) => (v.to_px(font_size, avail_width), f32::NAN),
+                None => (f32::NAN, f32::NAN),
+            }
+        };
+        let (off_top, off_top_pct) = vertical_offset("top");
+        let (off_bottom, off_bottom_pct) = vertical_offset("bottom");
         let off_left = style.get("left").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN);
         let off_right = style.get("right").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN);
-        let off_bottom = style.get("bottom").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN);
         let fixed = position == 3;
         // `z-index` is an integer; `auto` (the default) carries no index. Only a
         // positioned box uses it, which `stacking_context` below decides.
@@ -452,15 +444,19 @@ impl<'a> Builder<'a> {
                 fixed: false,
                 text_overflow: 0,
                 off_top: f32::NAN,
+                off_top_pct: f32::NAN,
                 off_left: f32::NAN,
                 off_right: f32::NAN,
                 off_bottom: f32::NAN,
+                off_bottom_pct: f32::NAN,
                 text: String::new(),
                 lines: Vec::new(),
                 children: Vec::new(),
                 hidden: false,
                 overflow: 0,
                 tx: 0.0,
+                tx_pct: 0.0,
+                ty_pct: 0.0,
                 ty: 0.0,
                 sx: 1.0,
                 sy: 1.0,
@@ -545,15 +541,19 @@ impl<'a> Builder<'a> {
             fixed,
             text_overflow,
             off_top,
+            off_top_pct,
             off_left,
             off_right,
             off_bottom,
+            off_bottom_pct,
             text: String::new(),
             lines: Vec::new(),
             children: Vec::new(),
             hidden: false,
             overflow: 0,
             tx: 0.0,
+            tx_pct: 0.0,
+            ty_pct: 0.0,
             ty: 0.0,
             sx: 1.0,
             sy: 1.0,
@@ -863,15 +863,22 @@ impl<'a> Builder<'a> {
         // min-width/max-width bound the used width (they beat the authored width,
         // and min wins when the two cross).
         layout.rect.width = layout.rect.width.min(max_width).max(min_width);
+        // The width may have grown after the text was laid out: a shrink-to-fit
+        // button widened by `min-width`, or a box given an explicit width. Give
+        // its text box the final content width, or `text-align: center` has no
+        // room to move and the label stays at the left edge.
+        let content_width = layout.rect.width;
+        for child in &mut layout.children {
+            if child.kind == BoxKind::Text {
+                child.rect.width = child.rect.width.max(content_width);
+            }
+        }
         // visibility:hidden — skip painting this box (children may override).
         layout.hidden = inline_hidden || matches!(style.get("visibility"), Some(swiftforge_css::Value::Ident(s)) if s.trim() == "hidden");
         // `overflow: hidden` (or `clip`) clips the box's content to its padding
         // box. The children keep their layout, so the clip is a paint-time thing.
-        layout.overflow = match style.get("overflow") {
-            Some(swiftforge_css::Value::Ident(s)) | Some(swiftforge_css::Value::Raw(s))
-                if s.trim() == "hidden" || s.trim() == "clip" => 1,
-            _ => 0,
-        };
+        // `auto`/`scroll` only name a scroll container for now (`overflow_mode`).
+        layout.overflow = overflow_mode(&style);
         // `text-overflow` only has an effect on a clipped box, and only on a
         // line that does not wrap: a single line. `flush_inline_text` built the
         // text boxes already, so the ellipsis is applied here, once the box's
@@ -894,8 +901,10 @@ impl<'a> Builder<'a> {
         }
         // Resolve grid-template-columns into track sizes (px; negative = fr units, 0 = auto).
         layout.grid_tracks = parse_grid_tracks(style.get("grid-template-columns"), font_size, pct_basis);
-        let (tx, ty, tsx, tsy, rotate) = parse_transform(style.get("transform"), font_size, pct_basis);
+        let (tx, ty, tx_pct, ty_pct, tsx, tsy, rotate) =
+            parse_transform(style.get("transform"), font_size, pct_basis);
         layout.tx = tx; layout.ty = ty; layout.sx = tsx; layout.sy = tsy;
+        layout.tx_pct = tx_pct; layout.ty_pct = ty_pct;
         layout.rotate = rotate;
         layout.rotate_origin = parse_transform_origin(&style, font_size);
         layout.opacity = match style.get("opacity") { Some(swiftforge_css::Value::Number(n)) => *n, _ => 1.0 };

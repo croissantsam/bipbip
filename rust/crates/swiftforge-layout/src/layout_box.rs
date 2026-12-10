@@ -186,9 +186,15 @@ pub struct LayoutBox {
     pub text_overflow: u8,
     /// Offsets for positioned elements (NaN = auto).
     pub off_top: f32,
+    /// `top`, when written as a percentage: a fraction (0.5 = 50%) of the
+    /// containing block's height, kept until that height is known. `NaN` when
+    /// the offset is not a percentage.
+    pub off_top_pct: f32,
     pub off_left: f32,
     pub off_right: f32,
     pub off_bottom: f32,
+    /// `bottom` as a percentage, as in [`LayoutBox::off_top_pct`].
+    pub off_bottom_pct: f32,
     /// Text content for text boxes (already line-broken if wrapped).
     pub text: String,
     /// Line boxes: (y_offset_from_rect_top, width) for text boxes.
@@ -199,6 +205,11 @@ pub struct LayoutBox {
     /// transform: translate/scale offsets (px) and scale factors.
     pub tx: f32,
     pub ty: f32,
+    /// `translate` percentages, kept as fractions of the box's own border box:
+    /// the size is not known when the style is read, so `translate(-50%, -50%)`
+    /// waits for layout (see `position_children`).
+    pub tx_pct: f32,
+    pub ty_pct: f32,
     pub sx: f32,
     pub sy: f32,
     /// `transform: rotate()` in radians, clockwise — the direction a positive
@@ -310,6 +321,37 @@ impl Spacing {
 }
 
 impl LayoutBox {
+    /// Whether this box asks for a scroll container: `overflow: auto` (2) or
+    /// `overflow: scroll` (3).
+    pub fn is_scroll_container(&self) -> bool {
+        self.overflow == 2 || self.overflow == 3
+    }
+
+    /// How far this box's content reaches past its own padding box, as
+    /// `(x, y)`: the scrollable extent it would need if it were scrolled. A box
+    /// with nothing overflowing gives `(0, 0)`.
+    ///
+    /// Measured from the children's border boxes, which already carry absolute
+    /// coordinates, so an out-of-flow child counts as well: what a user can
+    /// scroll to is every painted descendant, not only the in-flow ones.
+    pub fn scroll_extent(&self) -> (f32, f32) {
+        let pb = self.padding_rect();
+        let mut right = pb.x + pb.width;
+        let mut bottom = pb.y + pb.height;
+        fn walk(b: &LayoutBox, right: &mut f32, bottom: &mut f32) {
+            let br = b.border_rect();
+            *right = right.max(br.x + br.width);
+            *bottom = bottom.max(br.y + br.height);
+            for child in &b.children {
+                walk(child, right, bottom);
+            }
+        }
+        for child in &self.children {
+            walk(child, &mut right, &mut bottom);
+        }
+        ((right - (pb.x + pb.width)).max(0.0), (bottom - (pb.y + pb.height)).max(0.0))
+    }
+
     /// The border-box rectangle (content rect expanded by padding + border).
     /// The padding box: the border box inset by the borders. This is what
     /// `overflow: hidden` clips to.

@@ -1,5 +1,55 @@
 use super::*;
 
+/// `width: min-content | max-content | fit-content`: the box is as wide as its
+/// content asks for, not as the line it sits in.
+#[derive(Clone, Copy)]
+pub(crate) enum IntrinsicWidth {
+    Min,
+    Max,
+    Fit,
+}
+
+impl IntrinsicWidth {
+    /// How the measuring pass reads the content: unwrapped for `max-content`,
+    /// which `fit-content` also starts from (it clamps afterwards), and broken
+    /// at every word for `min-content`.
+    pub(crate) fn measure(self) -> Measure {
+        match self {
+            Self::Min => Measure::MinContent,
+            Self::Max | Self::Fit => Measure::Line,
+        }
+    }
+}
+
+pub(crate) fn intrinsic_width(style: &ComputedStyle) -> Option<IntrinsicWidth> {
+    match style.get("width")? {
+        Value::Ident(s) | Value::Raw(s) => match s.trim() {
+            "min-content" => Some(IntrinsicWidth::Min),
+            "max-content" => Some(IntrinsicWidth::Max),
+            "fit-content" => Some(IntrinsicWidth::Fit),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `overflow` as layout stores it: 0 visible, 1 hidden/clip (paint clips to the
+/// padding box), 2 `auto`, 3 `scroll`. The last two name a scroll container:
+/// `LayoutBox::is_scroll_container` and `scroll_extent` read them. Neither
+/// scrolls yet, so neither clips either — a page that overflows an `auto` box
+/// today keeps the picture it had.
+pub(crate) fn overflow_mode(style: &ComputedStyle) -> u8 {
+    match style.get("overflow") {
+        Some(Value::Ident(s)) | Some(Value::Raw(s)) => match s.trim() {
+            "hidden" | "clip" => 1,
+            "auto" => 2,
+            "scroll" => 3,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
 /// Resolve per-side border widths and color from longhands, the
 /// `border-width`/`border-style`/`border-color` shorthands and the `border`
 /// shorthand itself. A side only exists when its style is not `none`.
@@ -599,23 +649,27 @@ pub(crate) fn split_keep_space(text: &str) -> Vec<(&str, usize)> {
     out
 }
 
-/// Parse a transform string into `(tx, ty, sx, sy, rotate)`: translate offsets
-/// in px, scale factors and a turn in radians (clockwise, as CSS measures a
-/// positive angle). Supports `translate`/`translateX`/`translateY`, `scale`/
-/// `scaleX`/`scaleY` and `rotate`/`rotateZ`.
+/// Parse a transform string into `(tx, ty, tx_pct, ty_pct, sx, sy, rotate)`:
+/// translate offsets in px (and in fractions of the box's own size for `%`),
+/// scale factors and a turn in radians (clockwise, as CSS measures a positive
+/// angle). Supports `translate`/`translateX`/`translateY`, `scale`/`scaleX`/
+/// `scaleY` and `rotate`/`rotateZ`.
 pub(crate) fn parse_transform(
     value: Option<&swiftforge_css::Value>,
     font_size: f32,
     basis: f32,
-) -> (f32, f32, f32, f32, f32) {
+) -> (f32, f32, f32, f32, f32, f32, f32) {
     let s = match value {
         Some(swiftforge_css::Value::Ident(s)) => s.clone(),
         Some(swiftforge_css::Value::Raw(s)) => s.clone(),
-        _ => return (0.0, 0.0, 1.0, 1.0, 0.0),
+        _ => return (0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0),
     };
     let s = s.trim();
-    if s.is_empty() || s == "none" { return (0.0, 0.0, 1.0, 1.0, 0.0); }
-    let (mut tx, mut ty, mut sx, mut sy) = (0.0f32, 0.0f32, 1.0f32, 1.0f32);
+    if s.is_empty() || s == "none" {
+        return (0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0);
+    }
+    let (mut tx, mut ty, mut tx_pct, mut ty_pct) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let (mut sx, mut sy) = (1.0f32, 1.0f32);
     let mut rotate = 0.0f32;
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
@@ -633,29 +687,56 @@ pub(crate) fn parse_transform(
                 if n==')' { depth-=1; if depth==0 { break; } }
                 args.push(n);
             }
-            let nums: Vec<f32> = args.split(',').map(|t| {
-                let t = t.trim();
+            let toks: Vec<&str> = args.split(',').map(|t| t.trim()).collect();
+            let num = |t: &str| -> f32 {
                 let t = t.strip_suffix("px").or_else(|| t.strip_suffix("deg")).unwrap_or(t);
                 t.parse().unwrap_or(0.0)
-            }).collect();
+            };
+            // A `%` argument is a share of the box's own width (x) or height
+            // (y), so it cannot become a px offset here.
+            let pct = |t: &str| -> Option<f32> {
+                t.strip_suffix('%')
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .map(|v| v / 100.0)
+            };
+            let (x, y) = (toks.first().copied(), toks.get(1).copied());
             match name.as_str() {
-                "translate" => { tx += nums.first().copied().unwrap_or(0.0); ty += nums.get(1).copied().unwrap_or(0.0); }
-                "translateX" => { tx += nums.first().copied().unwrap_or(0.0); }
-                "translateY" => { ty += nums.first().copied().unwrap_or(0.0); }
-                "scale" => { let v=nums.first().copied().unwrap_or(1.0); sx*=v; sy*=nums.get(1).copied().unwrap_or(v); }
-                "scaleX" => { sx*=nums.first().copied().unwrap_or(1.0); }
-                "scaleY" => { sy*=nums.first().copied().unwrap_or(1.0); }
+                "translate" => {
+                    match x.map(|t| (pct(t), num(t))) {
+                        Some((Some(p), _)) => tx_pct += p,
+                        Some((None, n)) => tx += n,
+                        None => {}
+                    }
+                    match y.map(|t| (pct(t), num(t))) {
+                        Some((Some(p), _)) => ty_pct += p,
+                        Some((None, n)) => ty += n,
+                        None => {}
+                    }
+                }
+                "translateX" => match x.map(|t| (pct(t), num(t))) {
+                    Some((Some(p), _)) => tx_pct += p,
+                    Some((None, n)) => tx += n,
+                    None => {}
+                },
+                "translateY" => match x.map(|t| (pct(t), num(t))) {
+                    Some((Some(p), _)) => ty_pct += p,
+                    Some((None, n)) => ty += n,
+                    None => {}
+                },
+                "scale" => { let v=x.map(num).unwrap_or(1.0); sx*=v; sy*=y.map(num).unwrap_or(v); }
+                "scaleX" => { sx*=x.map(num).unwrap_or(1.0); }
+                "scaleY" => { sy*=x.map(num).unwrap_or(1.0); }
                 // `rotate` and its longhand `rotateZ`. Turns add up, as the
                 // functions do; `rotateX`/`rotateY` are 3D and paint nothing.
                 "rotate" | "rotateZ" => {
-                    rotate += args.split(',').next().and_then(angle_radians).unwrap_or(0.0);
+                    rotate += x.and_then(angle_radians).unwrap_or(0.0);
                 }
                 _ => {}
             }
         }
     }
     let _ = (font_size, basis);
-    (tx, ty, sx, sy, rotate)
+    (tx, ty, tx_pct, ty_pct, sx, sy, rotate)
 }
 
 /// A CSS angle in radians: `45deg`, `0.5turn`, `1.57rad` or `100grad`.
@@ -858,15 +939,19 @@ pub(crate) fn make_text_box(
         fixed: false,
         text_overflow: 0,
         off_top: f32::NAN,
+        off_top_pct: f32::NAN,
         off_left: f32::NAN,
         off_right: f32::NAN,
         off_bottom: f32::NAN,
+        off_bottom_pct: f32::NAN,
         text,
         lines,
         children: Vec::new(),
         hidden: false,
         overflow: 0,
         tx: 0.0,
+        tx_pct: 0.0,
+        ty_pct: 0.0,
         ty: 0.0,
         sx: 1.0,
         sy: 1.0,

@@ -2270,15 +2270,23 @@ fn documented_intl_limits_match_the_engine() {
             .to_string(),
         "2|4"
     );
+    // The zone is reported and applied; the limit is the rule's age: the
+    // current United States rule is used for every year, so a 2006 date in the
+    // window before that year's April start already prints daylight time.
     assert_eq!(
         eval("new Intl.DateTimeFormat('en', { timeZone: 'America/New_York' }).resolvedOptions().timeZone")
             .to_string(),
-        "UTC"
+        "America/New_York"
     );
     assert_eq!(
         eval("new Intl.DateTimeFormat('en', { hour: 'numeric', minute: 'numeric', timeZone: 'America/New_York' }).format(new Date(Date.UTC(2020, 0, 1, 9, 30)))")
             .to_string(),
-        "9:30 AM"
+        "4:30 AM"
+    );
+    assert_eq!(
+        eval("new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit', hour12: false, timeZone: 'America/New_York' }).format(new Date(Date.UTC(2006, 2, 20, 12, 0)))")
+            .to_string(),
+        "8:00"
     );
     assert_eq!(
         eval("var x = new Intl.DateTimeFormat('en', { year: 'numeric', dateStyle: 'short' }).format(new Date(0)); var y = new Intl.DateTimeFormat('en', { dateStyle: 'short' }).format(new Date(0)); String(x === y)")

@@ -36,6 +36,43 @@ const HEAD_ELEMENTS: &[&str] = &[
     "base", "link", "meta", "style", "title", "script", "noscript", "template",
 ];
 
+/// Start tags that close an open `<p>`, as the HTML spec lists them. Without
+/// this a table, a list or a heading nests inside the paragraph, and the
+/// paragraph's own text wraps around it.
+const CLOSES_P: &[&str] = &[
+    "address", "article", "aside", "blockquote", "details", "dialog", "div", "dl", "fieldset",
+    "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header",
+    "hgroup", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul",
+];
+
+/// Start tags a table context can hold. Any other content between the rows is
+/// fostered in front of the table (see `table_foster_target`).
+const TABLE_CONTENT: &[&str] = &[
+    "caption", "col", "colgroup", "tbody", "td", "tfoot", "th", "thead", "tr",
+    "script", "style", "template",
+];
+
+/// Elements the tree builder reopens after a mismatched end tag (the HTML
+/// spec's formatting list). Reopening every element would clone ordinary boxes
+/// a page never asked to duplicate.
+const FORMATTING: &[&str] = &[
+    "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong",
+    "tt", "u",
+];
+
+/// Attribute prefixes this builder can resolve. Anything else
+/// (`inkscape:label`, `foo:bar`) names a namespace no element here records, so
+/// the attribute is dropped instead of carried with a prefix that means
+/// nothing downstream.
+const KNOWN_PREFIXES: &[&str] = &["xlink", "xml", "xmlns"];
+
+fn keep_attribute(name: &str) -> bool {
+    match name.split_once(':') {
+        Some((prefix, local)) => !local.is_empty() && KNOWN_PREFIXES.contains(&prefix),
+        None => true,
+    }
+}
+
 struct TreeBuilder {
     doc: Document,
     stack: Vec<NodeId>,
@@ -99,9 +136,18 @@ impl TreeBuilder {
                     if self.in_head && self.current() == self.head {
                         self.enter_body();
                     }
-                    let parent = self.current();
                     let t = self.doc.create_text(&text);
-                    self.doc.append(parent, t);
+                    // Whitespace between rows stays in the table; real text
+                    // cannot, so it goes in front of the table.
+                    if text.trim().is_empty() {
+                        let parent = self.current();
+                        self.doc.append(parent, t);
+                    } else if let Some((parent, table)) = self.table_foster_target() {
+                        self.doc.insert_before(parent, t, Some(table));
+                    } else {
+                        let parent = self.current();
+                        self.doc.append(parent, t);
+                    }
                 }
                 TokenKind::StartTag {
                     name,
@@ -137,6 +183,13 @@ impl TreeBuilder {
         attributes: Vec<(String, String)>,
         self_closing: bool,
     ) {
+        // A prefix this builder cannot resolve names a namespace it does not
+        // record; drop the attribute rather than write a dead prefix.
+        let attributes: Vec<(String, String)> = attributes
+            .into_iter()
+            .filter(|(k, _)| keep_attribute(k))
+            .collect();
+
         // Structural tags map onto the implied skeleton: merge attributes,
         // never create a duplicate element.
         match name.as_str() {
@@ -174,12 +227,28 @@ impl TreeBuilder {
             self.enter_body();
         }
 
+        // A paragraph cannot hold a block start; the spec closes it first.
+        if CLOSES_P.contains(&name.as_str()) {
+            self.close_open_paragraph();
+        }
+
         let node = self.doc.create_element(&name);
         for (k, v) in attributes {
             self.doc.node_mut(node).attributes_mut().set(k, v);
         }
-        let parent = self.current();
-        self.doc.append(parent, node);
+        // Content a table cannot hold is fostered in front of the table.
+        let foster = if TABLE_CONTENT.contains(&name.as_str()) {
+            None
+        } else {
+            self.table_foster_target()
+        };
+        match foster {
+            Some((parent, table)) => self.doc.insert_before(parent, node, Some(table)),
+            None => {
+                let parent = self.current();
+                self.doc.append(parent, node);
+            }
+        }
 
         if (self_closing && self.is_foreign(&name)) || VOID_ELEMENTS.contains(&name.as_str()) {
             return;
@@ -221,8 +290,71 @@ impl TreeBuilder {
         if let Some(pos) = self.stack.iter().rposition(|&id| {
             self.doc.node(id).tag() == Some(name)
         }) {
+            // Adoption agency: a formatting element still open above the one
+            // closed here is reopened after it, so `<b><i>x</b>y</i>` keeps
+            // y italic instead of dropping the style with the popped stack.
+            let reopen: Vec<(String, Vec<(String, String)>)> = if FORMATTING.contains(&name) {
+                self.stack[pos + 1..]
+                    .iter()
+                    .filter_map(|&id| {
+                        let node = self.doc.node(id);
+                        let tag = node.tag()?;
+                        if !FORMATTING.contains(&tag) {
+                            return None;
+                        }
+                        let attrs = node
+                            .attributes()
+                            .iter()
+                            .map(|(k, v)| (k.to_string(), v.to_string()))
+                            .collect();
+                        Some((tag.to_string(), attrs))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             self.stack.truncate(pos);
+            for (tag, attrs) in reopen {
+                let node = self.doc.create_element(&tag);
+                for (k, v) in attrs {
+                    self.doc.node_mut(node).attributes_mut().set(k, v);
+                }
+                let parent = self.current();
+                self.doc.append(parent, node);
+                self.stack.push(node);
+            }
         }
         // Unmatched end tags are ignored.
+    }
+
+    /// Close the nearest open `<p>`, leaving its content in place. Called for a
+    /// block start tag, which a paragraph cannot contain.
+    fn close_open_paragraph(&mut self) {
+        if let Some(pos) = self
+            .stack
+            .iter()
+            .rposition(|&id| self.doc.node(id).tag() == Some("p"))
+        {
+            self.stack.truncate(pos);
+        }
+    }
+
+    /// When the insertion point is a table (or one of its sections), where a
+    /// fostered node goes: `(the table's parent, the table)`. `None` when the
+    /// insertion point is not a table context.
+    fn table_foster_target(&self) -> Option<(NodeId, NodeId)> {
+        let current = self.current();
+        let tag = self.doc.node(current).tag()?;
+        if !matches!(tag, "table" | "thead" | "tbody" | "tfoot" | "tr") {
+            return None;
+        }
+        let table = self
+            .stack
+            .iter()
+            .rev()
+            .copied()
+            .find(|&id| self.doc.node(id).tag() == Some("table"))?;
+        let parent = self.doc.node(table).parent()?;
+        Some((parent, table))
     }
 }

@@ -63,6 +63,23 @@ impl Context for WebContext {
             )))));
         }
 
+        // An event handler IDL attribute (`el.onclick`) reads back the function
+        // the page assigned, even when the wrapper is one built after the
+        // assignment: the handler lives in the host's list, not on the wrapper.
+        if key.len() > 2 && key.starts_with("on") {
+            let event_type = &key[2..];
+            let stored = self
+                .state
+                .handler_props
+                .borrow()
+                .iter()
+                .rev()
+                .find(|h| h.doc_key == doc_key && h.node == node && h.event_type == event_type)
+                .map(|h| h.callback.clone())
+                .unwrap_or(Value::Null);
+            return Some(stored);
+        }
+
         // Every node is an EventTarget, the document included: these three are
         // properties (so `typeof document.addEventListener` is `"function"` and
         // a page can pass one around), not only names the interpreter resolves
@@ -118,9 +135,23 @@ impl Context for WebContext {
                             o.set("bubbles", Value::Bool(true));
                             o.set("cancelable", Value::Bool(true));
                         }
+                        if std::env::var_os("SF_TRACE_AWAIT").is_some() {
+                            eprintln!("click-arm: enter");
+                        }
                         let ev = crate::context::make_event("click", &opts, "MouseEvent");
                         let target = wrap_node_keyed(&dom, doc_key, node);
-                        interp.dispatch_event(target, ev).map(|_| Value::Undefined)
+                        // The listener returns at its first `await`: a click is a
+                        // task, and the work it starts runs in later ones. Pumping
+                        // here would run a long job inside the click.
+                        let previous = interp.pump_host_on_await;
+                        let previous_deadline = interp.microtask_deadline;
+                        interp.pump_host_on_await = false;
+                        interp.microtask_deadline =
+                            Some(std::time::Instant::now() + std::time::Duration::from_millis(8));
+                        let result = interp.dispatch_event(target, ev);
+                        interp.pump_host_on_await = previous;
+                        interp.microtask_deadline = previous_deadline;
+                        result.map(|_| Value::Undefined)
                     }
                     _ => {
                         let ev = args.first().cloned().unwrap_or(Value::Undefined);
@@ -129,7 +160,15 @@ impl Context for WebContext {
                         } else {
                             wrap_node_keyed(&dom, doc_key, node)
                         };
-                        interp.dispatch_event(target, ev)
+                        let previous = interp.pump_host_on_await;
+                        let previous_deadline = interp.microtask_deadline;
+                        interp.pump_host_on_await = false;
+                        interp.microtask_deadline =
+                            Some(std::time::Instant::now() + std::time::Duration::from_millis(8));
+                        let result = interp.dispatch_event(target, ev);
+                        interp.pump_host_on_await = previous;
+                        interp.microtask_deadline = previous_deadline;
+                        result
                     }
                 },
             )))));
@@ -395,6 +434,16 @@ impl Context for WebContext {
 
         if is_frame && key == "src" {
             let src = value.to_string();
+            // `iframe.src` reflects the attribute, and layout reads the attribute
+            // to find the frame's document. A property on the wrapper alone is
+            // lost when the wrapper is built again, and the frame then paints an
+            // empty box (Speedometer 3.1 sets its test frame this way).
+            self.dom_handle
+                .doc(doc_key)
+                .borrow_mut()
+                .node_mut(node)
+                .attributes_mut()
+                .set("src".into(), src.clone());
             object
                 .as_object()
                 .borrow_mut()
@@ -411,9 +460,26 @@ impl Context for WebContext {
             return true;
         }
 
-        // onload/onerror etc: store on object; don't route to DOM attributes.
-        if key.starts_with("on") {
-            return false;
+        // Event handler IDL attributes (`el.onclick = fn`) are listeners a
+        // browser keeps for the element itself. The wrapper the page wrote on
+        // can be built again later, so the handler goes in the host's list;
+        // `null` removes it, as in a browser.
+        if key.len() > 2 && key.starts_with("on") {
+            let event_type = key[2..].to_string();
+            let mut props = self.state.handler_props.borrow_mut();
+            props.retain(|h| {
+                !(h.doc_key == doc_key && h.node == node && h.event_type == event_type)
+            });
+            if matches!(value, Value::Function(_)) {
+                props.push(crate::event::HandlerProp {
+                    id: crate::event::next_listener_id(),
+                    doc_key,
+                    node,
+                    event_type,
+                    callback: value,
+                });
+            }
+            return true;
         }
 
         let content_key = matches!(
@@ -592,7 +658,8 @@ impl Context for WebContext {
             return Vec::new();
         };
         let doc_key = unwrap_doc_key(node);
-        self.state
+        let mut specs: Vec<swiftforge_js::ListenerSpec> = self
+            .state
             .handlers
             .borrow()
             .iter()
@@ -606,7 +673,25 @@ impl Context for WebContext {
                 once: h.once,
                 passive: h.passive,
             })
-            .collect()
+            .collect();
+        // A handler attribute is a bubble-phase listener without options, and a
+        // browser runs it after the `addEventListener` ones: append it.
+        for h in self
+            .state
+            .handler_props
+            .borrow()
+            .iter()
+            .filter(|h| h.doc_key == doc_key && h.node == nid && h.event_type == event_type)
+        {
+            specs.push(swiftforge_js::ListenerSpec {
+                id: h.id,
+                callback: h.callback.clone(),
+                capture: false,
+                once: false,
+                passive: false,
+            });
+        }
+        specs
     }
 
     fn remove_listener(&self, id: u64) {
@@ -1274,6 +1359,21 @@ impl Context for WebContext {
     }
 }
 
+/// The next timer already due in this document or one of its frames, without
+/// running an animation frame or moving the clock.
+fn next_due_timer(state: &Rc<WebState>) -> Option<Value> {
+    if let Some(cb) = state.timers.borrow_mut().fire_due() {
+        return Some(cb);
+    }
+    let children: Vec<Rc<WebState>> = state.child_loops.borrow().clone();
+    for child in children {
+        if let Some(cb) = next_due_timer(&child) {
+            return Some(cb);
+        }
+    }
+    None
+}
+
 /// The next timer or animation-frame callback this document has due, or one of
 /// its frames has.
 ///
@@ -1313,6 +1413,18 @@ fn next_loop_callback(state: &Rc<WebState>) -> Option<Value> {
 }
 
 impl WebContext {
+    /// Hand out the next timer that is already due in this document or one of
+    /// its frames, without running it, and without moving the clock.
+    ///
+    /// A host that only draws a page which asks for it (the shell draws a page
+    /// whose `has_animations` is true) uses this at a frame boundary: a page
+    /// that waits on a timer between frames would otherwise never run again.
+    /// Animation frames are not handed out here, because the frame boundary
+    /// already runs exactly one batch of them.
+    pub fn pump_due_timer(&self) -> Option<Value> {
+        next_due_timer(&self.state)
+    }
+
     /// Whether `object` is the window's `location` (and not a plain object that
     /// happens to have an `href`).
     fn is_location(&self, object: &Value) -> bool {

@@ -6,7 +6,10 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use swiftforge_html::parse;
-use swiftforge_net::{Fetcher, RedirectPolicy};
+use swiftforge_net::{
+    Fetcher, LoadGroup, LoadOutcome, RedirectPolicy, ResourceKind, ResourceRequest,
+    ResourceScheduler,
+};
 
 use crate::interactive::InteractivePage;
 use crate::pipeline::Viewport;
@@ -18,18 +21,75 @@ pub struct NavigationReport {
     pub stylesheets: usize,
     pub scripts: usize,
     pub images: usize,
+    /// Requests the navigation's group cancelled. A cancellation is not a
+    /// failure: nothing went wrong, the navigation stopped wanting them.
+    pub cancelled: usize,
     pub failed: Vec<String>,
+}
+
+/// What one navigation loads, and the group that can stop it.
+#[derive(Default)]
+pub struct NavigateOptions {
+    /// The HTTP cache under the broker. `None` (the default) loads from the
+    /// network only, so a test never writes to the user's disk.
+    pub cache: Option<swiftforge_net::DiskCache>,
+    /// The loads this navigation owns. A caller that holds a clone can cancel
+    /// them — a new navigation replacing this one does exactly that — and the
+    /// scheduler then issues no further request for them.
+    pub group: LoadGroup,
 }
 
 /// Navigate to `url`, loading the document and its subresources, and return a
 /// ready-to-render interactive page plus a report.
-pub fn navigate<F: Fetcher + Clone + 'static>(
+///
+/// The loads go through the disk cache only when `SF_CACHE_DIR` names a
+/// directory; see [`crate::loaders`]. Images are dispatched through the
+/// resource scheduler; scripts and stylesheets keep document order.
+pub fn navigate<F>(fetcher: &F, url: &str, viewport: Viewport) -> Result<(InteractivePage, NavigationReport), String>
+where
+    F: Fetcher + Clone + Sync + 'static,
+{
+    let options = NavigateOptions {
+        cache: crate::loaders::cache_from_env(),
+        ..Default::default()
+    };
+    navigate_with_options(fetcher, url, viewport, options)
+}
+
+/// Navigate with an explicit HTTP cache: what `navigate` does when
+/// `SF_CACHE_DIR` is set, for a host or a test that owns the directory.
+pub fn navigate_with_cache<F>(
     fetcher: &F,
     url: &str,
     viewport: Viewport,
-) -> Result<(InteractivePage, NavigationReport), String> {
+    cache: swiftforge_net::DiskCache,
+) -> Result<(InteractivePage, NavigationReport), String>
+where
+    F: Fetcher + Clone + Sync + 'static,
+{
+    let options = NavigateOptions {
+        cache: Some(cache),
+        ..Default::default()
+    };
+    navigate_with_options(fetcher, url, viewport, options)
+}
+
+/// Navigate with the cache and the load group a caller chose.
+pub fn navigate_with_options<F>(
+    fetcher: &F,
+    url: &str,
+    viewport: Viewport,
+    options: NavigateOptions,
+) -> Result<(InteractivePage, NavigationReport), String>
+where
+    F: Fetcher + Clone + Sync + 'static,
+{
+    let cache = options.cache.clone();
     let t0 = std::time::Instant::now();
-    let resp = fetcher
+    // The document itself is a cached load too: a fresh copy of a page answers
+    // a second navigation without a request.
+    let doc_loads = crate::loaders::Loads::new(fetcher.clone(), cache.clone());
+    let resp = doc_loads
         .fetch(url, RedirectPolicy::default())
         .map_err(|e| e.to_string())?;
     let response_headers = resp.headers.clone();
@@ -50,7 +110,14 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
     // Origin/Referer that belong to this document. Page script cannot.
     let doc = parse(&html);
 
-    let broker = swiftforge_net::FetcherBroker::new(fetcher.clone());
+    // The cache sits *under* the broker, not over it: the broker rebuilds each
+    // request to attach its identity, so a cache above it would hand over the
+    // revalidation headers the broker then drops, and no `304` would ever come
+    // back.
+    let broker = swiftforge_net::FetcherBroker::new(crate::loaders::Loads::new(
+        fetcher.clone(),
+        cache.clone(),
+    ));
     broker.set_document(&final_url);
     // The document's own `Referrer-Policy` decides how much of its URL each
     // request carries (ADR 0010). A response header wins; only without one does
@@ -122,6 +189,9 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
 
     let mut page = InteractivePage::new(&html, viewport);
     if dbg { eprintln!("[time] parse+css {:?}", t0.elapsed()); }
+    // Page script's own `fetch` and iframe loads share the cache: same broker,
+    // same rules, so a cached answer is never reachable by a path that skipped
+    // the identity checks.
     page.set_fetcher(Rc::new(broker.clone()));
     page.set_page_url(final_url.clone());
     // CSP: the response header is the document's policy, and a `<meta>` can add
@@ -256,6 +326,8 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
             doc.node(id).attributes().get("src").map(|s| (s.to_string(), resolve(&base, s)))
         })
         .collect();
+    let mut image_requests: Vec<ResourceRequest> = Vec::new();
+    let mut image_keys: Vec<(String, String)> = Vec::new();
     for (raw, abs) in img_srcs {
         if !seen.insert(abs.clone()) {
             continue;
@@ -281,18 +353,35 @@ pub fn navigate<F: Fetcher + Clone + 'static>(
             }
             continue;
         }
-        match broker.fetch(&abs, RedirectPolicy::default()) {
-            Ok(r) => {
+        image_requests.push(ResourceRequest::get(abs.clone(), ResourceKind::Image));
+        image_keys.push((raw, abs));
+    }
+
+    // Images go through the resource scheduler, not one after another: four at
+    // once (at most six to one host), which is the difference between four
+    // images and four times the slowest image. The dispatch is the broker, so
+    // every request still carries this document's identity — the scheduler is an
+    // ordering layer, never a second way to the network.
+    let dispatch = |req: &ResourceRequest| broker.fetch_resource(req);
+    let outcomes = ResourceScheduler::default().load(&dispatch, image_requests, &options.group);
+    for ((raw, abs), outcome) in image_keys.iter().zip(outcomes) {
+        match outcome {
+            LoadOutcome::Fetched(r) => {
                 let res = r.into_resource();
-                let _ = swiftforge_render::cache_image(&abs, &res.body);
-                let _ = swiftforge_render::cache_image(&raw, &res.body);
+                let _ = swiftforge_render::cache_image(abs, &res.body);
+                let _ = swiftforge_render::cache_image(raw, &res.body);
                 report.images += 1;
             }
-            Err(e) => report.failed.push(format!("{abs}: {e}")),
+            LoadOutcome::Cancelled => report.cancelled += 1,
+            LoadOutcome::Failed(e) => report.failed.push(format!("{abs}: {e}")),
         }
     }
 
     if dbg { eprintln!("[time] images done {:?} ({} images)", t0.elapsed(), report.images); }
+    // The document's scripts are done, so its deferred work can start. A module
+    // that adds a `DOMContentLoaded` listener (Speedometer's start button) is
+    // only wired by this event.
+    page.fire_load_events_once();
     page.render();
     if dbg { eprintln!("[time] render done {:?}", t0.elapsed()); }
     Ok((page, report))

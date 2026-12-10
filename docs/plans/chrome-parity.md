@@ -1,12 +1,12 @@
 # Plan — Parité fonctionnelle avec Chrome (priorisé, tests d'abord)
 
-Date : 2026-12-09. Statut : **étape 1 faite** (2026-12-09) ; les étapes 2 à 7 ne
+Date : 2026-12-09. Statut : **étape 1 faite** (2026-12-09) ; les étapes 2 à 15 ne
 sont pas commencées.
 
-Objectif : rendre SwiftForge utilisable sur une grande partie du web réel, puis
-comparable à Chrome sur trois axes mesurables — couverture, vitesse, sûreté. Ce
-n'est pas un objectif de parité totale : la liste des non-objectifs est en fin de
-document.
+Objectif : **parité complète avec Chrome** sur trois axes mesurables —
+couverture, vitesse, sûreté. Toute capacité que Chrome possède et que SwiftForge
+n'a pas est une étape ci-dessous, jamais une exclusion : les étapes 8 à 15
+portent ce que la v1 laissait dehors.
 
 Ce plan ne remplace pas `docs/plans/google-com.md` (une page cible) ni
 `docs/plans/streaming-hydration.md` (un framework cible). Il donne l'ordre de
@@ -262,10 +262,10 @@ Tests de preuve :
 Critère de fin : les six tests passent ; `js.md` ligne 144 se réduit à ce qui
 reste absent ; `threat-model.md` décrit le broker WebSocket et le quota IndexedDB.
 
-Hors de cette étape : `ServiceWorker` et les éléments média (`<video>`,
-`<audio>`). Le premier suppose un cache d'origine et un contrôle de navigation
-qui n'existent pas ; le second suppose des codecs (platform library) et la
-composition GPU.
+Reportés aux étapes 10 et 11 : `ServiceWorker` et les éléments média
+(`<video>`, `<audio>`). Le premier suppose un cache d'origine et un contrôle de
+navigation qui n'existent pas ; le second suppose des codecs (platform library)
+et la composition GPU.
 
 ## Étape 6 — Performance : bytecode, puis composition GPU
 
@@ -376,7 +376,7 @@ zoom de la page, outil de développement, gestionnaire de mots de passe, profils
 
 Ordre : vue d'historique → recherche dans la page → téléchargements → zoom →
 outil de développement (lecture du DOM, de la console, du display list). Les
-extensions et les comptes synchronisés sont hors périmètre (voir non-objectifs).
+extensions et les comptes synchronisés sont l'étape 15.
 
 Tests de preuve :
 
@@ -391,6 +391,121 @@ Tests de preuve :
 - `swiftforge-page/tests/console.rs::a_console_error_is_recorded_for_the_host` —
   ce que l'outil de développement lira.
 
+## Étapes 8 à 15 — la parité complète
+
+La v1 d'ADR 0010 mettait hors de sa portée `WebAssembly`, WebGL/WebGPU, la
+lecture média et le DRM, WebRTC et les notifications. La cible est désormais la
+parité complète avec Chrome : ces exclusions deviennent des étapes. ADR 0010
+reste l'histoire de la v1 ; c'est ce plan qui porte la portée complète.
+
+| # | Étape | Débloque | Effort |
+|---|---|---|---|
+| 8 | Conformité HTML/CSS et WPT : analyseur complet (foster parenting, adoption agency, espaces de noms), `@container`, propriétés logiques, conteneurs de défilement, multi-colonnes, sous-grille, ancrage, transitions | pages réelles, WPT mesurable | L |
+| 9 | `WebAssembly`, conformité JS (test262), second palier JIT | apps Wasm, conformité chiffrée | L |
+| 10 | Média, GPU et formats : `<video>`/`<audio>`, codecs, MSE, EME/DRM, Web Audio, WebCodecs, WebGL/WebGL2/WebGPU, WebP/AVIF, SVG complet (filtres, masques, `SMIL`), canvas texte | jeux, cartes, vidéo, design systems | L |
+| 11 | Stockage et arrière-plan : Service Worker, Cache Storage, OPFS, File System Access, Workers, `SharedArrayBuffer`/`Atomics`, COOP/COEP, WebTransport, Push | hors-ligne, calcul hors fil principal | L |
+| 12 | Appareil et temps réel : WebRTC, `getUserMedia`, permissions, notifications, géolocalisation, presse-papiers, USB/Serial/HID/Bluetooth/NFC, capteurs, capture d'écran, WebAuthn, Payment Request, Web Speech, Web MIDI, plein écran, glisser-déposer | visio, paiement, matériel | L |
+| 13 | Réseau complet : HTTP/2 et HTTP/3, priorités, cache disque, HSTS, OCSP, certificats client, proxy, téléchargements et envois, plage et flux, SSE, DoH, brotli/zstd, charsets | vitesse de chargement, gros fichiers | L |
+| 14 | Langue et accessibilité : bidi, modes d'écriture, césure, variantes de police, CLDR complet et fuseaux horaires, correction orthographique, arbre d'accessibilité, VoiceOver, IME, navigation au curseur | web non latin, accessibilité | L |
+| 15 | Produit et outillage : extensions, DevTools, synchronisation, profils, PDF, impression, traduction, Safe Browsing, remplissage automatique, mots de passe, mode lecture, groupes d'onglets, restauration de session, omnibox, Cast, protocole d'automatisation | usage quotidien, migration depuis Chrome | M–L |
+
+### Tests de preuve
+
+Chaque étape nomme au moins un test, comme les étapes 1 à 7. Le nom est écrit
+avant le code ; son commentaire dit pourquoi il existe. Une étape dont le test
+ne passe pas n'est pas finie, même si le code est écrit.
+
+**Étape 8 — conformité HTML/CSS**
+
+- `swiftforge-html/tests/html.rs::a_cell_opened_inside_a_paragraph_is_moved_before_the_table`
+  (foster parenting : la cellule sort du paragraphe au lieu de le fermer).
+- `swiftforge-html/tests/html.rs::a_misnested_bold_tag_closes_with_its_ancestor`
+  (adoption agency : `<b><i></b></i>` ne laisse pas un `<i>` orphelin).
+- `swiftforge-html/tests/html.rs::a_foreign_element_keeps_its_namespace_and_an_unknown_prefix_is_dropped`
+  (SVG/MathML gardent leur espace de noms).
+- `swiftforge-css/tests/at_rules.rs::a_container_query_matches_by_the_containers_own_width`
+  (deux conteneurs de largeurs différentes, une seule requête satisfaite).
+- `swiftforge-layout/tests/logical_properties.rs::inline_size_becomes_width_in_a_horizontal_writing_mode`.
+- `swiftforge-page/tests/scroll_containers.rs::a_short_box_scrolls_only_its_own_overflow`
+  (le parent ne défile pas).
+- `swiftforge-page/tests/multicol.rs::a_long_paragraph_splits_into_two_balanced_columns`.
+- Porte : `scripts/run-wpt.sh --subset dom,css` écrit un score daté, écarts listés.
+
+**Étape 9 — WebAssembly, test262, JIT**
+
+- `swiftforge-js/tests/wasm.rs::an_exported_add_returns_the_sum_of_its_two_arguments`.
+- `swiftforge-js/tests/wasm.rs::memory_grown_by_the_module_is_visible_to_its_js_import`.
+- `swiftforge-js/tests/jit.rs::a_deoptimised_function_returns_what_the_interpreter_returns`
+  (le second palier ne change jamais un résultat, seulement la vitesse).
+- Porte : `scripts/run-test262.sh` écrit un score daté, sans sous-ensemble choisi à la main.
+
+**Étape 10 — média, GPU, formats**
+
+- `swiftforge-page/tests/media.rs::a_video_paints_a_decoded_frame_inside_its_box`.
+- `swiftforge-webapi/tests/media.rs::play_advances_current_time_and_pause_stops_it`.
+- `swiftforge-page/tests/webgl.rs::a_cleared_webgl_canvas_reaches_the_page_pixels`.
+- `swiftforge-page/tests/canvas_text.rs::fill_text_paints_the_shaped_run_inside_the_box`
+  (le texte du canvas vient du même shaper que les runs de la page).
+- `swiftforge-render/tests/image_formats.rs::a_webp_image_decodes_to_its_pixels`
+  et `an_avif_image_decodes_to_its_pixels`.
+- `swiftforge-webapi/tests/webaudio.rs::an_oscillator_reaches_an_analyser_at_its_frequency`.
+
+**Étape 11 — stockage et arrière-plan**
+
+- `swiftforge-webapi/tests/service_worker.rs::a_cached_response_answers_the_fetch_with_the_network_off`.
+- `swiftforge-webapi/tests/cache_storage.rs::a_put_entry_is_read_back_by_its_request`.
+- `swiftforge-webapi/tests/opfs.rs::a_written_file_is_read_back_in_a_later_document`.
+- `swiftforge-js/tests/shared_memory.rs::two_workers_increment_one_shared_counter`.
+- `swiftforge-page/tests/coop.rs::a_cross_origin_isolated_document_gets_shared_memory_and_one_that_is_not_does_not`.
+  (Worker et IndexedDB gardent leurs tests de l'étape 5.)
+
+**Étape 12 — appareil et temps réel**
+
+- `swiftforge-page/tests/permissions.rs::a_prompt_the_user_denies_reaches_the_page_as_an_error`
+  (la version accordée est déjà testée en 7a).
+- `swiftforge-webapi/tests/webrtc.rs::a_data_channel_delivers_a_message_to_the_other_peer`
+  (deux pairs en boucle locale, sans réseau).
+- `swiftforge-webapi/tests/geolocation.rs::a_granted_position_request_reports_the_host_position`.
+- `swiftforge-webapi/tests/notifications.rs::a_granted_notification_reaches_the_shell_once`.
+- `swiftforge-webapi/tests/clipboard.rs::text_written_by_the_page_reads_back_from_the_host_clipboard`.
+- `swiftforge-page/tests/fullscreen.rs::an_element_enters_fullscreen_and_leaves_it_on_escape`.
+
+**Étape 13 — réseau complet**
+
+- `swiftforge-net/tests/http3.rs::a_quic_handshake_carries_one_request`
+  (serveur local en dev-dependency ; HTTP/2 a déjà son test en étape 4).
+- `swiftforge-net/tests/disk_cache.rs::a_disk_entry_answers_a_request_after_a_restart`.
+- `swiftforge-net/tests/range.rs::a_range_request_answers_only_the_asked_bytes`.
+- `swiftforge-net/tests/sse.rs::an_event_stream_delivers_three_events_in_order`.
+- `swiftforge-net/tests/download.rs::a_download_writes_its_bytes_and_reports_progress`.
+
+**Étape 14 — langue et accessibilité**
+
+- `swiftforge-layout/tests/bidi.rs::a_hebrew_run_sits_right_to_left_inside_its_line`.
+- `swiftforge-layout/tests/writing_modes.rs::a_vertical_rl_line_stacks_downwards`.
+- `swiftforge-js/tests/intl.rs::a_tokyo_date_formats_in_its_zone_and_its_own_language`
+  (CLDR et fuseaux réels, pas une table `en`/`fr`).
+- `swiftforge-layout/tests/hyphenation.rs::a_word_breaks_at_its_language_hyphenation_point`.
+- `swiftforge-page/tests/ime.rs::a_composition_replaces_its_preedit_text_on_commit`
+  (l'arbre d'accessibilité et la région `aria-live` ont leurs tests en 7b).
+
+**Étape 15 — produit et outillage**
+
+- `swiftforge-webapi/tests/extensions.rs::a_content_script_sees_only_the_document_it_declares`.
+- `swiftforge-page/tests/devtools.rs::the_dom_snapshot_lists_nodes_in_tree_order`.
+- `macos/SwiftForgeAppTests/SyncStoreTests.swift::testABookmarkChangedOnOneDeviceArrivesOnTheOther`.
+- `swiftforge-page/tests/print.rs::a_printed_page_becomes_a_pdf_with_its_heading_text`.
+- `macos/SwiftForgeAppTests/AutofillTests.swift::testASavedPasswordFillsOnlyItsOwnOrigin`.
+- `swiftforge-page/tests/reader_mode.rs::reader_mode_keeps_the_article_text_and_drops_the_menu`.
+  (Vue d'historique, téléchargements, zoom et recherche dans la page ont leurs
+tests en 7c.)
+
+Discipline : la même qu'aux étapes 1 à 7 — test rouge d'abord, ligne de matrice
+le même jour, run daté pour tout chiffre, aucune spécialisation d'un site ou
+d'une suite. Aucune étape ne se déclare « hors parité » : une capacité de Chrome
+absente est une étape, pas une exception. `docs/standards/parity.md` suit chaque
+ligne, côté « have » et côté « missing ».
+
 ## Ce qui prouve la parité (portes de sortie)
 
 Aucune de ces portes n'est franchie par une impression. Chacune a une commande.
@@ -399,24 +514,16 @@ Aucune de ces portes n'est franchie par une impression. Chacune a une commande.
 |---|---|---|
 | Couverture framework | `cargo test -p swiftforge-test-support --test compat` | 100 % des capacités `[PASS]`, zéro `FAIL` |
 | Couverture Speedometer | `cargo test -p swiftforge-bench --test speedometer_full` | 20/20 suites complètent, score publié et daté |
+| Rapport Speedometer honnête | `cargo test -p swiftforge-bench --test speedometer_reporting` | une étape dont un listener jette n'est pas un OK |
 | Conformité JS | suite test262 (à brancher, ADR 0042 étape 7) | score publié, pas un sous-ensemble choisi à la main |
 | Conformité web | sous-ensemble WPT (DOM, CSS, réseau) | score publié, écarts listés |
 | Stabilité | un parcours de 20 sites réels, documenté dans `speedometer-run.md` | aucune page ne bloque le shell, aucun renderer ne dépasse son plafond |
 | Sûreté | `./scripts/smoke-release.sh` + tests de 7a | le binaire release échoue fermé, les tests de politique passent |
 
-## Non-objectifs (assumés, écrits pour ne pas les promettre)
-
-- Extensions (WebExtensions), comptes synchronisés, paiement intégré.
-- Visionneuse PDF intégrée, DRM (Widevine), `WebAssembly`, `BigInt`,
-  `SharedArrayBuffer`/`Atomics`.
-- HTTP/3, client certificate, `ServiceWorker` (dans un second temps seulement).
-- Parité visuelle avec Chrome pixel par pixel : le but est un rendu correct et
-  testé, pas identique.
-- Un JIT optimisant. Le bytecode de 6a est le premier palier ; un second palier
-  avec déoptimisation est une décision séparée, prise après un run.
-
 ## Suivi
 
+- Le découpage par agent pour les étapes 8 à 15 est dans `agents/README.md`
+  (une brief par flux, propriété des fichiers, vagues de départ).
 - Une étape commencée met à jour la ligne de la matrice le même jour.
 - Une étape finie ajoute une ligne à `HANDOFF.md` (log en français, append-only)
   avec le test qui la prouve.

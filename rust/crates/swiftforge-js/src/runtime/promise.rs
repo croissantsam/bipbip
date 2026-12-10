@@ -43,6 +43,14 @@ impl<'a> Interpreter<'a> {
             if guard > 1_000_000 {
                 return Err(Error::new("microtask limit exceeded"));
             }
+            // A host that draws frames gives the queue a real-time slice, so a
+            // chain that resumes and awaits again does not hold the frame: the
+            // rest of it runs at the frames after this one.
+            if let Some(deadline) = self.microtask_deadline {
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
             let task = self.microtasks.pop_front().expect("non-empty");
             if let Err(e) = task(self) {
                 self.ctx.report_error(&e.to_string());

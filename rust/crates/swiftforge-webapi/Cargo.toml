@@ -15,6 +15,9 @@ swiftforge-dom = { path = "../swiftforge-dom" }
 swiftforge-js = { path = "../swiftforge-js" }
 swiftforge-css = { path = "../swiftforge-css" }
 swiftforge-origin = { path = "../swiftforge-origin" }
+# Canvas text measures with the shaper layout uses, so a canvas run and a page
+# run of the same string agree. Workspace crate, MIT OR Apache-2.0.
+swiftforge-text = { path = "../swiftforge-text" }
 # Canvas 2D rasterisation. Already in the workspace graph (swiftforge-render
 # draws with it); BSD-3-Clause, which the workspace's MIT OR Apache-2.0 allows.
 tiny-skia = "0.11"

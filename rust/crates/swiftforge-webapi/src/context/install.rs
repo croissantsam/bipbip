@@ -62,6 +62,7 @@ impl WebContext {
             canvases: canvases.clone(),
             timers: RefCell::new(TimerQueue::new()),
             handlers: RefCell::new(Vec::new()),
+            handler_props: RefCell::new(Vec::new()),
             custom_elements: RefCell::new(std::collections::HashMap::new()),
             shadow_roots: RefCell::new(std::collections::HashMap::new()),
             custom_instances: RefCell::new(std::collections::HashMap::new()),
@@ -98,6 +99,7 @@ impl WebContext {
             viewport: std::cell::Cell::new((0.0, 0.0)),
             prefers_dark: std::cell::Cell::new(false),
             selection: RefCell::new(std::collections::HashMap::new()),
+            permissions: RefCell::new(crate::permissions::Permissions::default()),
         });
         let ctx = WebContext {
             state: state.clone(),
@@ -990,6 +992,17 @@ impl WebContext {
             .as_object()
             .borrow_mut()
             .set("userAgentData", Value::object());
+        // Geolocation, `navigator.clipboard`, `navigator.permissions` and
+        // `Notification` attach to this same navigator. Each one asks the host
+        // through `permissions.rs`; none of them reaches a device itself.
+        crate::permissions::install(interp, &self.state, &navigator);
+        // Storage and background work: the global `caches` (also a `window`
+        // property) and `navigator.serviceWorker` / `navigator.storage`, all
+        // bound to the origin crate's back ends.
+        let caches = crate::cache_storage::install(&window, &self.state);
+        global.borrow_mut().define("caches".to_string(), caches);
+        crate::service_worker::install(interp, &self.state, &navigator);
+        crate::opfs::install(&navigator, &self.state);
         global
             .borrow_mut()
             .define("navigator".to_string(), navigator);

@@ -359,7 +359,10 @@ impl FrameStages {
 
 pub struct InteractivePage {
     dom: Rc<RefCell<Document>>,
-    ctx: Rc<WebContext>,
+    /// The web context over this page's state. Crate-visible so host-side
+    /// modules of this crate (`permissions.rs`) reach the state the page's
+    /// globals are bound to; not a public API, and never read by UI code.
+    pub(crate) ctx: Rc<WebContext>,
     interp: Interpreter<'static>,
     viewport: Viewport,
     /// Device pixels per CSS pixel the frame is rasterized at (Retina). Layout
@@ -394,6 +397,9 @@ pub struct InteractivePage {
     scroll_pending: f32,
     /// Whether any element in the last render had a CSS animation.
     has_animations: bool,
+    /// When the last frame was drawn: the timer clock advances by the real time
+    /// between frames, so `setTimeout` deadlines match wall time.
+    last_frame_at: std::time::Instant,
     /// Vertical scroll offset in CSS pixels (applied to the display list).
     scroll_y: f32,
     /// Full scrollable content height in CSS pixels (from the last render).
@@ -434,6 +440,10 @@ pub struct InteractivePage {
     /// The element a click last focused. Keys go here: a form control takes
     /// focus, anything else clears it (an approximation of `activeElement`).
     focus: Option<NodeId>,
+    /// Whether this document's `DOMContentLoaded` and `load` have fired. A
+    /// module script is deferred, so its evaluation must finish before them; the
+    /// host asks for them once the module scripts have run.
+    load_events_fired: bool,
     /// The element under the pointer, if the embedder reports one. Drives
     /// `:hover` through the cascade.
     hover_node: Option<NodeId>,
@@ -531,6 +541,7 @@ impl InteractivePage {
             list_viewport: (0, 0),
             scroll_pending: 0.0,
             has_animations: false,
+            last_frame_at: std::time::Instant::now(),
             scroll_y: 0.0,
             content_height: 0.0,
             created: std::time::Instant::now(),
@@ -547,6 +558,7 @@ impl InteractivePage {
             canvas_background: None,
             isolated_frames: Vec::new(),
             focus: None,
+            load_events_fired: false,
             hover_node: None,
             script_policy: None,
             frame_policy: None,
@@ -1057,13 +1069,25 @@ impl InteractivePage {
     }
 
     /// Dispatch a DOM event to a node id (for host-driven input).
+    ///
+    /// The handler runs to its first `await` and returns: it must not pump the
+    /// host loop to completion, or a click that starts a long job (Speedometer's
+    /// Start Test) would run the whole job inside the click. The work resumes at
+    /// the following frames.
     pub fn dispatch(&mut self, node: u32, event_type: &str) {
+        let previous = self.interp.pump_host_on_await;
+        let previous_deadline = self.interp.microtask_deadline;
+        self.interp.pump_host_on_await = false;
+        self.interp.microtask_deadline =
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(8));
         EventLoop::dispatch(
             &mut self.interp,
             &self.ctx,
             swiftforge_dom::NodeId(node),
             event_type,
         );
+        self.interp.pump_host_on_await = previous;
+        self.interp.microtask_deadline = previous_deadline;
     }
 
     /// Dispatch an event carrying string fields, so a handler sees
@@ -1687,7 +1711,9 @@ impl InteractivePage {
                 if resized {
                     frame.page.set_viewport(viewport);
                 }
-                if resized || frame.page.dom_signature() != frame.signature {
+                // A frame that still has work queued (an animation frame) gets
+                // a frame boundary too, or its callbacks would never run.
+                if resized || frame.page.dom_signature() != frame.signature || frame.page.has_animations() {
                     frame.page.render();
                     frame.signature = frame.page.dom_signature();
                     frame.version += 1;
@@ -1889,6 +1915,9 @@ impl InteractivePage {
         // allowance, so a page that stays up keeps its animations and handlers
         // instead of running dry once the load has spent its thousand fires.
         self.ctx.renew_pump_allowance();
+        // A frame boundary: run the `requestAnimationFrame` callbacks queued for
+        // it before the cascade, so what they changed is what gets painted.
+        self.run_animation_frame();
         swiftforge_css::set_anim_time(self.created.elapsed().as_secs_f64() as f32 * 1000.0);
         // `:hover` is a property of the document being cascaded, so the chain is
         // rebuilt from this page's DOM on every render rather than left behind
@@ -2287,9 +2316,93 @@ impl InteractivePage {
         }
     }
 
-    /// Whether the last render found a running CSS animation.
+    /// Whether the host should keep drawing frames for this page: a CSS
+    /// animation, an animation frame waiting to run, or a frame of its own that
+    /// waits for one. The shell only ticks a page that answers `true`.
+    ///
+    /// A test runner that polls `requestAnimationFrame` (Speedometer's
+    /// `waitForElement`) would otherwise stall after the load: its callbacks run
+    /// at a frame boundary, and no frame was ever drawn again.
     pub fn has_animations(&self) -> bool {
-        self.has_animations
+        if self.has_animations {
+            return true;
+        }
+        let timers = self.ctx.state.timers.borrow();
+        if timers.has_raf() || timers.len() > 0 {
+            return true;
+        }
+        drop(timers);
+        self.frames.values().any(|frame| frame.page.has_animations())
+    }
+
+    /// Run the callbacks queued for this frame's `requestAnimationFrame`, then
+    /// every timer that is due, then the microtasks they queued. The virtual
+    /// clock moves one frame only when an animation frame was waiting.
+    ///
+    /// The shell only pumps a page it is drawing, so a page that waits on a
+    /// timer between frames sleeps forever without this (Speedometer's runner
+    /// awaits a timer between tests and stopped at the second one).
+    fn run_animation_frame(&mut self) {
+        // Callbacks that resume async work must hand control back to the host
+        // rather than pump the loop to settlement: the work then continues in
+        // the following frames, and the page stays responsive while it runs.
+        let previous_pump = self.interp.pump_host_on_await;
+        let previous_deadline = self.interp.microtask_deadline;
+        self.interp.pump_host_on_await = false;
+        self.interp.microtask_deadline =
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(8));
+        // The clock moves by the real time since the last frame, so a timer due
+        // in 50 ms fires in about 50 ms of wall time, as in a browser.
+        let elapsed = self.last_frame_at.elapsed().as_secs_f64() * 1000.0;
+        self.last_frame_at = std::time::Instant::now();
+        self.ctx
+            .state
+            .timers
+            .borrow_mut()
+            .advance_by(elapsed.min(250.0));
+        if self.ctx.state.timers.borrow().has_raf() {
+            let callbacks = self.ctx.state.timers.borrow_mut().take_raf();
+            for cb in callbacks {
+                if let Err(e) = self
+                    .interp
+                    .invoke(swiftforge_js::Value::Undefined, cb, Vec::new())
+                {
+                    self.ctx
+                        .state
+                        .console
+                        .borrow_mut()
+                        .push(format!("requestAnimationFrame: {e}"));
+                }
+            }
+            let _ = self.interp.drain_microtasks();
+        }
+        // Timers, including those the frame's own document queued. Bounded by a
+        // real-time slice: a page whose timer re-arms itself at 0 ms is due
+        // again immediately, and a frame must still end.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+        let mut fired = 0u32;
+        loop {
+            if fired >= 5_000 || std::time::Instant::now() >= deadline {
+                break;
+            }
+            let Some(cb) = self.ctx.pump_due_timer() else {
+                break;
+            };
+            fired += 1;
+            if let Err(e) = self
+                .interp
+                .invoke(swiftforge_js::Value::Undefined, cb, Vec::new())
+            {
+                self.ctx
+                    .state
+                    .console
+                    .borrow_mut()
+                    .push(format!("timer: {e}"));
+            }
+            let _ = self.interp.drain_microtasks();
+        }
+        self.interp.pump_host_on_await = previous_pump;
+        self.interp.microtask_deadline = previous_deadline;
     }
 
     fn collect_css(&self) -> String {
@@ -2390,6 +2503,20 @@ impl InteractivePage {
         }
         out.push(']');
         out
+    }
+
+    /// Fire `DOMContentLoaded` and `load` once, after this document's scripts and
+    /// module scripts have run. A page that bootstraps from those events (it adds
+    /// its listeners inside a module, as Speedometer does) would otherwise stay
+    /// inert. A second call does nothing, so a later render cannot run a
+    /// document-ready handler twice.
+    pub fn fire_load_events_once(&mut self) -> bool {
+        if self.load_events_fired {
+            return false;
+        }
+        self.load_events_fired = true;
+        self.fire_load_events();
+        true
     }
 
     /// Fire the page's `DOMContentLoaded` (at the document, bubbling) then the

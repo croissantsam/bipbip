@@ -1,0 +1,167 @@
+# Chrome parity status — what exists and what is missing, one row per area
+
+**The target is full parity with Chrome.** Nothing is excluded. Every row pairs
+what works with what does not, in the same line, and names the plan step that
+closes the gap (`docs/plans/chrome-parity.md`, steps 1 to 15).
+
+This page is an index, not a second source of truth. The layer matrices stay
+authoritative for detail (`css.md`, `layout.md`, `js.md`, `html.md`,
+`networking.md`, `eventloop.md`, `gc.md`, `accessibility.md`, `compat.md`).
+
+How to read the columns:
+
+- **Have** — a capability with the test that proves it, through the normal
+  engine path. A row with no test is not a "have".
+- **Missing** — what the same area still cannot do. Written, not hidden.
+- **Step** — the step of `chrome-parity.md` that closes the gap. No step says
+  "not needed": an absent Chrome capability always gets a step.
+
+When a test lands, move the item from **Missing** to **Have** in the same change
+and cite the test (`AGENTS.md` rule 3).
+
+## 1. Where we are, in numbers (estimate, not a measurement)
+
+| Axis | Estimate | Basis |
+|---|---|---|
+| Shows a real page (simple site) | ~70 % | HTML + CSS + JS + layout + paint + fetch work |
+| Runs a modern framework app | ~50 % | Croissant (React 19) renders; 14 of 20 Speedometer suites answer OK and 6 fail on page errors their own code raises (2026-12-10, third run), and the chart suites are far slower than Chrome |
+| Chrome's **feature** surface | ~15 % | whole API families in sections 3.7–3.13 are absent |
+| Chrome's **product** surface (extensions, tools, sync) | ~5 % | a dev-tools DOM snapshot, page zoom and reader mode exist; no extensions, no console/network/debugger panels, no history or downloads view, no sync, no PDF viewer, no print |
+| Chrome's speed | no comparison | one suite scores 4.79 units; no full score is claimed |
+
+Approximations for direction only. `AGENTS.md` rule 2 forbids a number that a
+run did not produce.
+
+## 2. Checklist — every Chrome area has a row here
+
+| Chrome area | Section |
+|---|---|
+| HTML/XHTML parsing, DOM | 3.1, 3.6 |
+| CSS, cascade, layout, animation | 3.2, 3.3 |
+| Text, fonts, i18n | 3.4, 3.14 |
+| JavaScript engine, WebAssembly | 3.5, 3.9 |
+| 2D canvas, WebGL, WebGPU, SVG, images | 3.7 |
+| Video, audio, codecs, DRM, WebAudio | 3.7 |
+| HTTP, cache, cookies, DNS, transport | 3.8 |
+| Storage, workers, service worker, background | 3.10 |
+| WebRTC, camera, geolocation, notifications, device APIs | 3.11 |
+| Same-origin policy, permissions, CSP, privacy | 3.12 |
+| Accessibility, editing, IME | 3.13 |
+| Extensions, dev tools, sync, PDF, print, translate, autofill | 3.14 |
+
+## 3. Area by area
+
+### 3.1 Document parsing
+
+| Have (test) | Missing | Step |
+|---|---|---|
+| Elements, nesting, attributes, text, comments, void elements, implied `html`/`head`/`body`, rawtext, SVG self-closing, `<template>` content (`a_self_closing_tag_closes_only_foreign_content`) | Foster parenting, adoption agency, full namespace rules, streaming/incremental parse, complete character references, `application/xhtml+xml`, fragment parsing | 8 |
+
+### 3.2 CSS
+
+| Have (test) | Missing | Step |
+|---|---|---|
+| Selectors: type/class/id, `*`, `>`, `+`, `~`, all five attribute operators, `:not()`, `:is()`, `:where()`, `:has()`, `:nth-child`, `:focus`, `:hover` (`selectors_full.rs::has_checks_descendants_and_children`) | `:visited`, `:scope`, `:target` not driven by the URL, `::first-line`, `::first-letter`, `::selection`, `::marker`, `::placeholder`, view transitions | 8 |
+| At-rules: `@media` (width, height, orientation, colour scheme, reduced motion), `@keyframes`, `@supports`, `@layer`, CSS nesting (`at_rules.rs::supports_applies_a_condition_the_engine_meets`) | `@font-face`, `@container`, `@scope`, `@property`, `@starting-style`, `@page`, `prefers-contrast`, `forced-colors` | 3, 8 |
+| Boxes: block, inline, `inline-block`, flex, grid, table, all `position` values, `z-index`, `overflow: hidden` (`position.rs::a_fixed_box_offsets_from_the_viewport_not_the_containing_block`) | `float`, `overflow: auto`/`scroll` (no scroll containers), scroll snap, overscroll, multi-column, grid template areas/rows/`minmax()`/subgrid, logical properties (`inline-size`, `inset`), anchor positioning | 3, 8 |
+| Paint: gradients, borders, `box-shadow`, `outline`, `transform` translate/scale/rotate, `z-index` stacking (`stacking.rs::z_index_paints_a_positioned_box_above_a_later_sibling`) | `transition`, `filter`, `backdrop-filter`, blend modes, masks, `clip-path` shapes, `text-shadow`, 3D transforms, scroll-driven animation, `content-visibility` | 3, 8 |
+| Flexbox: row/column, wrap, grow/shrink/basis, every `justify-content` and `align-*` value, gap longhands, `order` (`justify_content.rs::space_evenly_gives_every_gap_the_same_size`) | `*-reverse` paints in normal order; no baseline alignment; no vertical-alignment model | 8 |
+| Grid and tables: explicit `fr` columns, `span`, gap longhands, auto-placement; tables with `colspan`/`rowspan`, `border-collapse` (`tables.rs::a_colspan_cell_covers_its_columns`) | Template areas, explicit rows, `minmax()`, `grid-column` start line, subgrid | 8 |
+
+### 3.3 Text and fonts
+
+| Have (test) | Missing | Step |
+|---|---|---|
+| Platform text metrics (CoreText), `font-family`/`size`/`weight`/`style`, `line-height`, `text-align`, underline, letter/word spacing, `white-space`, `overflow-wrap`, `text-overflow: ellipsis` (`text_overflow.rs::an_ellipsis_replaces_the_text_that_does_not_fit`) | `@font-face` web fonts, emoji fallback, `font-variant`/`small-caps`/OpenType features, `text-indent`, hyphenation, correct `rem` against the real root size, and `text-transform`: it is named in the cascade's inherited-property list (`swiftforge-css/src/cascade.rs`) but no layout code applies it, so the text keeps its authored case | 3, 14 |
+| Latin text flow with real shaping | Bidi, `writing-mode`, vertical text, complex-script shaping, `Intl` beyond `en`/`fr`, IANA time zones | 14 |
+
+### 3.4 JavaScript engine
+
+| Have (test) | Missing | Step |
+|---|---|---|
+| Classes with `extends`/`super`, closures, hoisting, destructuring, generators, `with`, direct and indirect `eval`, modules and `import()`, optional chaining | Bytecode VM, then a second JIT tier with deoptimisation; no `test262` run | 6a, 9 |
+| `Map`/`Set`, `WeakMap`/`WeakSet`, `Symbol`, `Proxy` (7 traps), `Reflect` (8 methods), typed arrays, `ArrayBuffer`, `DataView`, `RegExp` with groups and lookaround (`js.rs::proxy_traps_get_set_has_delete_ownkeys_apply_construct`) | `BigInt`, `WeakRef`, `FinalizationRegistry`, real weak semantics, `import` maps, `Intl` CLDR data and time zones | 9, 14 |
+| Reference counting plus a bounded cycle collector, 0.8–1.0 ms per pass at 1 M live containers (`gc.rs::the_five_cycle_shapes_are_reclaimed`) | Tracing/generational/incremental GC, write barriers, `SharedArrayBuffer`/`Atomics`, `WebAssembly` | 9, 10 |
+
+### 3.5 DOM and Web APIs
+
+| Have (test) | Missing | Step |
+|---|---|---|
+| `querySelector`, `getElementById`, `matches`, `closest`, `innerHTML`, `classList`, `setAttribute`, `getBoundingClientRect` on an element, events with bubbling, Shadow DOM, custom elements, `MutationObserver`, `Range`/`Selection` (`selection.rs::a_range_measures_the_text_between_its_points`) | `contenteditable`, `selectionStart`, caret, `beforeinput`/`input`, `execCommand`, `getBoundingClientRect`/`getClientRects` on a `Range`, `<dialog>`, popover, `HTMLDialogElement` modal | 2, 8 |
+| `fetch`, Web Storage with quota, `requestAnimationFrame`, timers, `URL`/`URLSearchParams`, `structuredClone`, `crypto.randomUUID`, `navigator` (`userAgent`, `onLine`, `sendBeacon`), `IntersectionObserver` and `ResizeObserver`, `navigator.permissions.query`, `navigator.clipboard` read/write behind a host prompt (`swiftforge-page/tests/permissions.rs::a_prompt_the_user_denies_reaches_the_page_as_an_error`, `swiftforge-webapi/tests/clipboard.rs::text_written_by_the_page_reads_back_from_the_host_clipboard`) | `IntersectionObserver` only for the viewport root, px `rootMargin` and the main document; no Web Animations API (`getAnimations` is absent); `navigator.share`, `navigator.credentials`, `navigator.vibrate` and the device sensors are absent; the prompt path works for an in-process page only, since the renderer protocol has no permission message | 11, 12 |
+
+### 3.6 Graphics, media and image formats
+
+| Have (test) | Missing | Step |
+|---|---|---|
+| Canvas 2D with real pixels: rects, paths, arcs, clip, transforms, `drawImage`, `ImageData`; `getContext("webgl")` answers `null` as a browser does (`canvas.rs::a_filled_rect_reaches_the_page_pixels`) | `fillText`/`strokeText` are absent and `measureText` answers width 0 (the host shapes text); no gradients and patterns, no `OffscreenCanvas`, `Path2D` or `ImageBitmap`; `toDataURL` exists but only returns the stub `"data:,"` | 1 done, rest open |
+| Inline SVG painting, `viewBox`, `<img>` and `<svg>` as images | SVG filters, masks, markers, `SMIL` animation, `<use>` across documents, `<foreignObject>` rendering | 10 |
+| PNG, JPEG, GIF, SVG decode with a 64 MiB cache | WebP, AVIF, ICO, BMP, JPEG XL, `<picture>`/`srcset` selection, animated images | 10 |
+| — | **WebGL, WebGL2, WebGPU**; 3D libraries, GPU charts, maps, games | 10 |
+| — | **`<video>`/`<audio>`**, media codecs (H.264, VP9, AV1, AAC, Opus), Media Source Extensions, Encrypted Media Extensions (DRM), picture-in-picture, `captureStream` | 10 |
+| — | **Web Audio** (`AudioContext`, nodes, decode), **WebCodecs**, Web Speech (recognition and synthesis), Web MIDI | 10, 12 |
+
+### 3.7 Network
+
+| Have (test) | Missing | Step |
+|---|---|---|
+| HTTP/1.1, all common methods, redirects 301–308 with method rules, one 30 s deadline per chain, gzip, TLS validation always on (`ureq_responses.rs::a_307_and_a_302_after_a_put_keep_the_method_and_the_body`) | **HTTP/2**, **HTTP/3 (QUIC)**, brotli, `zstd`, range requests, streaming bodies, TLS session resumption, ECH | 4, 13 |
+| Sequential subresources (styles, scripts, images), relative URLs, failure report | Parallel loads, priority hints, `preload`/`preconnect`, cancellation of pending loads, speculative parse | 4, 13 |
+| `Cache-Control: max-age` in memory; cookies with all attributes and 4096-byte/count caps (`cookies.rs::a_cookie_over_the_size_cap_is_rejected`) | Disk cache with `ETag`/`Last-Modified` revalidation, partitioned cookies (CHIPS), HSTS, OCSP/CRL, certificate transparency, client certificates, proxy, DoH | 4, 13 |
+| UTF-8 decode | `windows-1252`, `iso-8859-1`, other charsets | 4 |
+| — | Downloads, multipart uploads, file pickers, SSE, WebSocket, WebTransport, Background Fetch | 11, 12, 13 |
+
+### 3.8 Storage, workers and background work
+
+| Have (test) | Missing | Step |
+|---|---|---|
+| `localStorage`/`sessionStorage` with a 5 MiB per-origin quota (`storage_quota.rs::a_write_past_the_quota_throws_and_changes_nothing`) | `IndexedDB`, Cache Storage, OPFS, File System Access, persistent-storage permission, storage eviction policy | 5, 11 |
+| — | **Service Worker** (offline, intercept, push), Background Sync, Web Push notifications | 11 |
+| — | **Web Workers** (dedicated, shared, module), Worklets, shared memory with COOP/COEP | 11 |
+
+### 3.9 Device, real-time and system APIs
+
+| Have (test) | Missing | Step |
+|---|---|---|
+| `navigator` basics, timers, `performance.now` (wall clock); a permission prompt the host answers (`sf_page_set_permission_handler`, `sf_page_resolve_permission`), one prompt per origin, the answer at the page's next task, a denial as that API's own error (`swiftforge-page/tests/permissions.rs::a_prompt_the_user_denies_reaches_the_page_as_an_error`) | WebRTC (peer connection, data channel, `getUserMedia`, `getDisplayMedia`), screen capture, WebTransport | 12 |
+| Geolocation (`getCurrentPosition`, `watchPosition`) with the fix taken from the host, `new Notification` delivered once to the shell, `navigator.clipboard` read/write, `navigator.permissions.query` — each behind the prompt (`swiftforge-webapi/tests/geolocation.rs::a_granted_position_request_reports_the_host_position`, `notifications.rs::a_granted_notification_reaches_the_shell_once`) | Camera and microphone (`getUserMedia`), a continuous position source (`watchPosition` reports one fix), the OS notification authorization at launch, `navigator.vibrate`, battery, network information | 7a, 12 |
+| — | WebUSB, Web Serial, WebHID, Web Bluetooth, NFC, Ambient light/motion sensors, screen wake lock, WebAuthn/Credential Management, Payment Request, file pickers | 12 |
+| — | Fullscreen (the plan's test is not written: leaving it on Escape needs the key path in `swiftforge-page/src/interactive.rs`), pointer lock, drag and drop, `beforeunload` prompts, `window.print` | 12 |
+
+### 3.10 Security, privacy and policy
+
+| Have (test) | Missing | Step |
+|---|---|---|
+| One renderer process per site, macOS seatbelt sandbox, crash page with reload, node/memory/CPU caps (`swiftforge-renderer/tests/sandbox.rs`) | Confinement on Linux and Windows | 7a |
+| Mixed-content block, CORS with preflight, CSP `script-src`/`img-src`/`style-src`/`connect-src`/`frame-*`, referrer policy, storage quotas | Full same-origin policy, a per-frame `Permissions-Policy` (a prompt answers for the page's own origin only), CSP nonces/hashes/`'strict-dynamic'`, Trusted Types, COOP/COEP/CORP, Subresource Integrity, HSTS, Private Network Access, fuzzing, Safe Browsing lists | 7a, 12, 13, 15 |
+| — | Third-party cookie policy, tracking protection, fingerprint resistance, private/incognito mode, per-site data clearing | 15 |
+
+### 3.11 Accessibility, editing and input
+
+| Have (test) | Missing | Step |
+|---|---|---|
+| Stable node handles, layout geometry, keyboard text entry into a focused control, `:focus`/`:focus-visible`/`:focus-within`; an accessibility tree with role, name, value, states and frame from layout, live regions announced, a hidden box not exposed (`swiftforge-page/tests/a11y.rs::a_button_exposes_its_role_its_name_and_its_frame`, `a_live_region_announces_its_change`) | `NSAccessibility`/VoiceOver (the tree has no `sf_*` call yet; it needs `sf_page_accessibility_json`), Tab focus order and focus ring, full ARIA (no `aria-describedby`, `aria-owns`, `aria-activedescendant`), caret browsing, `aria-checked`/`aria-expanded` and the other states asserted by a test | 7b, 14 |
+| Text control typing and form submission | `contenteditable`, caret and selection painting, IME/composition, spellcheck, autocorrect, drag-and-drop of text, autofill | 2, 14 |
+
+### 3.12 Browser product and tooling
+
+| Have | Missing | Step |
+|---|---|---|
+| Tabs, address bar, bookmarks, back/forward; page zoom (`swiftforge-page/tests/zoom.rs::a_zoomed_page_lays_out_at_the_new_viewport_width`), a dev-tools DOM snapshot in tree order (`tests/devtools.rs::the_dom_snapshot_lists_nodes_in_tree_order`), reader mode (`tests/reader_mode.rs::reader_mode_keeps_the_article_text_and_drops_the_menu`) | History view, find in page (needs exact match rects), downloads UI, the rest of dev tools (console, network, debugger, performance, memory, application), password manager, autofill; `BrowserViewController.swift` is 1250 lines, so new shell views need that file split first | 7c, 15 |
+| — | Extensions (`chrome.*`/WebExtensions), profiles, sync, integrated PDF viewer, printing, translate, tab groups, session restore, omnibox suggestions, themes, Cast, DevTools Protocol automation | 15 |
+
+## 4. Proof that the direction holds
+
+| Gate | Command | Today |
+|---|---|---|
+| Framework probes | `cargo test -p swiftforge-test-support --test compat` | listed capabilities pass; gaps in `compat.md` |
+| Speedometer 3.1 | `cargo test -p swiftforge-bench --test speedometer_full` | 14 of 20 answer OK, 6 fail on uncaught page errors (2026-12-10, third run, quiet tree, 196 s); every line prints `tests=N/N`; no full score |
+| Real application | `cargo test -p swiftforge-bench --test croissant_render` | Croissant renders 4 pages |
+| JS conformance | `test262` | not wired |
+| Web conformance | WPT subset (DOM, CSS, network) | not wired |
+| JavaScript performance | dated run in `speedometer-run.md` | only the one-suite run exists |
+| Stability | 20 real sites, documented | not run |
+| Release fail-closed | `./scripts/smoke-release.sh` | passes |
+
+A step is finished only when its row moved to **Have** with a named test and the
+matching gate shows it. A skipped suite passes nothing.

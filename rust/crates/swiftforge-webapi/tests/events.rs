@@ -335,3 +335,53 @@ fn a_comment_survives_template_and_import_node() {
         "the comment text is kept by content, importNode and cloneNode"
     );
 }
+
+/// `el.onclick = fn` is a listener a browser keeps for the element, not a value
+/// stuck on the JS wrapper: a wrapper built later must still report it and the
+/// dispatcher must still run it. Speedometer 3.1 wires its Start Test button
+/// this way, after `DOMContentLoaded`, and lost the click without it.
+#[test]
+fn an_element_handler_attribute_is_a_real_listener() {
+    let (ctx, mut interp) = setup("<button id='b'>x</button><div id='out'></div>");
+    let prog = swiftforge_js::parse(
+        "document.getElementById('b').onclick = function(){ \
+           document.getElementById('out').textContent = 'clicked'; };",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    let prog = swiftforge_js::parse(
+        "let b = document.getElementById('b'); \
+         let kind = typeof b.onclick; \
+         b.dispatchEvent(new Event('click')); \
+         document.getElementById('out').textContent = \
+             kind + '|' + document.getElementById('out').textContent;",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    assert_eq!(
+        text_of(&ctx, "out"),
+        "function|clicked",
+        "the handler reads back and runs when the event is dispatched"
+    );
+}
+
+/// A `null` write removes the handler, and a second write replaces the first,
+/// so only one of them runs.
+#[test]
+fn a_handler_attribute_can_be_replaced_and_cleared() {
+    let (ctx, mut interp) = setup("<button id='b'>x</button><div id='out'></div>");
+    let prog = swiftforge_js::parse(
+        "let b = document.getElementById('b'); \
+         let log = []; \
+         b.onclick = function(){ log.push('first'); }; \
+         b.onclick = function(){ log.push('second'); }; \
+         b.dispatchEvent(new Event('click')); \
+         b.onclick = null; \
+         b.dispatchEvent(new Event('click')); \
+         let after = typeof b.onclick; \
+         document.getElementById('out').textContent = log.join(',') + '|' + after;",
+    )
+    .unwrap();
+    EventLoop::run(&mut interp, &ctx, &prog).unwrap();
+    assert_eq!(text_of(&ctx, "out"), "second|object");
+}

@@ -22,7 +22,7 @@ const TYPED_ARRAY_METHODS: &[&str] = &[
 
 /// Width in bytes of one element of `class`, or `None` when `class` is not a
 /// typed-array class.
-fn bytes_per_element(class: &str) -> Option<usize> {
+pub(crate) fn bytes_per_element(class: &str) -> Option<usize> {
     Some(match class {
         "Uint8Array" | "Int8Array" | "Uint8ClampedArray" => 1,
         "Uint16Array" | "Int16Array" => 2,
@@ -33,7 +33,7 @@ fn bytes_per_element(class: &str) -> Option<usize> {
 }
 
 /// The number `raw` decodes to when its bytes are read as `class`.
-fn element_from_bits(class: &str, raw: u64) -> f64 {
+pub(crate) fn element_from_bits(class: &str, raw: u64) -> f64 {
     match class {
         "Int8Array" => raw as u8 as i8 as f64,
         "Uint16Array" => raw as u16 as f64,
@@ -48,7 +48,7 @@ fn element_from_bits(class: &str, raw: u64) -> f64 {
 
 /// The raw bits a store of `v` writes: `class` decides truncation, wrapping
 /// modulo the width and float precision.
-fn bits_from_number(class: &str, v: &Value) -> u64 {
+pub(crate) fn bits_from_number(class: &str, v: &Value) -> u64 {
     let n = v.to_number();
     match class {
         "Int8Array" => n as i64 as i8 as u8 as u64,
@@ -213,8 +213,26 @@ impl<'a> Interpreter<'a> {
             "Float64Array",
         ] {
             let kind_name = kind.to_string();
+            // The constructor, so a shared view can carry its prototype and
+            // `view instanceof Int32Array` answers. Filled in below, after the
+            // closure that reads it exists.
+            let proto_slot: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
+            let slot = proto_slot.clone();
+            let kind_for_view = kind_name.clone();
             let ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, args| {
                 let width = bytes_per_element(&kind_name).unwrap_or(1);
+                // A view over shared bytes aliases them instead of copying: a
+                // store from another view, or another interpreter, must be
+                // visible here at once.
+                if let Some(Value::Object(buf)) = args.first() {
+                    if buf.borrow().class == "SharedArrayBuffer" {
+                        let view = super::shared_memory::new_shared_view(&kind_for_view, buf, &args)?;
+                        if let Some(Value::Function(f)) = &*slot.borrow() {
+                            view.as_object().borrow_mut().proto = Some(fn_proto_get_or_create(f));
+                        }
+                        return Ok(view);
+                    }
+                }
                 let elems: Vec<Value> = match args.first() {
                     Some(Value::Number(n)) => {
                         vec![Value::Number(0.0); (*n).max(0.0) as usize]
@@ -242,6 +260,7 @@ impl<'a> Interpreter<'a> {
                 };
                 Ok(make_typed(&kind_name, elems))
             }))));
+            *proto_slot.borrow_mut() = Some(ctor.clone());
             if let Value::Function(f) = &ctor {
                 set_fn_prop(f, "BYTES_PER_ELEMENT", Value::Number(bytes_per_element(kind).unwrap_or(1) as f64));
                 // Typed arrays are dense arrays with a typed class, so the
@@ -387,5 +406,7 @@ impl<'a> Interpreter<'a> {
             Ok(view)
         }))));
         self.global.borrow_mut().define("DataView".to_string(), data_view_ctor);
+
+        self.install_shared_memory();
     }
 }

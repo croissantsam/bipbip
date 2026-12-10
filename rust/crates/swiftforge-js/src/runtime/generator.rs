@@ -169,7 +169,15 @@ fn drive_coroutine(
     // path always did: `pump_event_loop` answers `None` when nothing is due or
     // the document's allowance is spent, which ends the wait. The guard stops a
     // nested async call inside a pumped callback from pumping a second loop.
-    if !interp.pumping_async {
+    if std::env::var_os("SF_TRACE_AWAIT").is_some() {
+        eprintln!(
+            "await: pump_host={} pumping={} pending={}",
+            interp.pump_host_on_await,
+            interp.pumping_async,
+            promise.borrow().state == PromiseState::Pending
+        );
+    }
+    if !interp.pumping_async && interp.pump_host_on_await {
         interp.pumping_async = true;
         let mut guard = 0u32;
         loop {

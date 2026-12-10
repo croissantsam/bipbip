@@ -60,11 +60,12 @@ Software rendering backend (Metal planned)
 - Networking uses a `Fetcher` trait with `MockFetcher` (tests) and
   `UreqFetcher` (production, ureq 3 + rustls, gzip); cookies carry
   `Secure`/`HttpOnly`/`SameSite` and quotas.
-- Speedometer 3.1 runs through the real harness but remains compatibility-gated:
-  6 of 20 suites complete (TodoMVC JavaScript-ES5, ES6-Webpack, Backbone and
-  jQuery, Editor-TipTap, Charts-observable-plot) and no official score is
-  claimed. The tests skip when the `/tmp/speedo` mirror is absent. Per-pass
-  detail is in `docs/performance/speedometer-run.md`.
+- Speedometer 3.1 runs through the real harness but remains score-gated: on the
+  2026-12-10 run 17 of the 20 suites do real work, the two editor suites answer
+  OK without creating an editor, and `React-Stockcharts-SVG` fails, so no
+  official score is claimed (the score needs 20 of 20 that work). The tests
+  skip when the `/tmp/speedo` mirror is absent. Per-pass detail is in
+  `docs/performance/speedometer-run.md`.
 - The engine renders the real **Croissant** app (React 19 + TanStack Start): home,
   contact, explore and stack pages paint real content (see
   `STREAMING_HYDRATION_STATUS.md`).

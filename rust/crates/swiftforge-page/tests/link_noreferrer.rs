@@ -2,21 +2,22 @@
 //! the broker honours that for the one navigation while keeping every other
 //! identity header its own.
 
-use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use swiftforge_net::{FetchError, FetchRequest, Fetcher, FetcherBroker, RedirectPolicy, Response};
 use swiftforge_page::{InteractivePage, Viewport};
 
 #[derive(Clone, Default)]
 struct RecordingFetcher {
-    seen: Rc<RefCell<Vec<FetchRequest>>>,
+    seen: Arc<Mutex<Vec<FetchRequest>>>,
 }
 
 impl RecordingFetcher {
     fn referer_for(&self, url: &str) -> Option<String> {
         self.seen
-            .borrow()
+            .lock()
+            .unwrap()
             .iter()
             .find(|req| req.url == url)
             .and_then(|req| {
@@ -34,7 +35,7 @@ impl Fetcher for RecordingFetcher {
     }
 
     fn fetch_request(&self, req: &FetchRequest) -> Result<Response, FetchError> {
-        self.seen.borrow_mut().push(req.clone());
+        self.seen.lock().unwrap().push(req.clone());
         let body = match req.url.as_str() {
             "https://site.test/frame.html" => {
                 "<html><body style='margin:0'>\

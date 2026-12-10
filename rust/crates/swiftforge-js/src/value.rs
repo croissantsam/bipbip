@@ -96,6 +96,31 @@ impl Promise {
     }
 }
 
+/// The bytes behind a `SharedArrayBuffer`.
+///
+/// A `Mutex` and not a `RefCell`: the same allocation is read by a second
+/// interpreter (a worker), and `Atomics` promises each operation is
+/// indivisible. The lock is also what makes a plain element read safe while
+/// another interpreter writes, which JS leaves unordered but Rust does not
+/// allow.
+pub struct SharedBuffer {
+    pub bytes: std::sync::Mutex<Vec<u8>>,
+}
+
+impl SharedBuffer {
+    pub fn new(len: usize) -> Self {
+        SharedBuffer {
+            bytes: std::sync::Mutex::new(vec![0; len]),
+        }
+    }
+
+    /// Lock the bytes, ignoring poisoning: a panic in one view's operation
+    /// must not make the buffer unreadable for every other view.
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, Vec<u8>> {
+        self.bytes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// An object with insertion-ordered properties and an optional prototype reference.
 pub struct Object {
     pub props: PropMap,
@@ -139,6 +164,12 @@ pub struct Object {
     /// pays one `None` check and no state is keyed by an address the allocator
     /// can hand to the next object.
     pub proxy: Option<(Value, Value)>,
+    /// The bytes of a `SharedArrayBuffer` (`class == "SharedArrayBuffer"`) or
+    /// of a typed array that views one. Such an object keeps no elements in
+    /// `elements`: the shared bytes are the only copy, so every view and every
+    /// interpreter that holds the buffer sees one store. `None` for every
+    /// ordinary object and every unshared buffer.
+    pub shared: Option<std::sync::Arc<SharedBuffer>>,
 }
 
 /// The primitive a `new Number`/`String`/`Boolean` wrapper boxes.
@@ -196,6 +227,7 @@ impl Object {
             assign_hook: None,
             boxed: None,
             proxy: None,
+            shared: None,
         }
     }
 
@@ -228,6 +260,7 @@ impl Object {
             assign_hook: None,
             boxed: None,
             proxy: None,
+            shared: None,
         }
     }
 
@@ -418,6 +451,7 @@ impl Value {
             assign_hook: None,
             boxed: None,
             proxy: None,
+            shared: None,
         }))
     }
 

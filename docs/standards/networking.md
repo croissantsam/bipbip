@@ -10,19 +10,24 @@ The engine fetches through the `Fetcher` trait. Tests use `MockFetcher`
 | Redirects (3xx) | ✅ | `301`/`302`/`303`/`307`/`308` followed by the engine (max 10), relative `Location` resolved; `307`/`308` keep the method and the body, `301`/`302` turn only a `POST` into a bodyless `GET`, `303` a `GET`. Other 3xx are answers, not redirects (`ureq_responses.rs::a_307_and_a_302_after_a_put_keep_the_method_and_the_body`, `…a_302_or_a_303_after_a_post_becomes_a_bodyless_get`, `…a_304_is_an_answer_not_a_broken_redirect`). The chain's hops share one 30 s deadline covering headers and body, not one each, and running out of it is a timeout rather than a transport error (`…a_slow_chain_is_cut_by_one_deadline`, `…a_body_that_never_arrives_is_a_timeout`) |
 | Request/response headers | ✅ | Case-insensitive lookup; page headers filtered through a safelist + CORS opt-in |
 | Content types | ✅ | Params stripped, lowercased |
-| Compression | ✅ | gzip (ureq `gzip` feature); no brotli/zstd |
-| Charset decoding | ⚠️ | UTF-8 (lossy); other charsets are not decoded |
-| Cache-Control `max-age` | ✅ | Logical clock, in-memory only; no disk cache, no ETag/`Last-Modified` revalidation |
+| Compression | ✅ | gzip and brotli (ureq `gzip`/`brotli` features; `compression.rs::a_brotli_body_is_decoded`); no zstd |
+| Charset decoding | ✅ | UTF-8, `windows-1252`, `iso-8859-1` (decoded as windows-1252, as the WHATWG encoding standard says), `us-ascii`, and UTF-16 with a byte-order mark. A byte-order mark wins over the label; an unknown label falls back to lossy UTF-8 (`charset.rs::a_windows_1252_document_decodes_to_accented_text`, `charset.rs::a_document_labelled_iso_8859_1_reads_its_high_bytes`) |
+| Cache-Control `max-age` | ✅ | Logical clock, in-memory freshness. A stale entry is revalidated from the disk cache with `If-None-Match`/`If-Modified-Since`, and a `304` answers with the stored body (`cache_revalidation.rs::a_304_answers_with_the_stored_body`); `no-store` is honoured (`a_response_that_forbids_storage_is_not_written`) |
+| Disk cache | ✅ | One directory per origin under `SF_CACHE_DIR` (or the user's cache directory), bounded in size, oldest entries evicted first, URL inside an entry checked on read (`disk_cache.rs::a_disk_entry_answers_a_request_after_a_restart`, `the_cache_drops_the_oldest_entries_to_stay_under_its_limit`). An entry never answers another origin (`a_cached_entry_is_never_served_to_another_origin`, `a_file_copied_into_the_wrong_origin_directory_is_still_not_an_answer`) |
+| Page load path uses the cache | ✅ | `swiftforge_page::navigate` puts the document, stylesheets, scripts, modules and images behind `loaders::Loads` (a `RevalidatingFetcher` plus a freshness check), so a `max-age` entry answers a second navigation without a request (`page/disk_cache.rs::a_second_navigation_reads_the_image_from_the_disk_cache`, `a_second_navigation_fetches_a_script_from_the_disk_cache`) and an entry with only a validator is revalidated (`a_304_answers_the_second_navigation_with_the_stored_body`). Off unless `SF_CACHE_DIR` is set (`a_page_with_no_cache_configured_touches_no_disk`); a host or a test can pass a cache with `navigate_with_cache` |
 | Cookies | ✅ | `name=value`, `Domain`/host-only, `Path`, `Secure`, `HttpOnly`, `SameSite` (Lax default), expiry; 4096-byte pair cap, 180/domain, 3000 total, expired-first eviction. Every hop's `Set-Cookie` is stored against the URL that sent it, so a redirect that sets a session cookie is kept (`ureq_responses.rs::a_cookie_set_on_a_redirect_keeps_the_url_that_set_it`, `the_broker_stores_a_hop_cookie_for_the_host_that_sent_it`); it then travels with the rest of the chain when it is in scope, and is withheld from a hop it does not cover (`…a_cookie_set_on_a_redirect_is_sent_with_the_next_hop`, `…a_hop_cookie_stays_with_the_host_that_set_it`) |
 | 4xx / 5xx responses | ✅ | A status code is an answer, not a transport failure: status, headers and body reach the engine, so a site's own error page renders (`ureq_responses.rs::an_error_page_keeps_its_body_and_its_headers`) |
 | `document.cookie` view | ✅ | Never exposes `HttpOnly` cookies |
-| Resource cancellation | ❌ | |
-| Prioritization / parallel subresource loading | ❌ | Sequential loading |
-| HTTP/2, HTTP/3, WebSockets, SSE | ❌ | |
-| Downloads / uploads (`multipart`) | ❌ | Forms submit `application/x-www-form-urlencoded` (GET in URL, POST in body) |
-| Range requests / streaming responses | ❌ | Whole-body fetch |
-| HSTS, certificate pinning, OCSP | ❌ | |
-| Proxy configuration | ❌ | |
+| Resource cancellation | ⚠️ | The broker's `LoadGroup` cancels what has not started and reports it apart from a failure (`subresources.rs::a_navigation_cancels_the_pending_loads`, `a_failing_request_is_reported_apart_from_a_cancelled_one`). A request already on the wire finishes; its answer is dropped. `swiftforge-page` does not use the scheduler yet |
+| Prioritization / parallel subresource loading | ⚠️ | `ResourceScheduler` runs four requests at once with a per-host ceiling, styles and scripts before images (`subresources.rs::four_images_are_in_flight_at_once`, `a_stylesheet_is_dispatched_before_an_image`). `swiftforge_page` still loads sequentially: wiring it is the remaining step |
+| Server-sent events (SSE) | ✅ | `UreqFetcher::open` hands back a live body and `EventStream` reads the `text/event-stream` framing (`sse.rs::an_event_stream_delivers_three_events_in_order`) |
+| HTTP/2, HTTP/3, WebSockets | ❌ | ureq 3 is HTTP/1.1 only; HTTP/2 needs a second transport (`h2` + `rustls` over an async runtime) and HTTP/3 a third |
+| Downloads | ✅ | Streamed to disk with progress, through `UreqFetcher::download` (`download.rs::a_download_writes_its_bytes_and_reports_progress`) |
+| Uploads (`multipart`) | ❌ | Forms submit `application/x-www-form-urlencoded` (GET in URL, POST in body) |
+| Range requests / streaming responses | ✅ | The `Range` header travels and a `206` reaches the caller with its `Content-Range` (`range.rs::a_range_request_answers_only_the_asked_bytes`); a live body is read through `UreqFetcher::open` |
+| HSTS | ✅ | `Strict-Transport-Security` remembered per host, `includeSubDomains`, `max-age` expiry; a header read over plain `http` is ignored (`hsts.rs::a_plain_http_url_is_upgraded_after_the_header`, `a_subdomain_is_upgraded_too`, `an_http_response_cannot_pin_a_host`, `a_pin_expires_and_max_age_zero_forgets_it`) |
+| Certificate pinning, OCSP, client certificates | ❌ | |
+| Proxy configuration, DNS over HTTPS | ❌ | |
 
 ## Subresource loading
 
@@ -37,6 +42,19 @@ The engine fetches through the `Fetcher` trait. Tests use `MockFetcher`
 
 Relative URLs resolve against the final document URL. Failures are collected in
 `NavigationReport.failed` and surfaced as the FFI last-error (first failure).
+
+Every one of those loads — the document included — goes through
+`swiftforge_page::loaders::Loads`: a fresh disk entry (`Cache-Control: max-age`)
+answers with no request, a stale one with an `ETag`/`Last-Modified` is
+revalidated, and a `304` is answered from the stored body. The cache is off
+unless `SF_CACHE_DIR` names a directory; `navigate_with_cache` takes one
+explicitly. Page script's own `fetch` and the navigation's subresources share
+one broker, so no cached answer reaches a path that skipped the identity checks.
+
+The loads are still sequential: `ResourceScheduler` needs a `Sync` dispatch
+closure and the page's fetcher chain is `Rc`/`RefCell`, so parallel subresource
+loading has to run in the browser process (ADR 0010) or wait for an `Arc`/`Mutex`
+broker.
 
 ## Security posture
 

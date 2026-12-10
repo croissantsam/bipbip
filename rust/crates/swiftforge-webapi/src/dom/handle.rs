@@ -1117,21 +1117,22 @@ impl DOMHandle {
                 return Ok(wrap_node_keyed(&dom2, doc_key, nid));
             }
             "getContext" => {
-                // Only a `<canvas>` has a context. A page asks for "2d" (the
-                // one the engine answers) or for WebGL, which it does not have:
-                // `null` is the browser's answer for an unsupported type.
+                // Only a `<canvas>` has a context. "2d" is the full drawing
+                // surface; "webgl" is the clear path in `dom::webgl`. Any other
+                // type answers `null`, as a browser does for one it lacks.
                 let tag = d.node(node).tag().unwrap_or("").to_string();
                 if tag != "canvas" {
                     return Ok(Value::Null);
                 }
                 let kind = args.first().map(|v| v.to_string()).unwrap_or_default();
-                if kind != "2d" {
+                if kind != "2d" && kind != "webgl" && kind != "experimental-webgl" {
                     return Ok(Value::Null);
                 }
                 let canvas = wrap_node_keyed(&dom, doc_key, node);
+                let slot = if kind == "2d" { "__ctx2d" } else { "__ctxwebgl" };
                 // One context per element: a second `getContext("2d")` answers
                 // the same object, as a browser does.
-                if let Some(existing) = canvas.as_object().borrow().get("__ctx2d") {
+                if let Some(existing) = canvas.as_object().borrow().get(slot) {
                     return Ok(existing.clone());
                 }
                 let attr = |name: &str| {
@@ -1144,16 +1145,36 @@ impl DOMHandle {
                 let w = attr("width").unwrap_or(300.0) as u32;
                 let h = attr("height").unwrap_or(150.0) as u32;
                 let surface = canvases.borrow_mut().surface(doc_key, node, w, h);
-                let ctx = crate::dom::canvas::context_2d(
-                    canvas.clone(),
-                    surface,
-                    canvases.clone(),
-                    docs.clone(),
-                );
-                canvas.as_object().borrow_mut().set("__ctx2d", ctx.clone());
+                let ctx = if kind == "2d" {
+                    crate::dom::canvas::context_2d(
+                        canvas.clone(),
+                        surface,
+                        canvases.clone(),
+                        docs.clone(),
+                    )
+                } else {
+                    crate::dom::webgl::context_webgl(canvas.clone(), surface)
+                };
+                canvas.as_object().borrow_mut().set(slot, ctx.clone());
                 Ok(ctx)
             }
-            "toDataURL" => Ok(Value::string("data:,")),
+            "toDataURL" => {
+                // The caller holds the document, so the size is read here and
+                // passed in rather than borrowing `Document` a second time.
+                let attr = |name: &str| {
+                    d.node(node)
+                        .attributes()
+                        .get(name)
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .filter(|v| *v > 0.0)
+                };
+                let w = attr("width").unwrap_or(300.0) as u32;
+                let h = attr("height").unwrap_or(150.0) as u32;
+                let kind = args.first().map(|v| v.to_string()).unwrap_or_default();
+                Ok(Value::string(crate::dom::canvas::data_url(
+                    canvases, doc_key, node, w, h, &kind,
+                )))
+            }
             "getBoundingClientRect" => {
                 let rect = Value::object();
                 for (k, v) in [

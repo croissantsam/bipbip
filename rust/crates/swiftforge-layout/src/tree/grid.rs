@@ -77,7 +77,17 @@ pub(crate) fn parse_grid_columns(value: Option<&swiftforge_css::Value>) -> u32 {
 }
 
 /// Position grid children into resolved column tracks (auto-placement row-major).
-pub(crate) fn position_grid(plant: &mut LayoutBox, content_x: f32, content_y: f32) {
+pub(crate) fn position_grid(
+    plant: &mut LayoutBox,
+    content_x: f32,
+    content_y: f32,
+    cb_height: f32,
+) {
+    let child_cb_height = if plant.position != 0 {
+        plant.rect.height
+    } else {
+        cb_height
+    };
     let cols = if !plant.grid_tracks.is_empty() { plant.grid_tracks.len() } else { plant.grid_columns.max(1) as usize };
     let cols = cols.max(1);
     let gap = plant.grid_col_gap;
@@ -141,7 +151,7 @@ pub(crate) fn position_grid(plant: &mut LayoutBox, content_x: f32, content_y: f3
         child.rect.y = content_y + row_y[r] + child.margin.top + child.padding.top + child.border.top;
         let cx = child.rect.x;
         let cy = child.rect.y;
-        position_children(child, cx, cy);
+        position_children(child, cx, cy, child_cb_height);
     }
     let total_height = row_y.last().copied().unwrap_or(0.0) + row_heights.last().copied().unwrap_or(0.0);
     plant.rect.height = total_height.max(plant.rect.height);
