@@ -19,9 +19,9 @@
 //!   (audio) and MJPEG `AVI` (video), both of which the engine can decode
 //!   whole. Anything else is `MEDIA_ERR_SRC_NOT_SUPPORTED` — never a silent
 //!   success.
-//! - A video frame is handed to the page as the JPEG of the frame it shows,
-//!   which the page decodes and paints inside the element's box (see
-//!   `swiftforge-page/src/interactive/images.rs`).
+//! - A video decodes to its duration and the pixel size its header names
+//!   (`videoWidth`/`videoHeight`). Painting a frame is not implemented: the
+//!   page has no video-paint path yet.
 //!
 //! Absent, and reported as absent rather than faked: Media Source Extensions,
 //! EME/DRM, picture-in-picture, `captureStream`, WebCodecs, an audio output
@@ -36,7 +36,7 @@ use swiftforge_js::{Interpreter, Value};
 
 mod element;
 
-pub use element::{element_property, frames, is_media_key, method_fn, set_property};
+pub use element::{element_property, is_media_key, method_fn, set_property};
 
 /// A document as the host registry keeps it.
 pub type SharedDom = Rc<RefCell<Document>>;

@@ -49,9 +49,6 @@ struct Element {
     volume: f64,
     muted: bool,
     error: Option<(u16, String)>,
-    /// Bumped when a new source is loaded, so a painted frame is not compared
-    /// equal to the frame of the source it replaced.
-    version: u64,
     /// Whether the source was fetched once already (a second attempt would
     /// repeat the same failure on every read).
     tried: bool,
@@ -71,7 +68,6 @@ impl Element {
             volume: 1.0,
             muted: false,
             error: None,
-            version: 1,
             tried: false,
         }
     }
@@ -249,7 +245,6 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
         e.position = 0.0;
         e.paused = true;
         e.ended = false;
-        e.version += 1;
     }
     if src.is_empty() {
         return;
@@ -272,7 +267,7 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
     } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"AVI ") {
         avi::decode(&bytes)
             .map(|a| {
-                let duration = a.frame_ms * a.frames.len() as f64 / 1000.0;
+                let duration = a.frame_ms * a.frame_count as f64 / 1000.0;
                 Source::Video { avi: a, duration }
             })
             .ok_or_else(|| "the AVI is not an MJPEG stream this engine decodes".to_string())
@@ -664,59 +659,6 @@ pub fn method(
         }
         _ => None,
     }
-}
-
-/// The JPEG of the frame each video in the main document shows, for the page to
-/// decode and paint.
-///
-/// The bytes, not pixels: the page owns the image decoder and its cache, so a
-/// video frame is painted the way an `<img>` is, and this crate stays free of a
-/// rasteriser. The video is paused at time 0 until a script plays it, and a
-/// paused video shows its first frame.
-pub fn frames(dom: &SharedDom) -> Vec<(NodeId, u64, Vec<u8>)> {
-    let now = host().map(|h| h.now_ms()).unwrap_or(0.0);
-    let nodes: Vec<NodeId> = {
-        let d = dom.borrow();
-        d.descendants(d.root())
-            .into_iter()
-            .filter(|id| d.node(*id).tag() == Some("video"))
-            .collect()
-    };
-    let mut out = Vec::new();
-    for node in nodes {
-        ensure_loaded(dom, node);
-        let el = element_for(dom, node);
-        let Some(time) = ({
-            let mut e = el.borrow_mut();
-            match &e.source {
-                Source::Video { .. } => Some(e.current_time(now)),
-                _ => None,
-            }
-        }) else {
-            continue;
-        };
-        let index = {
-            let e = el.borrow();
-            match &e.source {
-                Source::Video { avi: a, .. } => avi::frame_index(a, time),
-                _ => 0,
-            }
-        };
-        let jpeg = {
-            let e = el.borrow();
-            match &e.source {
-                Source::Video { avi: a, .. } => a.frames.get(index).cloned(),
-                _ => None,
-            }
-        };
-        let Some(jpeg) = jpeg else { continue };
-        let version = {
-            let e = el.borrow();
-            (e.version << 32) | index as u64
-        };
-        out.push((node, version, jpeg));
-    }
-    out
 }
 
 /// The pixel size the container header names, for `videoWidth`/`videoHeight`.

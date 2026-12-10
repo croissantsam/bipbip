@@ -32,10 +32,10 @@ they both decode move into a fourth, leaf crate.**
 
 | Crate | Lines | What it owns | Its `Host` |
 | --- | --- | --- | --- |
-| `swiftforge-webaudio` | 1 249 | `AudioContext`, the oscillator → gain → analyser graph, `AudioBuffer`, `AudioParam`, the FFT | `now_ms` |
-| `swiftforge-media` | 852 | `<video>`/`<audio>` state, transport, `MEDIA_ERR_*`, the frame bytes a video shows | `now_ms`, `schedule_task`, `fetch`, `dispatch_event` |
+| `swiftforge-webaudio` | 1 246 | `AudioContext`, the oscillator → gain → analyser graph, `AudioBuffer`, `AudioParam`, the FFT | `now_ms` |
+| `swiftforge-media` | 755 | `<video>`/`<audio>` state, transport, `MEDIA_ERR_*` | `now_ms`, `schedule_task`, `fetch`, `dispatch_event` |
 | `swiftforge-selection` | 687 | `Range`, `Selection`, the text between two boundary points | `document`, `wrap_node`, `node_of`, `selection`, `set_selection` |
-| `swiftforge-media-codec` | 294 | PCM `WAVE` and MJPEG `AVI` decoding | none |
+| `swiftforge-media-codec` | 274 | PCM `WAVE` and MJPEG `AVI` decoding | none |
 
 `swiftforge-media-codec` exists because two families decode the same two
 containers: `decodeAudioData` reads WAVE, and a media element reads WAVE or AVI.
@@ -106,7 +106,7 @@ registration is how they do it.
 - Behaviour is unchanged by construction: every moved function kept its body,
   and the four things the media element used to reach directly (clock, timer,
   fetcher, dispatch) now arrive as trait calls that do the same thing.
-- A new size: the largest file in the three new crates is `element.rs` at 770
+- A new size: the largest file in the three new crates is `element.rs` at 673
   lines, so AGENTS.md rule 6 holds without a split.
 
 ## Alternatives

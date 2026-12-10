@@ -505,15 +505,6 @@ impl WebContext {
     pub fn canvas_snapshots(&self) -> Vec<(swiftforge_dom::NodeId, u32, u32, u64, Vec<u8>)> {
         self.dom_handle.canvas_snapshots()
     }
-
-    /// The frame each `<video>` in the main document shows: the encoded JPEG
-    /// and the version it belongs to. The page owns the image decoder, so the
-    /// bytes travel and the pixels are produced on the other side, the way an
-    /// `<img>` is decoded. A video is loaded here on first read, the way a
-    /// browser starts loading a media element when it appears.
-    pub fn media_frames(&self) -> Vec<(swiftforge_dom::NodeId, u64, Vec<u8>)> {
-        swiftforge_media::frames(&self.dom_handle.doc(0))
-    }
 }
 
 mod context_impl;

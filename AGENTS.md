@@ -89,7 +89,7 @@ Cross-cutting test knobs:
 | `swiftforge-opfs` | `navigator.storage` and the origin private file system: directory/file handles, writables, `estimate`. Takes the origin through its own `Host` trait (ADR 0049). |
 | `swiftforge-cache-storage` | `window.caches` and `Cache`: `open`, `put`, `match`, `keys`, `delete`, and the response objects. Takes the origin, the document URL and a resolved URL through its own `Host` trait (ADR 0049). |
 | `swiftforge-webaudio` | Web Audio: `AudioContext`, the oscillator → gain → analyser graph, `AudioBuffer`, `AudioParam`. Takes the document clock through its own `Host` trait (ADR 0051). |
-| `swiftforge-media` | `<video>` and `<audio>`: element state, transport, `MEDIA_ERR_*`, and the frame bytes a video shows. Takes the clock, a later task, a fetch and an event dispatch through its own `Host` trait (ADR 0051). |
+| `swiftforge-media` | `<video>` and `<audio>`: element state, transport, `MEDIA_ERR_*`. Takes the clock, a later task, a fetch and an event dispatch through its own `Host` trait (ADR 0051). |
 | `swiftforge-selection` | `Range` and `Selection`: boundary points, the text between them, one selection per document. Takes the documents, the node wrappers and the selection cache through its own `Host` trait (ADR 0051). |
 | `swiftforge-media-codec` | The two containers the engine decodes whole: PCM `WAVE` and MJPEG `AVI`. A leaf crate, shared by `swiftforge-webaudio` and `swiftforge-media`. |
 | `swiftforge-dom` | Arena DOM, node handles, attributes. |

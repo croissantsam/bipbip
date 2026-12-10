@@ -10,18 +10,17 @@
 //! is not `MJPG` (an H.264 or Indeo AVI), and a file with no `movi` chunks. The
 //! element reports `MEDIA_ERR_SRC_NOT_SUPPORTED` for those.
 
-/// A decoded MJPEG AVI: the JPEG payload of each frame, in order.
+/// A decoded MJPEG AVI: how many frames it carries, how long each one lasts and
+/// the pixel size its header names. The JPEG payloads are not kept: nothing
+/// paints a video frame yet, and counting the chunks is enough to answer the
+/// duration.
 #[derive(Clone, Debug)]
 pub struct Avi {
-    pub frames: Vec<Vec<u8>>,
+    pub frame_count: usize,
     /// Milliseconds one frame lasts, from `avih` (or the stream header).
     pub frame_ms: f64,
     pub width: u32,
     pub height: u32,
-}
-
-fn u16_at(b: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
 }
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
@@ -74,7 +73,7 @@ pub fn decode(bytes: &[u8]) -> Option<Avi> {
     let mut handler = [0u8; 4];
     let mut width = 0u32;
     let mut height = 0u32;
-    let mut frames: Vec<Vec<u8>> = Vec::new();
+    let mut frame_count = 0usize;
     walk(bytes, 12, end, 0, &mut |id, start, len| {
         match &id {
             // The main header: microseconds per frame, then the total count.
@@ -93,16 +92,16 @@ pub fn decode(bytes: &[u8]) -> Option<Avi> {
                 height = u32_at(bytes, start + 8).unwrap_or(0);
             }
             b"00dc" | b"00db" => {
-                if let Some(frame) = bytes.get(start..start + len) {
-                    if !frame.is_empty() {
-                        frames.push(frame.to_vec());
-                    }
+                // An empty chunk is not a frame, so a file of empty chunks is
+                // refused below rather than played as a still.
+                if bytes.get(start..start + len).is_some_and(|f| !f.is_empty()) {
+                    frame_count += 1;
                 }
             }
             _ => {}
         }
     });
-    if frames.is_empty() {
+    if frame_count == 0 {
         return None;
     }
     if handler != *b"MJPG" && handler != *b"mjpg" && handler != [0, 0, 0, 0] {
@@ -122,28 +121,9 @@ pub fn decode(bytes: &[u8]) -> Option<Avi> {
     }
     // A negative height in a `BITMAPINFOHEADER` means bottom-up rows.
     Some(Avi {
-        frames,
+        frame_count,
         frame_ms,
         width,
         height: height & 0x7fff_ffff,
     })
-}
-
-/// The frame index that holds `time_s`, clamped to the last frame.
-pub fn frame_index(avi: &Avi, time_s: f64) -> usize {
-    if avi.frames.is_empty() {
-        return 0;
-    }
-    let ms = (time_s.max(0.0)) * 1000.0;
-    let index = (ms / avi.frame_ms).floor();
-    if !index.is_finite() || index < 0.0 {
-        return 0;
-    }
-    (index as usize).min(avi.frames.len() - 1)
-}
-
-/// `u16` from an AVI header, for the size checks in tests and callers.
-#[allow(dead_code)]
-pub fn frame_size(bytes: &[u8], at: usize) -> Option<u16> {
-    u16_at(bytes, at)
 }
