@@ -91,6 +91,14 @@ must be read on the thread that made the refused call. The proof is
 Because a load occupies that thread synchronously and cannot be cancelled, the
 shell queues what arrives meanwhile (ADR 0041).
 
+## One backend per page
+
+A page's document runs in a renderer process (production) or in this process
+(debug/test only, ADR 0010). The C ABI does not branch on that split: `SFPage`
+holds one `Backend` value (`swiftforge-ffi/src/backend.rs`, ADR 0046), and each
+`sf_*` call makes one call into it. `sf_page_is_remote` still reports which side
+is running.
+
 ## Status codes
 
 `SFStatus.code`: 0 ok, 1 invalid handle, 2 invalid utf-8, 3 unimplemented,

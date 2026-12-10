@@ -16,8 +16,9 @@ use std::ptr;
 use std::thread::ThreadId;
 
 use swiftforge_core::{Browser, BrowserConfig, PageId};
-use swiftforge_page::{InteractivePage, Viewport};
 
+mod backend;
+use backend::Backend;
 mod permission;
 pub use permission::*;
 mod navigation;
@@ -44,14 +45,13 @@ pub struct SFEngine {
     owner: ThreadId,
 }
 
-/// Opaque page handle. Owns the interactive page (DOM + JS + render).
+/// Opaque page handle. Owns the page's document, wherever it runs.
 pub struct SFPage {
     id: PageId,
-    /// The in-process engine, when the page runs locally.
-    page: Option<InteractivePage>,
-    /// The out-of-process engine. Production always has one; only tests opt
-    /// into the in-process engine.
-    remote: Option<RemotePage>,
+    /// The document, on one side of the process split or the other (ADR 0046).
+    /// `None` before a document loads, and on a page whose renderer could not
+    /// start (see `failure`).
+    backend: Option<Backend>,
     source: Option<Source>,
     /// Session history of URLs/paths and current position.
     history: Vec<String>,
@@ -263,10 +263,11 @@ impl SFPage {
         let Some((handler, user_data)) = self.permission_handler else {
             return;
         };
-        let Some(renderer) = self.remote.as_mut() else {
-            return;
+        let prompts = match self.backend.as_mut() {
+            Some(backend) => backend.take_permissions(),
+            None => return,
         };
-        for prompt in renderer.take_permissions() {
+        for prompt in prompts {
             let feature = CString::new(prompt.feature).unwrap_or_default();
             let origin = CString::new(prompt.origin).unwrap_or_default();
             let detail = CString::new(prompt.detail).unwrap_or_default();
@@ -299,11 +300,11 @@ pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
     // is never run in the shell process. Only a development/test host may opt
     // into the local engine, and only with `SF_RENDERER=in-process`.
     let mut failure = None;
-    let remote = if in_process_requested(engine) {
+    let backend = if in_process_requested(engine) {
         None
     } else {
         match RemotePage::spawn(1280, 800) {
-            Ok(page) => Some(page),
+            Ok(page) => Some(Backend::Remote(page)),
             Err(e) => {
                 let message = format!("renderer unavailable: {e}");
                 set_error(&message);
@@ -314,8 +315,7 @@ pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
     };
     Box::into_raw(Box::new(SFPage {
         id,
-        page: None,
-        remote,
+        backend,
         source: None,
         history: Vec::new(),
         history_pos: 0,
@@ -371,31 +371,11 @@ pub extern "C" fn sf_page_set_viewport(
     if let Ok(p) = engine.browser.page_mut(page.id) {
         p.set_viewport(width, height, device_scale_factor);
     }
-    if let Some(renderer) = &mut page.remote {
-        renderer.resize(width, height);
-        return ok();
-    }
-    // Resize support: re-render at the new size. Only when it really changed —
-    // a full render costs tens of milliseconds on a real page, and hosts call
-    // this every frame.
-    if let Some(ip) = &mut page.page {
-        let viewport = Viewport {
-            width: width as f32,
-            height: height as f32,
-        };
-        // `width`/`height` are CSS pixels (points); the device scale decides
-        // how many pixels the frame is rasterized at. macOS reports 2 on a
-        // Retina display, 1 elsewhere.
-        let scale = if device_scale_factor.is_finite() && (1.0..=3.0).contains(&device_scale_factor) {
-            device_scale_factor
-        } else {
-            1.0
-        };
-        if ip.viewport() != viewport || ip.device_scale() != scale {
-            ip.set_viewport(viewport);
-            ip.set_device_scale(scale);
-            ip.render();
-        }
+    // `width`/`height` are CSS pixels (points); the device scale decides how
+    // many pixels the frame is rasterized at. A full render costs tens of
+    // milliseconds on a real page, so the backend repaints only on a change.
+    if let Some(backend) = page.backend.as_mut() {
+        backend.resize(width, height, device_scale_factor);
     }
     ok()
 }
@@ -411,14 +391,8 @@ pub extern "C" fn sf_page_set_scroll(page: *mut SFPage, y: f32) {
         return;
     }
     let page = unsafe { &mut *page };
-    if let Some(renderer) = &mut page.remote {
-        renderer.scroll_to(y);
-        return;
-    }
-    if let Some(ip) = &mut page.page {
-        // Fast path: re-translate and re-rasterize the cached layout instead of
-        // re-running style and layout for every wheel event.
-        ip.scroll_to(y);
+    if let Some(backend) = page.backend.as_mut() {
+        backend.set_scroll(y);
     }
 }
 
@@ -440,20 +414,13 @@ pub extern "C" fn sf_page_key(page: *mut SFPage, utf8_key: *const c_char) -> boo
         Err(_) => return false,
     };
     let page = unsafe { &mut *page };
-    if let Some(renderer) = &mut page.remote {
-        let consumed = renderer.key(key);
-        page.pump_permission_prompts();
-        return consumed;
-    }
-    if let Some(ip) = &mut page.page {
-        let before = ip.dom_signature();
-        let consumed = ip.key(key);
-        if ip.dom_signature() != before {
-            ip.render();
-        }
-        return consumed;
-    }
-    false
+    let consumed = page
+        .backend
+        .as_mut()
+        .map_or(false, |backend| backend.key(key));
+    // A key handler that asks for a device must reach the shell now.
+    page.pump_permission_prompts();
+    consumed
 }
 
 /// Scroll the isolated cross-site frame under a viewport point by `dy` CSS
@@ -470,10 +437,9 @@ pub extern "C" fn sf_page_scroll_child(page: *mut SFPage, x: f32, y: f32, dy: f3
         return false;
     }
     let page = unsafe { &mut *page };
-    match &mut page.remote {
-        Some(renderer) => renderer.scroll_child(x, y, dy),
-        None => false,
-    }
+    page.backend
+        .as_mut()
+        .map_or(false, |backend| backend.scroll_child(x, y, dy))
 }
 
 /// Re-run the full pipeline (style, layout, raster) from the current DOM.
@@ -491,17 +457,14 @@ pub extern "C" fn sf_page_render(page: *mut SFPage) {
         return;
     }
     let page = unsafe { &mut *page };
-    if let Some(renderer) = &mut page.remote {
-        renderer.render();
-        // Rendering is also the renderer's next task: a prompt answered since
-        // the last call runs the page's callback here, and a script run by that
-        // task can raise a new one.
-        page.pump_permission_prompts();
-        return;
+    if let Some(backend) = page.backend.as_mut() {
+        backend.render();
     }
-    if let Some(ip) = &mut page.page {
-        ip.render();
-    }
+    // Rendering is also a renderer's next task: a prompt answered since the
+    // last call runs the page's callback here, and a script run by that task
+    // can raise a new one. A local page asks through its own host, so this
+    // finds nothing to hand over.
+    page.pump_permission_prompts();
 }
 
 /// Tell the page which colour scheme the host uses, so its
@@ -518,17 +481,13 @@ pub extern "C" fn sf_page_set_color_scheme(page: *mut SFPage, dark: bool) -> SFS
     }
     let page = unsafe { &mut *page };
     page.prefers_dark = dark;
-    if let Some(renderer) = &mut page.remote {
-        return match renderer.set_color_scheme(dark) {
-            Ok(()) => ok(),
-            Err(e) => err(SF_ERR_IO, &e),
-        };
+    let Some(backend) = page.backend.as_mut() else {
+        return ok();
+    };
+    match backend.set_color_scheme(dark) {
+        Ok(()) => ok(),
+        Err(e) => err(SF_ERR_IO, &e),
     }
-    if let Some(ip) = &mut page.page {
-        ip.set_prefers_dark(dark);
-        ip.render();
-    }
-    ok()
 }
 
 /// Whether the last render found a running CSS animation.
@@ -541,11 +500,10 @@ pub extern "C" fn sf_page_has_animations(page: *mut SFPage) -> bool {
         wrong_thread("sf_page_has_animations");
         return false;
     }
-    let page = unsafe { &mut *page };
-    if let Some(renderer) = &mut page.remote {
-        return renderer.has_animations();
-    }
-    page.page.as_ref().map(|p| p.has_animations()).unwrap_or(false)
+    let page = unsafe { &*page };
+    page.backend
+        .as_ref()
+        .map_or(false, |backend| backend.has_animations())
 }
 
 /// Current vertical scroll offset in CSS pixels (0 if no page).
@@ -558,11 +516,10 @@ pub extern "C" fn sf_page_scroll_y(page: *mut SFPage) -> f32 {
         wrong_thread("sf_page_scroll_y");
         return 0.0;
     }
-    let page = unsafe { &mut *page };
-    if let Some(renderer) = &mut page.remote {
-        return renderer.scroll_y();
-    }
-    page.page.as_ref().map(|p| p.scroll_y()).unwrap_or(0.0)
+    let page = unsafe { &*page };
+    page.backend
+        .as_ref()
+        .map_or(0.0, |backend| backend.scroll_y())
 }
 
 /// Full scrollable content height in CSS pixels (0 if no page).
@@ -575,10 +532,9 @@ pub extern "C" fn sf_page_content_height(page: *mut SFPage) -> f32 {
         wrong_thread("sf_page_content_height");
         return 0.0;
     }
-    let page = unsafe { &mut *page };
-    if let Some(renderer) = &mut page.remote {
-        return renderer.content_height();
-    }
-    page.page.as_ref().map(|p| p.content_height()).unwrap_or(0.0)
+    let page = unsafe { &*page };
+    page.backend
+        .as_ref()
+        .map_or(0.0, |backend| backend.content_height())
 }
 

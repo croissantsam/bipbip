@@ -1,0 +1,459 @@
+//! The document of one page, on one side of the process split or the other.
+//!
+//! Production runs a document in a renderer process. A debug/test shell may run
+//! it in this process (`SF_RENDERER=in-process`, only when the engine allows
+//! it). The C ABI must not care which: every `sf_*` call asks this enum, and
+//! this enum is the only place that knows the difference (ADR 0046).
+//!
+//! Before ADR 0046 each call site held the same `if let Some(remote) { … } else
+//! { … }` twice, once per field. A change made to one side could miss the other,
+//! and nothing in the type system said so. Here a change is made once, in one
+//! `match`.
+
+use swiftforge_browser::PermissionPrompt;
+use swiftforge_ipc::LinkInfo;
+use swiftforge_net::ReferrerPolicy;
+use swiftforge_page::{InteractivePage, Viewport};
+
+use crate::remote::{PointerResult, RemotePage};
+use crate::set_error;
+
+/// What a page's document runs in.
+pub(crate) enum Backend {
+    /// A renderer process: the document lives there, and the browser side keeps
+    /// the network and the pixels of the last frame.
+    Remote(RemotePage),
+    /// This process: debug/test only, never a production build (ADR 0010).
+    Local(Box<InteractivePage>),
+}
+
+impl Backend {
+    /// The backend a load writes into.
+    ///
+    /// A test shell's page starts with no document and no backend: the first
+    /// load creates the local one, at the default viewport the engine has always
+    /// used before a document set it. A page whose renderer failed never reaches
+    /// here, because every load reports its `failure` first.
+    pub(crate) fn for_load(slot: &mut Option<Backend>) -> &mut Backend {
+        slot.get_or_insert_with(|| {
+            Backend::Local(Box::new(InteractivePage::new(
+                "",
+                Viewport {
+                    width: 1280.0,
+                    height: 800.0,
+                },
+            )))
+        })
+    }
+
+    /// Whether the document runs in its own process.
+    pub(crate) fn is_remote(&self) -> bool {
+        matches!(self, Backend::Remote(_))
+    }
+
+    /// The surface width in pixels, or 0 when nothing rendered.
+    pub(crate) fn width(&self) -> u32 {
+        match self {
+            Backend::Remote(page) => page.pixels().map_or(0, |(_, width, _)| width),
+            Backend::Local(page) => page.canvas().map_or(0, |canvas| canvas.width as u32),
+        }
+    }
+
+    /// The surface height in pixels, or 0 when nothing rendered.
+    pub(crate) fn height(&self) -> u32 {
+        match self {
+            Backend::Remote(page) => page.pixels().map_or(0, |(_, _, height)| height),
+            Backend::Local(page) => page.canvas().map_or(0, |canvas| canvas.height as u32),
+        }
+    }
+
+    /// The last frame as RGBA, with its size.
+    pub(crate) fn pixels(&self) -> Option<(&[u8], u32, u32)> {
+        match self {
+            Backend::Remote(page) => page.pixels(),
+            Backend::Local(page) => page
+                .canvas()
+                .map(|canvas| (canvas.pixels.as_slice(), canvas.width as u32, canvas.height as u32)),
+        }
+    }
+
+    pub(crate) fn node_count(&self) -> usize {
+        match self {
+            Backend::Remote(page) => page.node_count(),
+            Backend::Local(page) => page.node_count(),
+        }
+    }
+
+    pub(crate) fn display_items(&self) -> usize {
+        match self {
+            Backend::Remote(page) => page.display_items(),
+            Backend::Local(page) => page.display_items(),
+        }
+    }
+
+    /// The document's title, empty when it has none.
+    ///
+    /// A renderer page is asked, because that is where the DOM lives; a local
+    /// page answers from its own document.
+    pub(crate) fn title(&mut self) -> String {
+        match self {
+            Backend::Remote(page) => page.eval_string("document.title").unwrap_or_default(),
+            Backend::Local(page) => page.dom().borrow().title(),
+        }
+    }
+
+    /// The last frame's glyph runs, in the JSON shape the shell parses.
+    pub(crate) fn text_runs_json(&self) -> Option<String> {
+        match self {
+            Backend::Remote(page) => page.text_runs_json(),
+            Backend::Local(page) => Some(page.text_runs_json()),
+        }
+    }
+
+    /// Why the renderer was killed, while its crash page shows. A local page
+    /// has no renderer to lose, so it has no reason to name.
+    pub(crate) fn crash_reason(&self) -> Option<&str> {
+        match self {
+            Backend::Remote(page) => page.crash_reason(),
+            Backend::Local(_) => None,
+        }
+    }
+
+    /// The renderer process behind this page, or 0 when it runs in-process.
+    pub(crate) fn pid(&self) -> u32 {
+        match self {
+            Backend::Remote(page) => page.pid(),
+            Backend::Local(_) => 0,
+        }
+    }
+
+    /// One non-blocking pass for a tab nobody is touching. A local page has no
+    /// pipe to watch and always answers false.
+    pub(crate) fn poll_idle(&mut self) -> bool {
+        match self {
+            Backend::Remote(page) => page.poll_idle(),
+            Backend::Local(_) => false,
+        }
+    }
+
+    /// How many cross-site frames this page composites from their own processes.
+    pub(crate) fn child_frame_count(&self) -> usize {
+        match self {
+            Backend::Remote(page) => page.child_frame_count(),
+            Backend::Local(_) => 0,
+        }
+    }
+
+    /// Turn out-of-process frames on or off. Answers false when the document
+    /// runs in this process and has no child processes to isolate.
+    pub(crate) fn set_frame_isolation(&mut self, enabled: bool) -> bool {
+        match self {
+            Backend::Remote(page) => {
+                page.set_frame_isolation(enabled);
+                true
+            }
+            Backend::Local(_) => false,
+        }
+    }
+
+    /// The accessibility tree as JSON.
+    pub(crate) fn accessibility_json(&mut self) -> Result<String, String> {
+        match self {
+            Backend::Remote(page) => page.accessibility_json(),
+            Backend::Local(page) => Ok(swiftforge_page::a11y::AccessibilityTree::of(page).to_json()),
+        }
+    }
+
+    /// The matches of a find query as JSON.
+    pub(crate) fn find_json(&mut self, query: &str) -> Result<String, String> {
+        match self {
+            Backend::Remote(page) => page.find_json(query),
+            Backend::Local(page) => Ok(swiftforge_product::find::Find::of(page, query).to_json()),
+        }
+    }
+
+    /// Run a script and repaint. A local page repaints here; a renderer paints
+    /// as its next task and the answer carries the frame.
+    pub(crate) fn eval(&mut self, src: &str) -> Result<(), String> {
+        match self {
+            Backend::Remote(page) => page.eval(src),
+            Backend::Local(page) => {
+                page.run_script(src).map_err(|e| e)?;
+                page.render();
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn eval_number(&mut self, src: &str) -> Result<f64, String> {
+        match self {
+            Backend::Remote(page) => page.eval_number(src),
+            Backend::Local(page) => page
+                .run_script(src)
+                .map(|value| value.to_number())
+                .map_err(|e| e),
+        }
+    }
+
+    pub(crate) fn eval_string(&mut self, src: &str) -> Result<String, String> {
+        match self {
+            Backend::Remote(page) => page.eval_string(src),
+            Backend::Local(page) => page
+                .run_script(src)
+                .map(|value| value.to_string())
+                .map_err(|e| e),
+        }
+    }
+
+    /// Dispatch a DOM event to a node, then repaint.
+    pub(crate) fn dispatch(&mut self, node: u32, event: &str) {
+        match self {
+            Backend::Remote(page) => page.dispatch(node, event),
+            Backend::Local(page) => {
+                page.dispatch(node, event);
+                page.render();
+            }
+        }
+    }
+
+    /// Follow the link at a viewport point.
+    ///
+    /// A local page repaints only when a handler changed the document: a click
+    /// on static content needs no frame.
+    pub(crate) fn click(&mut self, x: f32, y: f32) -> Option<LinkInfo> {
+        match self {
+            Backend::Remote(page) => page.click(x, y),
+            Backend::Local(page) => {
+                let before = page.dom_signature();
+                let url = page.click_at(x, y);
+                if page.dom_signature() != before {
+                    page.render();
+                }
+                let no_referrer = page.take_link_noreferrer();
+                let target = page.take_link_target();
+                url.map(|url| LinkInfo::new(url, no_referrer, target))
+            }
+        }
+    }
+
+    /// Resolve the link a new-tab click would open, without following it.
+    pub(crate) fn click_in_new_tab(&mut self, x: f32, y: f32) -> Option<LinkInfo> {
+        match self {
+            Backend::Remote(page) => page.click_in_new_tab(x, y),
+            Backend::Local(page) => page
+                .link_at(x, y)
+                .map(|link| LinkInfo::new(link.url, link.no_referrer, link.target)),
+        }
+    }
+
+    /// Move the pointer: whether the page repainted, and the link under it.
+    pub(crate) fn pointer(&mut self, x: f32, y: f32) -> PointerResult {
+        match self {
+            Backend::Remote(page) => page.pointer(x, y),
+            Backend::Local(page) => {
+                let changed = page.set_hover_at(x, y);
+                let link = page
+                    .link_at(x, y)
+                    .map(|link| LinkInfo::new(link.url, link.no_referrer, link.target));
+                PointerResult { changed, link }
+            }
+        }
+    }
+
+    /// Deliver one key to the focused element, repainting when the document
+    /// changed. Answers whether a text control took it.
+    pub(crate) fn key(&mut self, key: &str) -> bool {
+        match self {
+            Backend::Remote(page) => page.key(key),
+            Backend::Local(page) => {
+                let before = page.dom_signature();
+                let consumed = page.key(key);
+                if page.dom_signature() != before {
+                    page.render();
+                }
+                consumed
+            }
+        }
+    }
+
+    /// Scroll the isolated frame under a viewport point.
+    pub(crate) fn scroll_child(&mut self, x: f32, y: f32, dy: f32) -> bool {
+        match self {
+            Backend::Remote(page) => page.scroll_child(x, y, dy),
+            Backend::Local(_) => false,
+        }
+    }
+
+    /// Set the viewport and, when it really changed, repaint.
+    ///
+    /// `device_scale` is the host's pixel ratio. Only the local engine keeps it,
+    /// because it rasterizes here; a renderer's scale is fixed by its protocol.
+    pub(crate) fn resize(&mut self, width: u32, height: u32, device_scale: f32) {
+        match self {
+            Backend::Remote(page) => page.resize(width, height),
+            Backend::Local(page) => {
+                let viewport = Viewport {
+                    width: width as f32,
+                    height: height as f32,
+                };
+                // macOS reports 2 on a Retina display, 1 elsewhere; anything
+                // else is a host mistake and falls back to 1.
+                let scale = if device_scale.is_finite() && (1.0..=3.0).contains(&device_scale) {
+                    device_scale
+                } else {
+                    1.0
+                };
+                if page.viewport() != viewport || page.device_scale() != scale {
+                    page.set_viewport(viewport);
+                    page.set_device_scale(scale);
+                    page.render();
+                }
+            }
+        }
+    }
+
+    /// Set the vertical scroll offset and pick up the frame it produced.
+    pub(crate) fn set_scroll(&mut self, y: f32) {
+        match self {
+            Backend::Remote(page) => page.scroll_to(y),
+            // Fast path: re-translate and re-rasterize the cached layout instead
+            // of re-running style and layout for every wheel event.
+            Backend::Local(page) => {
+                page.scroll_to(y);
+            }
+        }
+    }
+
+    /// Re-run the pipeline from the current DOM.
+    pub(crate) fn render(&mut self) {
+        match self {
+            Backend::Remote(page) => page.render(),
+            Backend::Local(page) => {
+                page.render();
+            }
+        }
+    }
+
+    /// Tell the page which colour scheme the host uses.
+    pub(crate) fn set_color_scheme(&mut self, dark: bool) -> Result<(), String> {
+        match self {
+            Backend::Remote(page) => page.set_color_scheme(dark),
+            Backend::Local(page) => {
+                page.set_prefers_dark(dark);
+                page.render();
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn has_animations(&self) -> bool {
+        match self {
+            Backend::Remote(page) => page.has_animations(),
+            Backend::Local(page) => page.has_animations(),
+        }
+    }
+
+    pub(crate) fn scroll_y(&self) -> f32 {
+        match self {
+            Backend::Remote(page) => page.scroll_y(),
+            Backend::Local(page) => page.scroll_y(),
+        }
+    }
+
+    pub(crate) fn content_height(&self) -> f32 {
+        match self {
+            Backend::Remote(page) => page.content_height(),
+            Backend::Local(page) => page.content_height(),
+        }
+    }
+
+    /// Fetch a document and load it.
+    ///
+    /// `prefers_dark` is only read by the local engine, which takes the
+    /// host's scheme when the page is built; a renderer keeps its own copy,
+    /// set through [`Self::set_color_scheme`].
+    pub(crate) fn load_url(
+        &mut self,
+        url: &str,
+        referrer_policy: Option<ReferrerPolicy>,
+        prefers_dark: bool,
+    ) -> Result<(), String> {
+        match self {
+            Backend::Remote(page) => page.load_url_with_referrer_policy(url, referrer_policy),
+            Backend::Local(page) => {
+                let viewport = page.viewport();
+                let scale = page.device_scale();
+                // In process the document is fetched by a transport with no
+                // identity: it carries no `Referer` at all, so a navigation's
+                // policy has nothing to suppress here. Only the out-of-process
+                // browser has a document to refer to.
+                let _ = referrer_policy;
+                let fetcher = swiftforge_net::UreqFetcher::new();
+                let (mut next, report) = swiftforge_page::navigate(&fetcher, url, viewport)
+                    .map_err(|e| e.to_string())?;
+                // A failed subresource is reported, not fatal: the document
+                // itself loaded.
+                if let Some(first) = report.failed.into_iter().next() {
+                    set_error(&format!("subresource error: {first}"));
+                }
+                next.set_prefers_dark(prefers_dark);
+                next.set_device_scale(scale);
+                **page = next;
+                Ok(())
+            }
+        }
+    }
+
+    /// Load the document the browser already read from a file.
+    pub(crate) fn load_document(
+        &mut self,
+        url: &str,
+        html: &str,
+        prefers_dark: bool,
+    ) -> Result<(), String> {
+        match self {
+            Backend::Remote(page) => page.load(url, html.as_bytes()),
+            Backend::Local(page) => {
+                let viewport = page.viewport();
+                let scale = page.device_scale();
+                let mut next = InteractivePage::new(html, viewport);
+                next.set_prefers_dark(prefers_dark);
+                // A new document keeps the display's pixel ratio: it is
+                // rasterized at the same resolution as the one it replaces.
+                next.set_device_scale(scale);
+                let errors = next.run_inline_scripts();
+                if let Some(first) = errors.into_iter().next() {
+                    set_error(&format!("script error: {first}"));
+                }
+                next.render();
+                **page = next;
+                Ok(())
+            }
+        }
+    }
+
+    /// The prompts the document raised and the shell has not shown yet. A local
+    /// page asks through its own host, so it has none waiting here.
+    pub(crate) fn take_permissions(&mut self) -> Vec<PermissionPrompt> {
+        match self {
+            Backend::Remote(page) => page.take_permissions(),
+            Backend::Local(_) => Vec::new(),
+        }
+    }
+
+    /// The user's answer for `request_id`. Answers false when no prompt with
+    /// that id waits.
+    pub(crate) fn answer_permission(
+        &mut self,
+        request_id: u64,
+        granted: bool,
+        payload: Option<&str>,
+    ) -> bool {
+        match self {
+            Backend::Remote(page) => page.answer_permission(request_id, granted, payload),
+            Backend::Local(page) => {
+                swiftforge_page::permissions::resolve_host_answer(page, request_id, granted, payload)
+            }
+        }
+    }
+}

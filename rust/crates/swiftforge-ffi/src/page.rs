@@ -8,8 +8,6 @@
 use std::ffi::{c_char, CStr, CString};
 use std::ptr;
 
-use swiftforge_ipc::LinkInfo;
-
 use crate::navigation::{load_file, load_http};
 use crate::{
     err, ok, on_owner_thread, set_error, wrong_thread, SFEngine, SFNavigation, SFPage, SFStatus,
@@ -28,13 +26,7 @@ pub extern "C" fn sf_page_width(page: *mut SFPage) -> u32 {
         return 0;
     }
     let page = unsafe { &*page };
-    if let Some(renderer) = &page.remote {
-        return renderer.pixels().map(|(_, w, _)| w).unwrap_or(0);
-    }
-    page.page
-        .as_ref()
-        .and_then(|p| p.canvas().map(|c| c.width as u32))
-        .unwrap_or(0)
+    page.backend.as_ref().map_or(0, |backend| backend.width())
 }
 
 #[no_mangle]
@@ -47,13 +39,7 @@ pub extern "C" fn sf_page_height(page: *mut SFPage) -> u32 {
         return 0;
     }
     let page = unsafe { &*page };
-    if let Some(renderer) = &page.remote {
-        return renderer.pixels().map(|(_, _, h)| h).unwrap_or(0);
-    }
-    page.page
-        .as_ref()
-        .and_then(|p| p.canvas().map(|c| c.height as u32))
-        .unwrap_or(0)
+    page.backend.as_ref().map_or(0, |backend| backend.height())
 }
 
 /// Copy the rendered RGBA pixels into `out` (must be width*height*4 bytes).
@@ -72,22 +58,12 @@ pub extern "C" fn sf_page_copy_pixels(
         return 0;
     }
     let page = unsafe { &*page };
-    if let Some(renderer) = &page.remote {
-        let Some((pixels, _, _)) = renderer.pixels() else {
-            return 0;
-        };
-        let n = pixels.len().min(out_len);
-        unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), out, n) };
-        return n;
-    }
-    if let Some(ip) = &page.page {
-        if let Some(c) = ip.canvas() {
-            let n = c.pixels.len().min(out_len);
-            unsafe { std::ptr::copy_nonoverlapping(c.pixels.as_ptr(), out, n) };
-            return n;
-        }
-    }
-    0
+    let Some((pixels, _, _)) = page.backend.as_ref().and_then(|backend| backend.pixels()) else {
+        return 0;
+    };
+    let n = pixels.len().min(out_len);
+    unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), out, n) };
+    n
 }
 
 #[no_mangle]
@@ -99,11 +75,8 @@ pub extern "C" fn sf_page_node_count(page: *mut SFPage) -> usize {
         wrong_thread("sf_page_node_count");
         return 0;
     }
-    let page = unsafe { &mut *page };
-    if let Some(renderer) = &mut page.remote {
-        return renderer.node_count();
-    }
-    page.page.as_ref().map(|p| p.node_count()).unwrap_or(0)
+    let page = unsafe { &*page };
+    page.backend.as_ref().map_or(0, |backend| backend.node_count())
 }
 
 #[no_mangle]
@@ -115,11 +88,10 @@ pub extern "C" fn sf_page_display_items(page: *mut SFPage) -> usize {
         wrong_thread("sf_page_display_items");
         return 0;
     }
-    let page = unsafe { &mut *page };
-    if let Some(renderer) = &mut page.remote {
-        return renderer.display_items();
-    }
-    page.page.as_ref().map(|p| p.display_items()).unwrap_or(0)
+    let page = unsafe { &*page };
+    page.backend
+        .as_ref()
+        .map_or(0, |backend| backend.display_items())
 }
 
 /// Poll engine events. M1: no events yet; present for ABI stability.
@@ -283,13 +255,11 @@ pub extern "C" fn sf_page_crash_reason(page: *mut SFPage) -> *const c_char {
         wrong_thread("sf_page_crash_reason");
         return ptr::null();
     }
-    let reason = {
-        let page = unsafe { &*page };
-        page.remote
-            .as_ref()
-            .and_then(|remote| remote.crash_reason())
-            .map(str::to_string)
-    };
+    let reason = unsafe { &*page }
+        .backend
+        .as_ref()
+        .and_then(|backend| backend.crash_reason())
+        .map(str::to_string);
     borrowed_c_string(reason)
 }
 
@@ -314,10 +284,9 @@ pub extern "C" fn sf_page_poll_idle(page: *mut SFPage) -> bool {
         return false;
     }
     let page = unsafe { &mut *page };
-    match &mut page.remote {
-        Some(renderer) => renderer.poll_idle(),
-        None => false,
-    }
+    page.backend
+        .as_mut()
+        .map_or(false, |backend| backend.poll_idle())
 }
 
 /// The renderer process this page lives in, or 0 when it has none: a local
@@ -333,9 +302,9 @@ pub extern "C" fn sf_page_renderer_pid(page: *mut SFPage) -> u32 {
         return 0;
     }
     unsafe { &*page }
-        .remote
+        .backend
         .as_ref()
-        .map_or(0, |renderer| renderer.pid())
+        .map_or(0, |backend| backend.pid())
 }
 
 /// Reload the current history entry.
@@ -391,17 +360,11 @@ pub extern "C" fn sf_page_title(page: *mut SFPage) -> *const c_char {
         wrong_thread("sf_page_title");
         return ptr::null();
     }
-    let title = {
-        let page = unsafe { &mut *page };
-        match &mut page.remote {
-            Some(renderer) => renderer.eval_string("document.title").unwrap_or_default(),
-            None => page
-                .page
-                .as_ref()
-                .map(|p| p.dom().borrow().title())
-                .unwrap_or_default(),
-        }
-    };
+    let title = unsafe { &mut *page }
+        .backend
+        .as_mut()
+        .map(|backend| backend.title())
+        .unwrap_or_default();
     BUF.with(|slot| {
         *slot.borrow_mut() = CString::new(title).ok();
         slot.borrow()
@@ -426,18 +389,12 @@ pub extern "C" fn sf_page_text_runs_json(page: *mut SFPage) -> *const c_char {
         wrong_thread("sf_page_text_runs_json");
         return ptr::null();
     }
-    let json = {
-        let page = unsafe { &*page };
-        match &page.remote {
-            Some(renderer) => match renderer.text_runs_json() {
-                Some(json) => json,
-                None => return ptr::null(),
-            },
-            None => match &page.page {
-                Some(p) => p.text_runs_json(),
-                None => return ptr::null(),
-            },
-        }
+    let Some(json) = unsafe { &*page }
+        .backend
+        .as_ref()
+        .and_then(|backend| backend.text_runs_json())
+    else {
+        return ptr::null();
     };
     BUF.with(|b| {
         *b.borrow_mut() = CString::new(json).ok();
@@ -463,16 +420,11 @@ pub extern "C" fn sf_page_dispatch_event(
         Err(_) => return err(SF_ERR_INVALID_UTF8, "type not utf-8"),
     };
     let page = unsafe { &mut *page };
-    if let Some(renderer) = &mut page.remote {
-        renderer.dispatch(node_id, ty);
-        // A handler that asks for a device must reach the shell now.
-        page.pump_permission_prompts();
-        return ok();
+    if let Some(backend) = page.backend.as_mut() {
+        backend.dispatch(node_id, ty);
     }
-    if let Some(ip) = &mut page.page {
-        ip.dispatch(node_id, ty);
-        ip.render();
-    }
+    // A handler that asks for a device must reach the shell now.
+    page.pump_permission_prompts();
     ok()
 }
 
@@ -523,31 +475,13 @@ fn click_into(
         return false;
     }
     let page = unsafe { &mut *page };
-    let found = if let Some(renderer) = &mut page.remote {
+    let found = page.backend.as_mut().and_then(|backend| {
         if new_tab {
-            renderer.click_in_new_tab(x, y)
+            backend.click_in_new_tab(x, y)
         } else {
-            renderer.click(x, y)
+            backend.click(x, y)
         }
-    } else if let Some(ip) = &mut page.page {
-        if new_tab {
-            ip.link_at(x, y)
-                .map(|link| LinkInfo::new(link.url, link.no_referrer, link.target))
-        } else {
-            let before = ip.dom_signature();
-            let url = ip.click_at(x, y);
-            // Only pay for a full re-render when a click handler actually
-            // changed the document; clicks on static content need no repaint.
-            if ip.dom_signature() != before {
-                ip.render();
-            }
-            let no_referrer = ip.take_link_noreferrer();
-            let link_target = ip.take_link_target();
-            url.map(|url| LinkInfo::new(url, no_referrer, link_target))
-        }
-    } else {
-        None
-    };
+    });
     let Some(link) = found else {
         return false;
     };
@@ -631,17 +565,12 @@ pub extern "C" fn sf_page_pointer(
         return false;
     }
     let page = unsafe { &mut *page };
-    let (changed, link) = if let Some(renderer) = &mut page.remote {
-        let pointer = renderer.pointer(x, y);
-        (pointer.changed, pointer.link)
-    } else if let Some(ip) = &mut page.page {
-        let changed = ip.set_hover_at(x, y);
-        let link = ip
-            .link_at(x, y)
-            .map(|link| LinkInfo::new(link.url, link.no_referrer, link.target));
-        (changed, link)
-    } else {
-        (false, None)
+    let (changed, link) = match page.backend.as_mut() {
+        Some(backend) => {
+            let pointer = backend.pointer(x, y);
+            (pointer.changed, pointer.link)
+        }
+        None => (false, None),
     };
     if out.is_null() {
         return changed;
@@ -685,24 +614,15 @@ pub extern "C" fn sf_page_eval(page: *mut SFPage, utf8_src: *const c_char) -> SF
         Err(_) => return err(SF_ERR_INVALID_UTF8, "source not utf-8"),
     };
     let page = unsafe { &mut *page };
-    if let Some(renderer) = &mut page.remote {
-        let status = match renderer.eval(src) {
-            Ok(()) => ok(),
-            Err(e) => err(SF_ERR_INTERNAL, &e),
-        };
-        page.pump_permission_prompts();
-        return status;
-    }
-    if let Some(ip) = &mut page.page {
-        match ip.run_script(src) {
-            Ok(_) => {
-                ip.render();
-                ok()
-            }
-            Err(e) => err(SF_ERR_INTERNAL, &e),
-        }
-    } else {
-        err(SF_ERR_INVALID_HANDLE, "no page loaded")
+    let result = match page.backend.as_mut() {
+        Some(backend) => backend.eval(src),
+        None => return err(SF_ERR_INVALID_HANDLE, "no page loaded"),
+    };
+    // A prompt the script raised must reach the shell now, on either side.
+    page.pump_permission_prompts();
+    match result {
+        Ok(()) => ok(),
+        Err(e) => err(SF_ERR_INTERNAL, &e),
     }
 }
 
@@ -722,25 +642,15 @@ pub extern "C" fn sf_page_eval_number(page: *mut SFPage, utf8_src: *const c_char
         Err(_) => return 0.0,
     };
     let page = unsafe { &mut *page };
-    if let Some(renderer) = &mut page.remote {
-        return match renderer.eval_number(src) {
+    match page.backend.as_mut() {
+        Some(backend) => match backend.eval_number(src) {
             Ok(n) => n,
             Err(e) => {
                 set_error(&e);
                 0.0
             }
-        };
-    }
-    if let Some(ip) = &mut page.page {
-        match ip.run_script(src) {
-            Ok(v) => v.to_number(),
-            Err(e) => {
-                set_error(&e);
-                0.0
-            }
-        }
-    } else {
-        0.0
+        },
+        None => 0.0,
     }
 }
 
@@ -762,34 +672,20 @@ pub extern "C" fn sf_page_eval_string(page: *mut SFPage, utf8_src: *const c_char
         Err(_) => return ptr::null(),
     };
     let page = unsafe { &mut *page };
-    if page.remote.is_some() {
-        // Run first, then hand any prompt the script raised to the shell, before
-        // the answer string is copied out of the page.
-        let out = match page.remote.as_mut() {
-            Some(renderer) => match renderer.eval_string(src) {
-                Ok(text) => text,
-                Err(e) => {
-                    set_error(&e);
-                    String::new()
-                }
-            },
-            None => String::new(),
-        };
-        page.pump_permission_prompts();
-        return BUF.with(|b| {
-            *b.borrow_mut() = CString::new(out).ok();
-            b.borrow().as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null())
-        });
-    }
-    // Only a page without a renderer reaches here: the remote path returned
-    // above, after handing the shell any prompt the script raised.
-    let out = match &mut page.page {
-        Some(ip) => match ip.run_script(src) {
-            Ok(v) => v.to_string(),
-            Err(e) => { set_error(&e); String::new() }
-        },
-        None => String::new(),
-    };
+    let out = page
+        .backend
+        .as_mut()
+        .and_then(|backend| match backend.eval_string(src) {
+            Ok(text) => Some(text),
+            Err(e) => {
+                set_error(&e);
+                None
+            }
+        })
+        .unwrap_or_default();
+    // Hand any prompt the script raised to the shell before the answer string
+    // is copied out of the page.
+    page.pump_permission_prompts();
     BUF.with(|b| {
         *b.borrow_mut() = CString::new(out).ok();
         b.borrow().as_ref().map(|c| c.as_ptr()).unwrap_or(ptr::null())

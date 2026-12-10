@@ -19,9 +19,6 @@
 use std::ffi::{c_char, CStr, CString};
 use std::ptr;
 
-use swiftforge_page::a11y::AccessibilityTree;
-use swiftforge_product::find::Find;
-
 use crate::{
     err, ok, on_owner_thread, wrong_thread, SFPage, SFStatus, SF_ERR_INTERNAL,
     SF_ERR_INVALID_HANDLE, SF_ERR_INVALID_UTF8, SF_ERR_IO,
@@ -58,15 +55,12 @@ pub extern "C" fn sf_page_accessibility_json(
     }
     unsafe { *out_json = ptr::null_mut() };
     let page = unsafe { &mut *page };
-    let json = if let Some(renderer) = &mut page.remote {
-        match renderer.accessibility_json() {
-            Ok(json) => json,
-            Err(e) => return err(SF_ERR_IO, &e),
-        }
-    } else if let Some(in_process) = &page.page {
-        AccessibilityTree::of(in_process).to_json()
-    } else {
+    let Some(backend) = page.backend.as_mut() else {
         return err(SF_ERR_INVALID_HANDLE, "no page loaded");
+    };
+    let json = match backend.accessibility_json() {
+        Ok(json) => json,
+        Err(e) => return err(SF_ERR_IO, &e),
     };
     hand_over(json, out_json, "the accessibility tree")
 }
@@ -98,15 +92,12 @@ pub extern "C" fn sf_page_find_json(
         Err(_) => return err(SF_ERR_INVALID_UTF8, "query not utf-8"),
     };
     let page = unsafe { &mut *page };
-    let json = if let Some(renderer) = &mut page.remote {
-        match renderer.find_json(query) {
-            Ok(json) => json,
-            Err(e) => return err(SF_ERR_IO, &e),
-        }
-    } else if let Some(in_process) = &page.page {
-        Find::of(in_process, query).to_json()
-    } else {
+    let Some(backend) = page.backend.as_mut() else {
         return err(SF_ERR_INVALID_HANDLE, "no page loaded");
+    };
+    let json = match backend.find_json(query) {
+        Ok(json) => json,
+        Err(e) => return err(SF_ERR_IO, &e),
     };
     hand_over(json, out_json, "the find result")
 }

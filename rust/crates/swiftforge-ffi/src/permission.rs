@@ -16,6 +16,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 
 use swiftforge_page::permissions::{self, PermissionDecision, PermissionHost, PermissionRequest};
 
+use crate::backend::Backend;
 use crate::{
     err, ok, on_owner_thread, wrong_thread, SFPage, SFStatus, SF_ERR_INVALID_ARG,
     SF_ERR_INVALID_HANDLE, SF_ERR_UNIMPLEMENTED,
@@ -112,7 +113,7 @@ pub extern "C" fn sf_page_set_permission_handler(
         return wrong_thread("sf_page_set_permission_handler");
     }
     let page = unsafe { &mut *page };
-    if page.remote.is_some() {
+    if page.backend.as_ref().is_some_and(Backend::is_remote) {
         // A renderer page asks its questions in its own process (ADR 0010). The
         // prompt crosses the protocol as a message, so this side only keeps the
         // callback and shows whatever the renderer already raised.
@@ -121,21 +122,22 @@ pub extern "C" fn sf_page_set_permission_handler(
         return ok();
     }
     page.permission_handler = None;
-    let Some(in_process) = page.page.as_ref() else {
+    // The local engine asks inside this process, so it gets a host that carries
+    // the callback; the pointer stays valid for as long as a prompt can name it.
+    let page_ptr = page as *mut SFPage;
+    let Some(Backend::Local(engine)) = &mut page.backend else {
         return err(SF_ERR_UNIMPLEMENTED, "this page has no engine");
     };
     match handler {
         Some(handler) => permissions::set_host(
-            in_process,
+            engine,
             std::rc::Rc::new(CallbackHost {
                 handler,
                 user_data,
-                // The handler lives in this page's own state, so the pointer is
-                // valid for as long as a prompt can name it.
-                page: page as *const SFPage as *mut SFPage,
+                page: page_ptr,
             }),
         ),
-        None => permissions::clear_host(in_process),
+        None => permissions::clear_host(engine),
     }
     ok()
 }
@@ -166,22 +168,10 @@ pub extern "C" fn sf_page_resolve_permission(
             Err(_) => return err(SF_ERR_INVALID_ARG, "payload not utf-8"),
         }
     };
-    if let Some(renderer) = page.remote.as_mut() {
-        // The answer is a message to the renderer, which settles the prompt on
-        // its own page; the page's callbacks then run at its next task.
-        return if renderer.answer_permission(request_id, granted, payload) {
-            ok()
-        } else {
-            err(
-                SF_ERR_INVALID_ARG,
-                "no permission request with that id waits on this page",
-            )
-        };
-    }
-    let Some(in_process) = page.page.as_ref() else {
+    let Some(backend) = page.backend.as_mut() else {
         return err(SF_ERR_UNIMPLEMENTED, "this page has no engine");
     };
-    if permissions::resolve_host_answer(in_process, request_id, granted, payload) {
+    if backend.answer_permission(request_id, granted, payload) {
         ok()
     } else {
         err(

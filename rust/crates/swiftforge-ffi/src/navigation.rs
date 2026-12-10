@@ -7,10 +7,9 @@
 use std::ffi::{c_char, CStr};
 use std::ptr;
 
-use swiftforge_page::{InteractivePage, Viewport};
-
+use crate::backend::Backend;
 use crate::{
-    err, ok, on_owner_thread, set_error, wrong_thread, Source, SFEngine, SFPage, SFStatus,
+    err, ok, on_owner_thread, wrong_thread, Source, SFEngine, SFPage, SFStatus,
     SF_ERR_INVALID_ARG, SF_ERR_INVALID_HANDLE, SF_ERR_INVALID_UTF8, SF_ERR_IO, SF_ERR_UNIMPLEMENTED,
 };
 
@@ -99,43 +98,12 @@ pub(crate) fn load_http(
     if let Some(failure) = &page.failure {
         return err(SF_ERR_IO, failure);
     }
-    if let Some(renderer) = &mut page.remote {
-        return match renderer.load_url_with_referrer_policy(url, referrer_policy) {
-            Ok(()) => {
-                page.source = Some(Source::Url(url.to_string()));
-                page.commit_history(url);
-                ok()
-            }
-            Err(e) => err(SF_ERR_IO, &e),
-        };
-    }
-    // The document viewport is in CSS pixels, while the canvas is in device
-    // pixels (see `sf_page_set_viewport`), so the canvas cannot size it.
-    let vp = page
-        .page
-        .as_ref()
-        .map(|p| p.viewport())
-        .unwrap_or(Viewport {
-            width: 1280.0,
-            height: 800.0,
-        });
-    // In process the document is fetched by a transport with no identity: it
-    // carries no `Referer` at all, so a navigation's policy has nothing to
-    // suppress here. Only the out-of-process browser has a document to refer to.
-    let _ = referrer_policy;
-    // A new document keeps the display's pixel ratio: it is rasterized at the
-    // same resolution as the one it replaces.
-    let scale = page.page.as_ref().map(|p| p.device_scale()).unwrap_or(1.0);
-    let fetcher = swiftforge_net::UreqFetcher::new();
-    match swiftforge_page::navigate(&fetcher, url, vp) {
-        Ok((mut ip, report)) => {
-            if let Some(first) = report.failed.into_iter().next() {
-                set_error(&format!("subresource error: {first}"));
-            }
-            ip.set_prefers_dark(page.prefers_dark);
-            ip.set_device_scale(scale);
-            page.page = Some(ip);
+    let prefers_dark = page.prefers_dark;
+    let result = Backend::for_load(&mut page.backend).load_url(url, referrer_policy, prefers_dark);
+    match result {
+        Ok(()) => {
             page.source = Some(Source::Url(url.to_string()));
+            page.commit_history(url);
             ok()
         }
         Err(e) => err(SF_ERR_IO, &e),
@@ -176,40 +144,16 @@ pub(crate) fn load_file(page: &mut SFPage, path: &str) -> SFStatus {
     // History keeps URLs, so an entry the embedder reads back is one it can show
     // as it stands.
     let url = format!("file://{path}");
-    if let Some(renderer) = &mut page.remote {
-        return match renderer.load(&url, html.as_bytes()) {
-            Ok(()) => {
-                page.source = Some(Source::Html(html));
-                page.commit_history(&url);
-                ok()
-            }
-            Err(e) => err(SF_ERR_IO, &e),
-        };
+    let prefers_dark = page.prefers_dark;
+    let result = Backend::for_load(&mut page.backend).load_document(&url, &html, prefers_dark);
+    match result {
+        Ok(()) => {
+            page.source = Some(Source::Html(html));
+            page.commit_history(&url);
+            ok()
+        }
+        Err(e) => err(SF_ERR_IO, &e),
     }
-    // The document viewport is in CSS pixels, while the canvas is in device
-    // pixels (see `sf_page_set_viewport`), so the canvas cannot size it.
-    let vp = page
-        .page
-        .as_ref()
-        .map(|p| p.viewport())
-        .unwrap_or(Viewport {
-            width: 1280.0,
-            height: 800.0,
-        });
-    let scale = page.page.as_ref().map(|p| p.device_scale()).unwrap_or(1.0);
-    let mut ip = InteractivePage::new(&html, vp);
-    ip.set_prefers_dark(page.prefers_dark);
-    ip.set_device_scale(scale);
-    // Execute inline scripts, then render.
-    let errors = ip.run_inline_scripts();
-    if let Some(first) = errors.into_iter().next() {
-        set_error(&format!("script error: {first}"));
-    }
-    ip.render();
-    page.page = Some(ip);
-    page.source = Some(Source::Html(html));
-    page.commit_history(&url);
-    ok()
 }
 
 /// Whether this page renders in a separate process (ADR 0010). Lets the shell
@@ -223,7 +167,10 @@ pub extern "C" fn sf_page_is_remote(page: *mut SFPage) -> bool {
         wrong_thread("sf_page_is_remote");
         return false;
     }
-    unsafe { &*page }.remote.is_some()
+    unsafe { &*page }
+        .backend
+        .as_ref()
+        .is_some_and(|backend| backend.is_remote())
 }
 
 /// Turn out-of-process cross-site frames on (ADR 0010). Applies to documents
@@ -241,15 +188,13 @@ pub extern "C" fn sf_page_set_frame_isolation(page: *mut SFPage, enabled: bool) 
         return wrong_thread("sf_page_set_frame_isolation");
     }
     let page = unsafe { &mut *page };
-    match &mut page.remote {
-        Some(renderer) => {
-            renderer.set_frame_isolation(enabled);
-            ok()
-        }
-        None => err(
-            SF_ERR_UNIMPLEMENTED,
-            "frame isolation needs the out-of-process renderer",
-        ),
+    let Some(backend) = page.backend.as_mut() else {
+        return err(SF_ERR_UNIMPLEMENTED, "frame isolation needs the out-of-process renderer");
+    };
+    if backend.set_frame_isolation(enabled) {
+        ok()
+    } else {
+        err(SF_ERR_UNIMPLEMENTED, "frame isolation needs the out-of-process renderer")
     }
 }
 
@@ -265,8 +210,8 @@ pub extern "C" fn sf_page_child_frames(page: *mut SFPage) -> usize {
         return 0;
     }
     unsafe { &*page }
-        .remote
+        .backend
         .as_ref()
-        .map_or(0, |renderer| renderer.child_frame_count())
+        .map_or(0, |backend| backend.child_frame_count())
 }
 
