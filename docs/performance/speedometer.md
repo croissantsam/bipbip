@@ -71,10 +71,9 @@ At M7 the full interactive harness could not run honestly: it needs **iframes**
 timed interactions), and **real async suspension** (the runner `await`s rAF and
 timers), and the engine had none of them then; the app.js bootstrap also needed
 a fuller DOM (document.location, node addEventListener, DOMContentLoaded).
-Those have since landed and the real harness now runs: 17 of the 20 suites do
-real work on the 2026-12-10 run, the two editor suites answer OK without doing
-any, `React-Stockcharts-SVG` fails, and no full score is claimed. See
-`docs/performance/speedometer-run.md`.
+Those have since landed and the real harness now runs: on the 2026-12-10 fifth
+run 14 of the 20 suites answer OK and 6 fail on an uncaught page error of their
+own, so no full score is claimed. See `docs/performance/speedometer-run.md`.
 
 ## Historical local baseline (pre-suite, M7)
 

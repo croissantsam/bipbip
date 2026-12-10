@@ -117,6 +117,11 @@ pub(crate) fn parse(source: &str, stage: Stage) -> Result<Parsed, String> {
             return Err(format!("unsupported statement: {stmt}"));
         };
         let dest = stmt[..eq].trim().to_string();
+        // `for (int i = 0; …)` carries an `=` whose left side is not a name.
+        // Report the whole statement, not that fragment as a target.
+        if !is_assignable_target(&dest) {
+            return Err(format!("unsupported statement: {stmt}"));
+        }
         let dest = dest
             .strip_prefix("gl_FragData[0]")
             .map(|_| "gl_FragColor")
@@ -214,6 +219,16 @@ fn assignment_at(stmt: &str) -> Option<usize> {
         return Some(i);
     }
     None
+}
+
+/// Whether the text before an `=` is one writable name: an identifier, with
+/// `.` members and `[` indexes. `for (int i` is not, and neither is `a + b`.
+fn is_assignable_target(text: &str) -> bool {
+    !text.is_empty()
+        && !text.contains(['(', ')', ' ', '\t', '+', '-', '*', '/', '='])
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '[' | ']'))
 }
 
 struct Parser<'a> {
@@ -329,6 +344,23 @@ impl<'a> Parser<'a> {
                 }
             }
             let name = String::from_utf8_lossy(&self.src[start..self.pos]).to_string();
+            // `aPos.xy` selects components of a vector. This subset has no
+            // swizzle, so the name is reported: reading it as the whole vector
+            // would paint a value the page never asked for.
+            if self.src.get(self.pos) == Some(&b'.') {
+                let mut end = self.pos + 1;
+                while let Some(d) = self.src.get(end).copied() {
+                    if d.is_ascii_alphanumeric() || d == b'_' {
+                        end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let member = String::from_utf8_lossy(&self.src[self.pos + 1..end]).to_string();
+                return Err(format!(
+                    "`{name}.{member}` selects components, which is not part of this subset"
+                ));
+            }
             if self.peek() == Some(b'(') {
                 self.pos += 1;
                 let mut args = Vec::new();

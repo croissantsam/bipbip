@@ -48,9 +48,10 @@ first.
 - `performance/speedometer.md` — the measurement protocol and the anti-cheating
   policy.
 - `performance/speedometer-run.md` — dated run reports, one section per pass.
-  That file is a log: the block under the title states the current state (17 of
-  20 suites doing real work, 2 editor false passes, 1 failure, 2026-12-10); the
-  later sections are history.
+  That file is a log: the block under the title states the current state (14 of
+  20 suites answer OK, 6 fail on an uncaught page error of their own,
+  2026-12-10, fifth run); the later sections are history. The 17-of-20 count in
+  the first 2026-12-10 section is known wrong and the block says why.
 
 ## Plans
 

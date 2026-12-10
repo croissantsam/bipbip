@@ -64,8 +64,9 @@ fn a_webgl_triangle_reaches_the_page_pixels() {
     assert!(report.failed.is_empty(), "the page loaded: {:?}", report.failed);
     let canvas = page.canvas().expect("canvas");
     let centre = pixel(canvas, 20, 20);
+    // `vec4(0.0, 0.5, 1.0, 1.0)` is green 128 and blue 255 in RGBA order.
     assert!(
-        (126..=130).contains(&centre[2]) && centre[3] == 255,
+        (126..=130).contains(&centre[1]) && centre[2] == 255 && centre[3] == 255,
         "the WebGL triangle reaches the page: {:?}",
         centre
     );
