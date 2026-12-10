@@ -1,6 +1,6 @@
 //! The dev tools DOM panel lists the page's elements in tree order.
 
-use swiftforge_page::devtools::dom_snapshot;
+use swiftforge_product::devtools::dom_snapshot;
 use swiftforge_page::{InteractivePage, Viewport};
 
 #[test]

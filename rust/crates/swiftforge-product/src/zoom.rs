@@ -6,7 +6,7 @@
 //! The host scales the raster it draws by the same factor. The engine keeps the
 //! factor and the unzoomed viewport, so `2x` then `1x` returns to where it was.
 
-use crate::{InteractivePage, Viewport};
+use swiftforge_page::{InteractivePage, Viewport};
 
 /// The zoom levels a page may take. Outside this range the page stops being
 /// usable, so a request is clamped rather than honoured.

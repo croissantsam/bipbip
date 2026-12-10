@@ -10,6 +10,12 @@
 //! always on; certificate errors are never silently ignored. HTTP/2 comes from
 //! the `http2` feature: the handshake offers `h2`, and a server that picks it
 //! is spoken to with [`Http2Client`] instead of the HTTP/1.1 transport.
+//!
+//! A `Content-Encoding: zstd` body is decoded by the engine (see
+//! [`encoding`]): ureq decodes gzip and brotli, and has no zstd feature. HTTP/3
+//! is an experiment behind the non-default `http3` feature: [`Http3Client`]
+//! speaks QUIC, and a request opts in with `FetchRequest::preferring_http3`.
+//! A request that does not opt in never opens a QUIC connection.
 
 mod cache;
 pub mod charset;
@@ -18,6 +24,7 @@ mod cookies;
 mod broker;
 pub mod disk_cache;
 pub mod download;
+mod encoding;
 mod fetcher;
 #[cfg(feature = "ureq")]
 mod fetcher_ureq;
@@ -25,6 +32,8 @@ mod file;
 pub mod hsts;
 #[cfg(feature = "http2")]
 mod http2;
+#[cfg(feature = "http3")]
+mod http3;
 mod mock;
 mod revalidate;
 mod response;
@@ -44,6 +53,8 @@ pub use file::FileFetcher;
 pub use hsts::{HstsFetcher, HstsStore};
 #[cfg(feature = "http2")]
 pub use http2::{HopResponse, Http2Client};
+#[cfg(feature = "http3")]
+pub use http3::Http3Client;
 pub use mock::MockFetcher;
 pub use revalidate::RevalidatingFetcher;
 pub use response::{Resource, Response};

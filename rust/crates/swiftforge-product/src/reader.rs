@@ -8,7 +8,7 @@
 
 use swiftforge_dom::{Document, NodeId, NodeKind};
 
-use crate::InteractivePage;
+use swiftforge_page::InteractivePage;
 
 /// The kind of an article block, so the reader view can style each one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

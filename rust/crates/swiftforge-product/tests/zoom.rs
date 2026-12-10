@@ -1,6 +1,6 @@
 //! Zoom shrinks the CSS viewport, so the page lays out at the new width.
 
-use swiftforge_page::zoom::Zoom;
+use swiftforge_product::zoom::Zoom;
 use swiftforge_page::{InteractivePage, Viewport};
 
 const GREEN: [u8; 3] = [0, 255, 0];

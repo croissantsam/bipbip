@@ -50,17 +50,11 @@ impl Context for WebContext {
         }
         let node = unwrap_node(object)?;
         let doc_key = unwrap_doc_key(object);
-        // Scroll methods exist on every element. The page's layout has no
-        // scroll position to move, so they act as no-ops, but a page calls them
-        // outright (`ref.current.scrollTo({top: 0})` on a route change) and a
-        // missing one is a crash, not a silent no-op.
-        if matches!(
-            key,
-            "scrollTo" | "scroll" | "scrollBy" | "scrollIntoView" | "scrollIntoViewIfNeeded"
-        ) {
-            return Some(Value::Function(Rc::new(Function::Native(Box::new(
-                |_i, _t, _a| Ok(Value::Undefined),
-            )))));
+        if !crate::dom::node_in_range(&self.dom_handle, doc_key, node) {
+            return None;
+        }
+        if let Some(noop) = crate::dom::scroll_noop(key) {
+            return Some(noop);
         }
 
         // An event handler IDL attribute (`el.onclick`) reads back the function
@@ -718,6 +712,17 @@ impl Context for WebContext {
     ) -> Option<swiftforge_js::Result<Value>> {
         let node = unwrap_node(this)?;
         let doc_key = unwrap_doc_key(this);
+        if !crate::dom::node_in_range(&self.dom_handle, doc_key, node) {
+            return None;
+        }
+
+        // `Element.removeAttributeNode` / `setAttributeNode`: the `Attr`
+        // calls that read the map `element.attributes` builds.
+        if let Some(done) =
+            crate::dom::attr_node::dispatch(&self.dom_handle, doc_key, node, method, &args)
+        {
+            return Some(done);
+        }
 
         // `document.createRange()` and `document.getSelection()`: the range is
         // built here (it reads the same DOM), and the selection is the one the
@@ -1010,14 +1015,6 @@ impl Context for WebContext {
                 .unwrap_or("")
                 .to_string();
             if tag == "input" && ty == "checkbox" {
-                let cur = dom
-                    .borrow()
-                    .node(node)
-                    .attributes()
-                    .get("checked")
-                    .is_some();
-                let now =
-                    !cur || dom.borrow().node(node).attributes().get("checked") == Some("true");
                 // real checkbox `checked` property vs attribute; track via attribute
                 let checked_attr = dom
                     .borrow()
@@ -1035,12 +1032,16 @@ impl Context for WebContext {
                         "false".into()
                     },
                 );
-                let _ = now;
-                let _ = cur;
             }
             return Some(Ok(Value::Undefined));
         }
         if method == "focus" || method == "blur" {
+            // `document.activeElement` and `document.hasFocus()` read this; a
+            // browser moves focus to the element the call names.
+            crate::dom::focus::set_focused(
+                doc_key,
+                if method == "focus" { Some(node) } else { None },
+            );
             return Some(Ok(Value::Undefined));
         }
 

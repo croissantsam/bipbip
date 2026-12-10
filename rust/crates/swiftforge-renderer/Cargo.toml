@@ -15,6 +15,7 @@ swiftforge-ipc = { path = "../swiftforge-ipc" }
 swiftforge-net = { path = "../swiftforge-net", default-features = false }
 swiftforge-origin = { path = "../swiftforge-origin" }
 swiftforge-page = { path = "../swiftforge-page" }
+swiftforge-product = { path = "../swiftforge-product" }
 swiftforge-render = { path = "../swiftforge-render" }
 url = "2"
 

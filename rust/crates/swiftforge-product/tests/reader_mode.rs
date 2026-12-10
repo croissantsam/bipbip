@@ -1,6 +1,6 @@
 //! Reader mode keeps the article and drops the page's chrome.
 
-use swiftforge_page::reader::{extract, BlockKind};
+use swiftforge_product::reader::{extract, BlockKind};
 use swiftforge_page::{InteractivePage, Viewport};
 
 const PAGE: &str = "<html><head><title>Silent spring</title></head><body>\

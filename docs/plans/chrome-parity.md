@@ -382,11 +382,11 @@ Tests de preuve :
 
 - `macos/SwiftForgeAppTests/HistoryStoreTests.swift::testAHistoryListsAPageOnceWithItsLastVisit` —
   deux visites du même URL, une entrée, date la plus récente.
-- `swiftforge-page/tests/find_in_page.rs::find_highlights_every_match_and_wraps` —
+- `swiftforge-product/tests/find_in_page.rs::find_highlights_every_match_and_wraps` —
   côté moteur ; l'UI appelle un `sf_page_find`, header et wrapper compris.
 - `macos/SwiftForgeAppTests/DownloadsTests.swift::testADownloadStartsAndReportsProgress`
   avec un `Fetcher` de test, et `testACancelledDownloadLeavesNoPartialFile`.
-- `swiftforge-page/tests/zoom.rs::a_zoomed_page_lays_out_at_the_new_viewport_width` —
+- `swiftforge-product/tests/zoom.rs::a_zoomed_page_lays_out_at_the_new_viewport_width` —
   le zoom change le layout, pas seulement les pixels.
 - `swiftforge-page/tests/console.rs::a_console_error_is_recorded_for_the_host` —
   ce que l'outil de développement lira.
@@ -492,11 +492,11 @@ ne passe pas n'est pas finie, même si le code est écrit.
 **Étape 15 — produit et outillage**
 
 - `swiftforge-webapi/tests/extensions.rs::a_content_script_sees_only_the_document_it_declares`.
-- `swiftforge-page/tests/devtools.rs::the_dom_snapshot_lists_nodes_in_tree_order`.
+- `swiftforge-product/tests/devtools.rs::the_dom_snapshot_lists_nodes_in_tree_order`.
 - `macos/SwiftForgeAppTests/SyncStoreTests.swift::testABookmarkChangedOnOneDeviceArrivesOnTheOther`.
-- `swiftforge-page/tests/print.rs::a_printed_page_becomes_a_pdf_with_its_heading_text`.
+- `swiftforge-product/tests/print.rs::a_printed_page_becomes_a_pdf_with_its_heading_text`.
 - `macos/SwiftForgeAppTests/AutofillTests.swift::testASavedPasswordFillsOnlyItsOwnOrigin`.
-- `swiftforge-page/tests/reader_mode.rs::reader_mode_keeps_the_article_text_and_drops_the_menu`.
+- `swiftforge-product/tests/reader_mode.rs::reader_mode_keeps_the_article_text_and_drops_the_menu`.
   (Vue d'historique, téléchargements, zoom et recherche dans la page ont leurs
 tests en 7c.)
 

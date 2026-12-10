@@ -79,6 +79,65 @@ impl CanvasSurface {
         self.pixmap.height()
     }
 
+    /// Fill WebGL's triangles: one colour per triangle, from the fragment
+    /// shader. `blend` is `gl.BLEND` — off replaces the pixel, as a GPU does
+    /// with the default blend state; `mask` is `gl.colorMask`, and a channel it
+    /// disables keeps the value it had before the draw.
+    pub(crate) fn paint_triangles(
+        &mut self,
+        tris: &[[[f32; 2]; 3]],
+        colour: [f32; 4],
+        blend: bool,
+        mask: [bool; 4],
+    ) {
+        let before = if mask != [true; 4] {
+            Some(self.pixmap.data().to_vec())
+        } else {
+            None
+        };
+        let Some(c) = tiny_skia::Color::from_rgba(
+            colour[0].clamp(0.0, 1.0),
+            colour[1].clamp(0.0, 1.0),
+            colour[2].clamp(0.0, 1.0),
+            colour[3].clamp(0.0, 1.0),
+        ) else {
+            return;
+        };
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(c);
+        paint.blend_mode = if blend {
+            BlendMode::SourceOver
+        } else {
+            BlendMode::Source
+        };
+        paint.anti_alias = true;
+        for tri in tris {
+            let mut pb = tiny_skia::PathBuilder::new();
+            pb.move_to(tri[0][0], tri[0][1]);
+            pb.line_to(tri[1][0], tri[1][1]);
+            pb.line_to(tri[2][0], tri[2][1]);
+            pb.close();
+            if let Some(path) = pb.finish() {
+                self.pixmap.fill_path(
+                    &path,
+                    &paint,
+                    tiny_skia::FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+        if let Some(before) = before {
+            let data = self.pixmap.data_mut();
+            for (i, byte) in data.iter_mut().enumerate() {
+                if !mask[i % 4] {
+                    *byte = before[i];
+                }
+            }
+        }
+        self.version += 1;
+    }
+
     /// `(width, height, version, straight RGBA)`. The display list paints
     /// straight alpha, so every pixel is demultiplied on the way out.
     pub(crate) fn snapshot(&self) -> (u32, u32, u64, Vec<u8>) {

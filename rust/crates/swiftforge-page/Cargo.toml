@@ -15,8 +15,6 @@ swiftforge-css = { path = "../swiftforge-css" }
 swiftforge-layout = { path = "../swiftforge-layout" }
 swiftforge-display = { path = "../swiftforge-display" }
 swiftforge-render = { path = "../swiftforge-render" }
-# Find in page measures a match with the shaper layout measured it with.
-swiftforge-text = { path = "../swiftforge-text" }
 swiftforge-js = { path = "../swiftforge-js" }
 swiftforge-webapi = { path = "../swiftforge-webapi" }
 swiftforge-net = { path = "../swiftforge-net", default-features = false }

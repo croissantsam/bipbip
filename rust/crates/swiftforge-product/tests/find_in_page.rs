@@ -4,7 +4,7 @@
 //! frame's text runs and each match carries the rectangle the glyphs occupy.
 //! `⌘G` goes to the next match and wraps to the first without losing the list.
 
-use swiftforge_page::find::Find;
+use swiftforge_product::find::Find;
 use swiftforge_page::{InteractivePage, Viewport};
 
 fn page(html: &str) -> InteractivePage {

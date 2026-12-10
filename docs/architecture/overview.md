@@ -72,14 +72,28 @@ Software rendering backend (Metal planned)
 
 ## Threading
 
-The engine is **thread-confined**: all FFI calls must occur on the thread that
+The engine is **thread-confined**: every FFI call must occur on the thread that
 created the engine. The shell funnels every call onto one serial thread
-(`EngineThread`, `swiftforge.engine`). This is documented as a precondition and
-not yet enforced; because a load occupies that thread synchronously and cannot be
-cancelled, the shell queues what arrives meanwhile (ADR 0041).
+(`EngineThread`, `swiftforge.engine`).
+
+This is **enforced**. Each handle records the thread id that created it, and
+every `sf_*` call compares that id with `std::thread::current().id()` before it
+reads or writes anything. A call from any other thread is refused with code `7`
+(`SF_ERR_WRONG_THREAD`) and changes nothing: a getter answers 0 or null, a setter
+returns the status, and `sf_page_destroy`/`sf_engine_destroy` free nothing, so a
+handle reached from the wrong thread leaks instead of being dropped off its own
+thread. The check is one id comparison; there is no lock and no allocation.
+
+The refusal message lives in a thread-local buffer, so `sf_engine_last_error()`
+must be read on the thread that made the refused call. The proof is
+`swiftforge-ffi/tests/threads.rs`.
+
+Because a load occupies that thread synchronously and cannot be cancelled, the
+shell queues what arrives meanwhile (ADR 0041).
 
 ## Status codes
 
 `SFStatus.code`: 0 ok, 1 invalid handle, 2 invalid utf-8, 3 unimplemented,
-4 internal, 5 IO. The last error message is retrievable via
+4 internal, 5 IO, 6 invalid arg, 7 wrong thread. The last error message is
+retrievable via
 `sf_engine_last_error()` and is valid until the next FFI call on the same thread.

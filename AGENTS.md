@@ -83,7 +83,8 @@ Cross-cutting test knobs:
 | `swiftforge-text` | Shaping/measurement abstraction; platform metrics via ADR 0011. |
 | `swiftforge-display` | Display list (paint order, stacking, clips). |
 | `swiftforge-render` | Software RGBA rasterizer, image cache. |
-| `swiftforge-page` | End-to-end pipeline, interaction, scrolling, navigation. `rust/crates/swiftforge-page/src/interactive.rs` is the main loop. |
+| `swiftforge-page` | End-to-end pipeline, interaction, scrolling, navigation. `rust/crates/swiftforge-page/src/interactive.rs` is the main loop; its methods live in `src/interactive/` (policy, scripts, events, frames, paint, images, svg). |
+| `swiftforge-product` | Browser product features built on the page API, not on the pipeline: `zoom`, `find` (find in page), `print` (PDF), `reader`, `devtools` (DOM snapshot). Depends on `swiftforge-page`; nothing in the pipeline may depend on it (ADR 0044). |
 | `swiftforge-net` | `Fetcher` trait, `MockFetcher`, `UreqFetcher`, cookies, cache. |
 | `swiftforge-origin` | Origin/site identity and normalization. |
 | `swiftforge-core` | Browser/Page lifecycle. |

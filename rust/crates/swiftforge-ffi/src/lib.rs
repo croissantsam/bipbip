@@ -13,6 +13,7 @@
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
+use std::thread::ThreadId;
 
 use swiftforge_core::{Browser, BrowserConfig, PageId};
 use swiftforge_page::{InteractivePage, Viewport};
@@ -37,6 +38,10 @@ pub struct SFEngine {
     /// Whether this engine may honor the in-process test escape. Development
     /// and test shells set it; a production binary leaves it false.
     allow_in_process: bool,
+    /// The thread that created this engine. Every `sf_*` call must arrive on
+    /// it: the handles below are `Rc`/`RefCell` state and a renderer pipe,
+    /// none of which is `Send`.
+    owner: ThreadId,
 }
 
 /// Opaque page handle. Owns the interactive page (DOM + JS + render).
@@ -62,6 +67,9 @@ pub struct SFPage {
     /// pointer it passed. An in-process page keeps its host in the page's own
     /// state instead, so this stays empty there.
     permission_handler: Option<(SFPermissionCallback, *mut c_void)>,
+    /// The thread that created the engine this page belongs to, copied at
+    /// `sf_page_create`. A call from any other thread is refused, not run.
+    owner: ThreadId,
 }
 
 /// Stored page source for re-rendering on resize.
@@ -83,6 +91,7 @@ const SF_ERR_UNIMPLEMENTED: i32 = 3;
 const SF_ERR_INTERNAL: i32 = 4;
 const SF_ERR_IO: i32 = 5;
 const SF_ERR_INVALID_ARG: i32 = 6;
+const SF_ERR_WRONG_THREAD: i32 = 7;
 
 thread_local! {
     static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
@@ -101,6 +110,30 @@ fn ok() -> SFStatus {
 fn err(code: i32, msg: &str) -> SFStatus {
     set_error(msg);
     SFStatus { code }
+}
+
+/// Whether the calling thread is the one that created the handle it wants to
+/// use. The engine is thread-confined (ADR 0041): its state is `Rc`/`RefCell`
+/// and its renderer link is a raw pipe, so a call from another thread would be
+/// undefined behaviour rather than a race the type system catches.
+fn on_owner_thread(owner: ThreadId) -> bool {
+    owner == std::thread::current().id()
+}
+
+/// Refuse a call that arrived on a thread that does not own the handle, and
+/// record why for `sf_engine_last_error`.
+///
+/// Nothing is touched: no field is read, no frame is rendered, and a destroy
+/// call that fails this check leaves its handle allocated. That leak is
+/// deliberate. Dropping an `Rc` or closing a pipe from a foreign thread is the
+/// undefined behaviour this guard exists to prevent, so a leak on a broken
+/// precondition is the safe answer; the shell calls on one serial thread and
+/// never reaches it.
+fn wrong_thread(what: &str) -> SFStatus {
+    err(
+        SF_ERR_WRONG_THREAD,
+        &format!("{what}: called from a thread that did not create the engine"),
+    )
 }
 
 /// Engine configuration passed from Swift. Strings are copied.
@@ -150,6 +183,7 @@ pub extern "C" fn sf_engine_create(config: *const SFEngineConfig) -> *mut SFEngi
     Box::into_raw(Box::new(SFEngine {
         browser,
         allow_in_process: false,
+        owner: std::thread::current().id(),
     }))
 }
 
@@ -158,16 +192,30 @@ pub extern "C" fn sf_engine_create(config: *const SFEngineConfig) -> *mut SFEngi
 /// a renderer. This is additive: it does not change `SFEngineConfig`'s layout.
 #[no_mangle]
 pub extern "C" fn sf_engine_set_in_process_allowed(engine: *mut SFEngine, allowed: bool) {
+    if engine.is_null() {
+        return;
+    }
+    if !on_owner_thread(unsafe { (*engine).owner }) {
+        wrong_thread("sf_engine_set_in_process_allowed");
+        return;
+    }
     if let Some(engine) = unsafe { engine.as_mut() } {
         engine.allow_in_process = allowed;
     }
 }
 
 #[no_mangle]
+/// Free an engine. A call from a thread other than the one that created it is
+/// refused with `SF_ERR_WRONG_THREAD` and frees nothing (see `wrong_thread`).
 pub extern "C" fn sf_engine_destroy(engine: *mut SFEngine) {
-    if !engine.is_null() {
-        drop(unsafe { Box::from_raw(engine) });
+    if engine.is_null() {
+        return;
     }
+    if !on_owner_thread(unsafe { (*engine).owner }) {
+        wrong_thread("sf_engine_destroy");
+        return;
+    }
+    drop(unsafe { Box::from_raw(engine) });
 }
 
 /// Free a string an `sf_*` call handed over and asked the caller to own:
@@ -175,6 +223,9 @@ pub extern "C" fn sf_engine_destroy(engine: *mut SFEngine) {
 /// no-op, so the shell can call it unconditionally.
 #[no_mangle]
 pub extern "C" fn sf_string_free(text: *mut c_char) {
+    // No handle, so no thread to compare: freeing a `CString` the engine handed
+    // over is safe from any thread, and a shell may free a result where it
+    // reads it.
     if !text.is_null() {
         drop(unsafe { CString::from_raw(text) });
     }
@@ -182,6 +233,9 @@ pub extern "C" fn sf_string_free(text: *mut c_char) {
 
 #[no_mangle]
 pub extern "C" fn sf_engine_last_error() -> *const c_char {
+    // Reads this thread's own message buffer, so it is safe from any thread;
+    // that is also why a cross-thread refusal must be read back on the thread
+    // that made the refused call.
     LAST_ERROR.with(|e| match &*e.borrow() {
         Some(s) => s.as_ptr(),
         None => ptr::null(),
@@ -234,6 +288,10 @@ pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
         set_error("null engine");
         return ptr::null_mut();
     }
+    if !on_owner_thread(unsafe { (*engine).owner }) {
+        wrong_thread("sf_page_create");
+        return ptr::null_mut();
+    }
     let engine = unsafe { &mut *engine };
     let id = engine.browser.create_page();
     // Production requires a renderer process. If it cannot start, the page is
@@ -264,13 +322,22 @@ pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
         failure,
         prefers_dark: false,
         permission_handler: None,
+        owner: engine.owner,
     }))
 }
 
 #[no_mangle]
+/// Close a page. A call from a thread other than the engine's is refused with
+/// `SF_ERR_WRONG_THREAD` and frees nothing: both the browser's page slot and the
+/// page's own state would be dropped off their thread otherwise.
 pub extern "C" fn sf_page_destroy(engine: *mut SFEngine, page: *mut SFPage) -> SFStatus {
     if engine.is_null() || page.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null engine or page");
+    }
+    if !on_owner_thread(unsafe { (*engine).owner })
+        || !on_owner_thread(unsafe { (*page).owner })
+    {
+        return wrong_thread("sf_page_destroy");
     }
     let engine = unsafe { &mut *engine };
     let page_ptr = page;
@@ -295,6 +362,9 @@ pub extern "C" fn sf_page_set_viewport(
 ) -> SFStatus {
     if engine.is_null() || page.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null engine or page");
+    }
+    if !on_owner_thread(unsafe { (*engine).owner }) || !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_set_viewport");
     }
     let engine = unsafe { &mut *engine };
     let page = unsafe { &mut *page };
@@ -336,6 +406,10 @@ pub extern "C" fn sf_page_set_scroll(page: *mut SFPage, y: f32) {
     if page.is_null() {
         return;
     }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_set_scroll");
+        return;
+    }
     let page = unsafe { &mut *page };
     if let Some(renderer) = &mut page.remote {
         renderer.scroll_to(y);
@@ -355,6 +429,10 @@ pub extern "C" fn sf_page_set_scroll(page: *mut SFPage, y: f32) {
 #[no_mangle]
 pub extern "C" fn sf_page_key(page: *mut SFPage, utf8_key: *const c_char) -> bool {
     if page.is_null() || utf8_key.is_null() {
+        return false;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_key");
         return false;
     }
     let key = match unsafe { CStr::from_ptr(utf8_key) }.to_str() {
@@ -387,6 +465,10 @@ pub extern "C" fn sf_page_scroll_child(page: *mut SFPage, x: f32, y: f32, dy: f3
     if page.is_null() || !x.is_finite() || !y.is_finite() || !dy.is_finite() {
         return false;
     }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_scroll_child");
+        return false;
+    }
     let page = unsafe { &mut *page };
     match &mut page.remote {
         Some(renderer) => renderer.scroll_child(x, y, dy),
@@ -402,6 +484,10 @@ pub extern "C" fn sf_page_scroll_child(page: *mut SFPage, x: f32, y: f32, dy: f3
 #[no_mangle]
 pub extern "C" fn sf_page_render(page: *mut SFPage) {
     if page.is_null() {
+        return;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_render");
         return;
     }
     let page = unsafe { &mut *page };
@@ -427,6 +513,9 @@ pub extern "C" fn sf_page_set_color_scheme(page: *mut SFPage, dark: bool) -> SFS
     if page.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null page");
     }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_set_color_scheme");
+    }
     let page = unsafe { &mut *page };
     page.prefers_dark = dark;
     if let Some(renderer) = &mut page.remote {
@@ -448,6 +537,10 @@ pub extern "C" fn sf_page_has_animations(page: *mut SFPage) -> bool {
     if page.is_null() {
         return false;
     }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_has_animations");
+        return false;
+    }
     let page = unsafe { &mut *page };
     if let Some(renderer) = &mut page.remote {
         return renderer.has_animations();
@@ -461,6 +554,10 @@ pub extern "C" fn sf_page_scroll_y(page: *mut SFPage) -> f32 {
     if page.is_null() {
         return 0.0;
     }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_scroll_y");
+        return 0.0;
+    }
     let page = unsafe { &mut *page };
     if let Some(renderer) = &mut page.remote {
         return renderer.scroll_y();
@@ -472,6 +569,10 @@ pub extern "C" fn sf_page_scroll_y(page: *mut SFPage) -> f32 {
 #[no_mangle]
 pub extern "C" fn sf_page_content_height(page: *mut SFPage) -> f32 {
     if page.is_null() {
+        return 0.0;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_content_height");
         return 0.0;
     }
     let page = unsafe { &mut *page };

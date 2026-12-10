@@ -18,6 +18,10 @@ enum SFStatus: Int32 {
     case invalidUtf8 = 2
     case unimplemented = 3
     case internalError = 4
+    case io = 5
+    case invalidArgument = 6
+    /// The call came from a thread that did not create the engine (ADR 0045).
+    case wrongThread = 7
 }
 
 /// A page lifecycle state surfaced from the engine.

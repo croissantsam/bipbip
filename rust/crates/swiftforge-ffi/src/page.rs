@@ -12,14 +12,19 @@ use swiftforge_ipc::LinkInfo;
 
 use crate::navigation::{load_file, load_http};
 use crate::{
-    err, ok, set_error, SFEngine, SFNavigation, SFPage, SFStatus, SF_ERR_INVALID_ARG,
-    SF_ERR_INVALID_HANDLE, SF_ERR_INVALID_UTF8, SF_ERR_INTERNAL, SF_ERR_UNIMPLEMENTED,
+    err, ok, on_owner_thread, set_error, wrong_thread, SFEngine, SFNavigation, SFPage, SFStatus,
+    SF_ERR_INVALID_ARG, SF_ERR_INVALID_HANDLE, SF_ERR_INVALID_UTF8, SF_ERR_INTERNAL,
+    SF_ERR_UNIMPLEMENTED,
 };
 
 /// The width of the rendered surface in pixels, or 0 if nothing rendered.
 #[no_mangle]
 pub extern "C" fn sf_page_width(page: *mut SFPage) -> u32 {
     if page.is_null() {
+        return 0;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_width");
         return 0;
     }
     let page = unsafe { &*page };
@@ -35,6 +40,10 @@ pub extern "C" fn sf_page_width(page: *mut SFPage) -> u32 {
 #[no_mangle]
 pub extern "C" fn sf_page_height(page: *mut SFPage) -> u32 {
     if page.is_null() {
+        return 0;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_height");
         return 0;
     }
     let page = unsafe { &*page };
@@ -56,6 +65,10 @@ pub extern "C" fn sf_page_copy_pixels(
     out_len: usize,
 ) -> usize {
     if page.is_null() || out.is_null() {
+        return 0;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_copy_pixels");
         return 0;
     }
     let page = unsafe { &*page };
@@ -82,6 +95,10 @@ pub extern "C" fn sf_page_node_count(page: *mut SFPage) -> usize {
     if page.is_null() {
         return 0;
     }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_node_count");
+        return 0;
+    }
     let page = unsafe { &mut *page };
     if let Some(renderer) = &mut page.remote {
         return renderer.node_count();
@@ -92,6 +109,10 @@ pub extern "C" fn sf_page_node_count(page: *mut SFPage) -> usize {
 #[no_mangle]
 pub extern "C" fn sf_page_display_items(page: *mut SFPage) -> usize {
     if page.is_null() {
+        return 0;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_display_items");
         return 0;
     }
     let page = unsafe { &mut *page };
@@ -106,6 +127,9 @@ pub extern "C" fn sf_page_display_items(page: *mut SFPage) -> usize {
 pub extern "C" fn sf_engine_poll_events(engine: *mut SFEngine) -> SFStatus {
     if engine.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null engine");
+    }
+    if !on_owner_thread(unsafe { (*engine).owner }) {
+        return wrong_thread("sf_engine_poll_events");
     }
     ok()
 }
@@ -123,6 +147,9 @@ impl SFPage {
 pub extern "C" fn sf_page_go_back(engine: *mut SFEngine, page: *mut SFPage) -> SFStatus {
     if engine.is_null() || page.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null engine or page");
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_go_back");
     }
     let page = unsafe { &mut *page };
     if page.history_pos == 0 {
@@ -142,6 +169,9 @@ pub extern "C" fn sf_page_go_back(engine: *mut SFEngine, page: *mut SFPage) -> S
 pub extern "C" fn sf_page_go_forward(engine: *mut SFEngine, page: *mut SFPage) -> SFStatus {
     if engine.is_null() || page.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null engine or page");
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_go_forward");
     }
     let page = unsafe { &mut *page };
     if page.history_pos + 1 >= page.history.len() {
@@ -174,12 +204,20 @@ pub(crate) fn load_target(page: &mut SFPage, target: &str) -> SFStatus {
 #[no_mangle]
 pub extern "C" fn sf_page_can_go_back(page: *mut SFPage) -> bool {
     if page.is_null() { return false; }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_can_go_back");
+        return false;
+    }
     unsafe { &*page }.history_pos > 0
 }
 
 #[no_mangle]
 pub extern "C" fn sf_page_can_go_forward(page: *mut SFPage) -> bool {
     if page.is_null() { return false; }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_can_go_forward");
+        return false;
+    }
     let p = unsafe { &*page };
     p.history_pos + 1 < p.history.len()
 }
@@ -187,6 +225,10 @@ pub extern "C" fn sf_page_can_go_forward(page: *mut SFPage) -> bool {
 #[no_mangle]
 pub extern "C" fn sf_page_history_len(page: *mut SFPage) -> usize {
     if page.is_null() {
+        return 0;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_history_len");
         return 0;
     }
     unsafe { &*page }.history.len()
@@ -200,6 +242,10 @@ pub extern "C" fn sf_page_history_len(page: *mut SFPage) -> usize {
 #[no_mangle]
 pub extern "C" fn sf_page_current_url(page: *mut SFPage) -> *const c_char {
     if page.is_null() {
+        return ptr::null();
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_current_url");
         return ptr::null();
     }
     let entry = {
@@ -233,6 +279,10 @@ pub extern "C" fn sf_page_crash_reason(page: *mut SFPage) -> *const c_char {
     if page.is_null() {
         return ptr::null();
     }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_crash_reason");
+        return ptr::null();
+    }
     let reason = {
         let page = unsafe { &*page };
         page.remote
@@ -259,6 +309,10 @@ pub extern "C" fn sf_page_poll_idle(page: *mut SFPage) -> bool {
     if page.is_null() {
         return false;
     }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_poll_idle");
+        return false;
+    }
     let page = unsafe { &mut *page };
     match &mut page.remote {
         Some(renderer) => renderer.poll_idle(),
@@ -272,6 +326,10 @@ pub extern "C" fn sf_page_poll_idle(page: *mut SFPage) -> bool {
 #[no_mangle]
 pub extern "C" fn sf_page_renderer_pid(page: *mut SFPage) -> u32 {
     if page.is_null() {
+        return 0;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_renderer_pid");
         return 0;
     }
     unsafe { &*page }
@@ -289,6 +347,9 @@ pub extern "C" fn sf_page_renderer_pid(page: *mut SFPage) -> u32 {
 pub extern "C" fn sf_page_reload(page: *mut SFPage) -> SFStatus {
     if page.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null page");
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_reload");
     }
     let page = unsafe { &mut *page };
     let Some(target) = page.history.get(page.history_pos).cloned() else {
@@ -308,6 +369,10 @@ pub extern "C" fn sf_engine_page_count(engine: *mut SFEngine) -> usize {
     if engine.is_null() {
         return 0;
     }
+    if !on_owner_thread(unsafe { (*engine).owner }) {
+        wrong_thread("sf_engine_page_count");
+        return 0;
+    }
     unsafe { &*engine }.browser.page_count()
 }
 
@@ -320,6 +385,10 @@ pub extern "C" fn sf_page_title(page: *mut SFPage) -> *const c_char {
         static BUF: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
     }
     if page.is_null() {
+        return ptr::null();
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_title");
         return ptr::null();
     }
     let title = {
@@ -353,6 +422,10 @@ pub extern "C" fn sf_page_text_runs_json(page: *mut SFPage) -> *const c_char {
     if page.is_null() {
         return ptr::null();
     }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_text_runs_json");
+        return ptr::null();
+    }
     let json = {
         let page = unsafe { &*page };
         match &page.remote {
@@ -382,6 +455,9 @@ pub extern "C" fn sf_page_dispatch_event(
     if page.is_null() || utf8_type.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null page or type");
     }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_dispatch_event");
+    }
     let ty = match unsafe { CStr::from_ptr(utf8_type) }.to_str() {
         Ok(s) => s,
         Err(_) => return err(SF_ERR_INVALID_UTF8, "type not utf-8"),
@@ -408,6 +484,10 @@ pub extern "C" fn sf_page_dispatch_event(
 /// `sf_page_click_navigation` to carry it with the URL.
 #[no_mangle]
 pub extern "C" fn sf_page_click(page: *mut SFPage, x: f32, y: f32) -> *const c_char {
+    if !page.is_null() && !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_click");
+        return ptr::null();
+    }
     let mut navigation = SFNavigation {
         url: ptr::null(),
         referrer_policy: ptr::null(),
@@ -436,6 +516,10 @@ fn click_into(
             const { std::cell::RefCell::new(None) };
     }
     if out.is_null() || page.is_null() || !x.is_finite() || !y.is_finite() {
+        return false;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_click");
         return false;
     }
     let page = unsafe { &mut *page };
@@ -496,6 +580,10 @@ pub extern "C" fn sf_page_click_navigation(
     y: f32,
     out: *mut SFNavigation,
 ) -> bool {
+    if !page.is_null() && !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_click_navigation");
+        return false;
+    }
     click_into(page, x, y, false, out)
 }
 
@@ -510,6 +598,10 @@ pub extern "C" fn sf_page_click_new_tab(
     y: f32,
     out: *mut SFNavigation,
 ) -> bool {
+    if !page.is_null() && !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_click_new_tab");
+        return false;
+    }
     click_into(page, x, y, true, out)
 }
 
@@ -532,6 +624,10 @@ pub extern "C" fn sf_page_pointer(
             const { std::cell::RefCell::new(None) };
     }
     if page.is_null() || !x.is_finite() || !y.is_finite() {
+        return false;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_pointer");
         return false;
     }
     let page = unsafe { &mut *page };
@@ -581,6 +677,9 @@ pub extern "C" fn sf_page_eval(page: *mut SFPage, utf8_src: *const c_char) -> SF
     if page.is_null() || utf8_src.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null page or source");
     }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_eval");
+    }
     let src = match unsafe { CStr::from_ptr(utf8_src) }.to_str() {
         Ok(s) => s,
         Err(_) => return err(SF_ERR_INVALID_UTF8, "source not utf-8"),
@@ -612,6 +711,10 @@ pub extern "C" fn sf_page_eval(page: *mut SFPage, utf8_src: *const c_char) -> SF
 #[no_mangle]
 pub extern "C" fn sf_page_eval_number(page: *mut SFPage, utf8_src: *const c_char) -> f64 {
     if page.is_null() || utf8_src.is_null() {
+        return 0.0;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_eval_number");
         return 0.0;
     }
     let src = match unsafe { CStr::from_ptr(utf8_src) }.to_str() {
@@ -648,6 +751,10 @@ pub extern "C" fn sf_page_eval_string(page: *mut SFPage, utf8_src: *const c_char
         static BUF: std::cell::RefCell<Option<CString>> = const { std::cell::RefCell::new(None) };
     }
     if page.is_null() || utf8_src.is_null() {
+        return ptr::null();
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_eval_string");
         return ptr::null();
     }
     let src = match unsafe { CStr::from_ptr(utf8_src) }.to_str() {
@@ -694,6 +801,10 @@ pub extern "C" fn sf_page_eval_string(page: *mut SFPage, utf8_src: *const c_char
 pub extern "C" fn sf_page_state(engine: *mut SFEngine, page: *mut SFPage) -> *const c_char {
     if engine.is_null() || page.is_null() {
         set_error("null engine or page");
+        return ptr::null();
+    }
+    if !on_owner_thread(unsafe { (*engine).owner }) || !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_state");
         return ptr::null();
     }
     let engine = unsafe { &*engine };

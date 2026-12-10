@@ -78,6 +78,9 @@ pub struct UreqFetcher {
     /// answered `http/1.1` has to outlive one request.
     #[cfg(feature = "http2")]
     http2: std::sync::Arc<crate::http2::Http2Client>,
+    /// HTTP/3, used only by a request that asked for it (`prefer_http3`).
+    #[cfg(feature = "http3")]
+    http3: std::sync::Arc<crate::http3::Http3Client>,
 }
 
 /// One hop's answer when the transport read it whole.
@@ -123,6 +126,8 @@ impl UreqFetcher {
             chain_timeout: timeout,
             #[cfg(feature = "http2")]
             http2: std::sync::Arc::new(crate::http2::Http2Client::new()),
+            #[cfg(feature = "http3")]
+            http3: std::sync::Arc::new(crate::http3::Http3Client::new()),
         }
     }
 
@@ -195,6 +200,7 @@ impl UreqFetcher {
         method: Method,
         body: Option<&[u8]>,
         jar: Option<&dyn HopJar>,
+        prefer_http3: bool,
     ) -> Result<(Response, Vec<(String, String)>), FetchError> {
         // One deadline for the chain: what a hop may spend is what the earlier
         // hops left of it, so a chain cannot outlive its budget by multiplying
@@ -252,7 +258,24 @@ impl UreqFetcher {
             // A server that offers `h2` is answered by the HTTP/2 transport; it
             // reports one hop whole, body and all. The loop below owns the
             // redirect, cookie and budget rules for both transports.
-            let whole = self.whole_hop(&current, method, &hop_headers, body, remaining)?;
+            // HTTP/3 first, but only for a request that asked for it: a QUIC
+            // handshake is a UDP attempt, and guessing one for every resource
+            // would slow a site that has no QUIC path at all.
+            let mut whole = None;
+            // A request with a body stays on the transports that can send one:
+            // this HTTP/3 path asks a question, and dropping a body to answer it
+            // over QUIC would be worse than a slower hop.
+            #[cfg(feature = "http3")]
+            if prefer_http3 && body.is_none() {
+                whole = self.http3_hop(&current, method, &hop_headers, remaining)?;
+            }
+            #[cfg(not(feature = "http3"))]
+            let _ = prefer_http3;
+            let whole = if whole.is_some() {
+                whole
+            } else {
+                self.whole_hop(&current, method, &hop_headers, body, remaining)?
+            };
             let http_resp = if whole.is_some() {
                 None
             } else {
@@ -402,6 +425,13 @@ impl UreqFetcher {
                 }
             };
 
+            // gzip and brotli were decoded by the HTTP/1.1 client itself; zstd
+            // was not, and the HTTP/2 transport hands its body over raw. One
+            // call here covers both transports, and a body that does not
+            // decode is an error rather than an empty document.
+            let mut headers = headers;
+            let body = crate::encoding::decode_zstd(&mut headers, body)?;
+
             return Ok((
                 Response {
                     status,
@@ -422,7 +452,13 @@ impl UreqFetcher {
     /// Trust is added, never relaxed: an unknown certificate still fails, and
     /// the ALPN list keeps offering `h2` before `http/1.1`.
     pub fn with_extra_root_der(mut self, der: Vec<u8>) -> Result<Self, FetchError> {
-        self.http2 = std::sync::Arc::new(crate::http2::Http2Client::with_extra_root_der(der)?);
+        self.http2 = std::sync::Arc::new(crate::http2::Http2Client::with_extra_root_der(
+            der.clone(),
+        )?);
+        #[cfg(feature = "http3")]
+        {
+            self.http3 = std::sync::Arc::new(crate::http3::Http3Client::with_extra_root_der(der)?);
+        }
         Ok(self)
     }
 }
@@ -467,6 +503,43 @@ impl UreqFetcher {
     }
 }
 
+impl UreqFetcher {
+    /// The HTTP/3 path for one hop, or `None` when the server did not agree to
+    /// `h3` in the QUIC handshake — then the HTTP/2 and HTTP/1.1 paths try.
+    ///
+    /// A failed QUIC attempt falls back rather than failing the request: a
+    /// blocked UDP path is a network fact, and a browser does the same. The
+    /// fallback is not silent in the log, and the answer that reaches the page
+    /// is the one a transport actually returned.
+    #[cfg(feature = "http3")]
+    fn http3_hop(
+        &self,
+        url: &str,
+        method: Method,
+        headers: &[(&str, &str)],
+        timeout: Option<Duration>,
+    ) -> Result<Option<WholeAnswer>, FetchError> {
+        let mut all: Vec<(String, String)> = vec![
+            ("user-agent".to_string(), UA.to_string()),
+            ("accept".to_string(), ACCEPT.to_string()),
+            ("accept-language".to_string(), ACCEPT_LANG.to_string()),
+        ];
+        all.extend(headers.iter().map(|(name, value)| (name.to_string(), value.to_string())));
+        let answer = match self.http3.request(url, method, &all, timeout) {
+            Ok(answer) => answer,
+            Err(e) => {
+                tracing::debug!(%e, "http/3 attempt failed; falling back");
+                return Ok(None);
+            }
+        };
+        Ok(answer.map(|answer| WholeAnswer {
+            status: answer.status,
+            headers: answer.headers,
+            body: answer.body,
+        }))
+    }
+}
+
 impl Default for UreqFetcher {
     fn default() -> Self {
         Self::new()
@@ -476,7 +549,7 @@ impl Default for UreqFetcher {
 impl Fetcher for UreqFetcher {
     fn fetch(&self, url: &str, policy: RedirectPolicy) -> Result<Response, FetchError> {
         Ok(self
-            .fetch_with(url, policy, &[], Method::Get, None, None)?
+            .fetch_with(url, policy, &[], Method::Get, None, None, false)?
             .0)
     }
 
@@ -489,6 +562,7 @@ impl Fetcher for UreqFetcher {
                 req.method,
                 req.body.as_deref(),
                 None,
+                req.prefer_http3,
             )?
             .0)
     }
@@ -504,6 +578,7 @@ impl Fetcher for UreqFetcher {
             req.method,
             req.body.as_deref(),
             None,
+            req.prefer_http3,
         )
     }
 
@@ -523,6 +598,7 @@ impl Fetcher for UreqFetcher {
                 req.method,
                 req.body.as_deref(),
                 Some(jar),
+                req.prefer_http3,
             )?
             .0)
     }

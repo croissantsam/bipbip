@@ -5,7 +5,7 @@
 //! cross-reference table that points at real objects — and checks that the
 //! heading and the body text are in it.
 
-use swiftforge_page::print;
+use swiftforge_product::print;
 use swiftforge_page::{InteractivePage, Viewport};
 
 fn page(html: &str) -> InteractivePage {

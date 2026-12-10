@@ -174,43 +174,7 @@ impl DOMHandle {
             // `NamedNodeMap`: `.length` plus indexed `Attr` entries
             // (`{name, value}`), which is how a custom-element upgrade copies
             // an element's attributes onto its replacement element.
-            "attributes" if is_element => {
-                let attrs: Vec<(String, String)> = n
-                    .attributes()
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), v.to_string()))
-                    .collect();
-                let map = Value::object();
-                for (i, (k, v)) in attrs.iter().enumerate() {
-                    let a = Value::object();
-                    {
-                        let mut b = a.as_object().borrow_mut();
-                        b.set("name", Value::string(k.clone()));
-                        b.set("value", Value::string(v.clone()));
-                        b.set("nodeName", Value::string(k.clone()));
-                        b.set("nodeValue", Value::string(v.clone()));
-                    }
-                    map.as_object().borrow_mut().set(&i.to_string(), a);
-                }
-                {
-                    let mut b = map.as_object().borrow_mut();
-                    b.set("length", Value::Number(attrs.len() as f64));
-                }
-                let captured = map.clone();
-                map.as_object().borrow_mut().set(
-                    "item",
-                    Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, a| {
-                        let idx = a.first().map(|v| v.to_number() as usize).unwrap_or(0);
-                        Ok(captured
-                            .as_object()
-                            .borrow()
-                            .get(&idx.to_string())
-                            .cloned()
-                            .unwrap_or(Value::Null))
-                    })))),
-                );
-                Some(map)
-            }
+            "attributes" if is_element => Some(attr_node::attributes_map(&d, node)),
             "firstChild" => Some(match n.children().first() {
                 Some(&c) => wrap_node_keyed(&dom, doc_key, c),
                 None => Value::Null,
@@ -351,6 +315,19 @@ impl DOMHandle {
             "length" => Some(Value::Number(n.children().len() as f64)),
             "document" if is_doc => Some(wrap_node_keyed(&dom, doc_key, d.root())),
             "fonts" if is_doc => Some(fonts_value()),
+            // `document.activeElement`: the focused element, else the body, as
+            // a browser answers. A frame reads its own document's focus.
+            "activeElement" if is_doc => Some(match focus::focused_in(doc_key)
+                .filter(|&id| id != node && (id.0 as usize) < d.node_count())
+            {
+                Some(id) => wrap_node_keyed(&dom, doc_key, id),
+                _ => d
+                    .descendants(d.root())
+                    .into_iter()
+                    .find(|&id| d.node(id).tag() == Some("body"))
+                    .map(|id| wrap_node_keyed(&dom, doc_key, id))
+                    .unwrap_or(Value::Null),
+            }),
             // Document methods
             "querySelector" if is_doc => Some(make_method(
                 dom.clone(),
@@ -412,10 +389,14 @@ impl DOMHandle {
                 node,
                 "createElementNS".to_string(),
             )),
-            // `document.implementation.createHTMLDocument(title)`: the inert
-            // document jQuery parses HTML strings in. It is a real document in
-            // the shared registry (`<html><head>[<title>]</head><body>`), so
-            // `body.innerHTML = …` and `childNodes` work on it like any other.
+            "hasFocus" if is_doc => Some(make_method(
+                dom.clone(),
+                doc_key,
+                node,
+                "hasFocus".to_string(),
+            )),
+            // The inert document jQuery parses HTML strings in; its body is
+            // built in `dom::html_document`.
             "implementation" if is_doc => {
                 let docs = self.docs.clone();
                 let implementation = Value::object();
@@ -424,28 +405,7 @@ impl DOMHandle {
                     "createHTMLDocument",
                     move |_i, _t, args| {
                         let title = args.first().map(|v| v.to_string()).unwrap_or_default();
-                        let key = docs.borrow().len();
-                        let doc =
-                            Rc::new(RefCell::new(swiftforge_dom::Document::with_key(key)));
-                        docs.borrow_mut().push(doc.clone());
-                        {
-                            let mut d = doc.borrow_mut();
-                            let root = d.root();
-                            let html = d.create_element("html");
-                            let head = d.create_element("head");
-                            let body = d.create_element("body");
-                            d.append(root, html);
-                            d.append(html, head);
-                            d.append(html, body);
-                            if !title.is_empty() {
-                                let title_el = d.create_element("title");
-                                let text = d.create_text(&title);
-                                d.append(title_el, text);
-                                d.append(head, title_el);
-                            }
-                        }
-                        let root = doc.borrow().root();
-                        Ok(wrap_node_keyed(&doc, key, root))
+                        Ok(create_html_document(&docs, &title))
                     },
                 );
                 Some(implementation)
@@ -1115,6 +1075,11 @@ impl DOMHandle {
                 let dom2 = dom.clone();
                 drop(d);
                 return Ok(wrap_node_keyed(&dom2, doc_key, nid));
+            }
+            "hasFocus" => {
+                // The page holds focus unless a frame's element took it (see
+                // `dom::focus`).
+                return Ok(Value::Bool(focus::has_focus(doc_key)));
             }
             "getContext" => {
                 // Only a `<canvas>` has a context. "2d" is the full drawing

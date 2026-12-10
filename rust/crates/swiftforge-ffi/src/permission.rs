@@ -17,7 +17,8 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use swiftforge_page::permissions::{self, PermissionDecision, PermissionHost, PermissionRequest};
 
 use crate::{
-    err, ok, SFPage, SFStatus, SF_ERR_INVALID_ARG, SF_ERR_INVALID_HANDLE, SF_ERR_UNIMPLEMENTED,
+    err, ok, on_owner_thread, wrong_thread, SFPage, SFStatus, SF_ERR_INVALID_ARG,
+    SF_ERR_INVALID_HANDLE, SF_ERR_UNIMPLEMENTED,
 };
 
 /// Why a granted notification is delivered: no prompt, no answer.
@@ -107,6 +108,9 @@ pub extern "C" fn sf_page_set_permission_handler(
     if page.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null page");
     }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_set_permission_handler");
+    }
     let page = unsafe { &mut *page };
     if page.remote.is_some() {
         // A renderer page asks its questions in its own process (ADR 0010). The
@@ -149,6 +153,9 @@ pub extern "C" fn sf_page_resolve_permission(
 ) -> SFStatus {
     if page.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null page");
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_resolve_permission");
     }
     let page = unsafe { &mut *page };
     let payload = if payload.is_null() {

@@ -118,6 +118,10 @@ pub struct FetchRequest {
     /// Additional engine-set headers (currently the `Cookie` header).
     pub extra_headers: Vec<(String, String)>,
     pub policy: RedirectPolicy,
+    /// Ask for HTTP/3 first. Off by default: QUIC needs a UDP path, and a
+    /// request that did not ask for it must keep the HTTP/2/1.1 behaviour.
+    /// Only a build with the `http3` feature can honour it.
+    pub prefer_http3: bool,
 }
 
 impl FetchRequest {
@@ -132,7 +136,14 @@ impl FetchRequest {
             referer: None,
             extra_headers: Vec::new(),
             policy: RedirectPolicy::default(),
+            prefer_http3: false,
         }
+    }
+
+    /// Ask for HTTP/3 first (a no-op in a build without the `http3` feature).
+    pub fn preferring_http3(mut self) -> Self {
+        self.prefer_http3 = true;
+        self
     }
 
     /// A request with an explicit method and no body yet.
@@ -146,6 +157,7 @@ impl FetchRequest {
             referer: None,
             extra_headers: Vec::new(),
             policy: RedirectPolicy::default(),
+            prefer_http3: false,
         }
     }
 
@@ -164,6 +176,7 @@ impl FetchRequest {
             referer: None,
             extra_headers: Vec::new(),
             policy: RedirectPolicy::default(),
+            prefer_http3: false,
         }
     }
 

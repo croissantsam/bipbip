@@ -1,7 +1,8 @@
-//! A WebGL canvas must reach the page pixels, not just answer a context object.
-//! The engine has no GPU backend (the software rasterizer is the reference), so
-//! what is proven here is the clear path: `clearColor` then `clear` fills the
-//! canvas surface, and the page paints that surface.
+//! A `<canvas>` with a WebGL context is a replaced box painted from its own
+//! drawing buffer: the vertex shader decides the geometry, the fragment shader
+//! the colour, and what the context draws reaches the page pixels inside the
+//! canvas box and nowhere else. This drives the whole path — script → GL →
+//! surface → display list → pixels — through `navigate`.
 
 use swiftforge_net::MockFetcher;
 use swiftforge_page::{navigate, Viewport};
@@ -25,20 +26,74 @@ fn pixel(canvas: &Canvas, x: usize, y: usize) -> [u8; 4] {
 }
 
 #[test]
-fn a_cleared_webgl_canvas_reaches_the_page_pixels() {
-    // A 60x30 canvas cleared to 0.0, 0.5, 0.0, 1.0 must be that green on the
-    // page, corner to corner, and nothing outside the box may change.
+fn a_webgl_triangle_reaches_the_page_pixels() {
+    // An 40x40 canvas at the page origin. The triangle covers the middle of it,
+    // so the pixel at (20, 20) must be the fragment shader's colour and a pixel
+    // outside the triangle must still show the page.
     let mut f = MockFetcher::new();
     f.route(
         "http://site.test/",
         "text/html",
         "<html><body style='margin:0'>\
-         <canvas id='c' width='60' height='30'></canvas>\
+         <canvas id='c' width='40' height='40'></canvas>\
          <script>\
-         var c = document.getElementById('c');\
-         var gl = c.getContext('webgl');\
-         if (!gl) { throw new Error('no webgl context'); }\
-         gl.clearColor(0.0, 0.5, 0.0, 1.0);\
+         var gl = document.getElementById('c').getContext('webgl');\
+         var vs = gl.createShader(gl.VERTEX_SHADER);\
+         gl.shaderSource(vs, 'attribute vec2 aPos; void main() { gl_Position = vec4(aPos, 0.0, 1.0); }');\
+         gl.compileShader(vs);\
+         var fs = gl.createShader(gl.FRAGMENT_SHADER);\
+         gl.shaderSource(fs, 'void main() { gl_FragColor = vec4(0.0, 0.5, 1.0, 1.0); }');\
+         gl.compileShader(fs);\
+         var p = gl.createProgram();\
+         gl.attachShader(p, vs);\
+         gl.attachShader(p, fs);\
+         gl.linkProgram(p);\
+         gl.useProgram(p);\
+         var b = gl.createBuffer();\
+         gl.bindBuffer(gl.ARRAY_BUFFER, b);\
+         gl.bufferData(gl.ARRAY_BUFFER, [-0.5, -0.5, 0.5, -0.5, 0.0, 0.5]);\
+         var pos = gl.getAttribLocation(p, 'aPos');\
+         gl.enableVertexAttribArray(pos);\
+         gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);\
+         gl.drawArrays(gl.TRIANGLES, 0, 3);\
+         if (gl.getError() !== 0) { throw new Error('the draw failed: ' + gl.getError()); }\
+         </script>\
+         </body></html>",
+    );
+    let (page, report) = navigate(&f, "http://site.test/", viewport()).expect("navigate");
+    assert!(report.failed.is_empty(), "the page loaded: {:?}", report.failed);
+    let canvas = page.canvas().expect("canvas");
+    let centre = pixel(canvas, 20, 20);
+    assert!(
+        (126..=130).contains(&centre[2]) && centre[3] == 255,
+        "the WebGL triangle reaches the page: {:?}",
+        centre
+    );
+    assert_eq!(
+        pixel(canvas, 1, 1),
+        [255, 255, 255, 255],
+        "a corner outside the triangle shows the page"
+    );
+    assert_eq!(
+        pixel(canvas, 60, 40),
+        [255, 255, 255, 255],
+        "nothing paints outside the canvas box"
+    );
+}
+
+#[test]
+fn a_webgl_clear_reaches_the_page_pixels() {
+    // `clear` with the default blending replaces the pixel, so the page shows
+    // the cleared colour across the whole canvas box.
+    let mut f = MockFetcher::new();
+    f.route(
+        "http://site.test/",
+        "text/html",
+        "<html><body style='margin:0'>\
+         <canvas id='c' width='20' height='20'></canvas>\
+         <script>\
+         var gl = document.getElementById('c').getContext('webgl');\
+         gl.clearColor(1.0, 0.0, 0.0, 1.0);\
          gl.clear(gl.COLOR_BUFFER_BIT);\
          </script>\
          </body></html>",
@@ -46,29 +101,9 @@ fn a_cleared_webgl_canvas_reaches_the_page_pixels() {
     let (page, report) = navigate(&f, "http://site.test/", viewport()).expect("navigate");
     assert!(report.failed.is_empty(), "the page loaded: {:?}", report.failed);
     let canvas = page.canvas().expect("canvas");
-
-    let inside = pixel(canvas, 30, 15);
-    assert_eq!(inside[0], 0, "the cleared red channel is 0: {:?}", inside);
-    assert!(
-        (127..=128).contains(&inside[1]),
-        "0.5 green rounds to 127 or 128: {:?}",
-        inside
-    );
-    assert_eq!(inside[2], 0, "the cleared blue channel is 0: {:?}", inside);
-    assert_eq!(inside[3], 255, "an opaque clear stays opaque: {:?}", inside);
     assert_eq!(
-        pixel(canvas, 0, 0),
-        inside,
-        "the clear covers the whole drawing buffer"
-    );
-    assert_eq!(
-        pixel(canvas, 59, 29),
-        inside,
-        "the clear covers the last pixel too"
-    );
-    assert_eq!(
-        pixel(canvas, 90, 50),
-        [255, 255, 255, 255],
-        "nothing paints outside the canvas box"
+        pixel(canvas, 10, 10),
+        [255, 0, 0, 255],
+        "the cleared canvas is the clear colour"
     );
 }

@@ -445,7 +445,7 @@ impl Renderer {
                 (Ok(QueryValue::Text(tree.to_json())), false)
             }
             QueryKind::FindJson(query) => {
-                let found = swiftforge_page::find::Find::of(page, query);
+                let found = swiftforge_product::find::Find::of(page, query);
                 (Ok(QueryValue::Text(found.to_json())), false)
             }
         }

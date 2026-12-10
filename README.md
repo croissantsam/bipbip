@@ -131,6 +131,7 @@ See `docs/architecture/overview.md`. Major design decisions are recorded in
 - `swiftforge-display` — display list.
 - `swiftforge-render` — software rasterizer (RGBA canvas).
 - `swiftforge-page` — end-to-end pipeline (`load_html`, `InteractivePage`, `navigate`).
+- `swiftforge-product` — browser product features built on the page API: zoom, find in page, print to PDF, reader mode, devtools DOM snapshot (ADR 0044).
 - `swiftforge-js` — JavaScript lexer, parser, AST, tree-walking interpreter.
 - `swiftforge-webapi` — DOM bindings, events, timers, console, event loop.
 - `swiftforge-net` — HTTP/HTTPS fetcher (trait + mock + ureq), redirects, cookies, cache.

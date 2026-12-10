@@ -3,9 +3,10 @@
 //!
 //! The engine builds both from the document the page is showing and the layout
 //! it measured, so a box `display: none` removed is in neither. The C calls only
-//! hand strings across; the shape lives in `swiftforge-page`
-//! (`a11y::AccessibilityTree::to_json`, `find::Find::to_json`), so there is one
-//! implementation and one test per shape.
+//! hand strings across; the shape lives in the engine
+//! (`swiftforge_page::a11y::AccessibilityTree::to_json`,
+//! `swiftforge_product::find::Find::to_json`), so there is one implementation
+//! and one test per shape.
 //!
 //! Both calls work for a page in a renderer process as well as in process: the
 //! tree and the search are computed where the document is, and only the JSON
@@ -19,11 +20,11 @@ use std::ffi::{c_char, CStr, CString};
 use std::ptr;
 
 use swiftforge_page::a11y::AccessibilityTree;
-use swiftforge_page::find::Find;
+use swiftforge_product::find::Find;
 
 use crate::{
-    err, ok, SFPage, SFStatus, SF_ERR_INTERNAL, SF_ERR_INVALID_HANDLE, SF_ERR_INVALID_UTF8,
-    SF_ERR_IO,
+    err, ok, on_owner_thread, wrong_thread, SFPage, SFStatus, SF_ERR_INTERNAL,
+    SF_ERR_INVALID_HANDLE, SF_ERR_INVALID_UTF8, SF_ERR_IO,
 };
 
 /// Write `json` into `*out_json` for the caller to free with `sf_string_free`.
@@ -51,6 +52,9 @@ pub extern "C" fn sf_page_accessibility_json(
 ) -> SFStatus {
     if page.is_null() || out_json.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null page or out_json");
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_accessibility_json");
     }
     unsafe { *out_json = ptr::null_mut() };
     let page = unsafe { &mut *page };
@@ -84,6 +88,9 @@ pub extern "C" fn sf_page_find_json(
 ) -> SFStatus {
     if page.is_null() || utf8_query.is_null() || out_json.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null page, query or out_json");
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_find_json");
     }
     unsafe { *out_json = ptr::null_mut() };
     let query = match unsafe { CStr::from_ptr(utf8_query) }.to_str() {

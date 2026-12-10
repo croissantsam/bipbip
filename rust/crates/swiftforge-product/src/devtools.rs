@@ -6,7 +6,7 @@
 
 use swiftforge_dom::{Document, NodeId, NodeKind};
 
-use crate::InteractivePage;
+use swiftforge_page::InteractivePage;
 
 /// One element of the document, with the depth it sits at.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -83,6 +83,39 @@ pub fn wrap_node_keyed(dom: &SharedDom, doc_key: usize, id: NodeId) -> Value {
     obj
 }
 
+/// The scroll methods, which exist on every element and do nothing: the page's
+/// layout has no scroll position of its own, but a page calls them outright
+/// (`ref.current.scrollTo({top: 0})` on a route change) and a missing one is a
+/// crash rather than a silent no-op.
+pub(crate) fn scroll_noop(key: &str) -> Option<Value> {
+    if !matches!(
+        key,
+        "scrollTo" | "scroll" | "scrollBy" | "scrollIntoView" | "scrollIntoViewIfNeeded"
+    ) {
+        return None;
+    }
+    Some(Value::Function(Rc::new(Function::Native(Box::new(
+        |_i, _t, _a| Ok(Value::Undefined),
+    )))))
+}
+
+/// Whether `node` exists in the document `doc_key` resolves to. A wrapper can
+/// outlive the document it came from (a JS value kept across a page load, a
+/// node read after its frame is gone), and a stale id must answer as a missing
+/// member, not index past the end of the arena.
+pub(crate) fn node_in_range(handle: &DOMHandle, doc_key: usize, node: NodeId) -> bool {
+    (node.0 as usize) < handle.doc(doc_key).borrow().node_count()
+}
+
+/// Drop every cached wrapper. A new page reuses `docKey` 0, so a wrapper left
+/// by the previous page would answer for the new page's node ids — and read
+/// past the end of its arena when the old id is larger. One page per thread
+/// (the Speedometer harness runs twenty in one process) makes this a page-load
+/// step, not a memory leak.
+pub(crate) fn clear_wrappers() {
+    NODE_WRAPPERS.with(|c| c.borrow_mut().clear());
+}
+
 /// Extract the NodeId from a wrapped DOM node, if it is one.
 pub fn unwrap_node(v: &Value) -> Option<NodeId> {
     let obj = match v {
@@ -139,12 +172,16 @@ pub struct DOMHandle {
     pub(crate) canvases: SharedCanvases,
 }
 
+pub(crate) mod attr_node;
 mod bind;
 pub(crate) mod canvas;
 mod canvas_gradient;
 mod canvas_state;
 mod canvas_text;
+pub(crate) mod focus;
+mod html_document;
 pub(crate) mod webgl;
+pub(crate) use html_document::create_html_document;
 mod handle;
 mod selector;
 mod serialize;

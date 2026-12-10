@@ -21,7 +21,7 @@ use std::fmt::Write as _;
 use swiftforge_layout::Rect;
 use swiftforge_text::{PlatformShaper, Shaper};
 
-use crate::InteractivePage;
+use swiftforge_page::InteractivePage;
 
 /// One occurrence of the query in the painted text.
 #[derive(Debug, Clone, PartialEq)]

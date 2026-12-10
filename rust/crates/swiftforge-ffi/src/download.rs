@@ -15,7 +15,8 @@ use std::ffi::{c_char, c_void, CStr};
 use std::path::Path;
 
 use crate::{
-    err, ok, set_error, SFPage, SFStatus, SF_ERR_INVALID_HANDLE, SF_ERR_INVALID_UTF8, SF_ERR_IO,
+    err, ok, on_owner_thread, set_error, wrong_thread, SFPage, SFStatus, SF_ERR_INVALID_HANDLE,
+    SF_ERR_INVALID_UTF8, SF_ERR_IO,
 };
 
 /// Called with the running total after every chunk arrives.
@@ -46,6 +47,9 @@ pub extern "C" fn sf_page_download(
 ) -> SFStatus {
     if page.is_null() || utf8_url.is_null() || utf8_dest.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null page, url or destination");
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_download");
     }
     let url = match unsafe { CStr::from_ptr(utf8_url) }.to_str() {
         Ok(s) => s,

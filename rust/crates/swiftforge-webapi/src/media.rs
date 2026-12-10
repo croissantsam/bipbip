@@ -9,9 +9,13 @@
 //! device (a renderer process cannot open one — ADR 0010), so samples reach the
 //! graph's analysers and stop there; the mix is mono; parameter automation is
 //! not scheduled, so `setValueAtTime` sets the value now and the ramp methods
-//! are missing rather than silently ignored; `AudioBufferSourceNode`,
-//! `decodeAudioData`, `MediaElementSource` and the panner/convolver nodes do
-//! not exist.
+//! are missing rather than silently ignored; `MediaElementSource` and the
+//! panner/convolver nodes do not exist.
+//!
+//! `decodeAudioData` decodes PCM WAVE (`media/wav.rs`), and a
+//! `AudioBufferSourceNode` plays that buffer through the same graph, so a page
+//! can schedule a clip and measure it at an analyser. A `<video>`/`<audio>`
+//! element is `media/element.rs`; it decodes MJPEG AVI and PCM WAVE too.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -21,7 +25,10 @@ use swiftforge_js::{Function, Interpreter, Object, Value};
 
 use crate::context::WebState;
 
+mod avi;
 mod dsp;
+pub(crate) mod element;
+mod wav;
 
 use dsp::Wave;
 
@@ -55,7 +62,22 @@ enum Kind {
     Gain {
         gain: Rc<Cell<f64>>,
     },
+    /// An `AudioBufferSourceNode`: its samples, the read position in them, and
+    /// whether `start` has been called.
+    Buffer {
+        data: Rc<RefCell<Option<Rc<AudioBufferData>>>>,
+        /// Read position in samples of the buffer.
+        cursor: f64,
+        playing: Rc<Cell<bool>>,
+    },
     Analyser(Analyser),
+}
+
+/// The samples of one `AudioBuffer`, mono (the graph's mix) plus the channels
+/// the page reads through `getChannelData`.
+struct AudioBufferData {
+    sample_rate: f64,
+    channels: Vec<Vec<f32>>,
 }
 
 /// The last `fft` samples an analyser received, the magnitudes it answered last
@@ -124,6 +146,9 @@ struct Graph {
     /// JS object address -> node id, so `connect` and `disconnect` can be
     /// called with the values the page holds.
     ids: RefCell<HashMap<usize, NodeId>>,
+    /// `AudioBuffer` data by the address of the object that carries it, so a
+    /// source node can be handed the buffer the page built or decoded.
+    buffers: RefCell<HashMap<usize, Rc<AudioBufferData>>>,
     rendered: Cell<u64>,
     running: Cell<bool>,
     /// The virtual clock reading when the context was created, in ms.
@@ -142,6 +167,7 @@ impl Graph {
         Graph {
             nodes: RefCell::new(nodes),
             ids: RefCell::new(HashMap::new()),
+            buffers: RefCell::new(HashMap::new()),
             rendered: Cell::new(0),
             running: Cell::new(true),
             started_ms: Cell::new(started),
@@ -320,20 +346,50 @@ fn pull(
     visiting[id] = true;
     let mut out = vec![0.0f32; QUANTUM];
     if let Some(node) = nodes.get_mut(id) {
-        if let Kind::Oscillator {
-            wave,
-            frequency,
-            phase,
-            playing,
-        } = &mut node.kind
-        {
-            if *playing {
-                let step = frequency.get() / SAMPLE_RATE;
-                for sample in out.iter_mut() {
-                    *sample = wave.get().sample(*phase) as f32;
-                    *phase = (*phase + step).fract();
+        match &mut node.kind {
+            Kind::Oscillator {
+                wave,
+                frequency,
+                phase,
+                playing,
+            } => {
+                if *playing {
+                    let step = frequency.get() / SAMPLE_RATE;
+                    for sample in out.iter_mut() {
+                        *sample = wave.get().sample(*phase) as f32;
+                        *phase = (*phase + step).fract();
+                    }
                 }
             }
+            Kind::Buffer {
+                data,
+                cursor,
+                playing,
+            } => {
+                let buffer = data.borrow().clone();
+                if playing.get() {
+                    if let Some(buffer) = buffer {
+                        // The buffer's own rate is honoured by stepping through
+                        // it: a 22.05 kHz clip plays at its own pitch, not a
+                        // slowed-down 44.1 kHz one.
+                        let step = buffer.sample_rate / SAMPLE_RATE;
+                        for sample in out.iter_mut() {
+                            let index = *cursor;
+                            let i = index as usize;
+                            if i >= buffer.channels[0].len() {
+                                playing.set(false);
+                                break;
+                            }
+                            let channel = &buffer.channels[0];
+                            let next = channel.get(i + 1).copied().unwrap_or(channel[i]);
+                            let frac = (index - i as f64) as f32;
+                            *sample = channel[i] + (next - channel[i]) * frac;
+                            *cursor += step;
+                        }
+                    }
+                }
+            }
+            Kind::Gain { .. } | Kind::Analyser(_) | Kind::Destination => {}
         }
     }
     let inputs = nodes.get(id).map(|n| n.inputs.clone()).unwrap_or_default();
@@ -497,7 +553,170 @@ fn build_context(state: &Rc<WebState>) -> Value {
             )))),
         );
     }
+    {
+        // `decodeAudioData` decodes PCM WAVE into an `AudioBuffer`. A format the
+        // engine cannot decode rejects the promise instead of answering
+        // silence, which a page would read as a clip that played.
+        let graph = graph.clone();
+        context.as_object().borrow_mut().set(
+            "decodeAudioData",
+            native(move |it, _t, args| {
+                let promise = it.new_promise();
+                let bytes = args.first().map(|v| v.to_string()).unwrap_or_default();
+                let decoded = wav::decode(string_bytes(&bytes)).map(|w| {
+                    let channels = vec![w.samples];
+                    Rc::new(AudioBufferData {
+                        sample_rate: f64::from(w.sample_rate),
+                        channels,
+                    })
+                });
+                match decoded {
+                    Some(data) => {
+                        let buffer = audio_buffer_value(&graph, data);
+                        it.resolve_promise(promise.clone(), buffer)?;
+                    }
+                    None => {
+                        it.reject_promise(
+                            promise.clone(),
+                            Value::string("the bytes are not PCM WAVE audio".to_string()),
+                        )?;
+                    }
+                }
+                Ok(promise)
+            }),
+        );
+    }
+    {
+        let graph = graph.clone();
+        context.as_object().borrow_mut().set(
+            "createBuffer",
+            native(move |_i, _t, args| {
+                let channels = args.first().map(|v| v.to_number() as usize).unwrap_or(1).max(1);
+                let length = args.get(1).map(|v| v.to_number() as usize).unwrap_or(0);
+                let rate = args.get(2).map(|v| v.to_number()).unwrap_or(SAMPLE_RATE);
+                let rate = if rate > 0.0 { rate } else { SAMPLE_RATE };
+                let data = Rc::new(AudioBufferData {
+                    sample_rate: rate,
+                    channels: vec![vec![0.0; length]; channels],
+                });
+                Ok(audio_buffer_value(&graph, data))
+            }),
+        );
+    }
+    {
+        let graph = graph.clone();
+        context.as_object().borrow_mut().set(
+            "createBufferSource",
+            native(move |_i, _t, _a| {
+                let data = Rc::new(RefCell::new(None));
+                let playing = Rc::new(Cell::new(false));
+                let id = graph.add(Kind::Buffer {
+                    data: data.clone(),
+                    cursor: 0.0,
+                    playing: playing.clone(),
+                });
+                let node = make_node(&graph, id, "AudioBufferSourceNode");
+                {
+                    let graph = graph.clone();
+                    let data = data.clone();
+                    node.as_object().borrow_mut().set_setter(
+                        "buffer",
+                        native(move |_it, _t, args| {
+                            let buffer = args.first().and_then(|v| match v {
+                                Value::Object(o) => graph
+                                    .buffers
+                                    .borrow()
+                                    .get(&(Rc::as_ptr(o) as usize))
+                                    .cloned(),
+                                _ => None,
+                            });
+                            *data.borrow_mut() = buffer;
+                            if let Some(Kind::Buffer { cursor, .. }) =
+                                graph.nodes.borrow_mut().get_mut(id).map(|n| &mut n.kind)
+                            {
+                                *cursor = 0.0;
+                            }
+                            Ok(Value::Undefined)
+                        }),
+                    );
+                }
+                {
+                    let playing = playing.clone();
+                    node.as_object().borrow_mut().set(
+                        "start",
+                        native(move |_i, _t, _a| {
+                            playing.set(true);
+                            Ok(Value::Undefined)
+                        }),
+                    );
+                }
+                {
+                    let playing = playing.clone();
+                    node.as_object().borrow_mut().set(
+                        "stop",
+                        native(move |_i, _t, _a| {
+                            playing.set(false);
+                            Ok(Value::Undefined)
+                        }),
+                    );
+                }
+                Ok(node)
+            }),
+        );
+    }
     context
+}
+
+/// The bytes of a JS string as a byte array: `decodeAudioData` takes an
+/// `ArrayBuffer` here as a string of its bytes, so a page and a test pass the
+/// same thing.
+fn string_bytes(text: &str) -> &[u8] {
+    text.as_bytes()
+}
+
+/// An `AudioBuffer` object over `data`, registered so a source node can find it.
+fn audio_buffer_value(graph: &Rc<Graph>, data: Rc<AudioBufferData>) -> Value {
+    let buffer = Value::object();
+    let frames = data.channels.first().map(|c| c.len()).unwrap_or(0);
+    {
+        let mut o = buffer.as_object().borrow_mut();
+        o.class = "AudioBuffer".to_string();
+        o.set("sampleRate", Value::Number(data.sample_rate));
+        o.set("length", Value::Number(frames as f64));
+        o.set("numberOfChannels", Value::Number(data.channels.len() as f64));
+        o.set(
+            "duration",
+            Value::Number(if data.sample_rate > 0.0 {
+                frames as f64 / data.sample_rate
+            } else {
+                0.0
+            }),
+        );
+    }
+    graph
+        .buffers
+        .borrow_mut()
+        .insert(Rc::as_ptr(match &buffer { Value::Object(o) => o, _ => unreachable!() }) as usize, data.clone());
+    {
+        let data = data.clone();
+        buffer.as_object().borrow_mut().set(
+            "getChannelData",
+            native(move |_i, _t, args| {
+                let index = args.first().map(|v| v.to_number() as usize).unwrap_or(0);
+                let samples = data
+                    .channels
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_else(|| vec![0.0; data.channels.first().map(|c| c.len()).unwrap_or(0)]);
+                let array = Value::array(samples.iter().map(|s| Value::Number(f64::from(*s))).collect());
+                if let Value::Object(o) = &array {
+                    o.borrow_mut().class = "Float32Array".to_string();
+                }
+                Ok(array)
+            }),
+        );
+    }
+    buffer
 }
 
 /// A node value with the behaviour every node shares: `connect` answers the

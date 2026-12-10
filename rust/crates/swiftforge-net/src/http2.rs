@@ -219,6 +219,13 @@ fn build_config(extra_root: Option<Vec<u8>>) -> Result<Arc<rustls::ClientConfig>
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    // Session resumption: a second connection to the same authority offers the
+    // ticket the first one stored, which saves a full handshake on every later
+    // visit. rustls keeps an in-memory store by default, so this was already
+    // happening through the shared `ClientConfig`; it is set here so that it is
+    // a decision in this file rather than a property of the default, and the
+    // bound is stated (`tests/tls_resumption.rs` observes the server's answer).
+    config.resumption = rustls::client::Resumption::in_memory_sessions(256);
     Ok(Arc::new(config))
 }
 

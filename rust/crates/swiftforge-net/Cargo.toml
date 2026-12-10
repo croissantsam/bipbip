@@ -12,6 +12,10 @@ workspace = true
 url = "2"
 swiftforge-origin = { path = "../swiftforge-origin" }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
+# `Content-Encoding: zstd` decoding. ureq decodes gzip and brotli, and has no
+# zstd feature; ruzstd is a pure-Rust decoder (no C, no build step).
+# Licence: ruzstd MIT.
+ruzstd = "0.7"
 
 [features]
 default = ["ureq", "http2"]
@@ -30,6 +34,24 @@ http2 = [
     "dep:rustls-pki-types",
     "dep:webpki-roots",
 ]
+# HTTP/3 over QUIC. Off by default: it is an experiment, it builds a second
+# transport, and it shares the async stack `http2` already brings.
+# Licences: quinn MIT OR Apache-2.0; h3 MIT; h3-quinn MIT.
+http3 = ["http2", "dep:quinn", "dep:h3", "dep:h3-quinn"]
+
+# Pinned: quinn 0.11.10 and later raise their `rust-version` past this
+# workspace's 1.80.
+[dependencies.quinn]
+version = "=0.11.9"
+optional = true
+
+[dependencies.h3]
+version = "0.0.8"
+optional = true
+
+[dependencies.h3-quinn]
+version = "0.0.10"
+optional = true
 
 [dependencies.ureq]
 version = "3"
@@ -86,6 +108,9 @@ optional = true
 [dev-dependencies]
 # Encodes the body the compression test serves. BSD-3-Clause (brotli crate).
 brotli = "8"
+# Encodes the body the zstd test serves. BSD-3-Clause (the zstd crate, and the
+# MIT-licensed C library it bundles; the decoder is ruzstd, a normal dependency).
+zstd = "0.14"
 # A self-signed identity for the loopback HTTP/2 server (MIT OR Apache-2.0).
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
 # The HTTP/2 test server: the same runtime and framing the client uses.

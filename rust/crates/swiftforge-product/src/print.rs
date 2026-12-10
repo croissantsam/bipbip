@@ -23,7 +23,7 @@
 
 use std::fmt::Write as _;
 
-use crate::{InteractivePage, Viewport};
+use swiftforge_page::{InteractivePage, Viewport};
 
 /// The most pages one document prints on. A page of an absurd height is laid out
 /// only as far as this many boxes and the rest is not printed, rather than

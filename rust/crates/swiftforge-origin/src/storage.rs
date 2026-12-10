@@ -20,6 +20,12 @@
 //! ([`StorageManager::open_in`]), so a later document — and a later process —
 //! reads them back. Cache Storage entries are in memory until the disk cache
 //! stream lands; that limit is real and is not pretended away.
+//!
+//! IndexedDB records ([`StorageManager::idb_put`]) share the same partition, the
+//! same quota and the same all-or-nothing rule. A record's value is opaque bytes:
+//! the binding decides how a JS value is encoded, and this module only counts and
+//! bounds what it stores. A record costs its key and its value, and replacing a
+//! record frees the bytes of the one it replaces before the quota is checked.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -151,11 +157,17 @@ struct Cache {
     entries: BTreeMap<CacheKey, StoredResponse>,
 }
 
-/// One origin's storage: its caches, its files and the bytes both cost.
+/// One origin's storage: its caches, its files, its IndexedDB records and the
+/// bytes all of them cost.
 #[derive(Debug, Default)]
 struct Partition {
     caches: BTreeMap<String, Cache>,
     files: BTreeMap<String, Vec<u8>>,
+    /// IndexedDB records: `<database>/<store>` → encoded key → encoded value.
+    records: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+    /// IndexedDB database versions, by name. A version is metadata and costs no
+    /// quota; a database that was never created has none.
+    versions: BTreeMap<String, u64>,
     /// Running total in bytes. Maintained on every write: a page that stores
     /// many small entries must not pay a full scan per write, which is itself
     /// the work the quota exists to bound.
@@ -485,6 +497,210 @@ impl StorageManager {
             .collect()
     }
 
+    // ---- IndexedDB -----------------------------------------------------
+    //
+    // A database is a version plus records grouped by `<database>/<store>`.
+    // The binding owns the encoding of keys and values; this side owns the
+    // partition, the quota and the rule that a refusal changes nothing.
+
+    /// The version the origin's database `name` was opened at. 0 means the
+    /// database does not exist, which is what `onupgradeneeded` reports as
+    /// `oldVersion`.
+    pub fn idb_version(&self, origin: &Origin, database: &str) -> u64 {
+        self.partition(origin)
+            .and_then(|p| p.versions.get(database).copied())
+            .unwrap_or(0)
+    }
+
+    /// Record a database version. A version costs no quota: it is metadata of a
+    /// few bytes, and charging it would make an empty database fill a budget.
+    pub fn idb_set_version(
+        &mut self,
+        origin: &Origin,
+        database: &str,
+        version: u64,
+    ) -> Result<(), StorageError> {
+        let partition = self.partition_mut(origin)?;
+        partition.versions.insert(database.to_string(), version);
+        Ok(())
+    }
+
+    /// Store one record. `add_only` refuses a key that already exists
+    /// (`Ok(false)`) instead of replacing it, which is what `add` promises.
+    ///
+    /// The bytes are the key and the value together; a replacement frees the
+    /// bytes of the record it replaces before the quota is checked, so editing a
+    /// record in place never needs room for both copies.
+    pub fn idb_put(
+        &mut self,
+        origin: &Origin,
+        database: &str,
+        store: &str,
+        key: &str,
+        value: Vec<u8>,
+        add_only: bool,
+    ) -> Result<bool, StorageError> {
+        let origin_key = partition_key(origin)?;
+        let slot = record_slot(database, store);
+        let new_bytes = key.len() + value.len();
+        let origin_limit = self.origin_limit;
+        let total_limit = self.total_limit;
+        let total_before = self.used;
+        let partition = self.partitions.entry(origin_key).or_default();
+        let existing = partition
+            .records
+            .get(&slot)
+            .and_then(|records| records.get(key));
+        if add_only && existing.is_some() {
+            return Ok(false);
+        }
+        let freed = existing.map(|old| old.len() + key.len()).unwrap_or(0);
+        let after = partition.used + new_bytes - freed;
+        if after > origin_limit {
+            return Err(StorageError::QuotaExceeded {
+                used: partition.used,
+                limit: origin_limit,
+            });
+        }
+        let total_after = total_before + new_bytes - freed;
+        if total_after > total_limit {
+            return Err(StorageError::QuotaExceeded {
+                used: total_before,
+                limit: total_limit,
+            });
+        }
+        partition
+            .records
+            .entry(slot)
+            .or_default()
+            .insert(key.to_string(), value);
+        partition.used = after;
+        self.used = total_after;
+        Ok(true)
+    }
+
+    /// One record's bytes, or `None`.
+    pub fn idb_get(
+        &self,
+        origin: &Origin,
+        database: &str,
+        store: &str,
+        key: &str,
+    ) -> Option<&[u8]> {
+        self.partition(origin)?
+            .records
+            .get(&record_slot(database, store))?
+            .get(key)
+            .map(|v| v.as_slice())
+    }
+
+    /// Every record of one store, in encoded-key order — which is the order a
+    /// cursor and `getAll` walk.
+    pub fn idb_entries(
+        &self,
+        origin: &Origin,
+        database: &str,
+        store: &str,
+    ) -> Vec<(String, Vec<u8>)> {
+        self.partition(origin)
+            .and_then(|p| p.records.get(&record_slot(database, store)))
+            .map(|records| {
+                records
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Remove one record. `false` means the store held nothing for that key.
+    pub fn idb_delete(
+        &mut self,
+        origin: &Origin,
+        database: &str,
+        store: &str,
+        key: &str,
+    ) -> bool {
+        let Ok(origin_key) = partition_key(origin) else {
+            return false;
+        };
+        let slot = record_slot(database, store);
+        let Some(partition) = self.partitions.get_mut(&origin_key) else {
+            return false;
+        };
+        let Some(records) = partition.records.get_mut(&slot) else {
+            return false;
+        };
+        let Some(value) = records.remove(key) else {
+            return false;
+        };
+        let bytes = value.len() + key.len();
+        partition.used -= bytes;
+        self.used -= bytes;
+        true
+    }
+
+    /// Remove every record of one store. Answers how many were removed.
+    pub fn idb_clear(&mut self, origin: &Origin, database: &str, store: &str) -> usize {
+        let Ok(origin_key) = partition_key(origin) else {
+            return 0;
+        };
+        let slot = record_slot(database, store);
+        let Some(partition) = self.partitions.get_mut(&origin_key) else {
+            return 0;
+        };
+        let Some(records) = partition.records.remove(&slot) else {
+            return 0;
+        };
+        let bytes: usize = records
+            .iter()
+            .map(|(key, value)| key.len() + value.len())
+            .sum();
+        let removed = records.len();
+        partition.used -= bytes;
+        self.used -= bytes;
+        removed
+    }
+
+    /// Remove a whole database: its version and every store's records.
+    /// `false` means the origin never created it.
+    pub fn idb_delete_database(&mut self, origin: &Origin, database: &str) -> bool {
+        let Ok(origin_key) = partition_key(origin) else {
+            return false;
+        };
+        let Some(partition) = self.partitions.get_mut(&origin_key) else {
+            return false;
+        };
+        let mut existed = partition.versions.remove(database).is_some();
+        let prefix = format!("{database}/");
+        let slots: Vec<String> = partition
+            .records
+            .keys()
+            .filter(|slot| slot.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for slot in slots {
+            let Some(records) = partition.records.remove(&slot) else {
+                continue;
+            };
+            existed = true;
+            let bytes: usize = records
+                .iter()
+                .map(|(key, value)| key.len() + value.len())
+                .sum();
+            partition.used -= bytes;
+            self.used -= bytes;
+        }
+        existed
+    }
+
+    /// The databases this origin created, in name order.
+    pub fn idb_database_names(&self, origin: &Origin) -> Vec<String> {
+        self.partition(origin)
+            .map(|p| p.versions.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
     /// Forget everything one origin stored, including its disk files. This is
     /// the "site data" clear a host offers; it is never called implicitly.
     pub fn clear_origin(&mut self, origin: &Origin) {
@@ -510,6 +726,15 @@ impl StorageManager {
         let key = partition_key(origin)?;
         Ok(self.partitions.entry(key).or_default())
     }
+}
+
+/// The record slot of one object store: `<database>/<store>`.
+///
+/// A database name with a `/` in it is legal and stays distinct from a store
+/// of another database, because `idb_delete_database` removes by the
+/// `<database>/` prefix of the same string it built.
+fn record_slot(database: &str, store: &str) -> String {
+    format!("{database}/{store}")
 }
 
 /// The partition key for an origin: an opaque origin has none.

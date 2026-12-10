@@ -1,0 +1,19 @@
+[package]
+name = "swiftforge-product"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_product"
+
+[lints]
+workspace = true
+
+[dependencies]
+swiftforge-page = { path = "../swiftforge-page" }
+swiftforge-dom = { path = "../swiftforge-dom" }
+swiftforge-layout = { path = "../swiftforge-layout" }
+# Find in page measures a match with the shaper layout measured it with.
+swiftforge-text = { path = "../swiftforge-text" }

@@ -10,8 +10,8 @@ use std::ptr;
 use swiftforge_page::{InteractivePage, Viewport};
 
 use crate::{
-    err, ok, set_error, Source, SFEngine, SFPage, SFStatus, SF_ERR_INVALID_ARG,
-    SF_ERR_INVALID_HANDLE, SF_ERR_INVALID_UTF8, SF_ERR_IO, SF_ERR_UNIMPLEMENTED,
+    err, ok, on_owner_thread, set_error, wrong_thread, Source, SFEngine, SFPage, SFStatus,
+    SF_ERR_INVALID_ARG, SF_ERR_INVALID_HANDLE, SF_ERR_INVALID_UTF8, SF_ERR_IO, SF_ERR_UNIMPLEMENTED,
 };
 
 /// Navigate to a URL. M1 supports `file://` URLs to local HTML fixtures.
@@ -22,6 +22,9 @@ pub extern "C" fn sf_page_load_url(
     page: *mut SFPage,
     utf8_url: *const c_char,
 ) -> SFStatus {
+    if !engine.is_null() && !on_owner_thread(unsafe { (*engine).owner }) {
+        return wrong_thread("sf_page_load_url");
+    }
     sf_page_load_url_with_referrer_policy(engine, page, utf8_url, ptr::null())
 }
 
@@ -38,6 +41,9 @@ pub extern "C" fn sf_page_load_url_with_referrer_policy(
 ) -> SFStatus {
     if engine.is_null() || page.is_null() || utf8_url.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null engine, page, or url");
+    }
+    if !on_owner_thread(unsafe { (*engine).owner }) || !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_load_url");
     }
     let url = match unsafe { CStr::from_ptr(utf8_url) }.to_str() {
         Ok(s) => s,
@@ -146,6 +152,9 @@ pub extern "C" fn sf_page_load_file(
     if page.is_null() || utf8_path.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null page or path");
     }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_load_file");
+    }
     let path = match unsafe { CStr::from_ptr(utf8_path) }.to_str() {
         Ok(s) => s,
         Err(_) => return err(SF_ERR_INVALID_UTF8, "path not utf-8"),
@@ -210,6 +219,10 @@ pub extern "C" fn sf_page_is_remote(page: *mut SFPage) -> bool {
     if page.is_null() {
         return false;
     }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_is_remote");
+        return false;
+    }
     unsafe { &*page }.remote.is_some()
 }
 
@@ -223,6 +236,9 @@ pub extern "C" fn sf_page_is_remote(page: *mut SFPage) -> bool {
 pub extern "C" fn sf_page_set_frame_isolation(page: *mut SFPage, enabled: bool) -> SFStatus {
     if page.is_null() {
         return err(SF_ERR_INVALID_HANDLE, "null page");
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_set_frame_isolation");
     }
     let page = unsafe { &mut *page };
     match &mut page.remote {
@@ -242,6 +258,10 @@ pub extern "C" fn sf_page_set_frame_isolation(page: *mut SFPage, enabled: bool) 
 #[no_mangle]
 pub extern "C" fn sf_page_child_frames(page: *mut SFPage) -> usize {
     if page.is_null() {
+        return 0;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_child_frames");
         return 0;
     }
     unsafe { &*page }

@@ -119,6 +119,12 @@ impl WebContext {
             selection: RefCell::new(std::collections::HashMap::new()),
             permissions: RefCell::new(crate::permissions::Permissions::default()),
         });
+        // A new page starts with nothing focused: focus is per thread, so a
+        // previous page's element must not answer `document.activeElement`.
+        crate::dom::focus::clear();
+        // …and no wrapper from the previous page may answer for this one's
+        // nodes, which reuse the same `docKey` 0.
+        crate::dom::clear_wrappers();
         let ctx = WebContext {
             state: state.clone(),
             dom_handle: DOMHandle::with_docs_and_canvases(documents, dom, canvases),
@@ -775,6 +781,8 @@ impl WebContext {
         // object here would shadow the real one.
 
         self.install_jquery(interp, &global);
+        // `indexedDB`, the store applications keep their records in.
+        self.install_indexed_db(&global, &window);
         // `crossOriginIsolated`, and `SharedArrayBuffer` only when it holds.
         self.install_isolation(interp, &global, &window);
     }
