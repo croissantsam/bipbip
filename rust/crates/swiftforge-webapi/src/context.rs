@@ -512,7 +512,7 @@ impl WebContext {
     /// `<img>` is decoded. A video is loaded here on first read, the way a
     /// browser starts loading a media element when it appears.
     pub fn media_frames(&self) -> Vec<(swiftforge_dom::NodeId, u64, Vec<u8>)> {
-        crate::media::element::frames(&self.dom_handle.doc(0))
+        swiftforge_media::frames(&self.dom_handle.doc(0))
     }
 }
 

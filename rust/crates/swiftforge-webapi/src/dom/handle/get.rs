@@ -9,11 +9,11 @@ impl DOMHandle {
         // A `<video>`/`<audio>` element answers its own properties and methods
         // (`currentTime`, `duration`, `play`, …). Asked before the document is
         // borrowed, because loading a source needs the document handle.
-        if crate::media::element::is_media_key(key) {
-            if let Some(value) = crate::media::element::element_property(&dom, node, key) {
+        if swiftforge_media::is_media_key(key) {
+            if let Some(value) = swiftforge_media::element_property(&dom, node, key) {
                 return Some(value);
             }
-            if let Some(method) = crate::media::element::method_fn(&dom, node, key) {
+            if let Some(method) = swiftforge_media::method_fn(&dom, node, key) {
                 return Some(method);
             }
         }

@@ -16,7 +16,7 @@ this order` list of what is left. Start from the status, not from the mission.
 | `01-parser.md` | 8 (parser half) | `rust/crates/swiftforge-html/**`, `rust/crates/swiftforge-css/**`, `docs/standards/html.md`, `docs/standards/css.md` | done, except `@container` on a live page |
 | `02-layout.md` | 8 (layout half), 14 (layout part) | `rust/crates/swiftforge-layout/**`, `rust/crates/swiftforge-display/**`, `swiftforge-page/src/interactive.rs`, `docs/standards/layout.md` | scroll containers and multicol done; bidi, vertical, hyphenation left |
 | `03-js.md` | 9, 14 (Intl part) | `rust/crates/swiftforge-js/**`, `docs/standards/js.md`, `scripts/run-test262.sh` | shared memory, Wasm, bytecode, Intl done; no test262 score, no JIT |
-| `04-graphics-media.md` | 10 | `rust/crates/swiftforge-render/**`, `swiftforge-webapi/src/dom/{canvas,webgl}.rs`, `swiftforge-webapi/src/media*` | WebP, AVIF, Web Audio, canvas text and gradients done; WebGL and video left |
+| `04-graphics-media.md` | 10 | `rust/crates/swiftforge-render/**`, `rust/crates/swiftforge-canvas/**`, `rust/crates/swiftforge-webaudio/**`, `rust/crates/swiftforge-media/**`, `rust/crates/swiftforge-media-codec/**` | WebP, AVIF, Web Audio, canvas text and gradients done; WebGL and video left. The families moved to their own crates (ADR 0051) |
 | `05-network.md` | 13 | `rust/crates/swiftforge-net/**`, `rust/crates/swiftforge-browser/**`, `docs/standards/networking.md` | HTTP/2 with connection reuse, cache, charsets, SSE done; streaming bodies, HTTP/3 left |
 | `06-storage.md` | 11 | `swiftforge-webapi/src/{service_worker,cache_storage,opfs}.rs`, `swiftforge-webapi/src/context/install*`, `rust/crates/swiftforge-origin/**` | registrations, Cache Storage, OPFS, quota done; a worker that runs and intercepts is left |
 | `07-device.md` | 12 | `swiftforge-webapi/src/{permissions,geolocation,notifications,clipboard,webrtc}*`, `swiftforge-page/src/permissions.rs`, `rust/crates/swiftforge-ffi/**`, `macos/Shell/PermissionPrompt.swift` | in-process prompt done; the renderer prompt, fullscreen, WebRTC left |
@@ -48,7 +48,7 @@ files over 1000 lines have since been split by responsibility:
 `swiftforge-renderer/src/lib.rs` (502 + `renderer/*.rs`),
 `swiftforge-webapi/src/context/context_impl.rs` (254 + `context_impl/*.rs`),
 `swiftforge-webapi/src/dom/handle.rs` (103 + `dom/handle/*.rs`),
-`swiftforge-webapi/src/media.rs` (80 + `media/graph.rs`, `bind.rs`, `nodes.rs`),
+`swiftforge-webapi/src/media.rs` (80 + `media/graph.rs`, `bind.rs`, `nodes.rs`; the family is `swiftforge-webaudio` since ADR 0051),
 `swiftforge-canvas/src/lib.rs` (209 + `context.rs`, `webgl/*.rs`),
 `swiftforge-render/src/software.rs` (222 + `software/*.rs`) and
 `swiftforge-js/src/runtime/gc.rs` (405 + `runtime/gc/*.rs`) plus

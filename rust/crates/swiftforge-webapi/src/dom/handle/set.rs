@@ -7,8 +7,8 @@ impl DOMHandle {
     pub fn set(&self, doc_key: usize, node: NodeId, key: &str, value: Value) -> bool {
         let dom = self.doc(doc_key);
         // A media element's own properties are its state, not attributes.
-        if crate::media::element::is_media_key(key) {
-            if let Some(done) = crate::media::element::set_property(&dom, node, key, &value) {
+        if swiftforge_media::is_media_key(key) {
+            if let Some(done) = swiftforge_media::set_property(&dom, node, key, &value) {
                 return done;
             }
         }

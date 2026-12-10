@@ -192,11 +192,14 @@ impl WebContext {
         // after every pump (geometry from a real style + layout pass).
         crate::observers::install(interp, &state);
 
-        // Web Audio: `AudioContext` and its oscillator/gain/analyser graph.
-        crate::media::install(&global, &state);
-        // `<video>`/`<audio>` time and source loading read this document's clock
-        // and fetcher, so the media layer is told which state it answers for.
-        crate::media::element::register(&state);
+        // Web Audio: `AudioContext` and its oscillator/gain/analyser graph, in
+        // `swiftforge-webaudio` (ADR 0051). It reads the document clock only.
+        let audio_host: Rc<dyn swiftforge_webaudio::Host> = self.state.clone();
+        swiftforge_webaudio::install(&global, &audio_host);
+        // `<video>`/`<audio>` read this document's clock, fetcher and event
+        // dispatch, so the media crate is told which page answers for them.
+        let media_host: Rc<dyn swiftforge_media::Host> = self.state.clone();
+        swiftforge_media::register(media_host);
 
         // window
         let window = Value::object();

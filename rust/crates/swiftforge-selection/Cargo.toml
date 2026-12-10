@@ -1,0 +1,18 @@
+[package]
+name = "swiftforge-selection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_selection"
+
+[lints]
+workspace = true
+
+[dependencies]
+# A range is a pair of points in a document, and its text is that document's.
+swiftforge-dom = { path = "../swiftforge-dom" }
+# The JS objects a page reads: `Range`, `Selection` and their methods.
+swiftforge-js = { path = "../swiftforge-js" }

@@ -164,18 +164,15 @@ pub(super) fn get_prop(ctx: &WebContext, object: &Value, key: &str) -> Option<Va
             == swiftforge_dom::NodeKind::Document
         {
             if key == "getSelection" {
-                let handle = ctx.dom_handle.clone();
-                let state = ctx.state.clone();
+                let host: Rc<dyn swiftforge_selection::Host> = ctx.state.clone();
                 return Some(Value::Function(Rc::new(Function::Native(Box::new(
-                    move |_i, _t, _a| {
-                        Ok(crate::selection::current_selection(&handle, &state, doc_key))
-                    },
+                    move |_i, _t, _a| Ok(swiftforge_selection::current_selection(&host, doc_key)),
                 )))));
             }
             if key == "createRange" {
-                let handle = ctx.dom_handle.clone();
+                let host: Rc<dyn swiftforge_selection::Host> = ctx.state.clone();
                 return Some(Value::Function(Rc::new(Function::Native(Box::new(
-                    move |_i, _t, _a| Ok(crate::selection::create_range(&handle, doc_key)),
+                    move |_i, _t, _a| Ok(swiftforge_selection::create_range(&host, doc_key)),
                 )))));
             }
         }

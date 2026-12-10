@@ -2133,6 +2133,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftforge-media"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-dom",
+ "swiftforge-js",
+ "swiftforge-media-codec",
+]
+
+[[package]]
+name = "swiftforge-media-codec"
+version = "0.1.0"
+
+[[package]]
 name = "swiftforge-net"
 version = "0.1.0"
 dependencies = [
@@ -2245,6 +2258,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftforge-selection"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-dom",
+ "swiftforge-js",
+]
+
+[[package]]
 name = "swiftforge-test-support"
 version = "0.1.0"
 dependencies = [
@@ -2276,11 +2297,23 @@ dependencies = [
  "swiftforge-html",
  "swiftforge-indexeddb",
  "swiftforge-js",
+ "swiftforge-media",
+ "swiftforge-media-codec",
  "swiftforge-net",
  "swiftforge-opfs",
  "swiftforge-origin",
+ "swiftforge-selection",
  "swiftforge-wasm",
+ "swiftforge-webaudio",
  "tracing",
+]
+
+[[package]]
+name = "swiftforge-webaudio"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-js",
+ "swiftforge-media-codec",
 ]
 
 [[package]]

@@ -13,6 +13,13 @@
 //! inside a surrogate pair clamps to the nearest character boundary: a Rust
 //! `String` cannot hold a lone surrogate, so a range never yields half of a
 //! character (documented in `docs/standards/js.md`).
+//!
+//! The family lives in its own crate (ADR 0051). It needs the documents, the
+//! node wrappers and one selection object per document — the five methods of
+//! [`Host`] — and it never names the host state object. The wrapper layout
+//! (`__nodeId`/`__docKey`) stays with its owner: a value arrives here already
+//! resolved by [`Host::node_of`], and a point goes back out through
+//! [`Host::wrap_node`], so `range.startContainer === el` still holds.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,8 +28,39 @@ use std::rc::Rc;
 use swiftforge_dom::{Document, NodeId, NodeKind};
 use swiftforge_js::{Error, Function, Value};
 
-use crate::context::WebState;
-use crate::dom::{set_method, unwrap_doc_key, unwrap_node, wrap_node_keyed, DOMHandle};
+/// A shared, mutable document, as the host registry keeps it.
+pub type SharedDom = Rc<RefCell<Document>>;
+
+/// What this crate needs from the page that owns a document.
+pub trait Host {
+    /// The document a doc key names (0 is the main document).
+    fn document(&self, doc_key: usize) -> SharedDom;
+    /// The JS wrapper for a node, shared with the DOM bindings so a range's
+    /// boundary points compare equal to the nodes a page holds.
+    fn wrap_node(&self, doc_key: usize, node: NodeId) -> Value;
+    /// A wrapped node's document key and id; `None` for any other value.
+    fn node_of(&self, value: &Value) -> Option<(usize, NodeId)>;
+    /// The document's selection object, if one was built already.
+    fn selection(&self, doc_key: usize) -> Option<Value>;
+    /// Keep the document's selection object, so `document.getSelection()` and
+    /// `window.getSelection()` answer the same value.
+    fn set_selection(&self, doc_key: usize, value: Value);
+}
+
+/// A page's host, shared by every object this crate builds for it.
+pub type HostRef = Rc<dyn Host>;
+
+/// Define a native method on an object this crate builds.
+fn set_method<F>(obj: &Value, name: &str, f: F)
+where
+    F: Fn(&mut swiftforge_js::Interpreter, Value, Vec<Value>) -> swiftforge_js::Result<Value>
+        + 'static,
+{
+    obj.as_object().borrow_mut().set(
+        name,
+        Value::Function(Rc::new(Function::Native(Box::new(f)))),
+    );
+}
 
 /// One boundary point: a node, and an offset into it (a child index for an
 /// element or the document, a UTF-16 offset for a text node).
@@ -169,11 +207,11 @@ fn document_text(d: &Document, index: &TextIndex) -> String {
 
 /// The text between two points; empty when the span is reversed or spans two
 /// documents.
-fn text_between(handle: &DOMHandle, span: Span) -> String {
+fn text_between(host: &HostRef, span: Span) -> String {
     if span.start.doc != span.end.doc {
         return String::new();
     }
-    let dom = handle.doc(span.start.doc);
+    let dom = host.document(span.start.doc);
     let d = dom.borrow();
     let index = TextIndex::new(&d);
     let (start, end) = (index.abs(&d, span.start), index.abs(&d, span.end));
@@ -212,15 +250,15 @@ fn node_len(d: &Document, node: NodeId) -> usize {
 
 /// Read a boundary point from two JS arguments, validating the offset.
 fn point_arg(
-    handle: &DOMHandle,
+    host: &HostRef,
     node: Option<&Value>,
     offset: Option<&Value>,
 ) -> swiftforge_js::Result<Point> {
     let node = node.ok_or_else(|| Error::new("TypeError: a node is required"))?;
-    let id = unwrap_node(node)
-        .ok_or_else(|| Error::new("TypeError: the first argument must be a node"))?;
-    let doc = unwrap_doc_key(node);
-    let len = node_len(&handle.doc(doc).borrow(), id);
+    let (doc, id) =
+        host.node_of(node)
+            .ok_or_else(|| Error::new("TypeError: the first argument must be a node"))?;
+    let len = node_len(&host.document(doc).borrow(), id);
     let offset = match offset {
         None | Some(Value::Undefined) => 0,
         Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 => *n as usize,
@@ -243,10 +281,11 @@ fn point_arg(
 }
 
 /// The point just before or just after `node` inside its parent.
-fn sibling_point(handle: &DOMHandle, node: &Value, after: bool) -> swiftforge_js::Result<Point> {
-    let id = unwrap_node(node).ok_or_else(|| Error::new("TypeError: the argument must be a node"))?;
-    let doc = unwrap_doc_key(node);
-    let dom = handle.doc(doc);
+fn sibling_point(host: &HostRef, node: &Value, after: bool) -> swiftforge_js::Result<Point> {
+    let (doc, id) =
+        host.node_of(node)
+            .ok_or_else(|| Error::new("TypeError: the argument must be a node"))?;
+    let dom = host.document(doc);
     let d = dom.borrow();
     let parent = d
         .node(id)
@@ -266,11 +305,11 @@ fn sibling_point(handle: &DOMHandle, node: &Value, after: bool) -> swiftforge_js
 }
 
 /// Keep `start <= end` after a mutation, collapsing to the point that moved.
-fn fix_order(handle: &DOMHandle, span: &mut Span, moved_start: bool) {
+fn fix_order(host: &HostRef, span: &mut Span, moved_start: bool) {
     if span.start.doc != span.end.doc {
         return;
     }
-    let dom = handle.doc(span.start.doc);
+    let dom = host.document(span.start.doc);
     let d = dom.borrow();
     let index = TextIndex::new(&d);
     if index.abs(&d, span.start) > index.abs(&d, span.end) {
@@ -283,9 +322,9 @@ fn fix_order(handle: &DOMHandle, span: &mut Span, moved_start: bool) {
 }
 
 /// Write the visible properties of a span on its JS object.
-fn refresh(handle: &DOMHandle, obj: &Value, span: &Span) {
-    let wrap = |p: Point| wrap_node_keyed(&handle.doc(p.doc), p.doc, p.node);
-    let dom = handle.doc(span.start.doc);
+fn refresh(host: &HostRef, obj: &Value, span: &Span) {
+    let wrap = |p: Point| host.wrap_node(p.doc, p.node);
+    let dom = host.document(span.start.doc);
     let ancestor = common_ancestor(&dom.borrow(), span.start.node, span.end.node);
     let mut o = obj.as_object().borrow_mut();
     o.set("startContainer", wrap(span.start));
@@ -295,17 +334,17 @@ fn refresh(handle: &DOMHandle, obj: &Value, span: &Span) {
     o.set("collapsed", Value::Bool(span.start == span.end));
     o.set(
         "commonAncestorContainer",
-        wrap_node_keyed(&handle.doc(span.start.doc), span.start.doc, ancestor),
+        host.wrap_node(span.start.doc, ancestor),
     );
 }
 
 /// Add a mutating method that replaces the range's span, then refreshes the
 /// object so its properties always describe the new span.
-fn set_mutator<F>(obj: &Value, name: &str, handle: &DOMHandle, state: &Rc<RefCell<Span>>, f: F)
+fn set_mutator<F>(obj: &Value, name: &str, host: &HostRef, state: &Rc<RefCell<Span>>, f: F)
 where
-    F: Fn(&DOMHandle, &Span, &[Value]) -> swiftforge_js::Result<Span> + 'static,
+    F: Fn(&HostRef, &Span, &[Value]) -> swiftforge_js::Result<Span> + 'static,
 {
-    let h = handle.clone();
+    let h = host.clone();
     let s = state.clone();
     let o = obj.clone();
     set_method(obj, name, move |_i, _t, args| {
@@ -317,60 +356,60 @@ where
 }
 
 /// Build a `Range` object over `span`.
-fn range_object(handle: &DOMHandle, doc_key: usize, span: Span) -> Value {
+fn range_object(host: &HostRef, doc_key: usize, span: Span) -> Value {
     let state = Rc::new(RefCell::new(span));
     let obj = Value::object();
-    refresh(handle, &obj, &state.borrow());
+    refresh(host, &obj, &state.borrow());
 
-    set_mutator(&obj, "setStart", handle, &state, |h, span, args| {
+    set_mutator(&obj, "setStart", host, &state, |h, span, args| {
         let mut next = *span;
         next.start = point_arg(h, args.first(), args.get(1))?;
         fix_order(h, &mut next, true);
         Ok(next)
     });
-    set_mutator(&obj, "setEnd", handle, &state, |h, span, args| {
+    set_mutator(&obj, "setEnd", host, &state, |h, span, args| {
         let mut next = *span;
         next.end = point_arg(h, args.first(), args.get(1))?;
         fix_order(h, &mut next, false);
         Ok(next)
     });
-    set_mutator(&obj, "setStartBefore", handle, &state, |h, span, args| {
+    set_mutator(&obj, "setStartBefore", host, &state, |h, span, args| {
         let mut next = *span;
         next.start = sibling_point(h, args.first().unwrap_or(&Value::Undefined), false)?;
         fix_order(h, &mut next, true);
         Ok(next)
     });
-    set_mutator(&obj, "setStartAfter", handle, &state, |h, span, args| {
+    set_mutator(&obj, "setStartAfter", host, &state, |h, span, args| {
         let mut next = *span;
         next.start = sibling_point(h, args.first().unwrap_or(&Value::Undefined), true)?;
         fix_order(h, &mut next, true);
         Ok(next)
     });
-    set_mutator(&obj, "setEndBefore", handle, &state, |h, span, args| {
+    set_mutator(&obj, "setEndBefore", host, &state, |h, span, args| {
         let mut next = *span;
         next.end = sibling_point(h, args.first().unwrap_or(&Value::Undefined), false)?;
         fix_order(h, &mut next, false);
         Ok(next)
     });
-    set_mutator(&obj, "setEndAfter", handle, &state, |h, span, args| {
+    set_mutator(&obj, "setEndAfter", host, &state, |h, span, args| {
         let mut next = *span;
         next.end = sibling_point(h, args.first().unwrap_or(&Value::Undefined), true)?;
         fix_order(h, &mut next, false);
         Ok(next)
     });
-    set_mutator(&obj, "selectNode", handle, &state, |h, span, args| {
+    set_mutator(&obj, "selectNode", host, &state, |h, span, args| {
         let node = args.first().unwrap_or(&Value::Undefined);
         let mut next = *span;
         next.start = sibling_point(h, node, false)?;
         next.end = sibling_point(h, node, true)?;
         Ok(next)
     });
-    set_mutator(&obj, "selectNodeContents", handle, &state, |h, _span, args| {
+    set_mutator(&obj, "selectNodeContents", host, &state, |h, _span, args| {
         let node = args.first().unwrap_or(&Value::Undefined);
-        let id =
-            unwrap_node(node).ok_or_else(|| Error::new("TypeError: the argument must be a node"))?;
-        let doc = unwrap_doc_key(node);
-        let len = node_len(&h.doc(doc).borrow(), id);
+        let (doc, id) =
+            h.node_of(node)
+                .ok_or_else(|| Error::new("TypeError: the argument must be a node"))?;
+        let len = node_len(&h.document(doc).borrow(), id);
         Ok(Span {
             start: Point {
                 doc,
@@ -384,7 +423,7 @@ fn range_object(handle: &DOMHandle, doc_key: usize, span: Span) -> Value {
             },
         })
     });
-    set_mutator(&obj, "collapse", handle, &state, |_h, span, args| {
+    set_mutator(&obj, "collapse", host, &state, |_h, span, args| {
         let point = if args.is_empty() || args[0].is_truthy() {
             span.start
         } else {
@@ -397,7 +436,7 @@ fn range_object(handle: &DOMHandle, doc_key: usize, span: Span) -> Value {
     });
 
     {
-        let h = handle.clone();
+        let h = host.clone();
         let s = state.clone();
         set_method(&obj, "cloneRange", move |_i, _t, _a| {
             Ok(range_object(&h, doc_key, *s.borrow()))
@@ -406,7 +445,7 @@ fn range_object(handle: &DOMHandle, doc_key: usize, span: Span) -> Value {
     set_method(&obj, "detach", |_i, _t, _a| Ok(Value::Undefined));
 
     {
-        let h = handle.clone();
+        let h = host.clone();
         let s = state.clone();
         set_method(&obj, "toString", move |_i, _t, _a| {
             Ok(Value::string(text_between(&h, *s.borrow())))
@@ -417,7 +456,7 @@ fn range_object(handle: &DOMHandle, doc_key: usize, span: Span) -> Value {
 }
 
 /// Read a span back from a `Range` object's own properties.
-fn span_of(value: &Value) -> Option<Span> {
+fn span_of(host: &HostRef, value: &Value) -> Option<Span> {
     let obj = match value {
         Value::Object(o) => o,
         _ => return None,
@@ -425,13 +464,13 @@ fn span_of(value: &Value) -> Option<Span> {
     let o = obj.borrow();
     let point = |container: &str, offset: &str| -> Option<Point> {
         let node = o.get(container)?;
-        let id = unwrap_node(&node)?;
+        let (doc, id) = host.node_of(&node)?;
         let offset = match o.get(offset)? {
             Value::Number(n) if *n >= 0.0 => *n as usize,
             _ => return None,
         };
         Some(Point {
-            doc: unwrap_doc_key(&node),
+            doc,
             node: id,
             offset,
         })
@@ -446,12 +485,12 @@ fn span_of(value: &Value) -> Option<Span> {
 ///
 /// One object is built per document ([`current_selection`]) and returned by both
 /// `window.getSelection()` and `document.getSelection()`, as a browser does.
-pub(crate) fn selection_object(handle: &DOMHandle, doc_key: usize) -> Value {
+fn selection_object(host: &HostRef, doc_key: usize) -> Value {
     let state = Rc::new(RefCell::new(None::<Span>));
     let obj = Value::object();
 
     let refresh_selection: Rc<dyn Fn()> = {
-        let h = handle.clone();
+        let h = host.clone();
         let s = state.clone();
         let o = obj.clone();
         Rc::new(move || {
@@ -470,7 +509,7 @@ pub(crate) fn selection_object(handle: &DOMHandle, doc_key: usize) -> Value {
                 }
                 // One range, which may be a collapsed caret.
                 Some(span) => {
-                    let wrap = |p: Point| wrap_node_keyed(&h.doc(p.doc), p.doc, p.node);
+                    let wrap = |p: Point| h.wrap_node(p.doc, p.node);
                     let collapsed = span.start == span.end;
                     target.set("rangeCount", Value::Number(1.0));
                     target.set("isCollapsed", Value::Bool(collapsed));
@@ -491,12 +530,13 @@ pub(crate) fn selection_object(handle: &DOMHandle, doc_key: usize) -> Value {
     {
         let s = state.clone();
         let refresh = refresh_selection.clone();
+        let host = host.clone();
         set_method(&obj, "addRange", move |_i, _t, args| {
             let range = args
                 .first()
                 .ok_or_else(|| Error::new("TypeError: addRange requires a range"))?;
-            let span =
-                span_of(range).ok_or_else(|| Error::new("TypeError: addRange requires a range"))?;
+            let span = span_of(&host, range)
+                .ok_or_else(|| Error::new("TypeError: addRange requires a range"))?;
             // Keep the selection inside its own document rather than silently
             // moving it: both points must belong to it.
             if span.start.doc != doc_key || span.end.doc != doc_key {
@@ -519,8 +559,9 @@ pub(crate) fn selection_object(handle: &DOMHandle, doc_key: usize) -> Value {
     {
         let s = state.clone();
         let refresh = refresh_selection.clone();
+        let host = host.clone();
         set_method(&obj, "removeRange", move |_i, _t, args| {
-            let span = span_of(args.first().unwrap_or(&Value::Undefined))
+            let span = span_of(&host, args.first().unwrap_or(&Value::Undefined))
                 .ok_or_else(|| Error::new("TypeError: removeRange requires a range"))?;
             if *s.borrow() != Some(span) {
                 return Err(Error::new(
@@ -533,7 +574,7 @@ pub(crate) fn selection_object(handle: &DOMHandle, doc_key: usize) -> Value {
         });
     }
     {
-        let h = handle.clone();
+        let h = host.clone();
         let s = state.clone();
         let refresh = refresh_selection.clone();
         set_method(&obj, "collapse", move |_i, _t, args| {
@@ -547,17 +588,17 @@ pub(crate) fn selection_object(handle: &DOMHandle, doc_key: usize) -> Value {
         });
     }
     {
-        let h = handle.clone();
+        let h = host.clone();
         let s = state.clone();
         let refresh = refresh_selection.clone();
         set_method(&obj, "selectAllChildren", move |_i, _t, args| {
             let node = args
                 .first()
                 .ok_or_else(|| Error::new("TypeError: selectAllChildren requires a node"))?;
-            let id = unwrap_node(node)
+            let (doc, id) = h
+                .node_of(node)
                 .ok_or_else(|| Error::new("TypeError: selectAllChildren requires a node"))?;
-            let doc = unwrap_doc_key(node);
-            let len = node_len(&h.doc(doc).borrow(), id);
+            let len = node_len(&h.document(doc).borrow(), id);
             *s.borrow_mut() = Some(Span {
                 start: Point {
                     doc,
@@ -575,7 +616,7 @@ pub(crate) fn selection_object(handle: &DOMHandle, doc_key: usize) -> Value {
         });
     }
     {
-        let h = handle.clone();
+        let h = host.clone();
         let s = state.clone();
         set_method(&obj, "getRangeAt", move |_i, _t, args| {
             let index = match args.first() {
@@ -592,7 +633,7 @@ pub(crate) fn selection_object(handle: &DOMHandle, doc_key: usize) -> Value {
         });
     }
     {
-        let h = handle.clone();
+        let h = host.clone();
         let s = state.clone();
         set_method(&obj, "toString", move |_i, _t, _a| {
             Ok(Value::string(match *s.borrow() {
@@ -615,31 +656,28 @@ fn clear_method(state: &Rc<RefCell<Option<Span>>>, refresh: Rc<dyn Fn()>) -> Val
     }))))
 }
 
-/// A document's `Selection`, built on first use and kept in the context, so
+/// A document's `Selection`, built on first use and kept by the host, so
 /// `document.getSelection()` and `window.getSelection()` return one object per
 /// document — a frame keeps its own, as in a browser.
-pub(crate) fn current_selection(handle: &DOMHandle, state: &WebState, doc_key: usize) -> Value {
-    if let Some(existing) = state.selection.borrow().get(&doc_key) {
-        return existing.clone();
+pub fn current_selection(host: &HostRef, doc_key: usize) -> Value {
+    if let Some(existing) = host.selection(doc_key) {
+        return existing;
     }
-    let built = selection_object(handle, doc_key);
-    state
-        .selection
-        .borrow_mut()
-        .insert(doc_key, built.clone());
+    let built = selection_object(host, doc_key);
+    host.set_selection(doc_key, built.clone());
     built
 }
 
 /// `document.createRange()`: a collapsed range at the document's start.
-pub(crate) fn create_range(handle: &DOMHandle, doc_key: usize) -> Value {
-    let root = handle.doc(doc_key).borrow().root();
+pub fn create_range(host: &HostRef, doc_key: usize) -> Value {
+    let root = host.document(doc_key).borrow().root();
     let point = Point {
         doc: doc_key,
         node: root,
         offset: 0,
     };
     range_object(
-        handle,
+        host,
         doc_key,
         Span {
             start: point,

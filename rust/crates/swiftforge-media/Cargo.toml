@@ -1,0 +1,20 @@
+[package]
+name = "swiftforge-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_media"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The element reads and writes its own node: its `src` attribute, its tag, and
+# the document it lives in.
+swiftforge-dom = { path = "../swiftforge-dom" }
+swiftforge-js = { path = "../swiftforge-js" }
+# The two containers a source may be: PCM WAVE and MJPEG AVI.
+swiftforge-media-codec = { path = "../swiftforge-media-codec" }

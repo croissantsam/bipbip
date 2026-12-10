@@ -5,14 +5,15 @@
 //! - The element is a plain DOM node with an attribute-free state record keyed
 //!   by `(document, node)`, because a page's node handle is not a Rust struct
 //!   and the same element must answer the same way through every reference.
-//! - Time comes from the document's virtual clock (`state.timers`), so a test
+//! - Time comes from the document's virtual clock (`Host::now_ms`), so a test
 //!   advances media the way it advances `setTimeout`: a `play()` starts the
 //!   clock, a `timeupdate` fires every 250 ms of it, and `ended` follows when
 //!   the last frame is reached.
-//! - The source is fetched once, through the document's fetcher, from a `data:`
-//!   URL or the network. Two formats decode: PCM `WAVE` (audio) and MJPEG `AVI`
-//!   (`media/avi.rs`), both of which the engine can decode whole. Anything else
-//!   is `MEDIA_ERR_SRC_NOT_SUPPORTED` — never a silent success.
+//! - The source is fetched once, through the host, from a `data:` URL or the
+//!   network. Two containers decode (`swiftforge-media-codec`): PCM `WAVE`
+//!   (audio) and MJPEG `AVI` (video), both of which the engine can decode
+//!   whole. Anything else is `MEDIA_ERR_SRC_NOT_SUPPORTED` — never a silent
+//!   success.
 //! - A video frame is decoded from its JPEG by the engine's own image decoder
 //!   and handed to the page as straight RGBA, which the page paints inside the
 //!   element's box (see `swiftforge-page/src/interactive/images.rs`).
@@ -27,13 +28,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use swiftforge_dom::NodeId;
-use swiftforge_js::{Function, Interpreter, Object, Value};
+use swiftforge_js::{Function, Interpreter, Value};
+use swiftforge_media_codec::avi::{self, Avi};
+use swiftforge_media_codec::wav;
 
-use crate::context::WebState;
-use crate::dom::SharedDom;
-
-use super::avi::{self, Avi};
-use super::wav;
+use crate::{host, HostRef, SharedDom};
 
 /// How long one `timeupdate` lasts, in virtual milliseconds.
 const TIMEUPDATE_MS: f64 = 250.0;
@@ -156,19 +155,6 @@ thread_local! {
     /// long as the document does.
     static ELEMENTS: RefCell<HashMap<(usize, usize), Rc<RefCell<Element>>>> =
         RefCell::new(HashMap::new());
-    /// The context whose clock and fetcher media uses. One context per thread is
-    /// the engine's threading model; a second context replaces it, and the
-    /// elements of the first keep their own state.
-    static CURRENT: RefCell<Option<Rc<WebState>>> = RefCell::new(None);
-}
-
-/// Tell the media layer which document's clock and fetcher to use.
-pub(crate) fn register(state: &Rc<WebState>) {
-    CURRENT.with(|c| *c.borrow_mut() = Some(state.clone()));
-}
-
-fn state() -> Option<Rc<WebState>> {
-    CURRENT.with(|c| c.borrow().clone())
 }
 
 fn key(dom: &SharedDom, node: NodeId) -> (usize, usize) {
@@ -244,36 +230,18 @@ fn percent_decode(text: &str) -> Vec<u8> {
     out
 }
 
-/// Fetch the bytes `src` names: a `data:` URL decoded here, or a network
-/// fetch through the document's own fetcher.
-fn fetch_bytes(state: &WebState, src: &str) -> Result<Vec<u8>, String> {
+/// Fetch the bytes `src` names: a `data:` URL decoded here, or the host's own
+/// fetch, which resolves the URL against the document and applies its policy.
+fn fetch_bytes(host: &HostRef, src: &str) -> Result<Vec<u8>, String> {
     if src.starts_with("data:") {
         return data_url_bytes(src).ok_or_else(|| "the data: URL is not decodable".to_string());
     }
-    let url = if src.contains("://") || src.starts_with("blob:") {
-        src.to_string()
-    } else {
-        crate::context::resolve_against(&state.page_url.borrow(), src)
-    };
-    let fetcher = state.fetcher.borrow().clone();
-    let Some(fetcher) = fetcher else {
-        return Err(format!("no fetcher is set for {url}"));
-    };
-    match fetcher.fetch(&url, swiftforge_net::RedirectPolicy::default()) {
-        Ok(response) => {
-            let resource = response.into_resource();
-            if resource.status >= 400 {
-                return Err(format!("{url} answered HTTP {}", resource.status));
-            }
-            Ok(resource.body)
-        }
-        Err(e) => Err(format!("{url}: {e}")),
-    }
+    host.fetch(src)
 }
 
 /// Read the element's `src` attribute and load it, once.
 fn ensure_loaded(dom: &SharedDom, node: NodeId) {
-    let Some(state) = state() else {
+    let Some(host) = host() else {
         return;
     };
     let tag = {
@@ -314,8 +282,8 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
     if src.is_empty() {
         return;
     }
-    let now = state.timers.borrow().now();
-    let bytes = match fetch_bytes(&state, &src) {
+    let now = host.now_ms();
+    let bytes = match fetch_bytes(&host, &src) {
         Ok(bytes) => bytes,
         Err(why) => {
             let mut e = el.borrow_mut();
@@ -362,32 +330,33 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
 
 /// Schedule one media event on `node`, `delay_ms` of virtual time from now.
 fn queue_event(dom: &SharedDom, node: NodeId, kind: &'static str, delay_ms: f64) {
-    let Some(state) = state() else {
+    let Some(host) = host() else {
         return;
     };
     let document = dom.clone();
+    let dispatch = host.clone();
     let callback = Value::Function(Rc::new(Function::Native(Box::new(
         move |interp: &mut Interpreter, _this, _args| {
-            crate::event::dispatch_dom_event_with(interp, &document, node, kind, &[]);
+            dispatch.dispatch_event(interp, &document, node, kind);
             Ok(Value::Undefined)
         },
     ))));
-    state.timers.borrow_mut().schedule(delay_ms, None, callback);
+    host.schedule_task(delay_ms, callback);
 }
 
 /// Start the `play`/`timeupdate`/`ended` chain. The ticker re-arms itself while
 /// the element plays, so a paused element stops costing timers.
 fn start_transport(dom: &SharedDom, node: NodeId) {
-    let Some(state) = state() else {
+    let Some(host) = host() else {
         return;
     };
     let document = dom.clone();
-    let st = state.clone();
+    let st = host.clone();
     let callback = Value::Function(Rc::new(Function::Native(Box::new(
         move |interp: &mut Interpreter, _this, _args| {
             let tag = media_tag(document.borrow().node(node).tag()).unwrap_or("video");
             let el = element_for(&document, node, tag);
-            let now = st.timers.borrow().now();
+            let now = st.now_ms();
             let (playing, finished) = {
                 let mut e = el.borrow_mut();
                 if e.paused {
@@ -402,18 +371,19 @@ fn start_transport(dom: &SharedDom, node: NodeId) {
             if !playing {
                 return Ok(Value::Undefined);
             }
-            crate::event::dispatch_dom_event_with(interp, &document, node, "timeupdate", &[]);
+            st.dispatch_event(interp, &document, node, "timeupdate");
             if finished {
                 // A nested callback that moves `document` would take it out of
                 // this `Fn` closure, which the timer re-arms on every tick.
                 let document = document.clone();
+                let dispatch = st.clone();
                 let ended = Value::Function(Rc::new(Function::Native(Box::new(
                     move |interp: &mut Interpreter, _this, _args| {
-                        crate::event::dispatch_dom_event_with(interp, &document, node, "ended", &[]);
+                        dispatch.dispatch_event(interp, &document, node, "ended");
                         Ok(Value::Undefined)
                     },
                 ))));
-                st.timers.borrow_mut().schedule(0.0, None, ended);
+                st.schedule_task(0.0, ended);
                 return Ok(Value::Undefined);
             }
             // Re-arm the ticker from the callback itself: one timer, not one
@@ -429,55 +399,38 @@ fn start_transport(dom: &SharedDom, node: NodeId) {
                     if el.borrow().paused {
                         return Ok(Value::Undefined);
                     }
-                    let now = st.timers.borrow().now();
+                    let now = st.now_ms();
                     let finished = {
                         let mut e = el.borrow_mut();
                         let t = e.current_time(now);
                         let duration = e.duration();
                         duration > 0.0 && t >= duration && !e.looped
                     };
-                    crate::event::dispatch_dom_event_with(
-                        interp,
-                        &document,
-                        node,
-                        "timeupdate",
-                        &[],
-                    );
+                    st.dispatch_event(interp, &document, node, "timeupdate");
                     if finished {
                         let document = document.clone();
+                        let dispatch = st.clone();
                         let ended = Value::Function(Rc::new(Function::Native(Box::new(
                             move |interp: &mut Interpreter, _this, _args| {
-                                crate::event::dispatch_dom_event_with(
-                                    interp,
-                                    &document,
-                                    node,
-                                    "ended",
-                                    &[],
-                                );
+                                dispatch.dispatch_event(interp, &document, node, "ended");
                                 Ok(Value::Undefined)
                             },
                         ))));
-                        st.timers.borrow_mut().schedule(0.0, None, ended);
+                        st.schedule_task(0.0, ended);
                     }
                     Ok(Value::Undefined)
                 },
             ))));
-            st_after
-                .timers
-                .borrow_mut()
-                .schedule(TIMEUPDATE_MS, None, again);
+            st_after.schedule_task(TIMEUPDATE_MS, again);
             Ok(Value::Undefined)
         },
     ))));
-    state
-        .timers
-        .borrow_mut()
-        .schedule(TIMEUPDATE_MS, None, callback);
+    host.schedule_task(TIMEUPDATE_MS, callback);
 }
 
 /// Whether `key` is a name only a media element answers, so the DOM handle can
 /// ask without touching the document on every property read.
-pub(crate) fn is_media_key(key: &str) -> bool {
+pub fn is_media_key(key: &str) -> bool {
     matches!(
         key,
         "src"
@@ -504,7 +457,7 @@ pub(crate) fn is_media_key(key: &str) -> bool {
 
 /// The method a media element answers as a value, so `video.play()` gets the
 /// interpreter (`play` returns a promise). `None` for any other node or name.
-pub(crate) fn method_fn(dom: &SharedDom, node: NodeId, key: &str) -> Option<Value> {
+pub fn method_fn(dom: &SharedDom, node: NodeId, key: &str) -> Option<Value> {
     if !matches!(key, "play" | "pause" | "load" | "canPlayType") {
         return None;
     }
@@ -522,18 +475,14 @@ pub(crate) fn method_fn(dom: &SharedDom, node: NodeId, key: &str) -> Option<Valu
 }
 
 /// The element state for a node, from the document handle the caller holds.
-pub(crate) fn element_property(
+pub fn element_property(
     dom: &SharedDom,
     node: NodeId,
     key: &str,
 ) -> Option<Value> {
     let tag = media_tag(dom.borrow().node(node).tag())?;
     let el = element_for(dom, node, tag);
-    let scope = state();
-    let now = scope
-        .as_ref()
-        .map(|s| s.timers.borrow().now())
-        .unwrap_or(0.0);
+    let now = host().map(|h| h.now_ms()).unwrap_or(0.0);
     match key {
         "src" => Some(Value::string(
             dom.borrow()
@@ -604,7 +553,7 @@ fn error_object(code: u16, message: &str) -> Value {
 }
 
 /// A media property write. `Some(true)` means the write was media's.
-pub(crate) fn set_property(
+pub fn set_property(
     dom: &SharedDom,
     node: NodeId,
     key: &str,
@@ -663,7 +612,7 @@ pub(crate) fn set_property(
 }
 
 /// A media method. `Some(result)` means the method was media's.
-pub(crate) fn method(
+pub fn method(
     dom: &SharedDom,
     node: NodeId,
     name: &str,
@@ -672,10 +621,7 @@ pub(crate) fn method(
 ) -> Option<swiftforge_js::Result<Value>> {
     let tag = media_tag(dom.borrow().node(node).tag())?;
     let el = element_for(dom, node, tag);
-    let now = state()
-        .as_ref()
-        .map(|s| s.timers.borrow().now())
-        .unwrap_or(0.0);
+    let now = host().map(|h| h.now_ms()).unwrap_or(0.0);
     match name {
         "play" => {
             ensure_loaded(dom, node);
@@ -759,11 +705,8 @@ pub(crate) fn method(
 /// video frame is painted the way an `<img>` is, and this crate stays free of a
 /// rasteriser. The video is paused at time 0 until a script plays it, and a
 /// paused video shows its first frame.
-pub(crate) fn frames(dom: &SharedDom) -> Vec<(NodeId, u64, Vec<u8>)> {
-    let now = state()
-        .as_ref()
-        .map(|s| s.timers.borrow().now())
-        .unwrap_or(0.0);
+pub fn frames(dom: &SharedDom) -> Vec<(NodeId, u64, Vec<u8>)> {
+    let now = host().map(|h| h.now_ms()).unwrap_or(0.0);
     let nodes: Vec<NodeId> = {
         let d = dom.borrow();
         d.descendants(d.root())
@@ -821,7 +764,7 @@ fn decode_size(_dom: &SharedDom, _node: NodeId, el: &Rc<RefCell<Element>>) -> (u
 
 /// Forget everything about one document's elements (a new page over the same
 /// node ids must not inherit the last page's transport).
-pub(crate) fn forget(dom: &SharedDom) {
+pub fn forget(dom: &SharedDom) {
     let prefix = Rc::as_ptr(dom) as usize;
     ELEMENTS.with(|e| e.borrow_mut().retain(|(d, _), _| *d != prefix));
 }

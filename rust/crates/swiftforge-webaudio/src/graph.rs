@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use swiftforge_js::Value;
 
-use crate::context::WebState;
+use crate::Host;
 
 use super::dsp::{self, Wave};
 use super::{NodeId, DEFAULT_FFT, MIN_DECIBELS, MAX_DECIBELS, QUANTUM, SAMPLE_RATE};
@@ -122,17 +122,19 @@ pub(super) struct Graph {
     pub(super) running: Cell<bool>,
     /// The virtual clock reading when the context was created, in ms.
     pub(super) started_ms: Cell<f64>,
-    state: Rc<WebState>,
+    /// The page whose clock the graph renders against; nothing else of it is
+    /// read (ADR 0051).
+    host: Rc<dyn Host>,
 }
 
 impl Graph {
-    pub(super) fn new(state: Rc<WebState>) -> Graph {
+    pub(super) fn new(host: Rc<dyn Host>) -> Graph {
         // Slot 0 is the destination, so it exists before any node connects.
         let nodes = vec![Node {
             kind: Kind::Destination,
             inputs: Vec::new(),
         }];
-        let started = state.timers.borrow().now();
+        let started = host.now_ms();
         Graph {
             nodes: RefCell::new(nodes),
             ids: RefCell::new(HashMap::new()),
@@ -140,12 +142,12 @@ impl Graph {
             rendered: Cell::new(0),
             running: Cell::new(true),
             started_ms: Cell::new(started),
-            state,
+            host,
         }
     }
 
     pub(super) fn now_ms(&self) -> f64 {
-        self.state.timers.borrow().now()
+        self.host.now_ms()
     }
 
     pub(super) fn current_time(&self) -> f64 {

@@ -18,6 +18,10 @@ SwiftForge Engine (Rust)
   ├── swiftforge-js     JS lexer, parser, AST, interpreter, cycle collector
   ├── swiftforge-wasm   WebAssembly decoder/VM, installed by the host (ADR 0047)
   ├── swiftforge-canvas Canvas 2D + WebGL 1 contexts and their surfaces
+  ├── swiftforge-webaudio   Web Audio graph, over its own host trait (ADR 0051)
+  ├── swiftforge-media      <video>/<audio> elements, over its own host trait
+  ├── swiftforge-selection  Range/Selection, over its own host trait
+  ├── swiftforge-media-codec PCM WAVE and MJPEG AVI decoding
   ├── swiftforge-indexeddb The indexedDB binding, over its own host trait
   ├── swiftforge-opfs     navigator.storage and the origin private file system
   ├── swiftforge-cache-storage window.caches and the Cache objects
@@ -74,6 +78,11 @@ Software rendering backend (Metal planned)
 - The engine renders the real **Croissant** app (React 19 + TanStack Start): home,
   contact, explore and stack pages paint real content (see
   `STREAMING_HYDRATION_STATUS.md`).
+- Web Audio, media elements and selection live in their own crates
+  (`swiftforge-webaudio`, `swiftforge-media`, `swiftforge-selection`), each over
+  a small `Host` trait the page host layer implements, and the WAVE/AVI decoders
+  they share are `swiftforge-media-codec` (ADR 0051). `swiftforge-webapi` now
+  answers only for the page host layer; no web API family reads `WebState`.
 
 ## Threading
 

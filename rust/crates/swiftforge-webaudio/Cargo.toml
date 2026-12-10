@@ -1,0 +1,19 @@
+[package]
+name = "swiftforge-webaudio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_webaudio"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The JS value model and the interpreter callback ABI: this crate builds the
+# context, node and buffer objects a page calls.
+swiftforge-js = { path = "../swiftforge-js" }
+# `decodeAudioData` decodes PCM WAVE, the one container it accepts.
+swiftforge-media-codec = { path = "../swiftforge-media-codec" }

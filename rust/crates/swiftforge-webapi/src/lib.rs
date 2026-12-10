@@ -3,6 +3,7 @@
 //! This layer bridges the JS runtime to the live DOM and provides the host
 //! [`Context`] implementation. It owns the event loop used by the page.
 
+mod audio_host;
 mod clipboard;
 mod context;
 mod dom;
@@ -10,12 +11,12 @@ mod event;
 mod eventloop;
 mod geolocation;
 mod indexed_db_host;
-mod media;
+mod media_host;
 mod notifications;
 mod observers;
 pub mod permissions;
+mod selection_host;
 mod service_worker;
-mod selection;
 pub mod forms;
 pub mod sourcemap;
 mod storage_host;

@@ -6,16 +6,16 @@ use std::rc::Rc;
 
 use swiftforge_js::{Function, Value};
 
-use crate::context::WebState;
+use crate::Host;
 
 use super::dsp::Wave;
 use super::graph::{Analyser, AudioBufferData, Graph, Kind};
 use super::nodes::{audio_buffer_value, audio_param, bind_analyser, bind_type, make_node};
-use super::{native, wav, SAMPLE_RATE};
+use super::{native, SAMPLE_RATE};
 
 /// One `AudioContext` object, with its `destination` and node factories.
-pub(super) fn build_context(state: &Rc<WebState>) -> Value {
-    let graph = Rc::new(Graph::new(state.clone()));
+pub(super) fn build_context(host: &Rc<dyn Host>) -> Value {
+    let graph = Rc::new(Graph::new(host.clone()));
     let context = Value::object();
     {
         let mut o = context.as_object().borrow_mut();
@@ -147,7 +147,7 @@ pub(super) fn build_context(state: &Rc<WebState>) -> Value {
             native(move |it, _t, args| {
                 let promise = it.new_promise();
                 let bytes = args.first().map(|v| v.to_string()).unwrap_or_default();
-                let decoded = wav::decode(string_bytes(&bytes)).map(|w| {
+                let decoded = swiftforge_media_codec::wav::decode(string_bytes(&bytes)).map(|w| {
                     let channels = vec![w.samples];
                     Rc::new(AudioBufferData {
                         sample_rate: f64::from(w.sample_rate),

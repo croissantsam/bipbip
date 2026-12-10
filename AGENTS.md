@@ -83,11 +83,15 @@ Cross-cutting test knobs:
 | --- | --- |
 | `swiftforge-js` | Lexer, parser, AST, tree-walking interpreter, builtins, modules, cycle collector, profiler. No WebAssembly: that is `swiftforge-wasm`, installed by the host (ADR 0047). Start at `rust/crates/swiftforge-js/src/runtime.rs`. |
 | `swiftforge-wasm` | WebAssembly decoder, instantiator and interpreter. A host module of the engine, not a second runtime: `swiftforge-wasm/src/lib.rs` installs the global into an `Interpreter`. |
-| `swiftforge-webapi` | The page host layer: DOM bindings, events, timers, event loop, frames, forms, observers. Debt (ADR 0047): Web Audio, media elements and selection still live here; each is marked below the map. Start at `rust/crates/swiftforge-webapi/src/context.rs` and `rust/crates/swiftforge-webapi/src/dom/`. |
+| `swiftforge-webapi` | The page host layer: DOM bindings, events, timers, event loop, frames, forms, observers. Start at `rust/crates/swiftforge-webapi/src/context.rs` and `rust/crates/swiftforge-webapi/src/dom/`. |
 | `swiftforge-canvas` | HTML canvas 2D and WebGL 1: the surface registry, the JS context objects, paths, text, gradients and the software triangle fill. `rust/crates/swiftforge-canvas/src/lib.rs` holds the surface and the `NodeAccess` contract. |
 | `swiftforge-indexeddb` | The `indexedDB` binding: factory, databases, object stores, indexes, cursors and requests. It takes the origin and a later task from the host through its own `Host` trait (ADR 0048); `swiftforge-webapi` implements it in `src/indexed_db_host.rs`. |
 | `swiftforge-opfs` | `navigator.storage` and the origin private file system: directory/file handles, writables, `estimate`. Takes the origin through its own `Host` trait (ADR 0049). |
 | `swiftforge-cache-storage` | `window.caches` and `Cache`: `open`, `put`, `match`, `keys`, `delete`, and the response objects. Takes the origin, the document URL and a resolved URL through its own `Host` trait (ADR 0049). |
+| `swiftforge-webaudio` | Web Audio: `AudioContext`, the oscillator → gain → analyser graph, `AudioBuffer`, `AudioParam`. Takes the document clock through its own `Host` trait (ADR 0051). |
+| `swiftforge-media` | `<video>` and `<audio>`: element state, transport, `MEDIA_ERR_*`, and the frame bytes a video shows. Takes the clock, a later task, a fetch and an event dispatch through its own `Host` trait (ADR 0051). |
+| `swiftforge-selection` | `Range` and `Selection`: boundary points, the text between them, one selection per document. Takes the documents, the node wrappers and the selection cache through its own `Host` trait (ADR 0051). |
+| `swiftforge-media-codec` | The two containers the engine decodes whole: PCM `WAVE` and MJPEG `AVI`. A leaf crate, shared by `swiftforge-webaudio` and `swiftforge-media`. |
 | `swiftforge-dom` | Arena DOM, node handles, attributes. |
 | `swiftforge-html` | Tokenizer and tree builder. |
 | `swiftforge-css` | Tokenizer/parser, selectors, cascade, media, keyframes. |
@@ -111,17 +115,15 @@ Cross-cutting test knobs:
 | `macos/SwiftForgeAppTests` | Swift unit tests. |
 | `scripts/` | Build, run, fetch fixtures, release smoke. |
 
-**Debt named by ADR 0047.** Three web API families still live in
-`swiftforge-webapi` because they read `WebState`: Web Audio (`src/media.rs`,
-`src/media/graph.rs`, `nodes.rs`, `bind.rs`), media elements
-(`src/media/element.rs`), and selection (`src/selection.rs`). Each leaves the
-way canvas, IndexedDB, OPFS and Cache Storage did: the family defines the small
-host surface it needs (the `swiftforge_canvas::NodeAccess` and
-`swiftforge_indexeddb::Host` shape), the bindings implement it, and the
-dependency edge points one way. A family cannot move before its host surface
-does.
 | `fixtures/` | Static HTML/CSS/JS inputs for tests. |
 | `docs/` | Architecture, ADRs, standards matrices, security, plans, performance. See `docs/README.md`. |
+
+**The ADR 0047 debt is paid.** Web Audio, media elements and selection left
+`swiftforge-webapi` the way canvas, IndexedDB, OPFS and Cache Storage did: the
+family declares the few facts it needs as a trait, the bindings implement it,
+and the dependency edge points one way (ADR 0051). Keep it that way. A new web
+API family gets its own crate from the start; if it needs something from the
+host state, it declares that as a trait method instead of taking the object.
 
 Tests live in each crate's `tests/` directory as integration tests; unit tests
 sit next to the code with `#[cfg(test)]`.

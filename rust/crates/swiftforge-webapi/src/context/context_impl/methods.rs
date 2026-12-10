@@ -28,15 +28,11 @@ pub(super) fn call_method(
             let is_doc = ctx.dom_handle.doc(doc_key).borrow().node(node).kind()
                 == swiftforge_dom::NodeKind::Document;
             if is_doc {
+                let host: Rc<dyn swiftforge_selection::Host> = ctx.state.clone();
                 if method == "createRange" {
-                    let handle = ctx.dom_handle.clone();
-                    return Some(Ok(crate::selection::create_range(&handle, doc_key)));
+                    return Some(Ok(swiftforge_selection::create_range(&host, doc_key)));
                 }
-                return Some(Ok(crate::selection::current_selection(
-                    &ctx.dom_handle,
-                    &ctx.state,
-                    doc_key,
-                )));
+                return Some(Ok(swiftforge_selection::current_selection(&host, doc_key)));
             }
         }
 

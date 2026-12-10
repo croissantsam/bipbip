@@ -14,20 +14,16 @@ use crate::context::WebContext;
 impl WebContext {
     /// Installed by `install_globals`.
     pub(crate) fn install_range(&self, interp: &mut Interpreter, global: &swiftforge_js::runtime::Env, window: &Value) {
-        // `Range`/`Selection`: ranges read the DOM the page already has (no
-        // layout, no rects), and the Selection is built on first use and kept by
-        // the state, so `document.getSelection()` and `window.getSelection()`
-        // return the same object, as a browser does.
-        let selection_state = self.state.clone();
-        let selection_handle = self.dom_handle.clone();
+        // `Range`/`Selection` are `swiftforge-selection` (ADR 0051): ranges read
+        // the DOM the page already has (no layout, no rects), and the Selection
+        // is built on first use and kept by the host, so
+        // `document.getSelection()` and `window.getSelection()` return the same
+        // object, as a browser does.
+        let selection_host: Rc<dyn swiftforge_selection::Host> = self.state.clone();
         window.as_object().borrow_mut().set(
             "getSelection",
             Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
-                Ok(crate::selection::current_selection(
-                    &selection_handle,
-                    &selection_state,
-                    0,
-                ))
+                Ok(swiftforge_selection::current_selection(&selection_host, 0))
             })))),
         );
         *self.state.window.borrow_mut() = Some(window.clone());
