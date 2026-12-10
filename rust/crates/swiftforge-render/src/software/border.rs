@@ -301,7 +301,7 @@ impl Canvas {
                 if cov <= 0.0 {
                     continue;
                 }
-                let idx = (y * self.width + x) * 4;
+                let idx = self.index(x, y);
                 self.blend(idx, Color { r, g, b }, a * side_alpha * cov);
             }
         }

@@ -203,9 +203,11 @@ pub(super) fn paint_turned(
     let min_y = corners.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
     let max_y = corners.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
     let x0 = (min_x * scale).floor().max(0.0) as usize;
+    // The tile is the op's whole bounding box, even when this canvas is a band:
+    // the bilinear sample near a tile edge must see the op, not the band.
     let y0 = (min_y * scale).floor().max(0.0) as usize;
     let x1 = ((max_x * scale).ceil().max(0.0) as usize).min(canvas.width);
-    let y1 = ((max_y * scale).ceil().max(0.0) as usize).min(canvas.height);
+    let y1 = ((max_y * scale).ceil().max(0.0) as usize).min(canvas.frame_height);
     if x1 <= x0 || y1 <= y0 {
         return;
     }
@@ -226,6 +228,10 @@ pub(super) fn paint_turned(
 
     let damage = canvas.damage;
     for dy in y0..y1 {
+        // The tile is the op's box; only the rows this canvas holds are written.
+        if dy < canvas.origin_y || dy >= canvas.origin_y + canvas.height {
+            continue;
+        }
         for dx in x0..x1 {
             if let Some(d) = damage {
                 let inside = (dx as f32) >= d.x
@@ -266,7 +272,7 @@ pub(super) fn paint_turned(
             if a <= 0.0 {
                 continue;
             }
-            let idx = (dy * canvas.width + dx) * 4;
+            let idx = canvas.index(dx, dy);
             canvas.blend_premul(idx, r, g, b, a * cov);
         }
     }

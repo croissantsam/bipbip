@@ -314,6 +314,117 @@ fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, posit
     damaged_equals_full(&mut page, label, tick);
 }
 
+/// A text update: no attribute and no child changes, so nothing a selector can
+/// read has moved. This is what a counter or a clock produces.
+const TICK_TEXT: &str = "\
+var t = document.getElementById('sf-text');\
+if (!t) {\
+  t = document.createElement('p');\
+  t.id = 'sf-text';\
+  t.textContent = 'a';\
+  document.body.appendChild(t);\
+}\
+t.textContent = (t.textContent === 'a') ? 'b' : 'a';\
+'ok'";
+
+#[test]
+fn a_text_update_restyles_nothing() {
+    let mut page = cards_page(360);
+    page.set_cascade_timing(true);
+    // The first tick creates the paragraph; the rest only change its text.
+    for _ in 0..4 {
+        page.run_script(TICK_TEXT).expect("the text tick");
+        let _ = page.render();
+    }
+    let stages = page.last_frame_stages();
+    println!(
+        "text tick        cascade {:6.2} ms | candidates {}",
+        stages.cascade, stages.cascade_candidates
+    );
+    assert_eq!(
+        stages.cascade_candidates, 0,
+        "a text change re-matched {} rules",
+        stages.cascade_candidates
+    );
+}
+
+/// A page with a real stylesheet: the card grid has none, so a cascade there
+/// proves nothing about skipping one. 400 elements against 150 rules.
+fn ruled_page() -> InteractivePage {
+    let mut html = String::from("<style>");
+    for i in 0..150u32 {
+        html.push_str(&format!(
+            ".k{i} {{ color: #{:02x}{:02x}{:02x}; margin: 1px }}\n",
+            (i * 37) % 200 + 30,
+            (i * 91) % 200 + 30,
+            (i * 53) % 200 + 30
+        ));
+    }
+    html.push_str("</style><body>");
+    for i in 0..400u32 {
+        html.push_str(&format!("<div class='k{}'>row {i}</div>", i % 150));
+    }
+    html.push_str("<p id='sf-text'>a</p></body>");
+    InteractivePage::new(
+        &html,
+        Viewport {
+            width: 800.0,
+            height: 600.0,
+        },
+    )
+}
+
+/// A text write that keeps the node: `textContent = …` replaces the text node,
+/// and a replaced node is a structural change the style cache must not ignore.
+const TICK_RULED_TEXT: &str =
+    "var t=document.getElementById('sf-text'); var d=t.firstChild; d.nodeValue=(d.nodeValue==='a')?'b':'a'; 'ok'";
+
+/// A text update changes nothing a selector reads, so the cascade has nothing to
+/// do. This is the case the style cache exists for.
+#[test]
+fn a_text_update_on_a_ruled_page_skips_the_cascade() {
+    let mut page = ruled_page();
+    page.set_cascade_timing(true);
+    let _ = page.render();
+    for _ in 0..4 {
+        page.run_script(TICK_RULED_TEXT).expect("the text tick");
+        let _ = page.render();
+    }
+    let stages = page.last_frame_stages();
+    println!(
+        "text on rules    cascade {:6.2} ms | candidates {}",
+        stages.cascade, stages.cascade_candidates
+    );
+    assert_eq!(
+        stages.cascade_candidates, 0,
+        "a text change re-matched {} rules",
+        stages.cascade_candidates
+    );
+    // The time is printed, never asserted: `cargo test --workspace` runs this in
+    // debug, where the same frame takes ten times the release figure.
+}
+
+/// The same page, one attribute changed: the whole document restyles, and the
+/// cache must not hide that.
+#[test]
+fn an_attribute_update_on_a_ruled_page_restyles() {
+    let mut page = ruled_page();
+    page.set_cascade_timing(true);
+    let _ = page.render();
+    page.run_script("document.getElementById('sf-text').setAttribute('class','k7'); 'ok'")
+        .expect("the class change");
+    let _ = page.render();
+    let stages = page.last_frame_stages();
+    println!(
+        "class on rules   cascade {:6.2} ms | candidates {}",
+        stages.cascade, stages.cascade_candidates
+    );
+    assert!(
+        stages.cascade_candidates > 0,
+        "an attribute change re-matched nothing"
+    );
+}
+
 #[test]
 fn card_grid_frame_stages() {
     measure(cards_page(360), "cards", 1.0, TICK_LAST_FIXED, Position::Last);

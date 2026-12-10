@@ -43,11 +43,15 @@ impl<'a> Interpreter<'a> {
     fn run_program(&mut self, program: &Program) -> Result<Value> {
         self.thrown_values.clear();
         // `run` stays on the tree walker: the tier is opt-in through
-        // `run_bytecode`. Measured on 2026-12-10 with the tier as this path,
-        // `swiftforge-js` and `swiftforge-webapi` pass, but `swiftforge-page`
-        // could not be run (a sibling stream's layout change did not compile),
-        // so the flip has no evidence for the page path yet. See
-        // `docs/standards/js.md`.
+        // `run_bytecode`. Tried as this path on 2026-12-10: 3 module/eval tests
+        // failed, all on *where microtasks are drained*. Draining after every
+        // statement fixed two and broke the documented `run` rule that a
+        // trailing `Ident`/`Member` completion is re-read after the drain while a
+        // computed one is not (`tests/js.rs`,
+        // `documented_import_limits_match_the_engine`). Matching the walker
+        // exactly needs its drain points and completion re-read, which live in
+        // `eval.rs`/`run_body`, not in this file. A dynamic import now keeps its
+        // whole program on the walker for the same reason.
         let env = self.global.clone();
         let value = self.run_in(program, &env)?;
         // The end of a program is a safepoint: the script has returned, and the

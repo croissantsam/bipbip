@@ -237,11 +237,13 @@ pub fn cascade_with_container(
     out
 }
 
+
+
 /// Rule index: candidate rule indices by the subject compound's most selective
 /// key (id, then first class, then tag), plus a wildcard bucket. A rule is only
 /// visited for elements that can possibly match it, which keeps Tailwind-sized
 /// stylesheets (thousands of utility rules) off the per-element hot path.
-struct RuleIndex {
+pub(crate) struct RuleIndex {
     by_id: std::collections::HashMap<String, Vec<usize>>,
     by_class: std::collections::HashMap<String, Vec<usize>>,
     by_tag: std::collections::HashMap<String, Vec<usize>>,
@@ -249,7 +251,7 @@ struct RuleIndex {
 }
 
 impl RuleIndex {
-    fn build(sheet: &Stylesheet) -> Self {
+    pub(crate) fn build(sheet: &Stylesheet) -> Self {
         let mut by_id: std::collections::HashMap<String, Vec<usize>> = Default::default();
         let mut by_class: std::collections::HashMap<String, Vec<usize>> = Default::default();
         let mut by_tag: std::collections::HashMap<String, Vec<usize>> = Default::default();
@@ -302,17 +304,18 @@ impl RuleIndex {
     }
 }
 
-fn compute_subtree(
+/// Compute one element's style, without touching its children. Split from the
+/// walk so a caller can style a tree in its own order, or not at all.
+pub(crate) fn compute_one(
     doc: &Document,
     id: NodeId,
     sheet: &Stylesheet,
     parent: Option<&ComputedStyle>,
-    out: &mut HashMap<NodeId, ComputedStyle>,
     media: &MediaContext,
     index: &RuleIndex,
     containers: &HashMap<NodeId, ContainerSize>,
     timing: bool,
-) {
+) -> ComputedStyle {
     // Three setup segments, each timed only when the split was asked for.
     let tag_clock = timing.then(std::time::Instant::now);
     let mut style = ComputedStyle::default();
@@ -552,6 +555,21 @@ fn compute_subtree(
         crate::timing::add(match_ns, apply_ns, tag_ns, inherit_ns, custom_ns);
         crate::timing::add_match(candidate_rules, selector_tests);
     }
+    style
+}
+
+fn compute_subtree(
+    doc: &Document,
+    id: NodeId,
+    sheet: &Stylesheet,
+    parent: Option<&ComputedStyle>,
+    out: &mut HashMap<NodeId, ComputedStyle>,
+    media: &MediaContext,
+    index: &RuleIndex,
+    containers: &HashMap<NodeId, ContainerSize>,
+    timing: bool,
+) {
+    let style = compute_one(doc, id, sheet, parent, media, index, containers, timing);
     for &child in doc.node(id).children() {
         if doc.node(child).kind() == NodeKind::Element {
             compute_subtree(

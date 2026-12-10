@@ -25,9 +25,10 @@ impl<'a> Interpreter<'a> {
         let env = self.global.clone();
         // The walker's own hoist instantiates each top-level declaration in the
         // global scope before the first statement runs, so a call above the
-        // declaration sees the same function object a tree-walked program would.
-        // The chunk reaches it through the ordinary global lookup.
-        for decl in &chunk.functions {
+        // declaration sees the same function object, and a `var x;` with no
+        // initializer keeps the value an earlier assignment gave it. This is the
+        // same call `run_in` makes for a tree-walked program.
+        for decl in &chunk.hoist {
             self.hoist_stmt(decl, &env);
         }
         let mut frame = vec![Value::Undefined; chunk.slots];
@@ -191,6 +192,16 @@ impl<'a> Interpreter<'a> {
                             self.call_with_this(receiver, f, args)?
                         }
                     };
+                    stack.push(v);
+                }
+                Instr::MakeClosure(idx) => {
+                    let expr = chunk
+                        .closures
+                        .get(idx as usize)
+                        .ok_or_else(|| Error::new("bytecode: closure index out of range"))?;
+                    // The walker's evaluator builds the function, so its
+                    // identity, `this` and parameter handling are the walker's.
+                    let v = self.eval(expr, &env)?;
                     stack.push(v);
                 }
                 Instr::Halt => break,

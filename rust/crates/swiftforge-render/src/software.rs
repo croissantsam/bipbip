@@ -10,11 +10,16 @@ mod cache;
 mod fill;
 mod geom;
 mod paint;
+mod parallel;
 mod text;
 
 pub use border::border_stroke_on;
 pub use cache::*;
 pub use paint::{paint_without_text, render, render_without_text, render_without_text_scaled};
+pub use parallel::{
+    paint_without_text_parallel, render_without_text_parallel,
+    render_without_text_scaled_parallel,
+};
 pub use text::{collect_text_runs, collect_text_runs_in_viewport, TextRun};
 
 use swiftforge_display::{Clip, Rect};
@@ -52,6 +57,18 @@ pub struct Canvas {
     /// root element's background when the document propagates one to the
     /// canvas. A damaged region is reset to this colour before it is repainted.
     pub background: [u8; 4],
+    /// The first device row this canvas holds.
+    ///
+    /// A band canvas holds rows `origin_y .. origin_y + height` of the frame but
+    /// stores them from row 0. Painting stays in frame coordinates — geometry,
+    /// gradients and clips are untouched — and only [`index`](Self::index)
+    /// shifts the row. That is what lets parallel tiles write into disjoint
+    /// buffers and produce the serial frame, pixel for pixel.
+    pub origin_y: usize,
+    /// How many rows the whole frame has. A band's `height` is only its own
+    /// slice, so anything that must reach outside the slice — the tile a turned
+    /// op is sampled from — clips to this instead.
+    pub frame_height: usize,
 }
 
 impl Canvas {
@@ -64,7 +81,29 @@ impl Canvas {
             scale: 1.0,
             damage: None,
             background: [255, 255, 255, 255],
+            origin_y: 0,
+            frame_height: height,
         }
+    }
+
+    /// A canvas holding rows `origin_y .. origin_y + height` of a frame that is
+    /// `height` rows tall. Used by the parallel tiles; the serial path leaves
+    /// `origin_y` at 0.
+    pub fn band(width: usize, height: usize, scale: f32, background: [u8; 4], origin_y: usize) -> Self {
+        let total = origin_y + height;
+        let mut canvas = Canvas::new_scaled_with_background(width, height, scale, background);
+        canvas.origin_y = origin_y;
+        canvas.frame_height = total;
+        canvas
+    }
+
+    /// Byte index of pixel `(x, y)`, where `y` is in frame coordinates.
+    ///
+    /// The caller has already confined `y` to this canvas's rows (through
+    /// [`bounds`](Self::bounds) or an equivalent clamp); an out-of-band row
+    /// would index another row of the band, so none exists.
+    fn index(&self, x: usize, y: usize) -> usize {
+        ((y - self.origin_y) * self.width + x) * 4
     }
 
     /// Make `rgba` the colour of every pixel no paint op covers, and fill the
@@ -198,19 +237,23 @@ impl Canvas {
         let mut x0 = rect.x.max(0.0) as usize;
         let mut y0 = rect.y.max(0.0) as usize;
         let mut x1 = ((rect.x + rect.width).max(0.0) as usize).min(self.width);
-        let mut y1 = ((rect.y + rect.height).max(0.0) as usize).min(self.height);
+        let mut y1 = ((rect.y + rect.height).max(0.0) as usize).min(self.origin_y + self.height);
         if let Some(c) = self.clip {
             x0 = x0.max(c.rect.x.max(0.0) as usize);
             y0 = y0.max(c.rect.y.max(0.0) as usize);
             x1 = x1.min(((c.rect.x + c.rect.width).max(0.0) as usize).min(self.width));
-            y1 = y1.min(((c.rect.y + c.rect.height).max(0.0) as usize).min(self.height));
+            y1 = y1.min(((c.rect.y + c.rect.height).max(0.0) as usize).min(self.origin_y + self.height));
         }
         if let Some(d) = self.damage {
             x0 = x0.max(d.x.max(0.0) as usize);
             y0 = y0.max(d.y.max(0.0) as usize);
             x1 = x1.min(((d.x + d.width).max(0.0) as usize).min(self.width));
-            y1 = y1.min(((d.y + d.height).max(0.0) as usize).min(self.height));
+            y1 = y1.min(((d.y + d.height).max(0.0) as usize).min(self.origin_y + self.height));
         }
+        // A band holds one slice of the frame's rows.
+        let top = self.origin_y;
+        y0 = y0.max(top);
+        y1 = y1.min(top + self.height);
         if x1 < x0 {
             x1 = x0;
         }

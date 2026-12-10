@@ -136,6 +136,13 @@ pub struct InteractivePage {
     last_canvas_scroll: f32,
     /// The four stage timings of the last render.
     frame_stages: FrameStages,
+    /// Computed styles kept across frames; an unchanged subtree reuses them.
+    style_cache: swiftforge_css::StyleCache,
+    /// Bumped whenever the stylesheet is re-parsed: part of the cache context.
+    sheet_revision: u64,
+    /// False when a style can depend on something the fingerprints miss
+    /// (`:has()`), in which case the cache keeps nothing.
+    styles_reusable: bool,
     /// The device-pixel region the last render repainted, or `None` when it
     /// painted the whole canvas (or nothing at all).
     frame_damage: Option<Rect>,
@@ -270,6 +277,9 @@ impl InteractivePage {
             last_canvas: None,
             last_canvas_scroll: 0.0,
             frame_stages: FrameStages::default(),
+            style_cache: swiftforge_css::StyleCache::default(),
+            sheet_revision: 0,
+            styles_reusable: true,
             frame_damage: None,
             display_items: 0,
             max_nodes: 100_000,

@@ -34,7 +34,7 @@ pub(super) struct NodeId {
 }
 
 impl NodeId {
-    fn of_value(v: &Value) -> Option<NodeId> {
+    pub(super) fn of_value(v: &Value) -> Option<NodeId> {
         Some(match v {
             Value::Object(o) => NodeId {
                 kind: Kind::Object,

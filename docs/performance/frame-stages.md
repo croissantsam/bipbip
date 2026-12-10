@@ -34,6 +34,74 @@ one `setup` counter, which the third pass split in three):
 
 Append a section per pass. Do not rewrite an earlier one.
 
+## 2026-12-10 — sixth pass: the style cache is free to check, and a text write skips the cascade
+
+Hardware: Apple M4, 10 cores, macOS 27.2.1. Release build. All thirteen tests
+passed. **The machine had five other agents compiling at the same time**, so the
+absolute numbers of this pass are not comparable with the earlier ones — the
+layout stage, which no change here touches, rose about 15 % on its own. Compare
+only figures taken inside this run.
+
+**Change.** `Document` now carries a style revision (`style_revision()`), shared
+with every node's `Attributes` and bumped by an attribute write and by a child
+inserted, removed or moved — never by a text write. The style cache compares that
+counter instead of hashing the tree, so a hit costs one load and a miss costs
+nothing extra. The per-frame signature hash is gone.
+
+| Scenario, same run | cascade | candidates |
+|---|---:|---:|
+| text write on a ruled page (400 elements, 150 rules), cache hit | **0.03 ms** | 0 |
+| class change on the same page, cache miss | **0.71 ms** | 401 |
+| `textContent = …` on the same page (replaces the text node) | 0.64 ms | 400 |
+
+The third row is the trap: `textContent = …` removes the old text node and
+appends a new one, which is a structural change, so the cache correctly misses.
+Only a write that keeps the node (`firstChild.nodeValue = …`, or `set_text`)
+is a hit. Making `textContent` reuse its single text child is a `swiftforge-webapi`
+change, outside this pass.
+
+**What this does not show.** The ruled page's full cascade is 0.64 to 0.71 ms,
+not the 2 to 5 ms of the Google fixture, because it carries 150 rules rather than
+1 200. The cache's saving on a large page is therefore **not** measured here; the
+ratio (a hit is 5 to 20 times cheaper than a miss on the same page) is.
+
+**Layout is untouched.** It still lays out the whole tree every frame (3.4 to
+3.6 ms on Google in this run). Subtree layout reuse is the next step and is not
+started.
+
+## 2026-12-10 — fifth pass: the rule index already narrows, so the wildcard is not the lever
+
+Hardware: Apple M4, 10 cores, macOS 27.2.1. Release build. All ten tests passed.
+
+Two counters were added to the matching loop, on the same switch as the split:
+`rules` (candidate rules the index handed to an element) and `tests` (selectors
+actually tested). Both are totals over the walk, printed as counts, not time.
+
+| Scenario | elements | rules | tests | match | rules/element | tests/element |
+|---|---:|---:|---:|---:|---:|---:|
+| google early | 585 | 76 557 | 170 881 | 2.07 ms | **131** | **292** |
+| google early 2x | 585 | 76 557 | 170 881 | 2.16 ms | 131 | 292 |
+| cards, sticky | — | 0 | 0 | 0.01 ms | 0 | 0 |
+
+The Google fixture's sheet holds about 1 232 rules. The card and sticky
+fixtures use `style` attributes only, so they have no rules to index at all.
+
+**Finding — the wildcard bucket is already small.** `RuleIndex` hands an element
+**131 of 1 232 rules**, a 9× cut. A wildcard bucket is visited for every
+element, so it can hold **at most 131 rules**; it is not what makes matching
+cost 2.07 ms. Reducing it cannot buy more than a fraction of that, and the plan
+step "reduce the wildcard bucket" is **not supported by this measurement**.
+
+**Where the matching time goes instead.** 2.07 ms over 76 557 candidate visits
+is about **27 ns per rule**, and 12 ns per selector test. The cost is per visit,
+not per rule count: the media, `@container` and `@scope` guards, then the
+selector match. Cutting that needs cheaper visits or fewer elements to match —
+the second is what subtree invalidation does.
+
+**Not measured.** How many of the 131 candidates come from the wildcard bucket
+versus a keyed bucket. Only the total is known, and the ceiling above is derived
+from it.
+
 ## 2026-12-10 — fourth pass: custom properties are shared, not copied
 
 Hardware: Apple M4, 10 cores, macOS 27.2.1. Release build. All ten tests passed.

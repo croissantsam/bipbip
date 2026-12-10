@@ -35,20 +35,31 @@
 //! takes in that order: the host's own method (`Context::call_method`), then the
 //! member lookup, then `call_with_this` with the receiver as `this`.
 //!
-//! Everything else — an object, array or function literal, `new`, `delete`,
-//! `in`, `instanceof`, `++`/`--`, the logical assignments, `try`, `switch`, a
-//! label, `for..in`/`for..of`, `with`, a module, a generator, `await`/`yield`,
-//! a function declaration below the top level, and a method call named
-//! `dispatchEvent`, `click` or `attachShadow` (the walker special-cases those on
-//! a host node before any member lookup) — keeps the program on the tree
-//! walker. See `docs/standards/js.md` for the row this fills.
+//! **Functions and closures.** A program that declares a function, or builds one
+//! from a function expression or an arrow, keeps its bindings in the global
+//! environment instead of frame slots: a closure captures that environment, so a
+//! callee reading a top-level name finds the same binding the walker would give
+//! it. The closure itself is built by the walker's own evaluator (`Interpreter::
+//! eval` on the function expression), so its identity, `this` and parameter
+//! handling cannot differ from a tree-walked one. That mode is only used when
+//! every block-scoped declaration of the program sits at the top level: a
+//! `let`/`const` inside a block needs a scope of its own, which slots can hold
+//! and one global environment cannot, so such a program stays on the walker
+//! rather than run with different shadowing.
 //!
-//! Limits, stated because they matter: locals live in one frame of slots per
-//! program, so two iterations of a loop share a slot, and a closure created
-//! *inside* the program would capture that one frame rather than one per call —
-//! which is why a function literal is still outside the subset. The frame is a
-//! flat `Vec<Value>`, not a traced root set, so ADR 0042 step 2 is only partially
-//! done; a value in a slot is an ordinary reference-counted value.
+//! Everything else — an object or array literal, `new`, `delete`, `in`,
+//! `instanceof`, `++`/`--`, the logical assignments, `try`, `switch`, a label,
+//! `for..in`/`for..of`, `with`, a module, a generator, `await`/`yield`, a
+//! function declaration below the top level, and a method call named
+//! `dispatchEvent`, `click` or `attachShadow` (the walker special-cases those on
+//! a host node before any member lookup) — keeps the program on the tree walker.
+//! See `docs/standards/js.md` for the row this fills.
+//!
+//! Limits, stated because they matter: in slot mode locals live in one frame per
+//! program, so two iterations of a loop share a slot — which is why that mode
+//! has no closures. The frame is a flat `Vec<Value>`, not a traced root set, so
+//! ADR 0042 step 2 is only partially done; a value in a slot is an ordinary
+//! reference-counted value.
 
 use crate::ast;
 use crate::value::Value;
@@ -106,6 +117,10 @@ pub enum Instr {
     /// Pop `argc` arguments, then the key, then the receiver; call the member
     /// with the receiver as `this`.
     CallMember { argc: u16, line: u32 },
+    /// Push the function the walker builds from `closures[i]`, capturing the
+    /// program's environment. Only emitted in global mode, where that
+    /// environment is the one a tree-walked program would capture.
+    MakeClosure(u32),
     Halt,
 }
 
@@ -117,12 +132,17 @@ pub struct Chunk {
     pub(crate) names: Vec<String>,
     /// Number of local slots the program needs.
     pub(crate) slots: usize,
-    /// The top-level function declarations of the program, in source order.
+    /// The top-level statements the walker's hoist must see before the first
+    /// instruction: function declarations and `var` bindings.
     ///
-    /// They are instantiated by the walker's own hoist before the first
-    /// instruction runs, so a call above the declaration sees the same object
-    /// a tree-walked program would, and the chunk reaches it by name.
-    pub(crate) functions: Vec<ast::Stmt>,
+    /// They are instantiated by the walker's own hoist, so a call above the
+    /// declaration sees the same object a tree-walked program would, and a
+    /// `var x;` with no initializer keeps whatever value an earlier assignment
+    /// gave it, as the walker does.
+    pub(crate) hoist: Vec<ast::Stmt>,
+    /// Function expressions and arrows the program builds, with the operand of
+    /// each `MakeClosure` as an index into this list.
+    pub(crate) closures: Vec<ast::Expr>,
 }
 
 impl Chunk {

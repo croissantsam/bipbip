@@ -9,4 +9,6 @@ mod image;
 mod software;
 
 pub use image::{decode_avif, decode_image, decode_svg, is_avif};
-pub use software::{render, render_without_text, render_without_text_scaled, paint_without_text, collect_text_runs, collect_text_runs_in_viewport, border_stroke_on, Canvas, Color, TextRun, ImageStore, IMAGE_CACHE_BUDGET, IMAGE_CACHE_ENTRIES, cache_image, image_cache};
+pub use software::{render, render_without_text, render_without_text_scaled, paint_without_text,
+    paint_without_text_parallel, render_without_text_parallel, render_without_text_scaled_parallel,
+    collect_text_runs, collect_text_runs_in_viewport, border_stroke_on, Canvas, Color, TextRun, ImageStore, IMAGE_CACHE_BUDGET, IMAGE_CACHE_ENTRIES, cache_image, image_cache};

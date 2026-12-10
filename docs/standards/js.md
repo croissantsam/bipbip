@@ -226,13 +226,13 @@ Implemented in `swiftforge-webapi`; see `docs/standards/html.md` and the
   the receiver as `this`) — and a top-level `function f(){}` is instantiated by
   the walker's own hoist into the global scope, so a call above the declaration
   sees the same function object. Compilation is **all-or-nothing**: a literal
-  object/array/function, `new`, `++`, `try`, `switch`, a label,
+  object/array, `new`, `++`, `try`, `switch`, a label,
   `for..in`/`for..of`, `with`, a module, a generator, `await` or `yield`
   anywhere, a function declaration below the top level, a method call named
   `dispatchEvent`/`click`/`attachShadow` (the walker special-cases those on a
-  host node before any lookup), or **a top-level function declaration together
-  with any top-level binding** (the callee sees the global scope, where a frame
-  slot is not) keeps the whole program on the tree walker, so no program is
+  host node before any lookup), or a program with a function whose `let`/`const`
+  sits inside a block (that binding needs its own scope, which one flat frame
+  does not give) keeps the whole program on the tree walker, so no program is
   ever half-run by one engine and half by the other. Operators, name lookup and
   error text are the walker's own helpers (`add_values`, `binary_values`,
   `eval_ident`, `to_number_primitive`, `get_member`, `set_member`, `call`,
@@ -244,17 +244,19 @@ Implemented in `swiftforge-webapi`; see `docs/standards/html.md` and the
   `a_method_call_sees_its_receiver_as_this` pin the call shapes;
   `an_error_in_bytecode_carries_the_same_position_as_in_the_tree_walker` shows a
   missing global reports the same `ReferenceError`, offset included;
-  `a_function_literal_keeps_the_program_on_the_tree_walker` and
+  `a_nested_block_scope_keeps_the_program_on_the_tree_walker` and
   `an_unsupported_construct_keeps_the_whole_program_on_the_tree_walker` pin the
   refusal rule. Limits: `run` still uses the tree walker. Measured on
   2026-12-10 with the tier as `run`'s path, `swiftforge-js` and
   `swiftforge-webapi` pass, but `swiftforge-page` could not be run (a sibling
   stream's layout change did not compile that day), so the flip has no evidence
   for the page path and is not adopted; it is one line in
-  `Interpreter::run_program`. Locals live in one flat frame per program — two
-  loop iterations share a slot, which is why a closure created inside the
-  subset is still refused — and that frame is not a traced root set, so ADR
-  0042 step 2 is partial. **No speed number is claimed**: a dated run in
+  `Interpreter::run_program`. A program that declares or creates a function
+  keeps its top-level bindings in the global environment, because that is the
+  scope the callee captures, and a closure is built by the walker's own function
+  literal (`MakeClosure`), so its identity, `this` and parameters are the
+  walker's. Otherwise locals live in one flat frame per program, and that frame
+  is not a traced root set, so ADR 0042 step 2 is partial. **No speed number is claimed**: a dated run in
   `docs/performance/speedometer-run.md` would have to come with it.
 - **No JIT**; an inline cache and a profiler exist and are
   tested (`tests/m9.rs::ic_miss_then_hit`, `profiler_counts_work`). The cache

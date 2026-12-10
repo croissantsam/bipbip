@@ -1,0 +1,49 @@
+[package]
+name = "swiftforge-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+swiftforge-display = { path = "../swiftforge-display" }
+
+[dependencies.objc2]
+version = "0.6"
+optional = true
+features = ["std"]
+
+[dependencies.objc2-foundation]
+version = "0.3"
+optional = true
+features = ["std", "NSString", "NSError"]
+
+[dependencies.objc2-metal]
+version = "0.3"
+optional = true
+features = [
+    "std",
+    "MTLDevice",
+    "MTLCommandQueue",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLRenderCommandEncoder",
+    "MTLRenderPass",
+    "MTLRenderPipeline",
+    "MTLLibrary",
+    "MTLTexture",
+    "MTLBuffer",
+    "MTLResource",
+    "MTLTypes",
+]
+
+[dev-dependencies]
+swiftforge-render = { path = "../swiftforge-render" }
+
+[features]
+# Off by default: the crate builds and tests on any platform, and the Metal
+# backend is asked for explicitly.
+metal = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-metal"]

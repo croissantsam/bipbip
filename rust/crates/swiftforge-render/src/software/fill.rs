@@ -68,7 +68,7 @@ impl Canvas {
                 if cov <= 0.0 {
                     continue;
                 }
-                let idx = (y * self.width + x) * 4;
+                let idx = self.index(x, y);
                 self.blend(idx, color, alpha * cov);
             }
         }
@@ -87,7 +87,7 @@ impl Canvas {
                 if cov <= 0.0 {
                     continue;
                 }
-                let idx = (y * self.width + x) * 4;
+                let idx = self.index(x, y);
                 self.blend(idx, color, alpha * cov);
             }
         }
@@ -146,7 +146,7 @@ impl Canvas {
                 if cov <= 0.0 {
                     continue;
                 }
-                let idx = (y * self.width + x) * 4;
+                let idx = self.index(x, y);
                 self.blend(idx, color, a * cov);
             }
         }
@@ -211,7 +211,7 @@ impl Canvas {
                 if cov <= 0.0 {
                     continue;
                 }
-                let idx = (y * self.width + x) * 4;
+                let idx = self.index(x, y);
                 self.blend(idx, color, a * cov);
             }
         }
@@ -279,7 +279,7 @@ impl Canvas {
                         if a <= 0.001 {
                             continue;
                         }
-                        let idx = (yy * self.width + xx) * 4;
+                        let idx = self.index(xx, yy);
                         let blend = |src: f32, dst: u8| -> u8 {
                             (src * a + dst as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8
                         };
@@ -321,19 +321,22 @@ impl Canvas {
         }
         let (mut x0, mut y0) = (dst_x0, dst_y0);
         let mut x1 = (dst_x0 + dst_w as usize).min(self.width);
-        let mut y1 = (dst_y0 + dst_h as usize).min(self.height);
+        let mut y1 = (dst_y0 + dst_h as usize).min(self.origin_y + self.height);
         if let Some(c) = self.clip {
             x0 = x0.max(c.rect.x.max(0.0) as usize);
             y0 = y0.max(c.rect.y.max(0.0) as usize);
             x1 = x1.min(((c.rect.x + c.rect.width).max(0.0) as usize).min(self.width));
-            y1 = y1.min(((c.rect.y + c.rect.height).max(0.0) as usize).min(self.height));
+            y1 = y1.min(((c.rect.y + c.rect.height).max(0.0) as usize).min(self.origin_y + self.height));
         }
         if let Some(d) = self.damage {
             x0 = x0.max(d.x.max(0.0) as usize);
             y0 = y0.max(d.y.max(0.0) as usize);
             x1 = x1.min(((d.x + d.width).max(0.0) as usize).min(self.width));
-            y1 = y1.min(((d.y + d.height).max(0.0) as usize).min(self.height));
+            y1 = y1.min(((d.y + d.height).max(0.0) as usize).min(self.origin_y + self.height));
         }
+        // A band holds one slice of the frame's rows.
+        y0 = y0.max(self.origin_y);
+        y1 = y1.min(self.origin_y + self.height);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -348,7 +351,7 @@ impl Canvas {
                 if cov <= 0.0 {
                     continue;
                 }
-                let idx = (dy * self.width + dx) * 4;
+                let idx = self.index(dx, dy);
                 if exact {
                     let sx = (dx - dst_x0).min(iw - 1);
                     let sy = (dy - dst_y0).min(ih - 1);

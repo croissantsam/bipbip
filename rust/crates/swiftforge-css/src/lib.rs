@@ -5,6 +5,7 @@
 //! `@supports`, `@layer` and `@keyframes`, and the properties the layout and
 //! paint stages read. Unsupported syntax is ignored, never faked.
 
+mod cache;
 mod cascade;
 mod fonts;
 pub mod gradient;
@@ -18,6 +19,7 @@ mod tokenizer;
 mod ua_defaults;
 mod value;
 
+pub use cache::{context_hash, StyleCache};
 pub use cascade::{
     cascade, cascade_with_container, cascade_with_media, cascade_with_viewport, set_anim_time,
     set_inline_styles, ComputedStyle,

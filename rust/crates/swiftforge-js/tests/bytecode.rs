@@ -118,6 +118,16 @@ const CORPUS: &[(&str, &str)] = &[
     // a top-level binding of the chunk lives in a frame slot it cannot see.
     ("function twice(n) { return n * 2; } twice(21)", "42"),
     ("later(2); function later(n) { return n + 1; }", "3"),
+    // A function reads a top-level binding: the program keeps its bindings in
+    // the global environment so the callee sees them.
+    ("let n = 4; function f() { return n * 2; } f()", "8"),
+    // A closure built from a function expression, and from an arrow.
+    ("let f = function () { return 1; }; f()", "1"),
+    ("let f = () => 1; f()", "1"),
+    ("let n = 2; const f = () => n + 3; f()", "5"),
+    ("let base = 10; const add = function (x) { return base + x; }; add(5)", "15"),
+    // A closure that writes the binding it captured.
+    ("let n = 1; const bump = () => (n = n + 1); bump(); bump(); n", "3"),
     // A member write: the assignment's value is the assignment's result.
     ("Math.bipbip = 5; Math.bipbip + 1", "6"),
     // A non-commutative compound assignment: `x <<= 3` is `x << 3`, not
@@ -173,23 +183,31 @@ fn a_method_call_sees_its_receiver_as_this() {
 }
 
 #[test]
-fn a_function_literal_keeps_the_program_on_the_tree_walker() {
-    // A closure created inside the program would capture the one flat frame,
-    // so two calls would share its slots. Until the tier has a frame per call
-    // (ADR 0042 step 2's traced frame), a function literal refuses the program
-    // instead of answering something the walker would not.
-    for src in [
-        "let f = function () { return 1; }; f()",
-        "let f = () => 1; f()",
-        "let o = { n: 1 }; o.n",
-        "let a = [1, 2]; a[0]",
-    ] {
+fn an_object_or_array_literal_keeps_the_program_on_the_tree_walker() {
+    // These need the walker's own literal construction; the tier has no
+    // instruction for them, so the program stays where it works.
+    for src in ["let o = { n: 1 }; o.n", "let a = [1, 2]; a[0]"] {
         let program = swiftforge_js::parse(src).expect("parse");
         assert!(
             bytecode::compile(&program).is_none(),
             "this program must not be claimed by the tier: {src}"
         );
     }
+}
+
+#[test]
+fn a_nested_block_scope_keeps_the_program_on_the_tree_walker() {
+    // A program with a function keeps its bindings in one global environment,
+    // and that environment cannot hold a block scope: `let x` in a block has to
+    // shadow the outer `x`. Rather than run with different shadowing, such a
+    // program stays on the walker.
+    let src = "let x = 1; function f() { return x; } { let x = 2; } f()";
+    let program = swiftforge_js::parse(src).expect("parse");
+    assert!(
+        bytecode::compile(&program).is_none(),
+        "a nested `let` must keep the program on the walker"
+    );
+    assert_eq!(on_the_tree_walker(src).expect("tree walker"), "1");
 }
 
 #[test]

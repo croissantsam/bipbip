@@ -19,7 +19,8 @@ SwiftForge Engine (Rust)
   ├── swiftforge-layout Block-flow layout + text wrapping
   ├── swiftforge-text   Shaping/measurement abstraction
   ├── swiftforge-display Display list
-  ├── swiftforge-render Software RGBA rasterizer
+  ├── swiftforge-render Software RGBA rasterizer (serial and tiled)
+  ├── swiftforge-gpu    Metal backend, feature-gated, spike only
   ├── swiftforge-page   End-to-end pipeline + navigation
   ├── swiftforge-webapi DOM bindings, events, timers, event loop
   ├── swiftforge-net    HTTP/HTTPS fetcher (trait + mock + ureq)

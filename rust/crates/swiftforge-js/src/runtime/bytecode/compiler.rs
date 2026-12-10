@@ -23,27 +23,37 @@ struct Loop {
 }
 
 pub(super) fn compile(program: &Program) -> Option<Chunk> {
-    let mut c = Compiler::new();
-    // `var` is function-scoped: the parser's desugaring can put a `var` inside
-    // a block, so slot 0 (the program's frame) must know about it up front.
-    c.hoist(&program.body);
-    // A top-level function declaration is not code here: the walker's hoist
-    // instantiates it in the global scope before the first instruction, and the
-    // chunk reads it by name. A nested declaration refuses the program (see
-    // `stmt`), because its scope would have to be entered first.
-    let functions: Vec<Stmt> = program
+    // What the walker's own hoist must instantiate before the first instruction:
+    // function declarations and `var` bindings. A top-level function declaration
+    // is not code here; the chunk reaches it by name.
+    let hoist: Vec<Stmt> = program
         .body
         .iter()
-        .filter(|stmt| matches!(stmt, Stmt::FunctionDecl { .. }))
+        .filter(|stmt| {
+            matches!(stmt, Stmt::FunctionDecl { .. })
+                || matches!(stmt, Stmt::VarDecl { kind: VarKind::Var, .. })
+        })
         .cloned()
         .collect();
-    // A declared function runs on the tree walker, with the global scope as its
-    // closure. The chunk keeps its own bindings in frame slots, so a callee
-    // reading a top-level name would not find it — and would throw, or read a
-    // stale global. Until the tier shares one environment with the walker, a
-    // program that has both is outside the subset.
-    if !functions.is_empty() && declares_bindings(&program.body) {
+    // A function declared here, or a function or arrow expression, captures an
+    // environment. The chunk has none of its own, so in that case the program's
+    // bindings go into the global environment — the very environment the walker
+    // builds the closure with — and a callee reads the same binding it would
+    // under the walker.
+    let builds_functions = program.body.iter().any(stmt_builds_function);
+    // One global environment cannot hold a block scope: a `let` inside a block
+    // must be able to shadow an outer name of the same value. A program with
+    // such a declaration therefore stays on the walker instead of running with
+    // different shadowing.
+    if builds_functions && has_nested_lexical(&program.body) {
         return None;
+    }
+    let globals = builds_functions;
+    let mut c = Compiler::new(globals);
+    if !globals {
+        // `var` is function-scoped: the parser's desugaring can put a `var`
+        // inside a block, so slot 0 (the program's frame) must know it up front.
+        c.hoist(&program.body);
     }
     for stmt in &program.body {
         if matches!(stmt, Stmt::FunctionDecl { .. }) {
@@ -57,33 +67,127 @@ pub(super) fn compile(program: &Program) -> Option<Chunk> {
         constants: c.constants,
         names: c.names,
         slots: c.slots,
-        functions,
+        hoist,
+        closures: c.closures,
     })
 }
 
-/// Whether any statement below `body` declares a binding in the program's own
-/// frame (`var` anywhere, or a `let`/`const` at the top level).
-fn declares_bindings(body: &[Stmt]) -> bool {
+/// Does this statement declare a function, or contain a function or arrow
+/// expression? Unknown statements answer true: the global mode they select is
+/// only slower, never wrong, and an unsupported statement refuses the program
+/// in `Compiler::stmt` regardless.
+fn stmt_builds_function(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::FunctionDecl { .. } => true,
+        Stmt::Expr(e) => expr_builds_function(e),
+        Stmt::VarDecl { init, .. } => init.as_ref().is_some_and(expr_builds_function),
+        Stmt::Block(inner) | Stmt::NoScopeBlock(inner) => inner.iter().any(stmt_builds_function),
+        Stmt::If {
+            test,
+            consequent,
+            alternate,
+        } => {
+            expr_builds_function(test)
+                || stmt_builds_function(consequent)
+                || alternate.as_ref().is_some_and(|a| stmt_builds_function(a))
+        }
+        Stmt::While { test, body } => expr_builds_function(test) || stmt_builds_function(body),
+        Stmt::DoWhile { body, test } => expr_builds_function(test) || stmt_builds_function(body),
+        Stmt::Return(value) => value.as_ref().is_some_and(expr_builds_function),
+        Stmt::Empty | Stmt::Break(_) | Stmt::Continue(_) => false,
+        // Anything else is refused by `stmt` anyway; saying it may build a
+        // function only changes which mode the refusal is decided in.
+        _ => true,
+    }
+}
+
+fn expr_builds_function(e: &Expr) -> bool {
+    match e {
+        Expr::Function { .. } | Expr::Arrow { .. } => true,
+        Expr::Binary { left, right, .. } | Expr::Logical { left, right, .. } => {
+            expr_builds_function(left) || expr_builds_function(right)
+        }
+        Expr::Comma(a, b) => expr_builds_function(a) || expr_builds_function(b),
+        Expr::Unary { expr, .. } | Expr::Await(expr) | Expr::Yield(expr) => {
+            expr_builds_function(expr)
+        }
+        Expr::Conditional {
+            test,
+            consequent,
+            alternate,
+        } => {
+            expr_builds_function(test)
+                || expr_builds_function(consequent)
+                || expr_builds_function(alternate)
+        }
+        Expr::Assign { target, value, .. } => {
+            expr_builds_function(target) || expr_builds_function(value)
+        }
+        Expr::Member {
+            object, property, ..
+        } => expr_builds_function(object) || expr_builds_function(property),
+        Expr::Call { callee, args, .. } => {
+            expr_builds_function(callee) || args.iter().any(expr_builds_function)
+        }
+        Expr::New { callee, args } => {
+            expr_builds_function(callee) || args.iter().any(expr_builds_function)
+        }
+        Expr::Array(items) => items.iter().flatten().any(expr_builds_function),
+        Expr::Object(props) => props.iter().any(|(_, v)| expr_builds_function(v)),
+        // A literal or a name holds no function, so `const f = 1; ...` keeps the
+        // cheaper slot mode.
+        Expr::Number(_)
+        | Expr::String(_)
+        | Expr::Bool(_)
+        | Expr::Null
+        | Expr::Undefined
+        | Expr::Ident(_)
+        | Expr::IdentAt(..)
+        | Expr::This
+        | Expr::Template(_) => false,
+        _ => true,
+    }
+}
+
+/// Does a `let`/`const` sit inside a block of this program? Those need a scope
+/// of their own, which the global environment cannot give them.
+fn has_nested_lexical(body: &[Stmt]) -> bool {
     body.iter().any(|stmt| match stmt {
-        Stmt::VarDecl { .. } => true,
-        Stmt::Block(inner) | Stmt::NoScopeBlock(inner) => declares_bindings(inner),
+        // A declaration directly in the program body lives in the global env.
+        Stmt::VarDecl { .. } => false,
+        Stmt::Block(inner) | Stmt::NoScopeBlock(inner) => inner.iter().any(nested_lexical),
         Stmt::If {
             consequent,
             alternate,
             ..
         } => {
-            declares_bindings(std::slice::from_ref(consequent.as_ref()))
-                || alternate
-                    .as_ref()
-                    .map(|alt| declares_bindings(std::slice::from_ref(alt.as_ref())))
-                    .unwrap_or(false)
+            nested_lexical(consequent)
+                || alternate.as_ref().is_some_and(|a| nested_lexical(a))
         }
-        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => {
-            declares_bindings(std::slice::from_ref(body.as_ref()))
-        }
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => nested_lexical(body),
+        // A statement the tier cannot compile refuses the program later; it
+        // never reaches global mode, so it carries no block scope here.
         _ => false,
     })
 }
+
+fn nested_lexical(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::VarDecl { kind, .. } => *kind != VarKind::Var,
+        Stmt::Block(inner) | Stmt::NoScopeBlock(inner) => inner.iter().any(nested_lexical),
+        Stmt::If {
+            consequent,
+            alternate,
+            ..
+        } => {
+            nested_lexical(consequent)
+                || alternate.as_ref().is_some_and(|a| nested_lexical(a))
+        }
+        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => nested_lexical(body),
+        _ => false,
+    }
+}
+
 
 struct Compiler {
     code: Vec<Instr>,
@@ -95,10 +199,15 @@ struct Compiler {
     /// Lexical scopes, outermost first. Slot 0 holds the program's `var`s.
     scopes: Vec<HashMap<String, u16>>,
     loops: Vec<Loop>,
+    /// Bindings live in the global environment, so a closure can see them.
+    /// Set for a program that declares or builds a function.
+    globals: bool,
+    /// Function expressions and arrows the program builds.
+    closures: Vec<Expr>,
 }
 
 impl Compiler {
-    fn new() -> Self {
+    fn new(globals: bool) -> Self {
         Compiler {
             code: Vec::new(),
             constants: Vec::new(),
@@ -107,6 +216,8 @@ impl Compiler {
             slots: 0,
             scopes: vec![HashMap::new()],
             loops: Vec::new(),
+            globals,
+            closures: Vec::new(),
         }
     }
 
@@ -252,6 +363,18 @@ impl Compiler {
                 // slot keeps the value an earlier assignment gave it, as the
                 // walker does.
                 if *kind == VarKind::Var && init.is_none() {
+                    return Some(());
+                }
+                if self.globals {
+                    // The name lives in the global environment, like a script's
+                    // top-level binding under the walker, so a closure built
+                    // here reads the same one.
+                    match init {
+                        Some(e) => self.expr(e)?,
+                        None => self.emit(Instr::Undefined),
+                    }
+                    let idx = self.name(name)?;
+                    self.emit(Instr::StoreGlobal { name: idx, offset: 0 });
                     return Some(());
                 }
                 let slot = match kind {
@@ -463,6 +586,18 @@ impl Compiler {
                 Some(())
             }
             Expr::Call { callee, args, line } => self.call(callee, args, *line),
+            Expr::Function { .. } | Expr::Arrow { .. } => {
+                // The walker builds the closure and captures the environment the
+                // chunk runs in; that is the walker's own environment only in
+                // global mode.
+                if !self.globals {
+                    return None;
+                }
+                let idx = u32::try_from(self.closures.len()).ok()?;
+                self.closures.push(expr.clone());
+                self.emit(Instr::MakeClosure(idx));
+                Some(())
+            }
             _ => None,
         }
     }
@@ -509,6 +644,14 @@ impl Compiler {
             }
             self.emit(Instr::CallMember { argc, line });
             return Some(());
+        }
+        // A dynamic import is the walker's own construct: its promise settles
+        // synchronously and the walker drains microtasks once at the end of
+        // `run`, with a trailing `Ident`/`Member` completion re-read after the
+        // drain (`docs/standards/js.md`). Those rules are not the tier's, so a
+        // program that imports dynamically stays where it works.
+        if matches!(callee, Expr::Ident(name) | Expr::IdentAt(name, _) if name == "import") {
+            return None;
         }
         self.expr(callee)?;
         for arg in args {

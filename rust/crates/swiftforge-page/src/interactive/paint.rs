@@ -78,15 +78,51 @@ impl InteractivePage {
         let cascade_css = css_started.elapsed().as_secs_f64() * 1000.0;
         let sheet = match self.sheet_cache.take() {
             Some((text, sheet)) if text == css => sheet,
-            _ => parse_stylesheet(&css),
+            _ => {
+                let sheet = parse_stylesheet(&css);
+                self.sheet_revision += 1;
+                // A `:has()` rule reads descendants, which the style cache's
+                // fingerprints do not cover, so such a sheet keeps the full
+                // cascade. The scan is conservative: a `:has(` in a comment or
+                // a string only costs the reuse, never a wrong pixel.
+                self.styles_reusable = !css.contains(":has(");
+                sheet
+            }
         };
         let mut media =
             swiftforge_css::MediaContext::screen(self.viewport.width, self.viewport.height);
         media.prefers_dark = self.prefers_dark;
-        let styles = {
-            let d = self.dom.borrow();
-            swiftforge_css::cascade_with_media(&d, &sheet, &media)
-        };
+        // Styles are kept across frames and reused for every subtree whose
+        // inputs did not move (see `swiftforge_css::StyleCache`). The cache is
+        // taken out of `self` so `&mut self` work can run while it is read.
+        let anim_ms = self.created.elapsed().as_secs_f64() as f32 * 1000.0;
+        let mut style_cache = std::mem::take(&mut self.style_cache);
+        let context = swiftforge_css::context_hash(
+            &media,
+            self.hover_chain().as_deref(),
+            self.focus_chain().as_deref(),
+            self.inline_styles_allowed(),
+            self.sheet_revision,
+            if sheet.keyframes.is_empty() { 0.0 } else { anim_ms },
+        );
+        // The document's own revision costs one load: attribute writes and
+        // structural changes bump it, text does not, so a text-only frame is a
+        // hit with no hashing anywhere. The borrow ends with the block: the
+        // rest of the frame takes `&mut self`.
+        {
+            let doc = self.dom.borrow();
+            let revision = doc.style_revision();
+            style_cache.refresh(
+                &doc,
+                &sheet,
+                &media,
+                &std::collections::HashMap::new(),
+                context,
+                revision,
+                self.styles_reusable,
+            );
+        }
+        let styles = style_cache.styles();
         // Where the cascade just paid: setup, matching, or writing.
         let split = swiftforge_css::last_cascade_split_ms();
         let (cascade_candidates, cascade_selector_tests) = swiftforge_css::last_match_counts();
@@ -144,6 +180,9 @@ impl InteractivePage {
             let d = self.dom.borrow();
             layout_document_in_viewport(&d, &styles, self.viewport.width, self.viewport.height)
         };
+        // The frame has the styles it needs; hand the cache back to the page so
+        // the next frame can reuse them.
+        self.style_cache = style_cache;
         // Cache inline SVG as rendered images, keyed by the serialized markup:
         // the layout's `__inline_svg_<node>` key is per document, so two pages
         // in one process (or two tests) would read each other's image, and a

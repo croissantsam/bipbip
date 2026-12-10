@@ -1,5 +1,8 @@
 //! The document arena and its public mutation API.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use crate::node::Node;
 
 /// Stable handle to a node in a [`Document`].
@@ -12,6 +15,10 @@ pub struct Document {
     nodes: Vec<Node>,
     /// Per-document key (docKey) for per-frame identity. Main document = 0.
     pub doc_key: usize,
+    /// Bumped by every write a selector could notice: an attribute change, or a
+    /// child inserted, removed or moved. Text is not one of them — no selector
+    /// reads text — so a text update keeps the style cache valid.
+    style_rev: Rc<Cell<u64>>,
 }
 
 impl Default for Document {
@@ -26,6 +33,7 @@ impl Document {
         Document {
             nodes: vec![Node::new_document()],
             doc_key: 0,
+            style_rev: Rc::new(Cell::new(1)),
         }
     }
 
@@ -34,6 +42,7 @@ impl Document {
         Document {
             nodes: vec![Node::new_document()],
             doc_key,
+            style_rev: Rc::new(Cell::new(1)),
         }
     }
 
@@ -45,6 +54,19 @@ impl Document {
     /// The document root node id (always 0).
     pub fn root(&self) -> NodeId {
         NodeId(0)
+    }
+
+    /// The current style revision: what a selector can see has changed when this
+    /// value differs from the one a cached style was computed at.
+    ///
+    /// It is bumped by attribute writes and by structural changes, never by
+    /// text, so a frame that only changed text can reuse every computed style.
+    pub fn style_revision(&self) -> u64 {
+        self.style_rev.get()
+    }
+
+    fn bump_style_rev(&self) {
+        self.style_rev.set(self.style_rev.get().wrapping_add(1));
     }
 
     pub fn node(&self, id: NodeId) -> &Node {
@@ -59,7 +81,10 @@ impl Document {
         self.nodes.len()
     }
 
-    fn alloc(&mut self, node: Node) -> NodeId {
+    fn alloc(&mut self, mut node: Node) -> NodeId {
+        // Every node shares the document's revision, so any later attribute
+        // write on it is visible to the style cache.
+        node.attributes_mut().attach_revision(Rc::clone(&self.style_rev));
         let id = NodeId(self.nodes.len() as u32);
         self.nodes.push(node);
         id
@@ -87,6 +112,7 @@ impl Document {
         self.remove(child);
         self.node_mut(child).set_parent(Some(parent));
         self.node_mut(parent).children_mut().push(child);
+        self.bump_style_rev();
     }
 
     /// Insert `child` before `reference` within the same parent. If `reference`
@@ -103,6 +129,7 @@ impl Document {
             }
             None => children.push(child),
         }
+        self.bump_style_rev();
     }
 
     /// Remove `node` from its parent (if any). The node is detached, not freed.
@@ -110,6 +137,7 @@ impl Document {
         if let Some(parent) = self.node(node).parent() {
             self.node_mut(parent).children_mut().retain(|&c| c != node);
             self.node_mut(node).set_parent(None);
+            self.bump_style_rev();
         }
     }
 
