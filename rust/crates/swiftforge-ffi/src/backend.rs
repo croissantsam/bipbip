@@ -13,7 +13,7 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use swiftforge_browser::PermissionPrompt;
+use swiftforge_browser::{DeliveredNotification, PermissionPrompt};
 use swiftforge_ipc::LinkInfo;
 use swiftforge_net::ReferrerPolicy;
 use swiftforge_page::load::LoadStep;
@@ -595,6 +595,15 @@ impl Backend {
     pub(crate) fn take_permissions(&mut self) -> Vec<PermissionPrompt> {
         match self {
             Backend::Remote(page) => page.take_permissions(),
+            Backend::Local(_) => Vec::new(),
+        }
+    }
+
+    /// Granted notifications waiting for the shell. A local page delivers
+    /// through its own host, so it has none queued here.
+    pub(crate) fn take_notifications(&mut self) -> Vec<DeliveredNotification> {
+        match self {
+            Backend::Remote(page) => page.take_notifications(),
             Backend::Local(_) => Vec::new(),
         }
     }

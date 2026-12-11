@@ -23,7 +23,17 @@ use crate::{
 };
 
 /// Why a granted notification is delivered: no prompt, no answer.
-const NOTIFICATION_SHOWN: &str = "notifications-shown";
+pub(crate) const NOTIFICATION_SHOWN: &str = "notifications-shown";
+
+/// The one string a delivered notification carries: its body follows its title
+/// when the page gave one.
+pub(crate) fn notification_detail(title: &str, body: &str) -> String {
+    if body.is_empty() {
+        title.to_string()
+    } else {
+        format!("{title}\n{body}")
+    }
+}
 
 /// The kind of a delivered notification, for the shell's handler.
 ///
@@ -76,11 +86,7 @@ impl PermissionHost for CallbackHost {
     }
 
     fn deliver_notification(&self, title: &str, body: &str) {
-        let detail = if body.is_empty() {
-            title.to_string()
-        } else {
-            format!("{title}\n{body}")
-        };
+        let detail = notification_detail(title, body);
         self.call(0, NOTIFICATION_SHOWN, "", &detail);
     }
 }
