@@ -15,17 +15,24 @@
 # frontmatter. This script starts one process per file, counts the `RESULT`
 # lines and writes the record. It never inspects a test body.
 #
+# It runs in CI only: the `test262` job in `.github/workflows/ci.yml` clones the
+# suite, runs this script and uploads the dated report. The run starts one
+# process per test file — about 54 000 — and makes a laptop unusable, so the
+# script refuses to start when `CI` is unset. `SF_TEST262_ALLOW_LOCAL=1`
+# overrides that on purpose.
+#
 # Usage:
 #   scripts/run-test262.sh [--suite DIR] [--out FILE] [--jobs N]
 #
 # Environment:
-#   SF_TEST262_DIR   the checkout (default /tmp/test262)
-#   SF_TEST262_JOBS  parallel processes (default 8)
+#   SF_TEST262_DIR          the checkout (default /tmp/test262)
+#   SF_TEST262_JOBS         parallel processes (default 8)
+#   SF_TEST262_ALLOW_LOCAL  set to 1 to run outside CI (not recommended)
 #
 # Exit codes: 0 every file that should pass passed, 1 at least one failure,
-# 2 no checkout or no runner was available (no score written).
+# 2 not CI, or no checkout or no runner (no score written).
 #
-# Fetch the suite once with:
+# The suite is fetched by the CI job. By hand:
 #   git clone --depth 1 https://github.com/tc39/test262 /tmp/test262
 
 set -u
@@ -42,13 +49,17 @@ Run every test262 file against swiftforge-js and write a dated score.
 
   scripts/run-test262.sh [--suite DIR] [--out FILE] [--jobs N]
 
-  SF_TEST262_DIR   the checkout (default /tmp/test262)
-  SF_TEST262_JOBS  parallel processes (default 8)
+  SF_TEST262_DIR          the checkout (default /tmp/test262)
+  SF_TEST262_JOBS         parallel processes (default 8)
+  SF_TEST262_ALLOW_LOCAL  set to 1 to run outside CI (not recommended)
 
-Exit codes: 0 all pass, 1 at least one failure, 2 no checkout or runner
-(and then no score is written).
+This runs in CI only: it starts one process per test file and makes a laptop
+unusable. The job is `test262 conformance run` in .github/workflows/ci.yml.
 
-Fetch the suite once with:
+Exit codes: 0 all pass, 1 at least one failure, 2 not CI, or no checkout or
+runner (and then no score is written).
+
+The suite is fetched by the CI job. By hand:
   git clone --depth 1 https://github.com/tc39/test262 /tmp/test262
 USAGE
 }
@@ -66,6 +77,17 @@ while [ $# -gt 0 ]; do
     esac
 done
 OUT=${OUT:-/tmp/test262-${DATE}.md}
+
+# A local run of this script takes the whole machine down: one process per file,
+# tens of thousands of them. It belongs to CI, and this refusal is what keeps it
+# there.
+if [ -z "${CI:-}" ] && [ "${SF_TEST262_ALLOW_LOCAL:-}" != 1 ]; then
+    echo "REFUSED: test262 runs in CI only (it makes a laptop unusable)." >&2
+    echo "Run the 'test262 conformance run' job in .github/workflows/ci.yml:" >&2
+    echo "  gh workflow run ci.yml --ref $(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)" >&2
+    echo "To override on purpose: SF_TEST262_ALLOW_LOCAL=1 $0 ..." >&2
+    exit 2
+fi
 
 if [ ! -d "$SUITE/test" ]; then
     echo "SKIP: no test262 checkout at $SUITE (no test/ directory)." >&2

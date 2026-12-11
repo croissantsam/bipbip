@@ -9,15 +9,23 @@ cargo test -p swiftforge-webapi
 cargo test -p swiftforge-page
 ```
 
-Conformance: `scripts/run-test262.sh` runs every file of a `test262` checkout
-(`SF_TEST262_DIR`, default `/tmp/test262`) through `examples/test262_run.rs`,
-one process per file, and writes a dated score with its gaps beside the report
-(`<out>.tsv` holds the raw verdicts).
+Conformance runs in CI only. `scripts/run-test262.sh` sends every file of a
+`test262` checkout through `examples/test262_run.rs`, one process per file, and
+writes a dated score with its gaps beside the report (`<out>.tsv` holds the raw
+verdicts). That is about 54 000 processes: on a laptop it makes the machine
+unusable, so the script exits 2 unless `CI` is set. The job is `test262
+conformance run` in `.github/workflows/ci.yml`. It does not run on a push: start
+it by hand, or wait for the weekly schedule (Monday 06:00 UTC).
 
 ```sh
-git clone --depth 1 https://github.com/tc39/test262 /tmp/test262
-./scripts/run-test262.sh --out /tmp/test262-$(date +%F).md
+gh workflow run ci.yml            # then download the report
+gh run download --name test262-report
 ```
+
+The job copies the suite (`git clone --depth 1`), keeps running when files fail
+— that is the expected score — and fails only when no score was written. The
+`speedometer` and `cargo test` jobs are the local checks; test262 is not one.
+`SF_TEST262_ALLOW_LOCAL=1` overrides the refusal on purpose.
 
 The runner loads the Test262-defined bindings (`harness/assert.js`,
 `harness/sta.js`), adds `harness/doneprintHandle.js` for `flags: [async]` so

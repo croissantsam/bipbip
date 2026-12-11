@@ -51,9 +51,11 @@ field. The largest declared features among the failures are `Temporal` 6 774
 Read the number for what it is. A `negative:` file whose error text names no
 constructor passes on its phase alone, because the engine does not name one for
 every throw. Each mode runs in its own interpreter, and a module file runs
-once. The report with every gap is written by the run
-(`/tmp/test262-2026-12-11.md` on this machine); `scripts/run-test262.sh`
-reproduces it. No speed claim comes with it.
+once. The report with every gap comes from the `test262 conformance run` job in
+`.github/workflows/ci.yml` and is attached to that run as `test262-report`; the
+job keeps the `.tsv` of raw verdicts beside it. The suite runs in CI only,
+because one process per file makes a laptop unusable; `scripts/run-test262.sh`
+refuses to start locally. No speed claim comes with it.
 
 ## Sections
 

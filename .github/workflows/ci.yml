@@ -2,6 +2,11 @@ name: CI
 
 on:
   push:
+  # The test262 run below is the only place the whole suite runs: it starts one
+  # process per test file (about 54 000) and makes a laptop unusable.
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1'
 
 permissions:
   contents: read
@@ -26,3 +31,52 @@ jobs:
       # not present, so this needs no /tmp/speedo checkout.
       - name: cargo test --workspace
         run: cargo test --workspace --no-fail-fast
+
+  test262:
+    name: test262 conformance run
+    # Not a gate and not a push job: the engine fails most of the suite today,
+    # so the outcome is the dated score, not a red check. It runs when asked, or
+    # once a week. This job is the only supported place to run it; the script
+    # refuses to start outside CI.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: macos-14
+    timeout-minutes: 300
+    env:
+      SF_TEST262_JOBS: 3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Fetch the test262 checkout
+        run: git clone --depth 1 https://github.com/tc39/test262 "$RUNNER_TEMP/test262"
+
+      - name: Run the whole suite
+        # Exit 1 means "some files fail", which is the expected state and must
+        # not fail the job. Exit 2 means no suite or no runner, and no score:
+        # that is a failure.
+        run: |
+          set +e
+          ./scripts/run-test262.sh \
+            --suite "$RUNNER_TEMP/test262" \
+            --out "$RUNNER_TEMP/test262-$(date +%F).md"
+          status=$?
+          if [ "$status" -eq 2 ]; then
+            echo "the run produced no score" >&2
+            exit 2
+          fi
+
+      - name: Upload the dated report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test262-report
+          path: |
+            ${{ runner.temp }}/test262-*.md
+            ${{ runner.temp }}/test262-*.tsv
+          if-no-files-found: warn
+          retention-days: 90
