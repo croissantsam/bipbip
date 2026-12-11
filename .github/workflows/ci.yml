@@ -39,7 +39,9 @@ jobs:
     # once a week. This job is the only supported place to run it; the script
     # refuses to start outside CI.
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-    runs-on: macos-14
+    # Linux on purpose: the JS engine and its test262 runner are portable, and a
+    # Linux minute costs a tenth of a macOS one for a run this long.
+    runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
       SF_TEST262_JOBS: 3
