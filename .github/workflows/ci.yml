@@ -19,7 +19,11 @@ jobs:
     # cancelled every time. Ubuntu is the runner that exists here. The cost is
     # coverage: tests gated on `#![cfg(target_os = "macos")]` do not run, so a
     # green run here does not prove the text path.
-    runs-on: ubuntu-latest
+    #
+    # 24.04, not latest: `libaom-sys` (the AVIF decoder `swiftforge-render` uses)
+    # builds libaom with cmake, and its C compiler probe fails under the newer
+    # GCC of the `latest` image.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
