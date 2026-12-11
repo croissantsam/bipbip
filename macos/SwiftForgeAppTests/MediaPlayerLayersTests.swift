@@ -16,13 +16,15 @@ final class MediaPlayerLayersTests: XCTestCase {
         node: UInt32 = 16,
         rect: CGRect = CGRect(x: 20, y: 81.2, width: 640, height: 360),
         muted: Bool = false,
-        volume: Double = 1
+        volume: Double = 1,
+        objectFit: String = "fill"
     ) -> MediaElement {
         MediaElement(
             node: node,
             tag: "video",
             url: "https://a.test/clip.mp4",
             rect: rect,
+            objectFit: objectFit,
             paused: false,
             muted: muted,
             volume: volume,
@@ -64,6 +66,31 @@ final class MediaPlayerLayersTests: XCTestCase {
         XCTAssertEqual(frame.minY, 338.5 - 441.2 / 2, accuracy: 0.01)
         XCTAssertEqual(frame.width, 320, accuracy: 0.01)
         XCTAssertEqual(frame.height, 180, accuracy: 0.01)
+    }
+
+    func testObjectFitCoverFillsTheBoxWithoutBars() {
+        let element = video(objectFit: "cover")
+        XCTAssertEqual(MediaPlayerLayers.gravity(for: element), .resizeAspectFill)
+        XCTAssertEqual(MediaPlayerLayers.gravity(for: video()), .resize, "fill stretches")
+        XCTAssertEqual(
+            MediaPlayerLayers.gravity(for: video(objectFit: "contain")),
+            .resizeAspect,
+            "contain keeps the aspect ratio and leaves bars"
+        )
+    }
+
+    func testObjectFitNoneKeepsTheNaturalSizeCentred() {
+        let element = video(objectFit: "none")
+        // A 640x360 picture in a 300x150 box, at half scale: the layer takes the
+        // picture's own size, centred, and the page clips it.
+        let box = MediaPlayerLayers.layerBox(
+            for: element,
+            in: CGRect(x: 0, y: 0, width: 640, height: 400),
+            scale: 0.5
+        )
+        XCTAssertEqual(box.width, 320, accuracy: 0.01)
+        XCTAssertEqual(box.height, 180, accuracy: 0.01)
+        XCTAssertEqual(box.minX, 10 + (320 - 320) / 2, accuracy: 0.01)
     }
 
     func testAMutedVideoPlaysNoSound() throws {

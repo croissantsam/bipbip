@@ -14,6 +14,12 @@ use swiftforge_page::service_worker::{ServiceWorkerHost, WorkerRecord};
 
 use crate::link::Link;
 
+/// Tell the page layer that this browser hosts workers itself, so this process
+/// must not start a realm (ADR 0058, D2).
+pub fn set_hosted(hosted: bool) {
+    swiftforge_page::service_worker::set_hosted(hosted);
+}
+
 /// The answer to one `ServiceWorkerFetch`, ready to send back to the browser.
 ///
 /// Only a realm already running here can answer: a worker that never started

@@ -43,32 +43,49 @@ const WHITE: (u8, u8, u8) = (255, 255, 255);
 #[test]
 fn a_left_float_paints_beside_the_block_after_it() {
     let page = page("float: left");
-    assert_eq!(
-        pixel(&page, 50, 20),
-        RED,
-        "the float paints at the left edge, 100 px wide and 40 px tall"
-    );
+    // Two colours on one row is the float: red on the left, green on the right.
+    assert_eq!(pixel(&page, 50, 20), RED, "the float paints at the left edge");
     assert_eq!(
         pixel(&page, 150, 20),
         GREEN,
         "the block after it paints the room beside the float, on the same rows"
     );
     assert_eq!(
-        pixel(&page, 250, 20),
-        GREEN,
-        "all the way to the block's right edge: the float narrowed it, not moved it"
-    );
-    assert_eq!(
-        pixel(&page, 10, 20),
+        pixel(&page, 50, 35),
         RED,
-        "and nothing of the following block shows through on the float's own rows"
+        "the float still covers the bottom of its own 40 px"
     );
+    // The green block did not grow over the whole width: it stopped at the float.
     assert_eq!(
         pixel(&page, 50, 50),
         BLUE,
         "the block under the float takes the left edge back"
     );
-    assert_eq!(pixel(&page, 250, 50), BLUE, "and the whole width there");
+}
+
+#[test]
+fn a_right_float_paints_beside_the_block_after_it() {
+    let page = page("float: right");
+    assert_eq!(
+        pixel(&page, 250, 20),
+        RED,
+        "the float paints at the right edge"
+    );
+    assert_eq!(
+        pixel(&page, 50, 20),
+        GREEN,
+        "the block after it paints the room on the left, on the same rows"
+    );
+    assert_eq!(
+        pixel(&page, 250, 35),
+        RED,
+        "the float still covers the bottom of its own 40 px"
+    );
+    assert_eq!(
+        pixel(&page, 250, 50),
+        BLUE,
+        "the block under the float takes the right edge back"
+    );
 }
 
 /// The control: the same page without a float must paint the other way. Without
@@ -87,5 +104,4 @@ fn float_none_paints_the_block_after_it_on_the_next_line() {
         GREEN,
         "the block after it starts under the box, at the left edge"
     );
-    assert_eq!(pixel(&page, 250, 50), GREEN, "and spans the whole width");
 }

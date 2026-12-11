@@ -120,6 +120,10 @@ impl Session {
     /// worker keeps answering after the document that registered it is gone.
     pub fn set_worker_hosts(&mut self, hosts: std::rc::Rc<crate::worker_host::WorkerHosts>) {
         self.service_workers.set_interceptor(hosts);
+        // The renderer must stop starting a realm of its own: one worker, one
+        // realm, in the host (ADR 0058, D2). A renderer that never hears this
+        // keeps its realm, which is the fallback when no host is installed.
+        let _ = self.send(swiftforge_ipc::Message::ServiceWorkerHosted { hosted: true });
     }
 
     /// Install the worker host that answers a controlled request (ADR 0058,

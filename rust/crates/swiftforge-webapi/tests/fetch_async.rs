@@ -95,6 +95,44 @@ fn a_statement_after_fetch_runs_before_the_answer() {
     }
 }
 
+/// An `await fetch` suspends the function that waits, not the script: the
+/// statement after the call runs before the answer.
+#[test]
+fn an_awaited_fetch_does_not_hold_the_script() {
+    let (ctx, mut interp) = setup();
+    let slow = Arc::new(Slow {
+        delay: Duration::from_millis(300),
+    });
+    ctx.set_fetch_dispatch(Arc::new(move |req: &FetchRequest| {
+        slow.fetch_request(req)
+    }));
+    ctx.set_page_url("https://a.example/page".to_string());
+
+    run(
+        &ctx,
+        &mut interp,
+        "window.log = '';\
+         (async function () { await fetch('https://a.example/data'); window.log += 'answer'; })();\
+         window.log += 'after';",
+    );
+
+    assert_eq!(
+        log(&ctx, &mut interp),
+        "after",
+        "the script waited for an awaited fetch"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while log(&ctx, &mut interp) != "afteranswer" {
+        assert!(
+            Instant::now() < deadline,
+            "the awaited fetch never resumed"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        run(&ctx, &mut interp, "");
+    }
+}
+
 /// `await fetch(...)` still answers: the pending promise is settled by a pump,
 /// and the async function resumes there.
 #[test]

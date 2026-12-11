@@ -351,6 +351,14 @@ pub enum Message {
         url: String,
         method: String,
     },
+    /// This browser answers controlled requests from worker host processes of
+    /// its own (ADR 0058, D2), so this renderer must not start a realm: two
+    /// realms would load the worker's script twice and hold two copies of its
+    /// state. A browser without a host sends nothing, and the renderer keeps
+    /// its realm.
+    ServiceWorkerHosted {
+        hosted: bool,
+    },
     /// Address the rest of this message to one document inside a renderer
     /// process that hosts several (process-per-site). This lets one process
     /// serve two tabs of the same site without teaching every message a target
@@ -521,6 +529,7 @@ impl Message {
             | Message::WorkerRefused { .. }
             | Message::WorkerRemoved { .. }
             | Message::ServiceWorkerFetch { .. }
+            | Message::ServiceWorkerHosted { .. }
             | Message::Stop
             | Message::Shutdown => Direction::BrowserToRenderer,
 
@@ -586,6 +595,7 @@ impl Message {
             Message::WorkerRefused { .. } => "WorkerRefused",
             Message::WorkerRemoved { .. } => "WorkerRemoved",
             Message::ServiceWorkerFetch { .. } => "ServiceWorkerFetch",
+            Message::ServiceWorkerHosted { .. } => "ServiceWorkerHosted",
             Message::ServiceWorkerFetchAnswer { .. } => "ServiceWorkerFetchAnswer",
             Message::RegisterWorker { .. } => "RegisterWorker",
             Message::GetRegistration { .. } => "GetRegistration",

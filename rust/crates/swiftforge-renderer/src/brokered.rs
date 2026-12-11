@@ -91,6 +91,25 @@ impl FetchRouter {
             .len()
     }
 
+    /// Hand an answer to the worker waiting for it, if one is.
+    ///
+    /// `false` means no fetch asked for this request id, so the message belongs
+    /// to the document's own subresource loads.
+    pub fn route(&self, message: &crate::Message) -> bool {
+        match message {
+            crate::Message::ResourceReady {
+                request_id,
+                status,
+                content_type,
+                body,
+            } => self.deliver(*request_id, Ok((*status, content_type.clone(), body.clone()))),
+            crate::Message::ResourceFailed { request_id, reason } => {
+                self.deliver(*request_id, Err(reason.clone()))
+            }
+            _ => false,
+        }
+    }
+
     /// The document is gone: no worker waits any more.
     ///
     /// Dropping the senders makes every blocked worker return at once instead

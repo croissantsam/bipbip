@@ -144,6 +144,38 @@ impl InteractivePage {
     /// renderer that is the browser, so module fetches are brokered too — and
     /// then evaluated. Errors are returned in order.
     pub fn run_module_scripts(&mut self, base: &str) -> Vec<String> {
+        let specs = self.module_specs(base);
+        if specs.is_empty() {
+            return Vec::new();
+        }
+        let fetcher = self.ctx.state.fetcher.borrow().clone();
+        let Some(fetcher) = fetcher else {
+            return vec!["module scripts need a fetcher".to_string()];
+        };
+        self.run_module_specs(base, specs, move |page, entry| {
+            crate::navigation::load_module_graph(page, &*fetcher, entry, "")
+        })
+    }
+
+    /// Like [`Self::run_module_scripts`], but each import level is asked for as
+    /// one batch. A renderer uses this: its message loop owns the pipe, so it
+    /// sends a whole level before it reads any answer (ADR 0056, D4).
+    pub fn run_module_scripts_batched<B>(&mut self, base: &str, batch: &B) -> Vec<String>
+    where
+        B: Fn(&[String]) -> Vec<Result<swiftforge_net::Response, swiftforge_net::FetchError>>,
+    {
+        let specs = self.module_specs(base);
+        if specs.is_empty() {
+            return Vec::new();
+        }
+        self.run_module_specs(base, specs, |page, entry| {
+            crate::navigation::load_module_graph_batched(page, entry, "", batch)
+        })
+    }
+
+    /// The document's module scripts, in order: `(url, None)` for an external
+    /// one, `("", Some(source))` for an inline one.
+    fn module_specs(&self, base: &str) -> Vec<(String, Option<String>)> {
         let specs: Vec<(String, Option<String>)> = {
             let d = self.dom.borrow();
             d.descendants(d.root())
@@ -179,13 +211,19 @@ impl InteractivePage {
                 })
                 .collect()
         };
-        if specs.is_empty() {
-            return Vec::new();
-        }
-        let fetcher = self.ctx.state.fetcher.borrow().clone();
-        let Some(fetcher) = fetcher else {
-            return vec!["module scripts need a fetcher".to_string()];
-        };
+        specs
+    }
+
+    /// Run module specs in document order, loading each graph with `load`.
+    fn run_module_specs<L>(
+        &mut self,
+        base: &str,
+        specs: Vec<(String, Option<String>)>,
+        load: L,
+    ) -> Vec<String>
+    where
+        L: Fn(&mut InteractivePage, &str) -> Result<(), String>,
+    {
         let mut errors = Vec::new();
         for (i, (url, inline)) in specs.into_iter().enumerate() {
             let entry = match inline {
@@ -196,8 +234,7 @@ impl InteractivePage {
                 }
                 None => url,
             };
-            if let Err(e) = crate::navigation::load_module_graph(&mut *self, &*fetcher, &entry, "")
-            {
+            if let Err(e) = load(&mut *self, &entry) {
                 errors.push(e);
                 continue;
             }

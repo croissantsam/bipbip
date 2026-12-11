@@ -104,6 +104,11 @@ struct Entry {
 }
 
 thread_local! {
+    /// Whether this process' browser answers controlled requests from worker
+    /// host processes of its own (ADR 0058, D2). Then this process starts no
+    /// realm: the host has the one copy of the worker.
+    static HOSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
     /// The registrations this process holds, one per origin. The page's thread
     /// owns the list, so a document that goes away leaves its worker alone
     /// (ADR 0058, D2, as far as one process goes).
@@ -149,6 +154,9 @@ pub(crate) fn controller_for(
     policy: FetchPolicy,
     fetcher: Option<Rc<dyn swiftforge_net::Fetcher>>,
 ) -> Option<Rc<Runtime>> {
+    if HOSTED.with(std::cell::Cell::get) {
+        return None;
+    }
     let origin = Origin::from_page_url(url).key();
     let path = path_of(url);
     let (script_url, scope, inbox) = WORKERS.with(|workers| {
@@ -181,6 +189,9 @@ pub(crate) fn start_registered(
     policy: FetchPolicy,
     fetcher: Rc<dyn swiftforge_net::Fetcher>,
 ) {
+    if HOSTED.with(std::cell::Cell::get) {
+        return;
+    }
     let origin = Origin::from_page_url(script_url).key();
     let Some((script, scope, inbox)) = WORKERS.with(|workers| {
         let workers = workers.borrow();
@@ -256,6 +267,12 @@ fn start_worker(
         inbox.clone(),
         policy,
     ))
+}
+
+/// Record that the browser hosts workers in processes of their own, so this
+/// process starts no realm for a registration (ADR 0058, D2).
+pub(crate) fn set_hosted(hosted: bool) {
+    HOSTED.with(|flag| flag.set(hosted));
 }
 
 /// Start a realm that belongs to a host process of its own (ADR 0058, D2).

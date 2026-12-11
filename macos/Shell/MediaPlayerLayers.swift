@@ -215,8 +215,9 @@ final class MediaPlayerLayers {
                     logAudio(entry.player, node: element.node)
                 }
             }
-            let box = MediaGeometry.viewBox(element.rect, in: bounds, scale: scale)
+            let box = MediaPlayerLayers.layerBox(for: element, in: bounds, scale: scale)
             entry.layer.frame = box
+            entry.layer.videoGravity = MediaPlayerLayers.gravity(for: element)
             entry.layer.isHidden = box.isEmpty
             entry.applySound(muted: element.muted, volume: element.volume)
             entry.sync(time: element.time, paused: element.paused) { seconds in
@@ -237,6 +238,45 @@ final class MediaPlayerLayers {
         } else {
             nowPlaying.clear()
         }
+    }
+
+    /// How the player scales the picture inside its layer: the page's
+    /// `object-fit`, on the layer that carries its box.
+    static func gravity(for element: MediaElement) -> AVLayerVideoGravity {
+        switch element.objectFit {
+        case "contain":
+            return .resizeAspect
+        case "cover":
+            return .resizeAspectFill
+        case "none":
+            // The natural size, inside a layer clipped to the box.
+            return .resize
+        case "scale-down":
+            return .resizeAspect
+        default:
+            return .resize
+        }
+    }
+
+    /// The layer's rectangle: the element's box, except for `object-fit: none`
+    /// where the layer takes the picture's own size, centred and clipped.
+    static func layerBox(
+        for element: MediaElement,
+        in bounds: CGRect,
+        scale: CGFloat
+    ) -> CGRect {
+        let box = MediaGeometry.viewBox(element.rect, in: bounds, scale: scale)
+        guard element.objectFit == "none",
+              element.naturalWidth > 0, element.naturalHeight > 0
+        else { return box }
+        let width = CGFloat(element.naturalWidth) * scale
+        let height = CGFloat(element.naturalHeight) * scale
+        return CGRect(
+            x: box.minX + (box.width - width) / 2,
+            y: box.minY + (box.height - height) / 2,
+            width: width,
+            height: height
+        )
     }
 
     /// The first ready video of the frame, else the first ready audio. A page

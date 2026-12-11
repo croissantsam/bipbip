@@ -132,6 +132,12 @@ which registers in one tab, closes it, stops the server, and still gets the
 document and its script in a second tab). The app bundle ships and signs the
 host beside the renderer (`scripts/build-app.sh`).
 
+The renderer is told (`Message::ServiceWorkerHosted`) once the browser serves it
+from hosts, and starts no realm of its own: the registration's script is loaded
+once, for the host (`swiftforge-ffi/tests/service_worker_host.rs` asserts one
+request for it). Without a host binary, nothing is sent and the renderer keeps
+its realm.
+
 What this does not do: a host starts on the first controlled request, so the
 browser must fetch its script while the network is up (an origin whose first
 controlled load is offline has none); the host has no sandbox profile of its own yet, and its

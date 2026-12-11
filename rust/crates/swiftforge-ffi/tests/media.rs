@@ -219,6 +219,21 @@ fn a_media_command_plays_pauses_and_seeks_the_element() {
 }
 
 #[test]
+fn the_snapshot_carries_the_object_fit_the_page_set() {
+    let (engine, page) = page_with(&video_page_with("style='object-fit:cover'"), "fit");
+    let json = snapshot(page);
+
+    // The shell's player scales the picture with this (ADR 0066).
+    assert!(
+        json.contains("\"objectFit\":\"cover\""),
+        "the cascade's object-fit did not reach the snapshot: {json}"
+    );
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}
+
+#[test]
 fn a_page_that_mutes_its_video_says_so_in_the_snapshot() {
     let (engine, page) = page_with(&video_page_with("muted"), "muted");
     let json = snapshot(page);

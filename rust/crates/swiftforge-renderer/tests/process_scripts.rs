@@ -261,4 +261,75 @@ fn module_scripts_load_through_the_browser() {
     );
 }
 
+/// A module's own imports are one batch: the renderer sends the whole level
+/// before it reads any answer, so two slow imports are on the wire at once.
+#[test]
+fn module_imports_load_at_the_same_time() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use swiftforge_browser::{ResourceReply, SessionQuery, SessionValue};
 
+    let mut session = Session::spawn(command()).expect("spawn renderer");
+    let live = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let (handler_live, handler_peak) = (live.clone(), peak.clone());
+    session.set_resource_handler(Box::new(move |request| {
+        let slow = request.url.ends_with("/one.mjs") || request.url.ends_with("/two.mjs");
+        if slow {
+            let now = handler_live.fetch_add(1, Ordering::SeqCst) + 1;
+            handler_peak.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(250));
+            handler_live.fetch_sub(1, Ordering::SeqCst);
+        }
+        if request.url.ends_with("/main.mjs") {
+            Ok(ResourceReply::new(
+                "text/javascript",
+                b"import './one.mjs'; import './two.mjs'; window.m = 'ok';".to_vec(),
+            ))
+        } else if request.url.ends_with("/one.mjs") {
+            Ok(ResourceReply::new(
+                "text/javascript",
+                b"window.one = 'yes';".to_vec(),
+            ))
+        } else if request.url.ends_with("/two.mjs") {
+            Ok(ResourceReply::new(
+                "text/javascript",
+                b"window.two = 'yes';".to_vec(),
+            ))
+        } else {
+            Err(format!("no route for {}", request.url))
+        }
+    }));
+
+    session
+        .load(
+            "https://site.test/",
+            b"<html><body><div style='height:40px'></div>\
+              <script type='module' src='/main.mjs'></script></body></html>",
+        )
+        .expect("load");
+    wait_for_frame(&mut session);
+
+    assert!(
+        peak.load(Ordering::SeqCst) >= 2,
+        "the two imports of one module went out one at a time (peak {})",
+        peak.load(Ordering::SeqCst)
+    );
+    for (name, want) in [("window.m", "ok"), ("window.one", "yes"), ("window.two", "yes")] {
+        assert_eq!(
+            session
+                .query(
+                    SessionQuery::EvalString(name.into()),
+                    Duration::from_secs(5)
+                )
+                .unwrap(),
+            SessionValue::Text(want.into()),
+            "{name} after the batched imports"
+        );
+    }
+    assert!(
+        session.console().is_empty(),
+        "batched module loading logged errors: {:?}",
+        session.console()
+    );
+}

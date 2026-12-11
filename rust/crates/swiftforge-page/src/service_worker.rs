@@ -29,6 +29,12 @@ pub fn controlled_fetch(url: &str, method: &str) -> Option<Result<(u16, String, 
 }
 
 /// Attach the host that owns this page's registrations.
+/// Tell the engine layer whether the browser hosts workers in processes of its
+/// own, so this process starts no realm (ADR 0058, D2).
+pub fn set_hosted(hosted: bool) {
+    swiftforge_webapi::service_worker::set_hosted(hosted);
+}
+
 pub fn set_host(page: &InteractivePage, host: Rc<dyn ServiceWorkerHost>) {
     swiftforge_webapi::service_worker::set_host(&page.ctx.state, host);
 }

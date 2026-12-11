@@ -23,6 +23,9 @@ struct MediaElement: Equatable {
     /// The element's box, in engine coordinates: CSS pixels, viewport space,
     /// y growing downwards. Empty for an `<audio>`.
     let rect: CGRect
+    /// `fill`, `contain`, `cover`, `none` or `scale-down`: how the picture fits
+    /// the box, as the cascade set it.
+    let objectFit: String
     let paused: Bool
     /// Whether the page made the element silent: `<video muted>` is the page's
     /// decision about sound, and the shell's player must follow it.
@@ -75,6 +78,7 @@ struct MediaElement: Equatable {
                     width: number(box["width"]),
                     height: number(box["height"])
                 ),
+                objectFit: dict["objectFit"] as? String ?? "fill",
                 paused: (dict["paused"] as? NSNumber)?.boolValue ?? true,
                 muted: (dict["muted"] as? NSNumber)?.boolValue ?? false,
                 volume: number(dict["volume"]),

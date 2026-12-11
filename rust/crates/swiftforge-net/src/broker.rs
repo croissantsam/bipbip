@@ -63,6 +63,9 @@ pub struct ResourceRequest {
     pub method: Method,
     /// Encoded form body (`post` only).
     pub body: Option<Vec<u8>>,
+    /// Set by a scheduler for one navigation: the transport stops the request
+    /// when this flag is set, instead of running to its timeout.
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl ResourceRequest {
@@ -75,6 +78,7 @@ impl ResourceRequest {
             policy: RedirectPolicy::default(),
             method: Method::Get,
             body: None,
+            cancel: None,
         }
     }
 
@@ -87,6 +91,7 @@ impl ResourceRequest {
             policy: RedirectPolicy::default(),
             method: Method::Post,
             body: Some(body.into()),
+            cancel: None,
         }
     }
 
@@ -266,6 +271,9 @@ impl<F: Fetcher> FetcherBroker<F> {
             other => FetchRequest::new(req.url.clone(), other),
         }
         .with_policy(req.policy);
+        if let Some(cancel) = &req.cancel {
+            request = request.with_cancel(cancel.clone());
+        }
 
         let mut store_cookies = false;
         if is_network {

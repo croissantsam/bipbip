@@ -12,8 +12,9 @@
 use std::ffi::CString;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use swiftforge_ffi::*;
@@ -159,6 +160,14 @@ fn a_worker_answers_a_later_tab_after_the_tab_that_used_it_closed() {
         last_err()
     );
 
+    // One worker, one realm: the browser fetched the script once for its host,
+    // and the renderer started none of its own.
+    assert_eq!(
+        server.hits("/sw.js"),
+        1,
+        "the worker's script must be loaded once, not once per realm"
+    );
+
     sf_page_destroy(engine, second);
     sf_engine_destroy(engine);
 }
@@ -169,6 +178,7 @@ struct Server {
     base: String,
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
+    hits: Arc<Mutex<HashMap<String, usize>>>,
 }
 
 impl Server {
@@ -180,6 +190,8 @@ impl Server {
         let address = listener.local_addr().expect("local addr");
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
+        let hits = Arc::new(Mutex::new(HashMap::new()));
+        let counted = hits.clone();
         let handle = std::thread::spawn(move || {
             while !stopping.load(Ordering::Relaxed) {
                 match listener.accept() {
@@ -187,6 +199,11 @@ impl Server {
                         let _ = socket.set_nonblocking(false);
                         let head = read_head(&mut socket);
                         let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                        *counted
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .entry(path.clone())
+                            .or_insert(0) += 1;
                         let body: Option<&str> = match path.as_str() {
                             "/register.html" => Some(REGISTER_PAGE),
                             "/sw.js" => Some(SCRIPT),
@@ -226,7 +243,18 @@ impl Server {
             base: format!("http://{address}"),
             stop,
             handle: Some(handle),
+            hits,
         }
+    }
+
+    /// How many requests the server answered for `path`.
+    fn hits(&self, path: &str) -> usize {
+        self.hits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(path)
+            .copied()
+            .unwrap_or(0)
     }
 
     fn url(&self, path: &str) -> String {

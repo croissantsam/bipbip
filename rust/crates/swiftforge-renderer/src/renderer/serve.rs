@@ -48,6 +48,10 @@ pub fn serve_with<R: Read + 'static, W: Write + Send + 'static>(
             Message::Shutdown => break,
             Message::Attach { token } => documents.attach(token),
             Message::CloseTarget { target } => documents.close(target),
+            // The browser hosts workers in processes of its own: no realm here.
+            Message::ServiceWorkerHosted { hosted } => {
+                crate::service_worker::set_hosted(hosted)
+            }
             Message::ToTarget { target, inner } => {
                 // An envelope may not smuggle the other side's verbs past the
                 // direction check, and envelopes do not nest.
@@ -257,21 +261,7 @@ impl Documents {
     /// Hand an answer to the fetch worker waiting for it, if one is.
     /// `false` means the message belongs to the document's own loads.
     fn route_to_fetch(&self, msg: &Message) -> bool {
-        match msg {
-            Message::ResourceReady {
-                request_id,
-                status,
-                content_type,
-                body,
-            } => self.fetch_router.deliver(
-                *request_id,
-                Ok((*status, content_type.clone(), body.clone())),
-            ),
-            Message::ResourceFailed { request_id, reason } => {
-                self.fetch_router.deliver(*request_id, Err(reason.clone()))
-            }
-            _ => false,
-        }
+        self.fetch_router.route(msg)
     }
 
     /// Read answers until every request is settled. Anything else that arrives

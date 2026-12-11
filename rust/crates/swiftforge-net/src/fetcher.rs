@@ -15,6 +15,8 @@ pub enum FetchError {
     /// The budget belongs to the chain: a slow hop is cut against what is left
     /// of it, not against a fresh allowance.
     Timeout,
+    /// The caller cancelled the request while it was on the wire.
+    Cancelled,
     /// An unsupported URL scheme.
     UnsupportedScheme(String),
     /// The URL could not be parsed.
@@ -27,6 +29,7 @@ impl std::fmt::Display for FetchError {
             FetchError::Transport(s) => write!(f, "transport error: {s}"),
             FetchError::TooManyRedirects => write!(f, "too many redirects"),
             FetchError::Timeout => write!(f, "timed out"),
+            FetchError::Cancelled => write!(f, "cancelled"),
             FetchError::UnsupportedScheme(s) => write!(f, "unsupported scheme: {s}"),
             FetchError::BadUrl(s) => write!(f, "bad url: {s}"),
         }
@@ -122,6 +125,10 @@ pub struct FetchRequest {
     /// request that did not ask for it must keep the HTTP/2/1.1 behaviour.
     /// Only a build with the `http3` feature can honour it.
     pub prefer_http3: bool,
+    /// Set by the caller to stop a request already on the wire. The transports
+    /// read it between hops and between body chunks, so a page that navigates
+    /// away does not keep a connection busy (ADR 0056, D7).
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl FetchRequest {
@@ -137,12 +144,19 @@ impl FetchRequest {
             extra_headers: Vec::new(),
             policy: RedirectPolicy::default(),
             prefer_http3: false,
+            cancel: None,
         }
     }
 
     /// Ask for HTTP/3 first (a no-op in a build without the `http3` feature).
     pub fn preferring_http3(mut self) -> Self {
         self.prefer_http3 = true;
+        self
+    }
+
+    /// Stop this request when `cancel` is set.
+    pub fn with_cancel(mut self, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.cancel = Some(cancel);
         self
     }
 
@@ -158,6 +172,7 @@ impl FetchRequest {
             extra_headers: Vec::new(),
             policy: RedirectPolicy::default(),
             prefer_http3: false,
+            cancel: None,
         }
     }
 
@@ -177,6 +192,7 @@ impl FetchRequest {
             extra_headers: Vec::new(),
             policy: RedirectPolicy::default(),
             prefer_http3: false,
+            cancel: None,
         }
     }
 

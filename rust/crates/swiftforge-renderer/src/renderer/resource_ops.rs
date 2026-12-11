@@ -4,7 +4,132 @@
 use swiftforge_ipc::Message;
 
 use crate::resources;
-use crate::{Pending, Renderer};
+use crate::{Link, Pending, Renderer};
+
+/// Ids of module requests stay above the document's own subresource ids, which
+/// start at 1 and only climb with the document.
+static MODULE_REQUEST: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1 << 40);
+
+/// Ask the browser for every URL of one import level, then read until each has
+/// an answer.
+///
+/// The message loop is the pipe's only reader, so the level goes out whole and
+/// is read afterwards: one round trip per level, not one per module. A message
+/// that is not an answer of this batch is deferred for the loop.
+fn fetch_module_level(
+    link: &Link,
+    router: &std::sync::Arc<crate::brokered::FetchRouter>,
+    target: u64,
+    referrer: &str,
+    urls: &[String],
+) -> Vec<Result<swiftforge_net::Response, swiftforge_net::FetchError>> {
+    type Answer = Result<swiftforge_net::Response, swiftforge_net::FetchError>;
+    use std::sync::atomic::Ordering;
+    let mut wanted: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    let mut answers: Vec<Option<Answer>> = (0..urls.len()).map(|_| None).collect();
+    for (index, url) in urls.iter().enumerate() {
+        let request_id = MODULE_REQUEST.fetch_add(1, Ordering::SeqCst);
+        let request = Message::RequestResource {
+            request_id,
+            url: url.clone(),
+            kind: swiftforge_ipc::ResourceKind::Module,
+            credentials: swiftforge_ipc::Credentials::Include,
+            referrer: Some(referrer.to_string()),
+        };
+        match link.send(&request) {
+            Ok(()) => {
+                wanted.insert(request_id, index);
+            }
+            Err(error) => {
+                answers[index] = Some(Err(swiftforge_net::FetchError::Transport(error.to_string())))
+            }
+        }
+    }
+    let mut left = wanted.len();
+    // A peer that never answers must not hold the document for ever.
+    let mut budget = 4096usize;
+    while left > 0 && budget > 0 {
+        budget -= 1;
+        let next = match link.next_raw() {
+            Ok(Some(message)) => message,
+            Ok(None) => break,
+            Err(error) => {
+                let text = error.to_string();
+                for (_, index) in wanted.drain() {
+                    answers[index] = Some(Err(swiftforge_net::FetchError::Transport(text.clone())));
+                }
+                break;
+            }
+        };
+        // A page fetch worker's answer is not ours; the router takes it.
+        if router.route(&next) {
+            continue;
+        }
+        match next {
+            Message::ResourceReady {
+                request_id,
+                status,
+                content_type,
+                body,
+            } if wanted.contains_key(&request_id) => {
+                if let Some(index) = wanted.remove(&request_id) {
+                    answers[index] = Some(Ok(swiftforge_net::Response {
+                        status,
+                        url: urls[index].clone(),
+                        headers: vec![("content-type".to_string(), content_type)],
+                        body,
+                    }));
+                    left -= 1;
+                }
+            }
+            Message::ResourceFailed { request_id, reason }
+                if wanted.contains_key(&request_id) =>
+            {
+                if let Some(index) = wanted.remove(&request_id) {
+                    answers[index] = Some(Err(swiftforge_net::FetchError::Transport(reason)));
+                    left -= 1;
+                }
+            }
+            Message::Shutdown => {
+                link.defer(Message::Shutdown);
+                break;
+            }
+            Message::ToTarget {
+                target: other,
+                inner,
+            } => match *inner {
+                // This process's worker asks for a request only the loop can
+                // serve (ADR 0058, D6), and the loop is already reading.
+                Message::ServiceWorkerFetch { id, url, method } if other == target => {
+                    let answer = crate::service_worker::answer_fetch(id, &url, &method);
+                    let _ = link.send(&answer);
+                }
+                inner => link.defer(Message::ToTarget {
+                    target: other,
+                    inner: Box::new(inner),
+                }),
+            },
+            other => link.defer(other),
+        }
+    }
+    // Whatever the browser never answered is a failure, not a hang.
+    for (_, index) in wanted {
+        answers[index] = Some(Err(swiftforge_net::FetchError::Transport(
+            "the browser did not answer the module".into(),
+        )));
+    }
+    answers
+        .into_iter()
+        .map(|answer| {
+            answer.unwrap_or_else(|| {
+                Err(swiftforge_net::FetchError::Transport(
+                    "the browser did not answer the module".into(),
+                ))
+            })
+        })
+        .collect()
+}
 
 impl Renderer {
     /// A navigation the document asked for (`location.assign`), if any, as the
@@ -167,13 +292,27 @@ impl Renderer {
     }
 
     /// Execute the document's module scripts. Their import graphs are fetched
-    /// through the browser, so this can block on the pipe.
+    /// through the browser, one level at a time: the loop sends a whole level,
+    /// then reads until every answer is in (ADR 0056, D4).
     pub fn run_module_scripts(&mut self) -> Vec<Message> {
         let url = self.url.clone();
+        let link = self.link.clone();
+        let router = self.fetch_router.clone();
+        let target = self.target;
         let Some(page) = self.page.as_mut() else {
             return Vec::new();
         };
-        page.run_module_scripts(&url)
+        let errors = match link {
+            Some(link) => {
+                let referrer = url.clone();
+                page.run_module_scripts_batched(&url, &move |urls: &[String]| {
+                    fetch_module_level(&link, &router, target, &referrer, urls)
+                })
+            }
+            // No pipe (a unit test): nothing to batch through.
+            None => page.run_module_scripts(&url),
+        };
+        errors
             .into_iter()
             .map(|text| Message::Console {
                 level: swiftforge_ipc::ConsoleLevel::Error,

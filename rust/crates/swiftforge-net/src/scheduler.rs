@@ -11,9 +11,10 @@
 //! it as [`LoadOutcome::Cancelled`]. Cancellation is not a failure: the report
 //! counts it apart from an error, because nothing went wrong.
 //!
-//! A request already on the wire cannot be aborted from here: the transport has
-//! no abort handle. It finishes, and its result is reported as cancelled if the
-//! group was cancelled while it ran.
+//! A request already on the wire is stopped too: the group hands its flag to the
+//! transport, which reads it between hops and between body chunks. What was in
+//! flight reports cancelled either way, so the outcome is the same whether the
+//! transport stopped early or answered after the fact.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -87,10 +88,15 @@ impl LoadGroup {
         LoadGroup::default()
     }
 
-    /// Cancel everything that has not started; what is in flight reports
-    /// cancelled when it answers.
+    /// Cancel everything that has not started; what is in flight stops at the
+    /// transports' next check and reports cancelled.
     pub fn cancel(&self) {
         self.state.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    /// The flag the transports watch while a request is on the wire.
+    pub fn token(&self) -> Arc<AtomicBool> {
+        self.state.cancelled.clone()
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -192,8 +198,12 @@ impl ResourceScheduler {
                         slots.lock().unwrap()[index] = Some(LoadOutcome::Cancelled);
                         continue;
                     }
+                    // The transport gets the group's flag, so a stop reaches
+                    // the connection instead of waiting for its timeout.
+                    let mut request = request.clone();
+                    request.cancel = Some(group.token());
                     group.begin();
-                    let outcome = match dispatch(request) {
+                    let outcome = match dispatch(&request) {
                         Ok(response) => LoadOutcome::Fetched(response),
                         Err(error) => LoadOutcome::Failed(error),
                     };

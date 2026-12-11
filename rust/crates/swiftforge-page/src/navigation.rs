@@ -345,6 +345,83 @@ pub fn load_module_graph<F: Fetcher + ?Sized>(
     Ok(())
 }
 
+/// Fetch a module's import graph, asking `batch` for one level at a time.
+///
+/// `batch` receives the URLs of one level and answers them in that order. A
+/// renderer uses this because its message loop is the pipe's only reader: it
+/// must send the whole level before it reads any answer, so the batching can
+/// only happen on the caller's side (ADR 0056, D4).
+pub fn load_module_graph_batched<B>(
+    page: &mut InteractivePage,
+    entry_url: &str,
+    root_prefix: &str,
+    batch: &B,
+) -> Result<(), String>
+where
+    B: Fn(&[String]) -> Vec<Result<Response, FetchError>>,
+{
+    let mut seen = HashSet::new();
+    let mut wave = vec![entry_url.to_string()];
+    while !wave.is_empty() {
+        // A level is fetched as one batch; a module already registered (an
+        // inline entry) never goes to the network.
+        let mut wanted: Vec<(usize, String)> = Vec::new();
+        for (index, url) in wave.iter().enumerate() {
+            if !seen.insert(url.clone()) {
+                continue;
+            }
+            if page.module_source(url).is_none() {
+                wanted.push((index, url.clone()));
+            }
+        }
+        let urls: Vec<String> = wanted.iter().map(|(_, url)| url.clone()).collect();
+        let mut answers = batch(&urls).into_iter();
+        let mut sources: Vec<Option<String>> = (0..wave.len()).map(|_| None).collect();
+        for (index, url) in wanted {
+            match answers.next() {
+                Some(Ok(response)) => sources[index] = Some(response.into_resource().text()),
+                Some(Err(error)) => return Err(format!("{url}: {error}")),
+                None => return Err(format!("{url}: no answer")),
+            }
+        }
+        for (index, url) in wave.iter().enumerate() {
+            if let Some(source) = sources[index].take() {
+                page.register_module(url, &source);
+            }
+        }
+        let mut next = Vec::new();
+        for url in wave.drain(..) {
+            let Some(source) = page.module_source(&url) else {
+                continue;
+            };
+            // The source map gives minified names a line and a source.
+            if let Some(map_url) = extract_sourcemap_url(&source) {
+                let absolute = resolve(&url, &map_url);
+                if let Some(Ok(response)) = batch(&[absolute]).into_iter().next() {
+                    let map_json = response.into_resource().text();
+                    if let Some(sm) = crate::sourcemap::SourceMap::parse(&map_json) {
+                        page.set_sourcemap(url.clone(), sm);
+                    }
+                }
+            }
+            if let Some(rel) = url.strip_prefix(root_prefix) {
+                page.register_module(rel, &source);
+            }
+            for spec in extract_imports(&source) {
+                if spec.starts_with("http") {
+                    continue;
+                }
+                let absolute = resolve(&url, &spec);
+                if !seen.contains(&absolute) {
+                    next.push(absolute);
+                }
+            }
+        }
+        wave = next;
+    }
+    Ok(())
+}
+
 /// Extract the sourceMappingURL from a //# or /*# comment.
 fn extract_sourcemap_url(src: &str) -> Option<String> {
     for pat in ["//# sourceMappingURL=", "/*# sourceMappingURL="] {

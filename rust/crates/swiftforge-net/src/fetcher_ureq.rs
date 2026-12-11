@@ -61,6 +61,14 @@ impl StreamResponse {
     }
 }
 
+/// Whether the caller asked to stop this request.
+///
+/// Read between hops and between body chunks: a request that was cancelled
+/// while it waited for an answer ends without waiting for the rest of it.
+fn cancelled(cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>) -> bool {
+    cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// Whether a chain that has already made its request has spent its budget.
 ///
 /// The only thing a reader can report is an IO error, so this is what separates
@@ -68,6 +76,7 @@ impl StreamResponse {
 fn budget_spent(deadline: Option<Instant>) -> bool {
     deadline.is_some_and(|at| Instant::now() >= at)
 }
+
 
 /// A ureq-backed fetcher. Cheap to clone (shares an agent/connection pool).
 #[derive(Clone)]
@@ -380,6 +389,11 @@ impl UreqFetcher {
             // is spelled out for each. With a jar, it answers for `current`: a
             // redirect may have set a cookie on the way here, or moved to a host
             // that must not receive the one the first hop carried.
+            // A page that navigated away stops its requests: end the chain
+            // here rather than run it to a timeout.
+            if cancelled(req.cancel.as_ref()) {
+                return Err(FetchError::Cancelled);
+            }
             let hop_cookie: Option<String> = jar.and_then(|jar| jar.header(&current));
             let hop_headers: Vec<(&str, &str)> = extra
                 .iter()
@@ -572,21 +586,35 @@ impl UreqFetcher {
             let body = match whole {
                 Some(answer) => answer.body,
                 None => {
-                    let mut body = Vec::new();
-                    http_resp
+                    let mut reader = http_resp
                         .ok_or_else(|| FetchError::Transport("no transport answered".into()))?
                         .into_body()
-                        .into_reader()
-                        .read_to_end(&mut body)
-                        .map_err(|e| {
-                            if matches!(e.kind(), std::io::ErrorKind::TimedOut)
-                                || budget_spent(deadline)
-                            {
-                                FetchError::Timeout
-                            } else {
-                                FetchError::Transport(e.to_string())
+                        .into_reader();
+                    let mut body = Vec::new();
+                    let mut chunk = vec![0u8; 64 * 1024];
+                    loop {
+                        // A body can take a long time: the flag is read between
+                        // chunks, so a cancel does not wait for the last byte.
+                        if cancelled(req.cancel.as_ref()) {
+                            return Err(FetchError::Cancelled);
+                        }
+                        match reader.read(&mut chunk) {
+                            Ok(0) => break,
+                            Ok(n) => body.extend_from_slice(&chunk[..n]),
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(e) => {
+                                return Err(
+                                    if matches!(e.kind(), std::io::ErrorKind::TimedOut)
+                                        || budget_spent(deadline)
+                                    {
+                                        FetchError::Timeout
+                                    } else {
+                                        FetchError::Transport(e.to_string())
+                                    },
+                                )
                             }
-                        })?;
+                        }
+                    }
                     body
                 }
             };

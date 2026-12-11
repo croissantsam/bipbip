@@ -139,6 +139,13 @@ fn make_registration(
     registration
 }
 
+/// Record whether the browser answers controlled requests from worker host
+/// processes of its own (ADR 0058, D2). While it does, this process starts no
+/// realm: the worker has one copy, in the host.
+pub fn set_hosted(hosted: bool) {
+    runtime::set_hosted(hosted);
+}
+
 /// The document a running worker answers for `url`, when one controls it.
 ///
 /// The renderer asks this when the browser wants a navigation's bytes: a worker

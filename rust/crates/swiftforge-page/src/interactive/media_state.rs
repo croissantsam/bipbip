@@ -30,6 +30,9 @@ pub struct PlacedMedia {
     /// The element's own box, in the page's coordinates. Zero when it has none
     /// (an `<audio>` paints no box).
     pub rect: Rect,
+    /// The `object-fit` the cascade gave the box: `fill`, `contain`, `cover`,
+    /// `none` or `scale-down`. The shell's player scales the picture with it.
+    pub object_fit: &'static str,
     pub paused: bool,
     /// Whether the page made the element silent.
     pub muted: bool,
@@ -45,23 +48,26 @@ pub struct PlacedMedia {
 impl InteractivePage {
     /// Every media element of the document, in document order.
     pub fn media_elements(&self) -> Vec<PlacedMedia> {
-        let rects = self.media_rects();
+        let boxes = self.media_boxes();
         self.ctx
             .media_elements()
             .into_iter()
-            .map(|m| PlacedMedia {
-                node: m.node.0,
-                tag: m.tag,
-                url: m.url,
-                rect: rects
-                    .get(&m.node.0)
-                    .copied()
-                    .unwrap_or(Rect {
+            .map(|m| {
+                let (rect, fit) = boxes.get(&m.node.0).copied().unwrap_or((
+                    Rect {
                         x: 0.0,
                         y: 0.0,
                         width: 0.0,
                         height: 0.0,
-                    }),
+                    },
+                    0,
+                ));
+                PlacedMedia {
+                node: m.node.0,
+                tag: m.tag,
+                url: m.url,
+                rect,
+                object_fit: fit_name(fit),
                 paused: m.paused,
                 muted: m.muted,
                 volume: m.volume,
@@ -70,6 +76,7 @@ impl InteractivePage {
                 width: m.width,
                 height: m.height,
                 ready: m.ready,
+                }
             })
             .collect()
     }
@@ -100,31 +107,47 @@ impl InteractivePage {
             .media_command(swiftforge_dom::NodeId(node), command, value)
     }
 
-    /// The box of every video node: the tree the page last painted, or the one
-    /// it laid out, as hit testing reads them.
-    fn media_rects(&self) -> HashMap<u32, Rect> {
-        let mut rects = HashMap::new();
+    /// The box of every video node, with the `object-fit` the cascade gave it:
+    /// the tree the page last painted, or the one it laid out, as hit testing
+    /// reads them.
+    fn media_boxes(&self) -> HashMap<u32, (Rect, u8)> {
+        let mut boxes = HashMap::new();
         let Some(root) = self.painted_layout.as_ref().or(self.layout.as_ref()) else {
-            return rects;
+            return boxes;
         };
         let mut stack: Vec<&LayoutBox> = vec![root];
         while let Some(b) = stack.pop() {
             if b.kind == BoxKind::Video {
-                rects.insert(
+                boxes.insert(
                     b.node.0,
-                    Rect {
-                        x: b.rect.x,
-                        y: b.rect.y,
-                        width: b.rect.width,
-                        height: b.rect.height,
-                    },
+                    (
+                        Rect {
+                            x: b.rect.x,
+                            y: b.rect.y,
+                            width: b.rect.width,
+                            height: b.rect.height,
+                        },
+                        b.object_fit,
+                    ),
                 );
             }
             for c in &b.children {
                 stack.push(c);
             }
         }
-        rects
+        boxes
+    }
+}
+
+/// The `object-fit` keyword for the layout's code, so the shell names the same
+/// value the page wrote.
+fn fit_name(fit: u8) -> &'static str {
+    match fit {
+        1 => "contain",
+        2 => "cover",
+        3 => "none",
+        4 => "scale-down",
+        _ => "fill",
     }
 }
 
@@ -133,7 +156,7 @@ impl PlacedMedia {
         format!(
             "{{\"node\":{},\"tag\":\"{}\",\"url\":\"{}\",\
              \"rect\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}},\
-             \"paused\":{},\"muted\":{},\"volume\":{},\
+             \"objectFit\":\"{}\",\"paused\":{},\"muted\":{},\"volume\":{},\
              \"time\":{},\"duration\":{},\
              \"width\":{},\"height\":{},\"ready\":{}}}",
             self.node,
@@ -143,6 +166,7 @@ impl PlacedMedia {
             num(f64::from(self.rect.y)),
             num(f64::from(self.rect.width)),
             num(f64::from(self.rect.height)),
+            self.object_fit,
             self.paused,
             self.muted,
             num(self.volume),
