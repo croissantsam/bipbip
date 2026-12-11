@@ -18,6 +18,8 @@ use super::super::{gl_object, object_id};
 
 /// Install the WebGL 2 family, in the order the specification lists it.
 pub(super) fn install(o: &mut Object, state: Rc<RefCell<GlState>>) {
+    super::framebuffers::install(o, state.clone());
+    super::uniform_blocks::install(o, state.clone());
     set_vertex_array_objects(o, state.clone());
     set_vertex_attrib_divisor(o, state.clone());
     set_instanced_draws(o, state);

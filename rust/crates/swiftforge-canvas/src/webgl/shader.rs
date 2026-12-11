@@ -50,6 +50,8 @@ pub(crate) struct Parsed {
     /// The fragment shader's own colour output, from GLSL ES 3.00's `out`. A
     /// 1.00 shader has none and writes `gl_FragColor` instead.
     pub output: Option<String>,
+    /// The `uniform Name { … }` blocks this shader declares.
+    pub blocks: Vec<Block>,
     /// `(destination, expression)`, in source order. The destination is
     /// `gl_Position`, `gl_FragColor` or a varying; a 3.00 out variable is
     /// stored under `gl_FragColor`, which is what every later stage reads.
@@ -98,6 +100,77 @@ fn strip_comments(src: &str) -> String {
     out
 }
 
+/// One `uniform Name { … } [instance];` block. This subset carries blocks
+/// whose members are all `vec4`: std140 gives each member a 16-byte slot, so a
+/// buffer's floats line up with the members and nothing has to guess an offset.
+/// A block member is flattened to a plain uniform of the member's own name, and
+/// `instance.member` reads that name.
+#[derive(Clone, Debug)]
+pub(crate) struct Block {
+    pub name: String,
+    pub members: Vec<String>,
+}
+
+/// Take every `uniform Name { … } [instance];` out of `src`, and return the
+/// source with each member declared as a plain uniform in place of its block.
+fn extract_blocks(src: &str) -> Result<(String, Vec<Block>), String> {
+    const WORD: &str = "uniform";
+    let mut out = String::with_capacity(src.len());
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut rest = src;
+    while let Some(at) = rest.find(WORD) {
+        let before = &rest[..at];
+        let after = &rest[at + WORD.len()..];
+        let starts_word = !before.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        let open = after.find('{');
+        let (Some(open), true) = (open, starts_word) else {
+            out.push_str(&rest[..at + WORD.len()]);
+            rest = after;
+            continue;
+        };
+        let head = after[..open].trim().to_string();
+        if head.is_empty() || head.contains(';') || head.contains('=') || head.contains('(') {
+            out.push_str(&rest[..at + WORD.len()]);
+            rest = after;
+            continue;
+        }
+        let Some(close) = after[open..].find('}') else {
+            return Err(format!("the `uniform {head}` block is never closed"));
+        };
+        let close = open + close;
+        let Some(end) = after[close..].find(';') else {
+            return Err(format!("the `uniform {head}` block has no `;`"));
+        };
+        let end = close + end;
+        let body = &after[open + 1..close];
+        let mut members: Vec<String> = Vec::new();
+        for decl in body.split(';') {
+            let decl = decl.trim();
+            if decl.is_empty() {
+                continue;
+            }
+            let words: Vec<&str> = decl.split_whitespace().collect();
+            if words.len() != 2 || words[0] != "vec4" {
+                return Err(format!(
+                    "this subset carries uniform blocks of `vec4` members only; `{decl}` is refused"
+                ));
+            }
+            out.push_str(&format!("uniform vec4 {};", words[1]));
+            members.push(words[1].to_string());
+        }
+        if members.is_empty() {
+            return Err(format!("the `uniform {head}` block has no member"));
+        }
+        blocks.push(Block {
+            name: head,
+            members,
+        });
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok((out, blocks))
+}
+
 /// What a shader declares outside `main`.
 #[derive(Default)]
 struct Declarations {
@@ -134,6 +207,7 @@ fn strip_layout(line: &str) -> &str {
 /// Parse a shader source. The error is the info log a page reads back.
 pub(crate) fn parse(source: &str, stage: Stage) -> Result<Parsed, String> {
     let src = strip_directives(&strip_comments(source));
+    let (src, blocks) = extract_blocks(&src)?;
     let declared = declarations(&src, stage)?;
     let body = main_body(&src)?;
     let statements = main_statements(&body, stage, &declared.varyings, declared.output.as_deref())?;
@@ -144,6 +218,7 @@ pub(crate) fn parse(source: &str, stage: Stage) -> Result<Parsed, String> {
         attributes: declared.attributes,
         varyings: declared.varyings,
         output: declared.output,
+        blocks,
         statements,
     })
 }
@@ -468,10 +543,17 @@ impl<'a> Parser<'a> {
                 }
             }
             let letters = String::from_utf8_lossy(&self.src[start..self.pos]).to_string();
-            if letters.is_empty() || !letters.chars().all(|c| component(c).is_some()) {
-                return Err(format!("`{letters}` is not a swizzle"));
+            if letters.is_empty() {
+                return Err("a `.` names nothing".to_string());
             }
-            expr = Expr::Swizzle(Box::new(expr), letters);
+            if letters.chars().all(|c| component(c).is_some()) {
+                expr = Expr::Swizzle(Box::new(expr), letters);
+            } else {
+                // A name that is not a swizzle is a member of a uniform block.
+                // The block's members are flattened to plain uniforms, so the
+                // member's own name is the key its value lives under.
+                expr = Expr::Var(letters);
+            }
         }
         Ok(expr)
     }

@@ -46,19 +46,24 @@ fn set_clear(o: &mut Object, state: Rc<RefCell<GlState>>) {
         native(move |_i, _t, a| {
             let mask = a.first().map(|v| v.to_number() as u32).unwrap_or(COLOR_BUFFER_BIT);
             let s = state.borrow_mut();
+            // Every clear paints into the bound framebuffer, or into the canvas
+            // when none is bound. An incomplete framebuffer takes no clear.
+            let Some(target) = s.target() else {
+                return Ok(Value::Undefined);
+            };
             if mask & COLOR_BUFFER_BIT != 0 {
                 let colour = s.clear_colour;
-                s.surface.borrow_mut().clear(colour);
+                target.borrow_mut().clear(colour);
             }
             if mask & DEPTH_BUFFER_BIT != 0 {
                 let depth = s.clear_depth;
-                s.surface.borrow_mut().clear_depth(depth);
+                target.borrow_mut().clear_depth(depth);
             }
             // The stencil buffer is real, so `STENCIL_BUFFER_BIT` clears it to
             // the value `clearStencil` set.
             if mask & STENCIL_BUFFER_BIT != 0 {
                 let value = s.clear_stencil;
-                s.surface.borrow_mut().clear_stencil(value);
+                target.borrow_mut().clear_stencil(value);
             }
             Ok(Value::Undefined)
         }),

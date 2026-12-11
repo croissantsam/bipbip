@@ -72,6 +72,13 @@ pub(crate) const DEPTH_WRITEMASK: u32 = 0x0B72;
 pub(crate) const DEPTH_CLEAR_VALUE: u32 = 0x0B73;
 pub(crate) const MAX_VERTEX_ATTRIBS: u32 = 0x8869;
 pub(crate) const VERTEX_ARRAY_BINDING: u32 = 0x85B5;
+// Framebuffers, uniform buffers and immutable storage: the WebGL 2 values.
+pub(crate) const FRAMEBUFFER: u32 = 0x8D40;
+pub(crate) const COLOR_ATTACHMENT0: u32 = 0x8CE0;
+pub(crate) const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
+pub(crate) const FRAMEBUFFER_INCOMPLETE_ATTACHMENT: u32 = 0x8CD6;
+pub(crate) const UNIFORM_BUFFER: u32 = 0x8A11;
+pub(crate) const RGBA8: u32 = 0x8058;
 pub(crate) const MAX_TEXTURE_IMAGE_UNITS: u32 = 0x8872;
 pub(crate) const MAX_COMBINED_TEXTURE_IMAGE_UNITS: u32 = 0x8B4D;
 // The stencil test: the state and the operations the specification fixes.
@@ -151,6 +158,9 @@ pub(crate) struct Texture {
     /// Whether `texImage2D` ever filled level 0. An unfilled texture samples
     /// black, which is what GL leaves an incomplete texture as.
     pub defined: bool,
+    /// Whether `texStorage2D` fixed the storage. An immutable texture refuses
+    /// `texImage2D` at every level, as GL does.
+    pub immutable: bool,
 }
 
 impl Texture {
@@ -165,6 +175,24 @@ impl Texture {
             wrap_s: REPEAT,
             wrap_t: REPEAT,
             defined: false,
+            immutable: false,
+        }
+    }
+
+    /// `texStorage2D`: allocate the whole chain, zeroed, and refuse every later
+    /// `texImage2D`. The page fills the levels it wants through a framebuffer
+    /// or a sub-image upload this subset does not carry.
+    pub(crate) fn storage(&mut self, levels: usize, width: u32, height: u32) {
+        self.width = width;
+        self.height = height;
+        self.pixels = vec![0u8; (width as usize) * (height as usize) * 4];
+        self.defined = true;
+        self.immutable = true;
+        self.mips.clear();
+        for level in 1..levels {
+            let (w, h) = self.dims(level);
+            self.mips
+                .push(Some((w, h, vec![0u8; (w as usize) * (h as usize) * 4])));
         }
     }
 
@@ -353,6 +381,29 @@ impl Texture {
     }
 }
 
+/// One `createFramebuffer` result: the offscreen surface a draw paints into,
+/// the texture its colour is copied back to when it is unbound, and whether a
+/// draw changed the surface since the last copy.
+pub(crate) struct Framebuffer {
+    /// The surface, once a colour texture is attached. GL calls a framebuffer
+    /// with no attachment incomplete, and a draw into one paints nothing.
+    pub surface: Option<Rc<RefCell<CanvasSurface>>>,
+    pub texture: Option<u32>,
+    pub level: usize,
+    pub dirty: bool,
+}
+
+impl Framebuffer {
+    pub(crate) fn new() -> Framebuffer {
+        Framebuffer {
+            surface: None,
+            texture: None,
+            level: 0,
+            dirty: false,
+        }
+    }
+}
+
 /// A shader object and what its source parsed to.
 pub(crate) struct Shader {
     pub kind: u32,
@@ -411,6 +462,19 @@ pub(crate) struct GlState {
     /// bound object holds the attribute state; unbound, it lives in `attrs`.
     pub vertex_arrays: HashMap<u32, Vec<Attr>>,
     pub bound_vao: Option<u32>,
+    /// The framebuffers a page created and the one bound. Bound, a draw paints
+    /// into the framebuffer's own surface; unbound, into the canvas.
+    pub framebuffers: HashMap<u32, Framebuffer>,
+    pub bound_framebuffer: Option<u32>,
+    /// The uniform buffer bound to each binding point, as `bindBufferBase` set
+    /// it. A block reads the buffer at the point its own binding names.
+    pub uniform_buffers: HashMap<u32, u32>,
+    /// The binding point each uniform block of each program uses, keyed by
+    /// `(program id, block name)`.
+    pub block_bindings: HashMap<(u32, String), u32>,
+    /// The buffer `bindBuffer(UNIFORM_BUFFER, …)` made current, which is what a
+    /// `bufferData(UNIFORM_BUFFER, …)` upload writes into.
+    pub bound_uniform_buffer: Option<u32>,
     pub clear_colour: [f32; 4],
     pub clear_depth: f32,
     pub clear_stencil: i32,
@@ -464,6 +528,11 @@ impl GlState {
             webgl2,
             vertex_arrays: HashMap::new(),
             bound_vao: None,
+            framebuffers: HashMap::new(),
+            bound_framebuffer: None,
+            uniform_buffers: HashMap::new(),
+            block_bindings: HashMap::new(),
+            bound_uniform_buffer: None,
             clear_colour: [0.0, 0.0, 0.0, 0.0],
             clear_depth: 1.0,
             clear_stencil: 0,
@@ -508,6 +577,19 @@ impl GlState {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    /// The surface a draw paints into: the bound framebuffer's, or the canvas
+    /// drawing buffer. `None` is a bound framebuffer with nothing attached,
+    /// which GL leaves incomplete: a draw into one paints nothing.
+    pub(crate) fn target(&self) -> Option<Rc<RefCell<CanvasSurface>>> {
+        match self.bound_framebuffer {
+            Some(id) => self
+                .framebuffers
+                .get(&id)
+                .and_then(|framebuffer| framebuffer.surface.clone()),
+            None => Some(self.surface.clone()),
+        }
     }
 
     /// The attribute state a draw reads: the bound vertex array object's, or

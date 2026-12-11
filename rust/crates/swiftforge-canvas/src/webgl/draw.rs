@@ -42,10 +42,41 @@ fn uniform_env(state: &GlState, program_id: u32, shader: &Parsed) -> HashMap<Str
             .uniforms
             .get(&(program_id, name.clone()))
             .cloned()
+            .or_else(|| block_uniform(state, program_id, shader, name))
             .unwrap_or_else(|| vec![0.0]);
         env.insert(name.clone(), value);
     }
     env
+}
+
+/// A uniform block member's value, read out of the buffer bound at the binding
+/// point the block names. A member is a `vec4`, so std140 gives it four floats
+/// at its own 16-byte slot. The read happens at draw time, so a page can change
+/// the buffer between two draws and see the change.
+fn block_uniform(
+    state: &GlState,
+    program_id: u32,
+    shader: &Parsed,
+    name: &str,
+) -> Option<Vec<f32>> {
+    let block = shader
+        .blocks
+        .iter()
+        .find(|block| block.members.iter().any(|member| member == name))?;
+    let index = block.members.iter().position(|member| member == name)?;
+    let binding = state
+        .block_bindings
+        .get(&(program_id, block.name.clone()))
+        .copied()
+        .unwrap_or(0);
+    let buffer_id = state.uniform_buffers.get(&binding).copied()?;
+    let buffer = state.buffers.get(&buffer_id)?;
+    let at = index * 4;
+    let mut value = Vec::with_capacity(4);
+    for slot in 0..4 {
+        value.push(*buffer.data.get(at + slot).unwrap_or(&0.0));
+    }
+    Some(value)
 }
 
 /// One vertex's inputs: the attributes the program declares, read from the
@@ -206,8 +237,13 @@ fn run(
 
     // One draw call's coverage is accumulated and composited once, over every
     // instance, so a pixel two triangles share is not blended twice.
+    let Some(target) = state.target() else {
+        // A bound framebuffer with nothing attached is incomplete: GL paints
+        // nothing into it, and so does this.
+        return Ok(());
+    };
     if draw_state.antialias {
-        state.surface.borrow_mut().begin_draw();
+        target.borrow_mut().begin_draw();
     }
     let mut result = Ok(());
     for instance in 0..instances.max(1) {
@@ -227,7 +263,14 @@ fn run(
         }
     }
     if draw_state.antialias {
-        state.surface.borrow_mut().end_draw();
+        target.borrow_mut().end_draw();
+    }
+    // A framebuffer copies its colour back into the attached texture when it is
+    // unbound, so this is the mark that says the copy is needed.
+    if let Some(id) = state.bound_framebuffer {
+        if let Some(framebuffer) = state.framebuffers.get_mut(&id) {
+            framebuffer.dirty = true;
+        }
     }
     result
 }
@@ -401,8 +444,10 @@ fn run_instance(state: &mut GlState, call: &DrawCall<'_>) -> Result<(), (u32, St
                 }
             }
         };
-        state
-            .surface
+        let Some(target) = state.target() else {
+            return Ok(());
+        };
+        target
             .borrow_mut()
             .shade_triangle(&[a.clone(), b.clone(), c.clone()], call.state, &mut shade);
     }
@@ -634,7 +679,12 @@ pub(crate) fn read_pixels(
         state.set_error(INVALID_VALUE);
         return None;
     }
-    let (sw, sh, _, pixels) = state.surface.borrow().snapshot();
+    let (sw, sh, _, pixels) = match state.target() {
+        Some(target) => target.borrow().snapshot(),
+        // Nothing is attached, so every pixel read back is zero, as from an
+        // incomplete framebuffer.
+        None => (0, 0, 0, Vec::new()),
+    };
     let mut out = vec![0u8; (width as usize) * (height as usize) * 4];
     for row in 0..height as usize {
         // GL's row 0 is the bottom of the frame.

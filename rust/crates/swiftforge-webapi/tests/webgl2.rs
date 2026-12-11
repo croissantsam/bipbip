@@ -325,3 +325,189 @@ if (middle[2] !== 0) {{ throw new Error('a copy painted between the instances: '
         ),
     );
 }
+
+#[test]
+fn a_draw_into_a_framebuffer_lands_in_its_texture() {
+    // Two passes: a triangle painted into a 4×4 texture through a framebuffer,
+    // then that texture drawn over the canvas. The canvas pixel proves both
+    // halves: the draw went offscreen, and the copy back on unbind happened.
+    let (ctx, mut interp) = setup("<canvas id='c' width='8' height='8'></canvas>");
+    run(
+        &ctx,
+        &mut interp,
+        &format!(
+            r#"
+var gl = document.getElementById('c').getContext('webgl2');
+{HELPERS}
+var target = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, target);
+gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 4, 4);
+if (gl.getError() !== gl.NO_ERROR) {{ throw new Error('texStorage2D failed'); }}
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+var fb = gl.createFramebuffer();
+gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
+if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {{
+  throw new Error('the framebuffer is not complete: ' + gl.checkFramebufferStatus(gl.FRAMEBUFFER));
+}}
+var paint = program(
+  'attribute vec2 aPos; void main() {{ gl_Position = vec4(aPos, 0.0, 1.0); }}',
+  'precision mediump float; void main() {{ gl_FragColor = vec4(0.0, 0.0, 1.0, 1.0); }}'
+);
+bufferData([-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);
+attribute(paint, 'aPos', 2);
+gl.viewport(0, 0, 4, 4);
+gl.clear(gl.COLOR_BUFFER_BIT);
+gl.drawArrays(gl.TRIANGLES, 0, 3);
+if (gl.getError() !== gl.NO_ERROR) {{ throw new Error('the offscreen draw set an error'); }}
+gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+var show = program(
+  'attribute vec2 aPos; varying vec2 vUv; void main() {{ vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }}',
+  'precision mediump float; varying vec2 vUv; uniform sampler2D tex; void main() {{ gl_FragColor = texture2D(tex, vUv); }}'
+);
+bufferData([-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);
+attribute(show, 'aPos', 2);
+gl.useProgram(show);
+gl.uniform1i(gl.getUniformLocation(show, 'tex'), 0);
+gl.viewport(0, 0, 8, 8);
+gl.drawArrays(gl.TRIANGLES, 0, 3);
+var centre = gl.readPixels(4, 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE);
+if (centre[2] !== 255) {{ throw new Error('the texture held no blue: ' + centre[2]); }}
+if (centre[0] !== 0) {{ throw new Error('the texture held red: ' + centre[0]); }}
+"#
+        ),
+    );
+}
+
+#[test]
+fn a_framebuffer_without_an_attachment_is_incomplete_and_takes_no_draw() {
+    let (ctx, mut interp) = setup("<canvas id='c' width='8' height='8'></canvas>");
+    run(
+        &ctx,
+        &mut interp,
+        &format!(
+            r#"
+var gl = document.getElementById('c').getContext('webgl2');
+{HELPERS}
+gl.clearColor(0.0, 1.0, 0.0, 1.0);
+gl.clear(gl.COLOR_BUFFER_BIT);
+var fb = gl.createFramebuffer();
+gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+var status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+if (status !== gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT) {{
+  throw new Error('an empty framebuffer reported ' + status);
+}}
+var red = program(
+  'attribute vec2 aPos; void main() {{ gl_Position = vec4(aPos, 0.0, 1.0); }}',
+  'precision mediump float; void main() {{ gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }}'
+);
+bufferData([-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);
+attribute(red, 'aPos', 2);
+gl.clear(gl.COLOR_BUFFER_BIT);
+gl.drawArrays(gl.TRIANGLES, 0, 3);
+gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+var centre = gl.readPixels(4, 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE);
+if (centre[1] !== 255 || centre[0] !== 0) {{
+  throw new Error('a draw into an incomplete framebuffer painted the canvas: ' + centre);
+}}
+"#
+        ),
+    );
+}
+
+#[test]
+fn tex_storage_fixes_every_level_and_refuses_a_later_upload() {
+    let (ctx, mut interp) = setup("<canvas id='c' width='8' height='8'></canvas>");
+    run(
+        &ctx,
+        &mut interp,
+        r#"
+var gl = document.getElementById('c').getContext('webgl2');
+var t = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, t);
+gl.texStorage2D(gl.TEXTURE_2D, 3, gl.RGBA8, 4, 4);
+if (gl.getError() !== gl.NO_ERROR) { throw new Error('texStorage2D failed'); }
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+if (gl.getError() !== gl.INVALID_OPERATION) {
+  throw new Error('an immutable texture accepted texImage2D');
+}
+if (gl.getError() !== gl.NO_ERROR) { throw new Error('the error queue held more than one value'); }
+gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGB, 4, 4);
+if (gl.getError() !== gl.INVALID_ENUM) { throw new Error('a format this subset does not store was accepted'); }
+var fb = gl.createFramebuffer();
+gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 1);
+if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+  throw new Error('level 1 of the storage is not attachable: ' + gl.checkFramebufferStatus(gl.FRAMEBUFFER));
+}
+gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 3);
+if (gl.getError() !== gl.INVALID_VALUE) { throw new Error('a level beyond the storage was attached'); }
+gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
+if (gl.getError() !== gl.INVALID_ENUM) { throw new Error('a depth attachment was accepted'); }
+"#,
+    );
+}
+
+#[test]
+fn a_uniform_block_member_comes_from_its_buffer() {
+    // The block holds one `vec4`, read from the buffer bound at binding 0. The
+    // second half repaints after a new `bufferData`, which proves the value is
+    // read at draw time and not once at link time.
+    let (ctx, mut interp) = setup("<canvas id='c' width='8' height='8'></canvas>");
+    run(
+        &ctx,
+        &mut interp,
+        &format!(
+            r#"
+var gl = document.getElementById('c').getContext('webgl2');
+{HELPERS}
+var p = program(
+  'attribute vec2 aPos; void main() {{ gl_Position = vec4(aPos, 0.0, 1.0); }}',
+  'precision mediump float; uniform Lighting {{ vec4 tint; }} light; void main() {{ gl_FragColor = light.tint; }}'
+);
+var index = gl.getUniformBlockIndex(p, 'Lighting');
+if (index === 4294967295) {{ throw new Error('the program has no Lighting block'); }}
+gl.uniformBlockBinding(p, index, 0);
+var block = gl.createBuffer();
+gl.bindBuffer(gl.UNIFORM_BUFFER, block);
+gl.bufferData(gl.UNIFORM_BUFFER, [1.0, 0.0, 1.0, 1.0], gl.STATIC_DRAW);
+gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, block);
+bufferData([-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]);
+attribute(p, 'aPos', 2);
+gl.clear(gl.COLOR_BUFFER_BIT);
+gl.drawArrays(gl.TRIANGLES, 0, 3);
+var first = gl.readPixels(4, 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE);
+if (first[0] !== 255 || first[2] !== 255) {{ throw new Error('the block colour is wrong: ' + first); }}
+gl.bindBuffer(gl.UNIFORM_BUFFER, block);
+gl.bufferData(gl.UNIFORM_BUFFER, [0.0, 1.0, 0.0, 1.0], gl.STATIC_DRAW);
+gl.clear(gl.COLOR_BUFFER_BIT);
+gl.drawArrays(gl.TRIANGLES, 0, 3);
+var second = gl.readPixels(4, 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE);
+if (second[1] !== 255 || second[0] !== 0) {{ throw new Error('the second buffer was not read: ' + second); }}
+"#
+        ),
+    );
+}
+
+#[test]
+fn a_uniform_block_with_a_matrix_is_refused_with_a_reason() {
+    let (ctx, mut interp) = setup("<canvas id='c' width='8' height='8'></canvas>");
+    run(
+        &ctx,
+        &mut interp,
+        r#"
+var gl = document.getElementById('c').getContext('webgl2');
+var shader = gl.createShader(gl.FRAGMENT_SHADER);
+gl.shaderSource(shader, 'precision mediump float; uniform Camera { mat4 view; } camera; void main() { gl_FragColor = vec4(1.0); }');
+gl.compileShader(shader);
+if (gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+  throw new Error('a block with a mat4 member compiled');
+}
+var log = gl.getShaderInfoLog(shader);
+if (log.indexOf('vec4') < 0) { throw new Error('the log does not name the limit: ' + log); }
+"#,
+    );
+}

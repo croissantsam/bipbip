@@ -138,12 +138,13 @@ fn set_bind_buffer(o: &mut Object, state: Rc<RefCell<GlState>>) {
             let target = a.first().map(|v| v.to_number() as u32).unwrap_or(0);
             let id = a.get(1).and_then(object_id);
             let mut s = state.borrow_mut();
-            if target != ARRAY_BUFFER && target != ELEMENT_ARRAY_BUFFER {
+            if target != ARRAY_BUFFER && target != ELEMENT_ARRAY_BUFFER && target != UNIFORM_BUFFER {
                 s.set_error(INVALID_ENUM);
                 return Ok(Value::Undefined);
             }
             match target {
                 ARRAY_BUFFER => s.array_buffer = id,
+                UNIFORM_BUFFER => s.bound_uniform_buffer = id,
                 _ => s.element_buffer = id,
             }
             Ok(Value::Undefined)
@@ -169,6 +170,7 @@ fn set_buffer_data(o: &mut Object, state: Rc<RefCell<GlState>>) {
             let id = match target {
                 ARRAY_BUFFER => s.array_buffer,
                 ELEMENT_ARRAY_BUFFER => s.element_buffer,
+                UNIFORM_BUFFER => s.bound_uniform_buffer,
                 _ => {
                     s.set_error(INVALID_ENUM);
                     None

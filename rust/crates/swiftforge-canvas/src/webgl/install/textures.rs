@@ -159,6 +159,15 @@ fn set_tex_image(o: &mut Object, state: Rc<RefCell<GlState>>) {
                 s.set_error(INVALID_OPERATION);
                 return Ok(Value::Undefined);
             };
+            if s.textures
+                .get(&id)
+                .is_some_and(|texture| texture.immutable)
+            {
+                // `texStorage2D` fixed the storage: the level exists and cannot
+                // be replaced, which is what an immutable texture means.
+                s.set_error(INVALID_OPERATION);
+                return Ok(Value::Undefined);
+            }
             let (width, height, pixels) = match upload(&a, &canvases, nodes.as_ref()) {
                 Ok(uploaded) => uploaded,
                 Err(code) => {

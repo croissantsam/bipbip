@@ -15,8 +15,10 @@ use super::state::GlState;
 mod attributes;
 mod context_state;
 mod drawing;
+mod framebuffers;
 mod objects;
 mod textures;
+mod uniform_blocks;
 mod webgl2;
 
 /// Install every WebGL method on `o`, family by family, in order. The WebGL 2

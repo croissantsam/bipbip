@@ -225,6 +225,33 @@ impl CanvasSurface {
         }
     }
 
+    /// Fill the surface from straight RGBA pixels, the form a WebGL texture
+    /// keeps them in. A framebuffer attach uses it so an attached texture keeps
+    /// what it already held.
+    pub(crate) fn put_rgba(&mut self, width: u32, height: u32, pixels: &[u8]) {
+        let (w, h) = (
+            self.pixmap.width().min(width),
+            self.pixmap.height().min(height),
+        );
+        let stride = self.pixmap.width() as usize;
+        let data = self.pixmap.data_mut();
+        for row in 0..h as usize {
+            for col in 0..w as usize {
+                let src = (row * width as usize + col) * 4;
+                if src + 3 >= pixels.len() {
+                    return;
+                }
+                let alpha = u32::from(pixels[src + 3]);
+                let dst = (row * stride + col) * 4;
+                data[dst] = (u32::from(pixels[src]) * alpha / 255) as u8;
+                data[dst + 1] = (u32::from(pixels[src + 1]) * alpha / 255) as u8;
+                data[dst + 2] = (u32::from(pixels[src + 2]) * alpha / 255) as u8;
+                data[dst + 3] = alpha as u8;
+            }
+        }
+        self.version += 1;
+    }
+
     /// `(width, height, version, straight RGBA)`. The display list paints
     /// straight alpha, so every pixel is demultiplied on the way out.
     pub fn snapshot(&self) -> (u32, u32, u64, Vec<u8>) {
