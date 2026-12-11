@@ -114,6 +114,12 @@ impl Session {
         self.service_workers.set_interceptor(interceptor);
     }
 
+    /// Set how long a worker has to answer a `fetch` event before the network
+    /// takes the request. The default is five seconds (ADR 0058, D6).
+    pub fn set_fetch_deadline(&mut self, deadline: std::time::Duration) {
+        self.service_workers.set_deadline(deadline);
+    }
+
     /// The processes rendering this document's isolated frames, so a test (or a
     /// task manager) can tell them apart from this document's process.
 

@@ -4,7 +4,7 @@ mod self_paint;
 
 use std::collections::HashMap;
 
-use swiftforge_layout::LayoutBox;
+use swiftforge_layout::{Corner, Corners, LayoutBox};
 
 use crate::layers::{Layer, LayerKind};
 use self_paint::emit_self;
@@ -25,14 +25,18 @@ pub enum Paint {
     FillRect {
         rect: Rect,
         color: (u8, u8, u8),
-        border_radius: f32,
+        /// One radius pair per corner; a mixed or elliptical radius paints as
+        /// authored instead of collapsing to its largest value.
+        corners: Corners,
         opacity: f32,
     },
     /// Paint a `background-image` gradient layer over the box's background.
     Gradient {
         rect: Rect,
         gradient: swiftforge_css::Gradient,
-        border_radius: f32,
+        /// A gradient follows the box's largest corner radius; a mixed or
+        /// elliptical radius is not sampled per corner.
+        corners: Corners,
         opacity: f32,
     },
     /// Paint one `box-shadow` layer: the box's silhouette, grown by `spread`,
@@ -42,7 +46,8 @@ pub enum Paint {
     /// from the border box.
     BoxShadow {
         rect: Rect,
-        border_radius: f32,
+        /// A shadow follows the box's largest corner radius.
+        corners: Corners,
         dx: f32,
         dy: f32,
         blur: f32,
@@ -60,7 +65,7 @@ pub enum Paint {
     BorderRect {
         rect: Rect,
         colors: [(u8, u8, u8, f32); 4],
-        border_radius: f32,
+        corners: Corners,
         top: f32,
         right: f32,
         bottom: f32,
@@ -93,16 +98,23 @@ pub enum Paint {
     },
 }
 
-/// A paint clip: a rect, optionally rounded (a `border-radius` on the box that
-/// declared `overflow: hidden`).
+/// A paint clip: a rect, optionally rounded by the `border-radius` of the box
+/// that declared `overflow: hidden`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Clip {
     pub rect: Rect,
-    /// Corner radius in px; 0 = square corners.
-    pub radius: f32,
+    /// One radius pair per corner, circular or elliptical; all zero = square
+    /// corners. The clip cuts the same shape the box's background paints.
+    pub corners: Corners,
 }
 
 impl Clip {
+    /// The largest corner radius: the one number a host that cannot draw an
+    /// ellipse still understands (the shell's text runs).
+    pub fn radius(&self) -> f32 {
+        self.corners.max()
+    }
+
     /// The same clip moved vertically.
     fn shifted(self, dy: f32) -> Clip {
         Clip {
@@ -555,7 +567,7 @@ impl<'a> Painter<'a> {
         // box's own background and border are outside that clip, as in CSS:
         // overflow clips the content, not the box.
         let child_clip = if b.overflow == 1 && !b.hidden {
-            Some(clipped(clip, to_rect(b.padding_rect()), b.border_radius))
+            Some(clipped(clip, to_rect(b.padding_rect()), b.border_corners))
         } else {
             clip
         };
@@ -655,7 +667,7 @@ impl<'a> Painter<'a> {
                         Some(clipped(
                             child_clip,
                             to_rect(child.padding_rect()),
-                            child.border_radius,
+                            child.border_corners,
                         ))
                     } else {
                         child_clip
@@ -678,8 +690,9 @@ fn to_rect(r: swiftforge_layout::Rect) -> Rect {
 }
 
 /// Intersect a clip with another rect; an absent clip leaves the rect alone. The
-/// innermost rounded corner wins, so a rounded box inside a square one stays round.
-fn clipped(clip: Option<Clip>, inner: Rect, radius: f32) -> Clip {
+/// innermost rounded corner wins, corner by corner, so a rounded box inside a
+/// square one stays round and a mixed radius keeps each of its corners.
+fn clipped(clip: Option<Clip>, inner: Rect, corners: Corners) -> Clip {
     let rect = match clip {
         None => inner,
         Some(c) => {
@@ -695,9 +708,21 @@ fn clipped(clip: Option<Clip>, inner: Rect, radius: f32) -> Clip {
             }
         }
     };
-    let inherited = clip.map(|c| c.radius).unwrap_or(0.0);
+    let inherited = clip.map(|c| c.corners).unwrap_or_default();
+    let pick = |mine: Corner, outer: Corner| {
+        if mine.x > 0.0 || mine.y > 0.0 {
+            mine
+        } else {
+            outer
+        }
+    };
     Clip {
         rect,
-        radius: if radius > 0.0 { radius } else { inherited },
+        corners: Corners {
+            tl: pick(corners.tl, inherited.tl),
+            tr: pick(corners.tr, inherited.tr),
+            br: pick(corners.br, inherited.br),
+            bl: pick(corners.bl, inherited.bl),
+        },
     }
 }

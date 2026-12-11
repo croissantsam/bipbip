@@ -30,14 +30,16 @@ in `install_globals` (`install.rs`); `install/isolation.rs` is the last one adde
 
 A dedicated `Worker` landed on 2026-12-11 in `swiftforge-webapi/src/worker.rs`:
 a second realm with `postMessage`, `onmessage`, `terminate`, a structured clone,
-`setTimeout`/`setInterval` on its own clock and `importScripts`
-(`swiftforge-webapi/tests/worker.rs`, 8 tests). The realm runs on a thread of
+`setTimeout`/`setInterval` on its own clock, `importScripts`, `fetch`, module
+workers with their `import`s, and one shared `SharedArrayBuffer` with the page
+(`swiftforge-webapi/tests/worker.rs`, 14 tests). The realm runs on a thread of
 its own and fetches its script there, so neither a loop nor a slow server
 blocks the page (`a_looping_worker_does_not_block_the_page`,
-`a_slow_worker_script_does_not_block_the_constructor`). Limits: no module or
-shared worker, no Worklets, no `SharedArrayBuffer` transfer, no `fetch` inside a
-worker, and the worker's scripts use the engine transport rather than the page's
-injected fetcher. The matrix in `compat.md` says so.
+`a_slow_worker_script_does_not_block_the_constructor`). Limits: no shared or
+nested worker, no Worklets, no typed array over a shared buffer as a message, no
+`AbortController` or streaming in a worker's `fetch` (it follows the page's CORS,
+mixed-content and `connect-src` rules), no per-worker process, and the worker's scripts use the engine transport rather than the
+page's injected fetcher. The matrix in `compat.md` says so.
 It is **not** the service worker below: intercepting a `fetch` still needs a
 worker global inside the fetch path.
 
@@ -53,8 +55,9 @@ worker global inside the fetch path.
    scope, so nothing can `respondWith` and `postMessage` is absent. Two pieces,
    in order: a worker global scope in the renderer that loads the script through
    the broker (ADR 0058 D1/D2, the new `swiftforge-workers` crate); a worker host
-   process per origin that implements `FetchInterceptor` over the pipe, with the
-   5 s deadline (D6).
+   process    per origin that implements `FetchInterceptor` over the pipe (D6). The
+   deadline is done: a silent worker loses the request at 5 s and the network
+   answers, without the browser ever waiting on it
    Test: `service_worker.rs::a_cached_response_answers_the_fetch_with_the_network_off`.
 2. **Storage eviction policy**, and the persistent-storage permission (the
    permission path is stream 07's and now works for a renderer page).

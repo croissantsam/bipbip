@@ -25,7 +25,7 @@ fn a_rounded_clip_paints_the_clip_area_once() {
         fill(rect(20.0, 20.0, 120.0, 120.0), 0.0, INK),
         Some(Clip {
             rect: rect(30.0, 30.0, 80.0, 80.0),
-            radius: 24.0,
+            corners: swiftforge_display::Corners::uniform(24.0),
         }),
     );
     let expected = rounded_area(80.0, 80.0, 24.0);
@@ -48,7 +48,7 @@ fn a_clip_larger_than_the_shape_paints_the_shape() {
         fill(rect(20.0, 20.0, 60.0, 60.0), 10.0, INK),
         Some(Clip {
             rect: rect(10.0, 10.0, 100.0, 100.0),
-            radius: 0.0,
+            corners: swiftforge_display::Corners::uniform(0.0),
         }),
     );
     let expected = rounded_area(60.0, 60.0, 10.0);
@@ -105,7 +105,7 @@ fn a_clip_and_a_hard_shadow_match_the_reference_within_budget() {
         fill(rect(20.0, 20.0, 120.0, 120.0), 0.0, INK),
         Some(Clip {
             rect: rect(30.0, 30.0, 80.0, 80.0),
-            radius: 24.0,
+            corners: swiftforge_display::Corners::uniform(24.0),
         }),
     );
     let shadowed = one(

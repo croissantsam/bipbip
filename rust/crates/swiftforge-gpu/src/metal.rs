@@ -194,8 +194,8 @@ impl Backend for MetalBackend {
         let mut ops = Vec::new();
         for item in &list.items {
             match &item.paint {
-                Paint::FillRect { rect, color, border_radius, opacity }
-                    if *border_radius <= 0.0 && *opacity >= 1.0 && item.clip.is_none() =>
+                Paint::FillRect { rect, color, corners, opacity }
+                    if corners.is_zero() && *opacity >= 1.0 && item.clip.is_none() =>
                 {
                     ops.push((item.clone(), (rect.x, rect.y, rect.width, rect.height), *color));
                 }

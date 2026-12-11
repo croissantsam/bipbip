@@ -57,7 +57,7 @@ pub fn translucent(rect: Rect, radius: f32, color: (u8, u8, u8), opacity: f32) -
     Paint::FillRect {
         rect,
         color,
-        border_radius: radius,
+        corners: swiftforge_display::Corners::uniform(radius),
         opacity,
     }
 }
@@ -84,7 +84,7 @@ pub fn ring_with_alpha(
     Paint::BorderRect {
         rect,
         colors: [(color.0, color.1, color.2, color_alpha); 4],
-        border_radius: radius,
+        corners: swiftforge_display::Corners::uniform(radius),
         top: width,
         right: width,
         bottom: width,
@@ -120,7 +120,7 @@ pub fn translucent_shadow(
 ) -> Paint {
     Paint::BoxShadow {
         rect,
-        border_radius: radius,
+        corners: swiftforge_display::Corners::uniform(radius),
         dx,
         dy,
         blur: 0.0,

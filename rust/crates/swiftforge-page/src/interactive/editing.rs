@@ -292,7 +292,7 @@ fn insert_item(
         paint: Paint::FillRect {
             rect,
             color,
-            border_radius: 0.0,
+            corners: Default::default(),
             opacity: 1.0,
         },
         clip: None,

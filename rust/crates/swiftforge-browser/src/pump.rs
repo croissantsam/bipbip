@@ -7,8 +7,6 @@
 
 use super::*;
 
-use crate::service_workers::FetchAnswer;
-
 impl Session {
     /// Process incoming messages for up to `timeout`, returning the frame when
     /// the renderer reports one. A dead renderer sets [`Self::state`] to
@@ -24,6 +22,9 @@ impl Session {
             if self.enforce_limits() || self.check_backlog() || self.check_watchdog() {
                 return Ok(None);
             }
+            // A worker's answer, or its deadline, is a message on its way to
+            // the renderer: never a reason to wait (ADR 0058, D6).
+            self.pump_service_worker_fetches()?;
             // A child frame can change the composited result without the parent
             // renderer sending anything.
             self.pump_children();
@@ -180,6 +181,30 @@ impl Session {
     pub(crate) fn send(&mut self, msg: Message) -> Result<(), SessionError> {
         let target = self.target;
         self.host.borrow_mut().send(target, msg)
+    }
+
+    /// Answer a request from the network, through the resource handler.
+    ///
+    /// Used when no worker controls the request, when the worker declined, and
+    /// when it missed its deadline (ADR 0058, D6).
+    pub(crate) fn answer_from_network(
+        &mut self,
+        request_id: u64,
+        request: &ResourceRequest,
+    ) -> Result<(), SessionError> {
+        let answer = match &self.resource_handler {
+            Some(handler) => (handler.borrow_mut())(request),
+            None => Err("no resource handler".to_string()),
+        };
+        match answer {
+            Ok(reply) => self.send(Message::ResourceReady {
+                request_id,
+                status: 200,
+                content_type: reply.content_type,
+                body: reply.body,
+            }),
+            Err(reason) => self.send(Message::ResourceFailed { request_id, reason }),
+        }
     }
 
     pub(crate) fn handle(&mut self, msg: Message) -> Result<(), SessionError> {
@@ -350,43 +375,17 @@ impl Session {
                     referrer_policy: self.referrer_policy.clone(),
                 };
                 // A request inside an activated worker's scope is offered to
-                // that worker before the network (ADR 0058, D6). `None` means
-                // no worker controls it, so the network answers.
+                // that worker before the network (ADR 0058, D6). Starting the
+                // event never waits: the answer, or the deadline, arrives on a
+                // later pass of this same loop.
                 let origin = swiftforge_origin::Origin::from_page_url(&request.url);
-                match self.service_workers.intercept(&origin, &request.url) {
-                    Some(FetchAnswer::Response {
-                        status,
-                        content_type,
-                        body,
-                    }) => {
-                        self.send(Message::ResourceReady {
-                            request_id,
-                            status,
-                            content_type,
-                            body,
-                        })?;
-                        return Ok(());
-                    }
-                    Some(FetchAnswer::Failed(reason)) => {
-                        self.send(Message::ResourceFailed { request_id, reason })?;
-                        return Ok(());
-                    }
-                    // A worker that declined, or no worker at all.
-                    Some(FetchAnswer::Fallback) | None => {}
+                if self
+                    .service_workers
+                    .begin_fetch(&origin, &request.url, request_id, request.clone())
+                {
+                    return Ok(());
                 }
-                let answer = match &self.resource_handler {
-                    Some(handler) => (handler.borrow_mut())(&request),
-                    None => Err("no resource handler".to_string()),
-                };
-                match answer {
-                    Ok(reply) => self.send(Message::ResourceReady {
-                        request_id,
-                        status: 200,
-                        content_type: reply.content_type,
-                        body: reply.body,
-                    })?,
-                    Err(reason) => self.send(Message::ResourceFailed { request_id, reason })?,
-                }
+                self.answer_from_network(request_id, &request)?;
             }
             Message::NavigationRequested { url, method, body } => {
                 // A document asked to navigate itself (or submitted a form). A

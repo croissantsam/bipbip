@@ -1,9 +1,9 @@
 //! Borders: the ring, the antialiased arcs, and the dash pattern that follows
 //! the ring's own path.
 
-use swiftforge_display::Rect;
+use swiftforge_display::{Corners, Rect};
 
-use super::geom::rounded_coverage;
+use super::geom::corners_coverage;
 use super::{Canvas, Color};
 
 /// How much of pixel `(x, y)` is inside `rect` with radius-`radius` corners, 0..1.
@@ -241,7 +241,7 @@ impl Canvas {
         &mut self,
         rect: &Rect,
         colors: &[(u8, u8, u8, f32); 4],
-        radius: f32,
+        corners: &Corners,
         widths: (f32, f32, f32, f32),
         alpha: f32,
         styles: &[u8; 4],
@@ -254,21 +254,25 @@ impl Canvas {
         if a <= 0.0 {
             return;
         }
-        let rad = radius.max(0.0).min(rect.width / 2.0).min(rect.height / 2.0);
         let inner = Rect {
             x: rect.x + left,
             y: rect.y + top,
             width: (rect.width - left - right).max(0.0),
             height: (rect.height - top - bottom).max(0.0),
         };
-        let inner_rad = (rad - top.max(right).max(bottom).max(left)).max(0.0);
+        // Each inner corner loses the borders that meet it on its own axes, so
+        // the ring keeps its band width round a mixed or elliptical corner.
+        let inner_corners = corners.inset(top, right, bottom, left);
+        // The dash pattern still keeps one number: the largest radius, which is
+        // what the old single-radius ring measured its arcs with.
+        let rad = corners.max();
         let (x0, y0, x1, y1) = self.bounds(rect);
         for y in y0..y1 {
             for x in x0..x1 {
                 // The ring is what the outer rounded rect covers and the inner one
                 // does not, so both arcs are antialiased by the same measure.
-                let ring = (rounded_coverage(rect, rad, x, y)
-                    - rounded_coverage(&inner, inner_rad, x, y))
+                let ring = (corners_coverage(rect, corners, x, y)
+                    - corners_coverage(&inner, &inner_corners, x, y))
                 .clamp(0.0, 1.0);
                 if ring <= 0.0 {
                     continue;

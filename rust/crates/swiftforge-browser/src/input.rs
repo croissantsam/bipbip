@@ -294,6 +294,9 @@ impl Session {
         self.send(Message::Query { request_id, kind })?;
         let deadline = Instant::now() + timeout;
         loop {
+            // A worker answering, or running out of time, is progress the
+            // renderer is waiting for; the loop must not sit on it.
+            self.pump_service_worker_fetches()?;
             self.pump_children();
             match self.next_message() {
                 Ok(Some(Message::QueryResult {

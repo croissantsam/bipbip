@@ -21,11 +21,20 @@
 //! boundaries — [`poll`] on the page, the worker thread's own wait loop — so a
 //! handler never runs inside the call that posted it.
 //!
-//! What a worker has, after this change: `self`, `postMessage`, `onmessage`,
-//! `close`, `console`, `setTimeout`/`setInterval`/`clearTimeout` (on the
-//! worker's own clock) and `importScripts`. What it does not have, named: module
-//! workers, shared workers, nested workers, Worklets, `SharedArrayBuffer`
-//! transfer, `fetch` inside a worker, and a process of its own — a fault in
+//! What a worker has: `self`, `postMessage`, `onmessage`, `close`, `console`,
+//! `setTimeout`/`setInterval`/`clearTimeout` (on the worker's own clock),
+//! `importScripts`, `fetch` under the document's own CORS, `connect-src` and
+//! mixed-content rules (`worker_fetch.rs`, so a worker is not a way around the
+//! page's policy), and — when the document is cross-origin isolated —
+//! a `SharedArrayBuffer` that is the *same* memory on both sides, because the
+//! message carries the `Arc` and not a copy: a write through `Atomics` in the
+//! worker is the write the page reads
+//! (`a_shared_buffer_is_shared_between_the_page_and_its_worker`). A module
+//! worker (`new Worker(url, { type: 'module' })`) runs its script as a module
+//! and resolves its `import`s over the network
+//! (`a_module_worker_imports_another_module`). What it still does not have,
+//! named: shared workers, nested workers, Worklets, a typed array over a shared
+//! buffer as a message (send the buffer), and a process of its own — a fault in
 //! native code would still take the page with it.
 
 use std::cell::{Cell, RefCell};
@@ -37,6 +46,7 @@ use swiftforge_js::{Error, Function, Interpreter, Value};
 
 use crate::context::{resolve_against, WebContext, WebState};
 use crate::messaging;
+use crate::worker_fetch::{install_fetch, FetchPolicy};
 
 /// How many workers one document may keep alive at once.
 const MAX_WORKERS: usize = 32;
@@ -46,7 +56,12 @@ const MAX_WORKERS: usize = 32;
 const MAX_DEPTH: usize = 64;
 
 /// A message that can cross a thread boundary: plain data only.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// `Shared` is the one value that is not copied: it carries the same
+/// `Arc<SharedBuffer>` the page's `SharedArrayBuffer` holds, so a write through
+/// `Atomics` in the worker is the write the page reads. That is real sharing,
+/// and it is why `SharedArrayBuffer` needs cross-origin isolation: the two
+/// realms see one memory.
 pub(crate) enum Plain {
     Undefined,
     Null,
@@ -55,6 +70,7 @@ pub(crate) enum Plain {
     Text(String),
     Array(Vec<Plain>),
     Object(Vec<(String, Plain)>),
+    Shared(std::sync::Arc<swiftforge_js::value::SharedBuffer>),
 }
 
 /// What the page sends the worker thread.
@@ -66,9 +82,13 @@ pub(crate) enum ToWorker {
 /// What the worker thread sends the page.
 pub(crate) enum ToPage {
     Message(Plain),
-    /// The worker script could not be loaded or threw. It reaches the page as
-    /// an `error` event, never as a throw from `new Worker`.
+    /// The worker script could not be loaded, did not parse, or threw while it
+    /// started. It reaches the page as an `error` event, never as a throw from
+    /// `new Worker`, and the worker is done.
     Error(String),
+    /// A message handler threw. The page hears an `error` event and the worker
+    /// keeps running, as a browser keeps it.
+    Uncaught(String),
 }
 
 /// One worker: the page's handle on it, and the channels to its thread.
@@ -95,7 +115,7 @@ impl WebContext {
         let constructor = Value::Function(Rc::new(Function::Native(Box::new(
             move |_it, _this, args| {
                 let raw = args.first().map(|v| v.to_string()).unwrap_or_default();
-                spawn(&state, &raw)
+                spawn(&state, &raw, args.get(1))
             },
         ))));
         global
@@ -110,10 +130,30 @@ impl WebContext {
 /// Create a worker for `raw` (a URL resolved against the page), start its
 /// thread, and answer the page's handle at once. No request is made here: the
 /// thread loads the script.
-fn spawn(state: &Rc<WebState>, raw: &str) -> swiftforge_js::Result<Value> {
+fn spawn(
+    state: &Rc<WebState>,
+    raw: &str,
+    options: Option<&Value>,
+) -> swiftforge_js::Result<Value> {
     if raw.trim().is_empty() {
         return Err(Error::new("TypeError: a worker script URL is required"));
     }
+    // `{ type: 'module' }` selects a module worker; anything else is classic.
+    let kind = options
+        .and_then(|options| match options {
+            Value::Object(o) => o.borrow().get("type").map(|v| v.to_string()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "classic".to_string());
+    let module = match kind.as_str() {
+        "classic" | "" => false,
+        "module" => true,
+        other => {
+            return Err(Error::new(format!(
+                "TypeError: '{other}' is not a worker type (classic or module)"
+            )))
+        }
+    };
     let page = state.page_url.borrow().clone();
     let url = resolve_against(&page, raw);
     let lowered = url.to_ascii_lowercase();
@@ -192,9 +232,28 @@ fn spawn(state: &Rc<WebState>, raw: &str) -> swiftforge_js::Result<Value> {
     let script_url = url.clone();
     let page_url = page.clone();
     let file_root = state.mirror_root.borrow().clone();
+    let isolated = state.cross_origin_isolated.get();
+    // The worker's `fetch` obeys the document's own rules. The thread cannot
+    // borrow the page's `RefCell`s, so it gets a plain copy.
+    let policy = crate::worker_fetch::FetchPolicy {
+        origin: state.document_origin.borrow().clone(),
+        connect: state.connect_policy.borrow().clone(),
+        document_url: page.clone(),
+    };
     std::thread::Builder::new()
         .name("swiftforge-worker".to_string())
-        .spawn(move || realm_thread(script_url, page_url, file_root, page_tx, worker_rx))
+        .spawn(move || {
+            realm_thread(
+                script_url,
+                page_url,
+                file_root,
+                module,
+                isolated,
+                policy,
+                page_tx,
+                worker_rx,
+            )
+        })
         .map_err(|e| Error::new(format!("Error: cannot start a worker thread: {e}")))?;
 
     state.workers.borrow_mut().push(WorkerBinding {
@@ -212,6 +271,9 @@ fn realm_thread(
     script_url: String,
     page_url: String,
     file_root: String,
+    module: bool,
+    isolated: bool,
+    policy: FetchPolicy,
     to_page: Sender<ToPage>,
     commands: Receiver<ToWorker>,
 ) {
@@ -221,6 +283,17 @@ fn realm_thread(
     let worker_ctx = Box::new(WebContext::new().0);
     worker_ctx.set_page_url(page_url);
     let mut interp = Interpreter::new(&*worker_ctx);
+    // The worker inherits the document's isolation: with it, `SharedArrayBuffer`
+    // exists on both sides and names one memory; without it, neither side has
+    // the constructor.
+    if isolated {
+        worker_ctx.set_cross_origin_isolated(&mut interp, true);
+    }
+    // A module worker's `import` resolves over the network, so the realm gets a
+    // transport of its own.
+    if module {
+        worker_ctx.set_fetcher(Rc::new(swiftforge_net::UreqFetcher::new()));
+    }
     let state = worker_ctx.state.clone();
     let closed = Rc::new(Cell::new(false));
     let global = install_worker_globals(
@@ -228,11 +301,20 @@ fn realm_thread(
         &state,
         &script_url,
         &file_root,
+        module,
+        policy,
         to_page.clone(),
         closed.clone(),
     );
 
     match fetch_source(&script_url, &file_root) {
+        Ok(source) if module => {
+            if let Err(error) =
+                crate::EventLoop::run_module_source(&mut interp, &worker_ctx, &source, &script_url)
+            {
+                let _ = to_page.send(ToPage::Error(error.to_string()));
+            }
+        }
         Ok(source) => match swiftforge_js::parse(&source) {
             Ok(program) => {
                 if let Err(error) = crate::EventLoop::run(&mut interp, &worker_ctx, &program) {
@@ -264,7 +346,9 @@ fn realm_thread(
         match commands.recv_timeout(timeout) {
             Ok(ToWorker::Message(plain)) => {
                 if let Err(error) = deliver(&mut interp, &global, decode(&plain)) {
-                    let _ = to_page.send(ToPage::Error(error.to_string()));
+                    // A handler that throws reports an error and leaves the
+                    // worker running: the next message still arrives.
+                    let _ = to_page.send(ToPage::Uncaught(error.to_string()));
                 }
             }
             Ok(ToWorker::Terminate) => break,
@@ -282,10 +366,10 @@ fn run_due_timers(interp: &mut Interpreter, state: &Rc<WebState>, to_page: &Send
             return;
         };
         if let Err(error) = interp.invoke(Value::Undefined, callback, Vec::new()) {
-            let _ = to_page.send(ToPage::Error(error.to_string()));
+            let _ = to_page.send(ToPage::Uncaught(error.to_string()));
         }
         if let Err(error) = interp.drain_microtasks() {
-            let _ = to_page.send(ToPage::Error(error.to_string()));
+            let _ = to_page.send(ToPage::Uncaught(error.to_string()));
         }
     }
 }
@@ -298,6 +382,8 @@ fn install_worker_globals(
     state: &Rc<WebState>,
     script_url: &str,
     file_root: &str,
+    module: bool,
+    policy: FetchPolicy,
     to_page: Sender<ToPage>,
     closed: Rc<Cell<bool>>,
 ) -> Value {
@@ -393,6 +479,11 @@ fn install_worker_globals(
         "importScripts".to_string(),
         Value::Function(Rc::new(Function::Native(Box::new(
             move |it, _this, args| {
+                if module {
+                    return Err(Error::new(
+                        "TypeError: importScripts() is not allowed in a module worker",
+                    ));
+                }
                 for arg in &args {
                     let url = resolve_against(&base, &arg.to_string());
                     let source = fetch_source(&url, &root)
@@ -421,16 +512,11 @@ fn install_worker_globals(
         );
     }
     global.borrow_mut().define("console".to_string(), console);
-    // `fetch` inside a worker is not wired yet; it says so rather than
-    // answering `undefined` and failing later.
-    global.borrow_mut().define(
-        "fetch".to_string(),
-        Value::Function(Rc::new(Function::Native(Box::new(|_it, _this, _args| {
-            Err(Error::new(
-                "NotSupportedError: fetch() inside a Worker is not implemented yet",
-            ))
-        })))),
-    );
+
+    // `fetch`, under the document's own rules: CORS, `connect-src` and mixed
+    // content live in `worker_fetch.rs`, and they are the same helpers the
+    // page's `fetch` uses. A worker is not a way around the page's policy.
+    install_fetch(&global, script_url, file_root, policy);
     self_object
 }
 
@@ -492,6 +578,19 @@ pub(crate) fn encode(value: &Value, depth: usize) -> swiftforge_js::Result<Plain
                     "DataCloneError: a DOM node cannot be sent with postMessage",
                 ));
             }
+            // A shared buffer is not copied: the message carries the same
+            // allocation, so both realms write one memory.
+            if object.class == "SharedArrayBuffer" {
+                let shared = object.shared.clone().ok_or_else(|| {
+                    Error::new("DataCloneError: SharedArrayBuffer has no bytes")
+                })?;
+                return Ok(Plain::Shared(shared));
+            }
+            if object.shared.is_some() {
+                return Err(Error::new(
+                    "DataCloneError: a view over a SharedArrayBuffer cannot be sent; send the buffer",
+                ));
+            }
             if object.is_array {
                 let mut items = Vec::with_capacity(object.elements.len());
                 for item in &object.elements {
@@ -530,6 +629,18 @@ pub(crate) fn decode(plain: &Plain) -> Value {
             }
             object
         }
+        Plain::Shared(shared) => {
+            let length = shared.lock().len();
+            let buffer = Value::object();
+            let object = buffer.as_object().clone();
+            let mut o = object.borrow_mut();
+            o.class = "SharedArrayBuffer".to_string();
+            o.is_array = false;
+            o.shared = Some(shared.clone());
+            o.set("byteLength", Value::Number(length as f64));
+            drop(o);
+            buffer
+        }
     }
 }
 
@@ -558,6 +669,16 @@ pub(crate) fn poll(interp: &mut Interpreter, state: &Rc<WebState>) -> swiftforge
                     }
                     messaging::dispatch_object(interp, &binding.target, "error", event)?;
                     binding.done.set(true);
+                }
+                Ok(ToPage::Uncaught(why)) => {
+                    // A handler threw: the page hears `error` and the worker
+                    // stays alive, as a browser keeps it.
+                    let mut event =
+                        messaging::message_event(&binding.target, "error", Value::Undefined, "");
+                    if let Value::Object(o) = &event {
+                        o.borrow_mut().set("message", Value::string(why));
+                    }
+                    messaging::dispatch_object(interp, &binding.target, "error", event)?;
                 }
                 Err(TryRecvError::Empty) => break,
                 // The thread ended: the handle is done.

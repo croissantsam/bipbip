@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use swiftforge_layout::{BoxKind, LayoutBox, TextPiece};
+use swiftforge_layout::{BoxKind, Corners, LayoutBox, TextPiece};
 
 use super::{to_rect, Clip, DisplayItem, FramePaint, Paint, Rect};
 
@@ -73,7 +73,7 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
         for shadow in b.shadows.iter().rev().filter(|s| !s.inset) {
             self.push(Paint::BoxShadow {
                 rect: to_rect(b.border_rect()),
-                border_radius: b.border_radius,
+                corners: b.border_corners,
                 dx: shadow.dx,
                 dy: shadow.dy,
                 blur: shadow.blur,
@@ -91,10 +91,29 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
         let Some((r, g, bl, alpha)) = b.background.filter(|_| !b.hidden) else {
             return;
         };
+        let rect = to_rect(b.border_rect());
+        if b.filter_blur > 0.0 {
+            // `filter: blur()` on the box's own background is the silhouette
+            // painted with a soft edge, which is what a shadow with no offset
+            // and no spread already draws. Descendants, the border and the
+            // text keep their sharp edges.
+            self.push(Paint::BoxShadow {
+                rect,
+                corners: b.border_corners,
+                dx: 0.0,
+                dy: 0.0,
+                blur: b.filter_blur,
+                spread: 0.0,
+                color: (r, g, bl),
+                opacity: b.opacity * alpha,
+                inset: false,
+            });
+            return;
+        }
         self.push(Paint::FillRect {
-            rect: to_rect(b.border_rect()),
+            rect,
             color: (r, g, bl),
-            border_radius: b.border_radius,
+            corners: b.border_corners,
             opacity: b.opacity * alpha,
         });
     }
@@ -110,7 +129,7 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
             self.push(Paint::Gradient {
                 rect: to_rect(b.border_rect()),
                 gradient: gradient.clone(),
-                border_radius: b.border_radius,
+                corners: b.border_corners,
                 opacity: b.opacity,
             });
         }
@@ -124,12 +143,10 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
             return;
         }
         let bw = b.border;
-        let inner_radius =
-            (b.border_radius - bw.top.max(bw.right).max(bw.bottom).max(bw.left)).max(0.0);
         for shadow in b.shadows.iter().rev().filter(|s| s.inset) {
             self.push(Paint::BoxShadow {
                 rect: to_rect(b.padding_rect()),
-                border_radius: inner_radius,
+                corners: b.border_corners.inset(bw.top, bw.right, bw.bottom, bw.left),
                 dx: shadow.dx,
                 dy: shadow.dy,
                 blur: shadow.blur,
@@ -158,7 +175,7 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
         self.push(Paint::BorderRect {
             rect: to_rect(b.border_rect()),
             colors,
-            border_radius: b.border_radius,
+            corners: b.border_corners,
             top: bw.top,
             right: bw.right,
             bottom: bw.bottom,
@@ -199,10 +216,10 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
         // the band's inner edge keeps the border box's radius and the ring stays
         // concentric with the border. A square box stays square — a positive
         // offset must not round a radius-0 box, whatever it does to its edges.
-        let ring_radius = if b.border_radius > 0.0 {
-            (b.border_radius + b.outline_offset + w).max(0.0)
+        let ring_corners = if b.border_corners.is_zero() {
+            Corners::default()
         } else {
-            0.0
+            b.border_corners.grown(b.outline_offset + w, b.outline_offset + w)
         };
         self.push(Paint::BorderRect {
             rect: Rect {
@@ -212,7 +229,7 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
                 height: br.height + grow_y * 2.0,
             },
             colors: [(r, g, bl, alpha); 4],
-            border_radius: ring_radius,
+            corners: ring_corners,
             top: w,
             right: w,
             bottom: w,
@@ -333,7 +350,7 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
                 height: 1.0,
             },
             color: b.color,
-            border_radius: 0.0,
+            corners: Corners::default(),
             opacity: b.opacity,
         });
     }

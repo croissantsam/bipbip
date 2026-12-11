@@ -4,9 +4,9 @@
 //! `damage`, so a damaged frame and an `overflow: hidden` box cost the same
 //! arithmetic wherever the paint comes from.
 
-use swiftforge_display::Rect;
+use swiftforge_display::{Corners, Rect};
 
-use super::geom::{inside_rounded, rounded_coverage, rounded_distance};
+use super::geom::{corners_coverage, inside_rounded, rounded_coverage, rounded_distance};
 use super::{Canvas, Color};
 
 /// Bilinear sample of an RGBA image at (`tx`, `ty`) between four texels.
@@ -63,7 +63,7 @@ impl Canvas {
         let (x0, y0, x1, y1) = self.bounds(rect);
         // A damaged frame answers per pixel, so the plain-fill fast path (no
         // rounded clip) may not skip the coverage when a damage set is present.
-        let clipped = matches!(self.clip, Some(c) if c.radius > 0.0) || self.damage.is_some();
+        let clipped = matches!(self.clip, Some(c) if !c.corners.is_zero()) || self.damage.is_some();
         for y in y0..y1 {
             for x in x0..x1 {
                 let cov = if clipped { self.clip_coverage(x, y) } else { 1.0 };
@@ -76,16 +76,21 @@ impl Canvas {
         }
     }
 
-    pub(super) fn fill_rect_rounded(&mut self, rect: &Rect, color: Color, radius: f32, alpha: f32) {
-        if radius <= 0.0 {
+    pub(super) fn fill_rect_rounded(
+        &mut self,
+        rect: &Rect,
+        color: Color,
+        corners: &Corners,
+        alpha: f32,
+    ) {
+        if corners.is_zero() {
             self.fill_rect(rect, color, alpha);
             return;
         }
-        let r = radius.max(0.0);
         let (x0, y0, x1, y1) = self.bounds(rect);
         for y in y0..y1 {
             for x in x0..x1 {
-                let cov = rounded_coverage(rect, r, x, y) * self.clip_coverage(x, y);
+                let cov = corners_coverage(rect, corners, x, y) * self.clip_coverage(x, y);
                 if cov <= 0.0 {
                     continue;
                 }
@@ -281,7 +286,9 @@ impl Canvas {
                             continue;
                         }
                         let a = match self.clip {
-                            Some(c) if c.radius > 0.0 => a * rounded_coverage(&c.rect, c.radius, xx, yy),
+                            Some(c) if !c.corners.is_zero() => {
+                                a * corners_coverage(&c.rect, &c.corners, xx, yy)
+                            }
                             _ => a,
                         };
                         if a <= 0.001 {

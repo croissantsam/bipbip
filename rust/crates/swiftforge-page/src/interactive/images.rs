@@ -98,7 +98,10 @@ pub(super) fn add_canvas_paints(
                     ));
                     list.items.push(swiftforge_display::DisplayItem {
                         node: b.node.0,
-                        clip: Some(swiftforge_display::Clip { rect, radius: 0.0 }),
+                        clip: Some(swiftforge_display::Clip {
+                            rect,
+                            corners: Default::default(),
+                        }),
                         paint: swiftforge_display::Paint::Image {
                             rect,
                             pixels: px.clone(),
@@ -165,13 +168,14 @@ fn image_clip(b: &swiftforge_layout::LayoutBox) -> Option<swiftforge_display::Cl
     if b.object_fit == 0 {
         return None;
     }
-    let border = b
-        .border
-        .top
-        .max(b.border.right)
-        .max(b.border.bottom)
-        .max(b.border.left);
-    let radius = (b.border_radius - border).max(0.0);
+    // The clip rect is the content box, so each corner loses the border and the
+    // padding that stand between it and the border box's own radius.
+    let corners = b.border_corners.inset(
+        b.border.top + b.padding.top,
+        b.border.right + b.padding.right,
+        b.border.bottom + b.padding.bottom,
+        b.border.left + b.padding.left,
+    );
     Some(swiftforge_display::Clip {
         rect: swiftforge_display::Rect {
             x: b.rect.x,
@@ -179,7 +183,7 @@ fn image_clip(b: &swiftforge_layout::LayoutBox) -> Option<swiftforge_display::Cl
             width: b.rect.width,
             height: b.rect.height,
         },
-        radius,
+        corners,
     })
 }
 

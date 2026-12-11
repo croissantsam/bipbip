@@ -65,25 +65,27 @@ pub(super) fn paint_item(canvas: &mut Canvas, item: &swiftforge_display::Display
     match &item.paint {
             // The rounded form, not the square one: `border-radius` backgrounds are
             // what the shell's page image is made of.
-            Paint::FillRect { rect, color, border_radius, opacity } => {
+            Paint::FillRect { rect, color, corners, opacity } => {
                 let rect = canvas.scale_rect(rect);
+                let corners = canvas.scale_corners(corners);
                 canvas.fill_rect_rounded(
                     &rect,
                     Color { r: color.0, g: color.1, b: color.2 },
-                    canvas.scale_px(*border_radius),
+                    &corners,
                     *opacity,
                 );
             }
-            Paint::Gradient { rect, gradient, border_radius, opacity } => {
+            Paint::Gradient { rect, gradient, corners, opacity } => {
                 let rect = canvas.scale_rect(rect);
-                canvas.fill_gradient(&rect, gradient, canvas.scale_px(*border_radius), *opacity);
+                canvas.fill_gradient(&rect, gradient, canvas.scale_px(corners.max()), *opacity);
             }
-            Paint::BorderRect { rect, colors, border_radius, top, right, bottom, left, opacity, styles } => {
+            Paint::BorderRect { rect, colors, corners, top, right, bottom, left, opacity, styles } => {
                 let rect = canvas.scale_rect(rect);
+                let corners = canvas.scale_corners(corners);
                 canvas.draw_border(
                     &rect,
                     colors,
-                    canvas.scale_px(*border_radius),
+                    &corners,
                     (
                         canvas.scale_px(*top),
                         canvas.scale_px(*right),
@@ -94,9 +96,9 @@ pub(super) fn paint_item(canvas: &mut Canvas, item: &swiftforge_display::Display
                     styles,
                 );
             }
-            Paint::BoxShadow { rect, border_radius, dx, dy, blur, spread, color, opacity, inset } => {
+            Paint::BoxShadow { rect, corners, dx, dy, blur, spread, color, opacity, inset } => {
                 let rect = canvas.scale_rect(rect);
-                let radius = canvas.scale_px(*border_radius);
+                let radius = canvas.scale_px(corners.max());
                 let offset = (canvas.scale_px(*dx), canvas.scale_px(*dy));
                 let blur = canvas.scale_px(*blur);
                 let spread = canvas.scale_px(*spread);

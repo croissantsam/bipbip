@@ -6,6 +6,7 @@
 //! resolver short and keeps a name like `margin` from meaning two things.
 
 use super::*;
+use crate::{RadiusLength, RadiusSpec};
 
 /// Everything a box reads from its style before it builds anything.
 pub(crate) struct Metrics {
@@ -14,6 +15,8 @@ pub(crate) struct Metrics {
     pub color: (u8, u8, u8),
     pub background: Option<(u8, u8, u8, f32)>,
     pub background_gradients: Vec<swiftforge_css::Gradient>,
+    /// `filter: blur(<n>px)` on the box's own background; 0 = sharp.
+    pub filter_blur: f32,
     pub edges: Edges,
     pub sizing: Sizing,
     pub item: Item,
@@ -132,6 +135,7 @@ impl<'a> Builder<'a> {
             color,
             background: self.background(id, style),
             background_gradients: resolve_gradients(style),
+            filter_blur: filter_blur(style, font_size),
             sizing: sizing(style, font_size, avail_width, &edges),
             item: item(style, font_size, avail_width),
             placement: placement(style, font_size, avail_width),
@@ -515,6 +519,29 @@ fn axis_position(token: &str, font_size: f32) -> crate::Origin {
     }
 }
 
+/// `filter: blur(<length>)`, the only filter function painted so far. A list is
+/// read for its largest blur; `brightness()`, `grayscale()` and the rest are
+/// ignored, so a box that asks for them paints as if it had only the blur.
+fn filter_blur(style: &ComputedStyle, font_size: f32) -> f32 {
+    let Some(text) = style_text(style, "filter") else {
+        return 0.0;
+    };
+    let lower = text.to_ascii_lowercase();
+    let mut largest: f32 = 0.0;
+    let mut rest = lower.as_str();
+    while let Some(at) = rest.find("blur(") {
+        let after = &rest[at + 5..];
+        let Some(end) = after.find(')') else {
+            break;
+        };
+        if let Some(RadiusLength::Px(px)) = radius_length(after[..end].trim(), font_size) {
+            largest = largest.max(px);
+        }
+        rest = &after[end + 1..];
+    }
+    largest.max(0.0)
+}
+
 /// The four corner radii an author asks for, before the box's size is known.
 ///
 /// `border-radius` takes one to four values, and an optional `/` splits the
@@ -609,9 +636,20 @@ fn radius_length(token: &str, font_size: f32) -> Option<RadiusLength> {
 /// came through a custom property is `Raw`, and dropping it would silently
 /// ignore the author's choice.
 fn style_text(style: &ComputedStyle, name: &str) -> Option<String> {
-    use swiftforge_css::Value;
+    use swiftforge_css::{LengthUnit, Value};
     match style.get(name)? {
         Value::Ident(text) | Value::Raw(text) => Some(text.trim().to_string()),
+        // A one-value length stays typed in the cache; give it back its unit so
+        // the callers that parse text (`border-radius`) see what the author wrote.
+        Value::Length(n, unit) => {
+            let suffix = match unit {
+                LengthUnit::Px => "px",
+                LengthUnit::Em => "em",
+                LengthUnit::Rem => "rem",
+                LengthUnit::Percent => "%",
+            };
+            Some(format!("{n}{suffix}"))
+        }
         Value::Number(n) => Some(n.to_string()),
         _ => None,
     }

@@ -84,7 +84,7 @@ are the evidence for the row.
 | `object-fit` / `object-position` | ✅ | An image is fitted inside its content box from its own ratio: `contain` shrinks it to fit with empty bands, `cover` fills the box and clips the overflow, `none` keeps 1 source px per CSS px, `scale-down` is `none` unless the picture is larger (`swiftforge-page/tests/object_fit.rs::a_contain_image_keeps_its_ratio_inside_the_box`). The offset comes from the free space: `right center` shows the picture's right edge (`object_position_right_shows_the_right_edge_of_a_covered_image`). The fitted size is decided at paint, where the decoder's intrinsic size is known (`fitted_rect` in `swiftforge-page/src/interactive/images.rs`); it applies to `<img>` and inline `<svg>`, not yet to `<canvas>`, `<iframe>` or video |
 | `overflow: hidden` | ✅ | `layout/tests/overflow_hidden.rs::overflow_hidden_is_recorded`, `overflow_clip_also_clips`; `page/tests/overflow_hidden.rs::a_hidden_box_cuts_the_overflow`; `page/tests/rounded_clip.rs::a_rounded_hidden_box_crops_the_corners` |
 | `overflow: visible` | ✅ | The default (`overflow_visible_is_the_default` in `overflow_hidden.rs`) |
-| `overflow: auto` / `scroll` | ❌ | No scroll containers; both behave as visible |
+| `overflow: auto` / `scroll` | ✅ | A scroll container holds its authored height, reports its extent and scrolls its own content (`layout.md`: `tests/scroll_containers.rs`; `page/tests/scroll_containers.rs::a_short_box_scrolls_only_its_own_overflow`) |
 | `visibility` | ✅ | `style_flags.rs::visibility_hidden_hides_the_box_and_its_text`, `visibility_visible_is_the_default`. `hidden` suppresses the box and its whole subtree (`tree/builder.rs`, `tree/inline.rs`, honoured in `swiftforge-display/src/builder.rs`); a descendant cannot turn it back on |
 | `opacity` | ⚠️ | The background fill carries the box `opacity` (`swiftforge-display/tests/box_opacity.rs::a_box_background_is_drawn_at_its_own_opacity`, `an_opaque_box_paints_its_background_at_full_opacity`), and `shadow_opacity.rs` multiplies a shadow's alpha by it. A text run has no opacity of its own, so text is not drawn translucent |
 
@@ -97,7 +97,7 @@ are the evidence for the row.
 | `radial-gradient()` | ✅ | `layout.rs::multi_layer_radial_gradient_keeps_every_layer` |
 | Repeating gradients | ✅ | `matrix_gaps.rs::a_repeating_gradient_repeats_after_its_last_stop` (two tiles agree at the same offset), `a_plain_gradient_ends_on_its_last_stop`. `Gradient::repeating` tiles the stop range along the line |
 | `border`, `border-width`, `border-style`, `border-color` | ✅ | `layout.rs::border_shorthand_resolves_width_and_color`/`border_precedence.rs`, `page/tests/border_colors.rs`/`border_side_styles.rs`/`dashed_border.rs`; `solid`, `dashed`, `dotted`, per-side colour and style |
-| `border-radius` | ✅ | Painted and clipped (`page/tests/rounded_background.rs`, `rounded_border.rs`, `rounded_clip.rs`); single radius only — no per-corner longhands, no elliptical radii |
+| `border-radius` | ✅ | Painted and clipped (`page/tests/rounded_background.rs`, `rounded_border.rs`, `rounded_clip.rs`); one to four values, an optional `/` for the vertical radii, `px`/`em`/`%`, and the four longhands. A percentage resolves against the box's own size and CSS's side-scaling rule shrinks the arcs when two on a side overrun it (`swiftforge-layout/src/geometry.rs`). Background and border paint per corner, circular or elliptical (`page/tests/border_radii.rs::a_mixed_radius_rounds_only_the_corners_it_names`, `an_elliptical_radius_rounds_both_axes`, `a_mixed_radius_border_rings_only_its_rounded_corner`). `rem` and `calc()` lengths are not read; a background gradient, a shadow and a dashed border still take the largest corner radius. An `overflow` clip follows the four corners and their ellipses, and so does the clip that an `object-fit` image gets (`page/tests/border_radii.rs::an_overflow_clip_cuts_the_same_ellipse_as_the_box`); the shell's text overlay still clips to the largest radius |
 | `box-shadow` | ✅ | `layout/tests/box_shadow.rs::offsets_blur_spread_and_color_are_parsed`, `inset_layers_are_flagged_not_dropped`; `page/tests/box_shadow.rs::the_offsets_move_the_shadow`, `an_inset_spread_paints_a_ring_inside_the_box`; outer and `inset`, multiple layers |
 | `outline` (+ `outline-offset`, `outline-style/width/color`) | ✅ | `page/tests/outline.rs`; painted as a ring outside the border box |
 | `clip-path` | ⚠️ | Only `inset(50%)` (the `.sr-only` pattern) is recognised (`builder.rs`, `inline.rs`); `style_flags.rs::clip_path_inset_fifty_percent_hides_the_box`. No general shapes |
@@ -177,7 +177,6 @@ are the evidence for the row.
 ## Not supported
 
 `float`, transitions,
-per-corner and elliptical radii,
 `filter`/`backdrop-filter`, blend modes, masks,
 `grid-template-areas`, bidi and writing modes. An `@font-face` with a `data:`
 source loads; an `http(s)` font source is not fetched. The `::first-line`/`::first-letter`/`::selection`

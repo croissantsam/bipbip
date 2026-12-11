@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpListener;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -354,16 +354,299 @@ fn a_worker_script_from_another_origin_is_refused() {
     );
 }
 
+#[test]
+fn a_shared_buffer_is_shared_between_the_page_and_its_worker() {
+    let scripts = Scripts::start(
+        vec![(
+            "/worker.js",
+            "onmessage = function (e) {\n\
+               var v = new Int32Array(e.data);\n\
+               for (var i = 0; i < 1000; i++) { Atomics.add(v, 0, 1); }\n\
+               postMessage('done');\n\
+             };",
+        )],
+        Duration::ZERO,
+    );
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
+    ctx.set_cross_origin_isolated(&mut interp, true);
+
+    run(
+        &ctx,
+        &mut interp,
+        "globalThis.__sab = new SharedArrayBuffer(4);\n\
+         globalThis.__view = new Int32Array(globalThis.__sab);\n\
+         globalThis.__got = '';\n\
+         globalThis.__w = new Worker('worker.js');\n\
+         globalThis.__w.onmessage = function () { globalThis.__got = 'done'; };\n\
+         globalThis.__w.postMessage(globalThis.__sab);",
+    );
+
+    assert!(
+        wait_for(
+            &ctx,
+            &mut interp,
+            |ctx, interp| eval(ctx, interp, "globalThis.__got") == "done",
+            Duration::from_secs(5),
+        ),
+        "the worker's answer reaches the page"
+    );
+    assert_eq!(
+        eval(&ctx, &mut interp, "Atomics.load(globalThis.__view, 0)"),
+        "1000",
+        "the page reads the worker's 1000 atomic adds: one memory, not a copy"
+    );
+}
+
+#[test]
+fn a_worker_fetches_a_url() {
+    let scripts = Scripts::start(
+        vec![
+            (
+                "/worker.js",
+                "onmessage = function () {\n\
+                   fetch('data.json').then(function (r) {\n\
+                     if (!r.ok) { postMessage('not ok'); return; }\n\
+                     return r.json().then(function (j) {\n\
+                       postMessage(r.status + ':' + j.name);\n\
+                     });\n\
+                   });\n\
+                 };",
+            ),
+            ("/data.json", "{\"name\":\"ping\"}"),
+        ],
+        Duration::ZERO,
+    );
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
+
+    run(
+        &ctx,
+        &mut interp,
+        "globalThis.__got = '';\n\
+         globalThis.__w = new Worker('worker.js');\n\
+         globalThis.__w.onmessage = function (e) { globalThis.__got = e.data; };\n\
+         globalThis.__w.postMessage(null);",
+    );
+
+    assert!(
+        wait_for(
+            &ctx,
+            &mut interp,
+            |ctx, interp| eval(ctx, interp, "globalThis.__got") == "200:ping",
+            Duration::from_secs(5),
+        ),
+        "the worker's fetch resolves with a response the page never waits on"
+    );
+}
+
+#[test]
+fn a_module_worker_imports_another_module() {
+    let scripts = Scripts::start(
+        vec![
+            (
+                "/main.js",
+                "import { twice } from './helper.js';\npostMessage(twice(21));",
+            ),
+            ("/helper.js", "export function twice(n) { return n * 2; }"),
+        ],
+        Duration::ZERO,
+    );
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
+
+    run(
+        &ctx,
+        &mut interp,
+        "globalThis.__got = '';\n\
+         globalThis.__w = new Worker('main.js', { type: 'module' });\n\
+         globalThis.__w.onmessage = function (e) { globalThis.__got = e.data; };",
+    );
+
+    assert!(
+        wait_for(
+            &ctx,
+            &mut interp,
+            |ctx, interp| eval(ctx, interp, "globalThis.__got") == "42",
+            Duration::from_secs(5),
+        ),
+        "a module worker runs its script as a module and resolves its import"
+    );
+}
+
+#[test]
+fn a_message_handler_that_throws_does_not_stop_the_worker() {
+    let scripts = Scripts::start(
+        vec![(
+            "/worker.js",
+            "var seen = 0;\n\
+             onmessage = function (e) {\n\
+               seen++;\n\
+               if (e.data === 'boom') { throw new Error('boom'); }\n\
+               postMessage('alive:' + seen);\n\
+             };",
+        )],
+        Duration::ZERO,
+    );
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
+
+    run(
+        &ctx,
+        &mut interp,
+        "globalThis.__err = '';\n\
+         globalThis.__got = '';\n\
+         globalThis.__w = new Worker('worker.js');\n\
+         globalThis.__w.onerror = function (e) { globalThis.__err = String(e.message); };\n\
+         globalThis.__w.onmessage = function (e) { globalThis.__got = e.data; };\n\
+         globalThis.__w.postMessage('boom');\n\
+         globalThis.__w.postMessage('again');",
+    );
+
+    assert!(
+        wait_for(
+            &ctx,
+            &mut interp,
+            |ctx, interp| eval(ctx, interp, "globalThis.__got") == "alive:2",
+            Duration::from_secs(5),
+        ),
+        "the second message is handled after the first handler threw"
+    );
+    let err = eval(&ctx, &mut interp, "String(globalThis.__err)");
+    assert!(
+        err.contains("boom"),
+        "the thrown handler error reaches the page, got {err}"
+    );
+}
+
+#[test]
+fn a_worker_fetch_follows_the_same_cors_policy_as_the_page() {
+    // Two other origins: one refuses to be read, one says `*`.
+    let closed = Scripts::start(
+        vec![("/secret.json", "{\"name\":\"secret\"}")],
+        Duration::ZERO,
+    );
+    let open = Scripts::cors(vec![("/open.json", "{\"name\":\"open\"}")], Duration::ZERO);
+    let body = format!(
+        "onmessage = function () {{\n\
+           fetch('{}').then(function (r) {{ return r.text(); }})\n\
+             .then(function (t) {{ postMessage('read:' + t); }})\n\
+             .catch(function (e) {{ postMessage('blocked:' + e); }});\n\
+           fetch('{}').then(function (r) {{ return r.text(); }})\n\
+             .then(function (t) {{ postMessage('open:' + t); }})\n\
+             .catch(function (e) {{ postMessage('open-blocked:' + e); }});\n\
+         }};",
+        closed.url("/secret.json"),
+        open.url("/open.json")
+    );
+    let scripts = Scripts::start(vec![("/worker.js", &body)], Duration::ZERO);
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
+
+    run(
+        &ctx,
+        &mut interp,
+        "globalThis.__msgs = [];\n\
+         globalThis.__w = new Worker('worker.js');\n\
+         globalThis.__w.onmessage = function (e) { globalThis.__msgs.push(e.data); };\n\
+         globalThis.__w.postMessage(null);",
+    );
+
+    assert!(
+        wait_for(
+            &ctx,
+            &mut interp,
+            |ctx, interp| eval(ctx, interp, "globalThis.__msgs.length") == "2",
+            Duration::from_secs(5),
+        ),
+        "both fetches settle"
+    );
+    let msgs = eval(&ctx, &mut interp, "globalThis.__msgs.join('|')");
+    assert!(
+        msgs.contains("blocked by CORS"),
+        "a cross-origin body without Access-Control-Allow-Origin is refused, got {msgs}"
+    );
+    assert!(
+        !msgs.contains("secret"),
+        "the refused body never reaches the worker, got {msgs}"
+    );
+    assert!(
+        msgs.contains("open:{\"name\":\"open\"}"),
+        "the same request with Access-Control-Allow-Origin is readable, got {msgs}"
+    );
+}
+
+#[test]
+fn a_worker_fetch_obeys_the_page_connect_src() {
+    let probe = Scripts::cors(vec![("/probe.json", "{\"name\":\"probe\"}")], Duration::ZERO);
+    let body = format!(
+        "onmessage = function () {{\n\
+           fetch('{}').then(function (r) {{ return r.text(); }})\n\
+             .then(function (t) {{ postMessage('read:' + t); }})\n\
+             .catch(function (e) {{ postMessage('blocked:' + e); }});\n\
+         }};",
+        probe.url("/probe.json")
+    );
+    let scripts = Scripts::start(vec![("/worker.js", &body)], Duration::ZERO);
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
+    // The page's own policy: everything off-origin is off-limits.
+    ctx.state
+        .connect_policy
+        .borrow_mut()
+        .clone_from(&swiftforge_net::csp::ConnectPolicy::parse("default-src 'self'"));
+
+    run(
+        &ctx,
+        &mut interp,
+        "globalThis.__got = '';\n\
+         globalThis.__w = new Worker('worker.js');\n\
+         globalThis.__w.onmessage = function (e) { globalThis.__got = e.data; };\n\
+         globalThis.__w.postMessage(null);",
+    );
+
+    assert!(
+        wait_for(
+            &ctx,
+            &mut interp,
+            |ctx, interp| eval(ctx, interp, "String(globalThis.__got)").starts_with("blocked"),
+            Duration::from_secs(5),
+        ),
+        "the worker's fetch is refused"
+    );
+    let why = eval(&ctx, &mut interp, "String(globalThis.__got)");
+    assert!(
+        why.contains("connect-src"),
+        "the refusal names connect-src, got {why}"
+    );
+    assert_eq!(
+        probe.hits(),
+        0,
+        "a destination the policy refuses is never contacted"
+    );
+}
+
 /// A loopback HTTP server that serves the worker scripts of one test.
 struct Scripts {
     base: String,
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
+    /// How many connections the server accepted: a refused request must never
+    /// reach this count.
+    hits: Arc<AtomicUsize>,
 }
 
 impl Scripts {
     /// Serve each `(path, body)`, answering after `delay`.
     fn start(routes: Vec<(&str, &str)>, delay: Duration) -> Scripts {
+        Scripts::serve(routes, delay, false)
+    }
+
+    /// The same server, with `Access-Control-Allow-Origin: *` on every answer.
+    fn cors(routes: Vec<(&str, &str)>, delay: Duration) -> Scripts {
+        Scripts::serve(routes, delay, true)
+    }
+
+    /// How many connections this server has accepted.
+    fn hits(&self) -> usize {
+        self.hits.load(Ordering::Relaxed)
+    }
+
+    fn serve(routes: Vec<(&str, &str)>, delay: Duration, cors: bool) -> Scripts {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         listener
             .set_nonblocking(true)
@@ -371,6 +654,8 @@ impl Scripts {
         let address = listener.local_addr().expect("local addr");
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = hits.clone();
         let routes: Vec<(String, String)> = routes
             .into_iter()
             .map(|(path, body)| (path.to_string(), body.to_string()))
@@ -379,6 +664,7 @@ impl Scripts {
             while !stopping.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut socket, _)) => {
+                        counted.fetch_add(1, Ordering::Relaxed);
                         let _ = socket.set_nonblocking(false);
                         let head = read_head(&mut socket);
                         let path = head
@@ -391,9 +677,14 @@ impl Scripts {
                                 if !delay.is_zero() {
                                     std::thread::sleep(delay);
                                 }
+                                let cors = if cors {
+                                    "Access-Control-Allow-Origin: *\r\n"
+                                } else {
+                                    ""
+                                };
                                 let answer = format!(
                                     "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n\
-                                     Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                     {cors}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
                                     body.len(),
                                     body
                                 );
@@ -418,6 +709,7 @@ impl Scripts {
             base: format!("http://{address}"),
             stop,
             handle: Some(handle),
+            hits,
         }
     }
 

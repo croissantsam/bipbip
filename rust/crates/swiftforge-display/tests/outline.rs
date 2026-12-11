@@ -27,9 +27,9 @@ fn find<'a>(b: &'a LayoutBox, text: &str) -> Option<&'a LayoutBox> {
 fn rings(list: &DisplayList, node: u32) -> Vec<((f32, f32, f32, f32), f32, [(u8, u8, u8, f32); 4], [u8; 4], f32)> {
     let mut out = Vec::new();
     for item in &list.items {
-        if let Paint::BorderRect { rect, top, colors, styles, border_radius, .. } = &item.paint {
+        if let Paint::BorderRect { rect, top, colors, styles, corners, .. } = &item.paint {
             if item.node == node {
-                out.push(((rect.x, rect.y, rect.width, rect.height), *top, *colors, *styles, *border_radius));
+                out.push(((rect.x, rect.y, rect.width, rect.height), *top, *colors, *styles, corners.max()));
             }
         }
     }

@@ -76,7 +76,7 @@ pub fn reference(list: &DisplayList, width: usize, height: usize) -> Picture {
                 paint(&mut layer, &item.paint);
                 let mut mask = Mask::new(width as u32, height as u32).expect("a non-empty mask");
                 mask.fill_path(
-                    &rounded_rect(&clip.rect, clip.radius),
+                    &rounded_rect(&clip.rect, clip.radius()),
                     FillRule::Winding,
                     true,
                     Transform::identity(),
@@ -107,13 +107,13 @@ fn paint(pixmap: &mut Pixmap, op: &Paint) {
         Paint::FillRect {
             rect,
             color,
-            border_radius,
+            corners,
             opacity,
-        } => fill(pixmap, &rounded_rect(rect, *border_radius), *color, *opacity),
+        } => fill(pixmap, &rounded_rect(rect, corners.max()), *color, *opacity),
         Paint::BorderRect {
             rect,
             colors,
-            border_radius,
+            corners,
             top,
             right,
             bottom,
@@ -137,7 +137,7 @@ fn paint(pixmap: &mut Pixmap, op: &Paint) {
                  that is four clipped fills, not one ring"
             );
             let (r, g, b, color_alpha) = colors[0];
-            let path = rounded_ring(rect, *border_radius, *top);
+            let path = rounded_ring(rect, corners.max(), *top);
             let sk_paint = solid((r, g, b), color_alpha * opacity);
             pixmap.fill_path(
                 &path,
@@ -149,7 +149,7 @@ fn paint(pixmap: &mut Pixmap, op: &Paint) {
         }
         Paint::BoxShadow {
             rect,
-            border_radius,
+            corners,
             dx,
             dy,
             blur,
@@ -176,8 +176,8 @@ fn paint(pixmap: &mut Pixmap, op: &Paint) {
             };
             // A square box's shadow stays square; a rounded one grows with the
             // spread, exactly as `fill_shadow` does.
-            let radius = if *border_radius > 0.0 {
-                (*border_radius + spread).max(0.0)
+            let radius = if corners.max() > 0.0 {
+                (corners.max() + spread).max(0.0)
             } else {
                 0.0
             };

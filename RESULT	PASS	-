@@ -1,0 +1,5 @@
+test/language/fail.js	RESULT	FAIL	[sloppy] threw: boom
+test/language/neg-parse.js	RESULT	PASS	-
+test/language/neg-runtime.js	RESULT	PASS	-
+test/language/pass.js	RESULT	PASS	-
+test/language/syntax.js	RESULT	FAIL	[sloppy] parse: SyntaxError: expected identifier in declaration at line 217 [line 217, offset 5677, token Semicolon]

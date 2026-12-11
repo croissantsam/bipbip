@@ -55,7 +55,7 @@ fn a_child_of_a_hidden_box_is_clipped_to_its_padding_box() {
     assert_eq!(clip.rect.y, pb.y);
     assert_eq!(clip.rect.width, 100.0, "clipped to the box's width");
     assert_eq!(clip.rect.height, 50.0, "and its height");
-    assert_eq!(clip.radius, 0.0, "square corners by default");
+    assert_eq!(clip.radius(), 0.0, "square corners by default");
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn a_rounded_box_clips_its_content_to_the_same_radius() {
         .iter()
         .find_map(|item| item.clip)
         .expect("the child is clipped");
-    assert_eq!(clip.radius, 12.0, "the box's border-radius is the clip's");
+    assert_eq!(clip.radius(), 12.0, "the box's border-radius is the clip's");
     assert_eq!(clip.rect.width, 100.0);
 }
 
@@ -149,7 +149,7 @@ fn a_rounded_clip_inside_a_square_one_keeps_its_corners() {
         .find_map(|item| item.clip)
         .filter(|clip| clip.rect.width == 40.0)
         .expect("the inner clip");
-    assert_eq!(clip.radius, 8.0, "the innermost radius survives the intersection");
+    assert_eq!(clip.radius(), 8.0, "the innermost radius survives the intersection");
 }
 
 #[test]

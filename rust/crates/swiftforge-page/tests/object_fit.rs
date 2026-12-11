@@ -4,6 +4,8 @@
 //! The image is a 2:1 SVG, so a square box can only hold it whole with two empty
 //! bands. A stretch would paint red everywhere and leave no band.
 
+use swiftforge_display::Paint;
+use swiftforge_layout::Corners;
 use swiftforge_net::MockFetcher;
 use swiftforge_page::{navigate, InteractivePage, Viewport};
 use swiftforge_render::Canvas;
@@ -68,6 +70,47 @@ fn a_contain_image_keeps_its_ratio_inside_the_box() {
         !is_red(pixel(&canvas, 20, 36)),
         "the bottom band is empty, not stretched: {:?}",
         pixel(canvas, 20, 36)
+    );
+}
+
+#[test]
+fn an_image_clip_follows_the_inner_radius_of_a_bordered_box() {
+    // 4px of border and 6px of padding stand between the border box and the
+    // content box, so a 16px outer radius leaves 6px at the image's corners.
+    let page = page_with(
+        RED_2X1,
+        "width: 100px; height: 100px; object-fit: cover; border: 4px solid #000000; \
+         padding: 6px; border-radius: 16px; overflow: hidden",
+    );
+    let list = page.display_list().expect("display list");
+    let clip = list
+        .items
+        .iter()
+        .find_map(|item| match &item.paint {
+            Paint::Image { .. } => item.clip,
+            _ => None,
+        })
+        .expect("the image carries its own clip");
+    assert_eq!(
+        clip.corners,
+        Corners::uniform(6.0),
+        "the image's corner is the border radius minus the border and padding"
+    );
+    assert_eq!(
+        (clip.rect.x, clip.rect.y, clip.rect.width, clip.rect.height),
+        (10.0, 10.0, 100.0, 100.0),
+        "and it clips to the content box"
+    );
+    let canvas = page.canvas().expect("canvas");
+    assert!(
+        is_red(pixel(&canvas, 12, 12)),
+        "inside the 6px arc the picture shows: {:?}",
+        pixel(&canvas, 12, 12)
+    );
+    assert!(
+        !is_red(pixel(&canvas, 10, 10)),
+        "the 6px arc cuts the corner; the 16px outer one would not: {:?}",
+        pixel(&canvas, 10, 10)
     );
 }
 

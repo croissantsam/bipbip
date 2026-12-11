@@ -2,7 +2,7 @@
 
 use swiftforge_dom::NodeId;
 
-use crate::geometry::Rect;
+use crate::geometry::{Corners, Rect};
 
 /// The kind of a layout box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,6 +232,9 @@ pub struct LayoutBox {
     pub rotate_origin: (Origin, Origin),
     /// opacity (0..1), 1 = opaque.
     pub opacity: f32,
+    /// `filter: blur(<n>px)` on the box's own background, in px; 0 = sharp.
+    /// Descendants, the border and the text are not blurred yet.
+    pub filter_blur: f32,
     /// `overflow`: 0 = visible, 1 = hidden (paint is clipped to the padding box).
     pub overflow: u8,
     /// `column-count` this box asked for, or the count `column-width` implies;
@@ -328,6 +331,7 @@ impl LayoutBox {
             rotate: 0.0,
             rotate_origin: (Origin::Fraction(0.5), Origin::Fraction(0.5)),
             opacity: 1.0,
+            filter_blur: 0.0,
         }
     }
 }

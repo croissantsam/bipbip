@@ -27,6 +27,7 @@ mod timers;
 mod timing;
 mod websocket;
 mod worker;
+mod worker_fetch;
 
 pub use context::{NavigationRequest, WebContext, WebState};
 pub use timing::{dom_nanos, dom_ops, set_dom_timing};

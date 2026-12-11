@@ -109,19 +109,33 @@ echo "running $TOTAL files with $JOBS processes..." >&2
 run_one() {
     file=$1
     rel=${file#"$SUITE"/}
-    out=$("$RUNNER" "$file" 2>/dev/null | grep '^RESULT' | tail -1)
-    if [ -z "$out" ]; then
+    answer=$("$RUNNER" "$file" 2>/dev/null | grep '^RESULT' | tail -1)
+    if [ -z "$answer" ]; then
         printf '%s\tRESULT\tFAIL\tno result (crash or killed)\n' "$rel"
     else
-        printf '%s\t%s\n' "$rel" "$out"
+        printf '%s\t%s\n' "$rel" "$answer"
     fi
 }
 export -f run_one
 export RUNNER SUITE
 
-# macOS ships xargs without `-P`? It has it. `-n 1` keeps one file per call so
-# a worker spends its time in one process.
-xargs -P "$JOBS" -n 1 bash -c 'run_one "$0"' < "$LIST" > "$RESULTS" 2>/dev/null
+# Each worker writes its own batch file and the batches are concatenated
+# after: parallel writers sharing one pipe interleaved their lines, which is
+# how a run lost verdicts and produced lines that were not `RESULT` records.
+PARTS=$(mktemp -d "${TMPDIR:-/tmp}/test262-parts.XXXXXX")
+# `-a 4`: BSD split's two-letter suffixes run out at 676 batches, and 54 000
+# files need more than that at 64 lines a batch.
+split -l 64 -a 4 "$LIST" "$PARTS/part."
+ls "$PARTS"/part.* | xargs -P "$JOBS" -n 1 bash -c '
+    part=$0
+    batch_out="$part.out"
+    : > "$batch_out"
+    while IFS= read -r file; do
+        run_one "$file" >> "$batch_out"
+    done < "$part"
+' 2>/dev/null
+cat "$PARTS"/part.*.out > "$RESULTS"
+rm -rf "$PARTS"
 
 sum_field() {
     awk -F'\t' -v want="$1" '$2 == "RESULT" && $3 == want { n++ } END { print n + 0 }' "$RESULTS"

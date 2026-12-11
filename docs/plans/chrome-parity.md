@@ -246,9 +246,23 @@ Un parseur de déclarations coupait le `;` de `;base64` : corrigé
 (`swiftforge-css/tests/font_faces.rs::a_data_url_source_keeps_the_semicolon_inside_the_url`).
 Un `src` `http(s)` n'est pas encore récupéré.
 
-**Reste ouvert dans cette étape** : rayons par coin et elliptiques, `filter` et
-`backdrop-filter`, `::placeholder`/`::marker`/`::selection` peints,
-polices web par `http(s)`, transitions, `float`. La fusion des marges, nommée par
+**Rayons par coin et elliptiques (2026-12-11).** `border-radius` accepte une
+à quatre valeurs, un `/` pour les rayons verticaux, `px`/`em`/`%` et les quatre
+longhands. Un pourcentage attend la taille finale de la boîte (il se mesure sur
+elle), puis la règle CSS réduit tous les rayons d'un même facteur quand deux
+rayons d'un côté le dépassent. Le fond et la bordure peignent chaque coin, rond
+ou elliptique (`corners_coverage`, `swiftforge-render/src/software/geom.rs`).
+Tests : `swiftforge-page/tests/border_radii.rs` (coin mixte, ellipse, bordure à
+coin mixte, clip d'`overflow` elliptique). Le clip d'`overflow` porte les
+mêmes coins que le fond : une boîte `50px / 20px` découpe la même ellipse
+(`Clip` porte `Corners`, `corners_coverage` peint le clip). Restent au rayon le
+plus grand : un dégradé de fond, une ombre, le motif d'une bordure pointillée
+et le texte que la coquille peint par-dessus l'image de page ; `rem` et
+`calc()` ne sont pas lus.
+
+**Reste ouvert dans cette étape** : `filter` et `backdrop-filter`,
+`::placeholder`/`::marker`/`::selection` peints, polices web par `http(s)`,
+transitions, `float`. La fusion des marges, nommée par
 l'étape, était déjà en place et testée
 (`swiftforge-layout/tests/margin_collapsing.rs`).
 
@@ -368,10 +382,23 @@ et la composition GPU.
   `importScripts` exécute un script importé dans le même realm
   (`a_worker_can_import_another_script`) et `setTimeout`/`setInterval`
   fonctionnent sur l'horloge du worker (`a_timer_inside_a_worker_fires`).
+  `fetch` se résout dans le worker, sous la politique de la page : contenu mixte
+  refusé, `connect-src` refuse la destination avant tout départ, préflight et
+  `Access-Control-Allow-Origin` pour une autre origine (`a_worker_fetches_a_url`,
+  `a_worker_fetch_follows_the_same_cors_policy_as_the_page`,
+  `a_worker_fetch_obeys_the_page_connect_src`). Un worker ne contourne donc ni
+  CORS ni la CSP.
+  `new Worker(url, { type: 'module' })` exécute un module et résout son `import`
+  (`a_module_worker_imports_another_module`). Une erreur dans un gestionnaire
+  remonte en `error` et le worker continue (`a_message_handler_that_throws_does_not_stop_the_worker`).
+  Un document isolé partage un seul `SharedArrayBuffer` avec son worker : le
+  message transporte l'allocation, pas une copie, donc 1000 `Atomics.add` du
+  worker se lisent dans la page (`a_shared_buffer_is_shared_between_the_page_and_its_worker`).
   Limites : le script et ses imports passent par le transport du moteur, pas par
-  le fetcher injecté par la page ; ni worker module ou partagé, ni worklet, ni
-  transfert de `SharedArrayBuffer`, ni `fetch` dans le worker, ni processus
-  séparé (une faute native emporte la page).
+  le fetcher injecté par la page ; ni worker partagé ou imbriqué, ni worklet, ni
+  vue typée sur un buffer partagé dans un message ; le `fetch` du worker n'a ni
+  `AbortController`, ni flux, et il applique `connect-src` plutôt que toute la
+  CSP du document ; pas de processus séparé (une faute native emporte la page).
 - `IndexedDB` était déjà fait (étape 5, item 3) : rien n'a changé.
 
 ## Étape 6 — Performance : bytecode, puis composition GPU
@@ -555,6 +582,14 @@ ne passe pas n'est pas finie, même si le code est écrit.
 - Porte : `scripts/run-wpt.sh --subset dom,css` écrit un score daté, écarts listés.
 
 **Étape 9 — WebAssembly, test262, JIT**
+
+**Fait le 2026-12-11 (score test262).** `scripts/run-test262.sh` charge
+maintenant le vrai harnais (`assert.js`, `sta.js`, `doneprintHandle.js` pour
+`$DONE`, puis les `includes` de chaque fichier), résout les modules par URL et
+lance les deux modes stricts. Score complet, sans sous-ensemble : **12 701 /
+53 998 (23,5 %)**, 32 fichiers `raw` comptés à part, chaque fichier avec un
+verdict. Détail et écarts dans `docs/standards/js.md` et `gc.md`. Restent le JIT
+et les écarts de langue que le score nomme.
 
 - `swiftforge-wasm/tests/wasm.rs::an_exported_add_returns_the_sum_of_its_two_arguments`.
 - `swiftforge-wasm/tests/wasm.rs::memory_grown_by_the_module_is_visible_to_its_js_import`.

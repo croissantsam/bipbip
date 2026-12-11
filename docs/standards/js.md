@@ -17,6 +17,44 @@ engine is `swiftforge-js-regex` (ADR 0053). `swiftforge-js` re-exports both at
 their old paths, so a file this page names without a directory (`lexer.rs`,
 `parser/postfix.rs`, `regex.rs`) lives in one of the first two crates.
 
+## Conformance
+
+test262, full suite, **2026-12-11**, checkout `a0d14da6`: **12 701 of 53 998
+files pass (23.5 %)**. 41 265 fail and 32 are `flags: [raw]`, which need the
+`$262` host object (a second realm, `detachArrayBuffer`, concurrent agents) and
+are counted apart, never as a pass. Every file has a verdict: 53 998 counted,
+none skipped.
+
+A file passes only when every mode it allows passes: sloppy, then
+`"use strict";` when the file allows both, `onlyStrict` strict only, `noStrict`
+sloppy only, `flags: [module]` as a module. The runner loads the real harness —
+`harness/assert.js` and `harness/sta.js`, `doneprintHandle.js` for
+`flags: [async]` so `print` and `$DONE` work, then the file's own `includes` —
+and resolves `./name_FIXTURE.js` to the file next to the test.
+
+| How the failures ended | Files |
+|---|---|
+| error text names no constructor (`assert` says what failed) | 18 940 |
+| did not parse (`SyntaxError`) | 8 347 |
+| `ReferenceError` | 5 284 |
+| `TypeError` | 4 534 |
+| `negative:` threw in the wrong phase or of the wrong type | 3 305 |
+| `$DONE` never called (`flags: [async]`) | 733 |
+
+The largest single parse cause is the BigInt literal: 4 238 failures end with
+`token Identifier("n")`, and 924 with `unexpected char: #`, a private class
+field. The largest declared features among the failures are `Temporal` 6 774
+(not implemented), `async-iteration` 4 593, `destructuring-binding` 4 580,
+`class` 3 823, `generators` 2 974, `TypedArray` 2 343, `class-fields-public`
+2 016, `Symbol.iterator` 1 701 and `BigInt` 1 503.
+
+Read the number for what it is. A `negative:` file whose error text names no
+constructor passes on its phase alone, because the engine does not name one for
+every throw. Each mode runs in its own interpreter, and a module file runs
+once. The report with every gap is written by the run
+(`/tmp/test262-2026-12-11.md` on this machine); `scripts/run-test262.sh`
+reproduces it. No speed claim comes with it.
+
 ## Sections
 
 A row belongs in the area file, not here. Keep the area file true in the same

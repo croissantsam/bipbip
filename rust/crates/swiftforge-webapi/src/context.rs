@@ -544,7 +544,7 @@ impl WebContext {
 mod context_impl;
 mod events;
 mod frames;
-mod install;
+pub(crate) mod install;
 mod storage;
 
 pub(crate) use events::*;

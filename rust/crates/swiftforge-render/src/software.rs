@@ -26,7 +26,7 @@ use swiftforge_display::{Clip, Rect};
 
 use crate::RectSet;
 
-use geom::rounded_coverage;
+use geom::corners_coverage;
 
 /// An 8-bit-per-channel RGB color.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -214,10 +214,28 @@ impl Canvas {
         value * self.scale
     }
 
+    /// Corner radii scale with the canvas, both axes: the device pixels are a
+    /// uniform scale of CSS pixels.
+    fn scale_corners(&self, corners: &swiftforge_display::Corners) -> swiftforge_display::Corners {
+        if self.scale == 1.0 {
+            return *corners;
+        }
+        let scale = |c: swiftforge_display::Corner| swiftforge_display::Corner {
+            x: c.x * self.scale,
+            y: c.y * self.scale,
+        };
+        swiftforge_display::Corners {
+            tl: scale(corners.tl),
+            tr: scale(corners.tr),
+            br: scale(corners.br),
+            bl: scale(corners.bl),
+        }
+    }
+
     fn scale_clip(&self, clip: Clip) -> Clip {
         Clip {
             rect: self.scale_rect(&clip.rect),
-            radius: self.scale_px(clip.radius),
+            corners: self.scale_corners(&clip.corners),
         }
     }
 
@@ -233,7 +251,7 @@ impl Canvas {
             return 0.0;
         }
         match self.clip {
-            Some(c) if c.radius > 0.0 => rounded_coverage(&c.rect, c.radius, x, y),
+            Some(c) if !c.corners.is_zero() => corners_coverage(&c.rect, &c.corners, x, y),
             _ => 1.0,
         }
     }

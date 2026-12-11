@@ -521,9 +521,12 @@ fn verdict(end: &End, meta: &Meta, host: &Host, mode: Mode) -> Option<String> {
 }
 
 fn one_line(text: &str) -> String {
+    // Every control character, not only the three line-ending ones: a verdict
+    // that shows `"\u0000"` would otherwise carry a NUL byte into the driver,
+    // and a line with a NUL is not a line a text tool can count.
     let flat: String = text
         .chars()
-        .map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c })
+        .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let mut out = flat.trim().to_string();
     if out.len() > 400 {

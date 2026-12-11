@@ -34,9 +34,23 @@ with none installed never intercepts, so a registration that cannot answer
 changes nothing. Tests:
 `swiftforge-renderer/tests/service_worker_fetch.rs::a_controlled_request_is_answered_by_its_worker`
 (the network handler is never asked for the controlled URL) and
-`a_request_outside_the_scope_reaches_the_network`. The 5 s deadline and the
-`FetchEvent` verbs land with the host, because a timeout needs a process to
-time out. `swiftforge-browser/src/lib.rs` gave 207 lines to `host.rs` (the
+`a_request_outside_the_scope_reaches_the_network`.
+
+**D6, deadline (2026-12-11).** A worker that does not answer loses the request
+at 5 000 ms (`service_workers::FETCH_DEADLINE`): the browser sends it to the
+network and writes a console line naming the worker's URL. The browser never
+waits for a worker: `FetchInterceptor::start_fetch_event` returns a
+`Receiver<FetchAnswer>` at once, the request is parked, and every wait loop
+(`pump` and `query`) drains the parked requests with one `try_recv` each. A host
+that dropped its sender is a dead worker, so the request goes back at once
+instead of at the deadline. Tests:
+`swiftforge-browser/src/service_workers.rs::tests::a_worker_that_misses_its_deadline_is_a_fallback`,
+`a_dead_worker_gives_the_request_back_at_once`,
+`swiftforge-renderer/tests/service_worker_fetch.rs::a_worker_that_never_answers_gives_the_request_back_to_the_network`,
+`the_browser_does_not_wait_for_a_worker_that_never_answers` (the slowest pump
+stays under 400 ms while the worker is silent for a third of a second, and the
+request is still the worker's). The `FetchEvent` verbs still land with the host,
+because a message needs a process to carry it. `swiftforge-browser/src/lib.rs` gave 207 lines to `host.rs` (the
 renderer process) and its service worker state to `service_workers.rs` on the
 same day.
 

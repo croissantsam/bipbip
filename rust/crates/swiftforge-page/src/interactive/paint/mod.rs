@@ -181,7 +181,7 @@ impl InteractivePage {
                     clip.rect.y *= scale;
                     clip.rect.width *= scale;
                     clip.rect.height *= scale;
-                    clip.radius *= scale;
+                    clip.corners = clip.corners.scaled(scale);
                 }
             }
         }
@@ -454,7 +454,7 @@ impl InteractivePage {
             let clip = match r.clip {
                 Some(c) => format!(
                     "[{},{},{},{},{}]",
-                    c.rect.x, c.rect.y, c.rect.width, c.rect.height, c.radius
+                    c.rect.x, c.rect.y, c.rect.width, c.rect.height, c.corners.max()
                 ),
                 None => "null".to_string(),
             };

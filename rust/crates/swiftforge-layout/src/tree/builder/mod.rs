@@ -226,6 +226,7 @@ impl<'a> Builder<'a> {
         layout.font = metrics.font.clone();
         layout.color = metrics.color;
         layout.background = metrics.background;
+        layout.filter_blur = metrics.filter_blur;
         layout.background_gradients = metrics.background_gradients.clone();
         layout.border_colors = metrics.edges.border_colors;
         layout.border_styles = metrics.edges.border_styles;

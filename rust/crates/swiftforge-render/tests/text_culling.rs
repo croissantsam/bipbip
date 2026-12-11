@@ -34,7 +34,7 @@ fn clip(x: f32, y: f32, width: f32, height: f32) -> Clip {
             width,
             height,
         },
-        radius: 0.0,
+        corners: swiftforge_display::Corners::uniform(0.0),
     }
 }
 

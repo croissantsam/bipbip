@@ -333,6 +333,60 @@ worker, et pas de processus par worker. Vérifié :
 `cargo test -p swiftforge-webapi --test worker --test websocket` → 11 verts
 (8 worker, 3 websocket).
 
+## Worker : quatres capacités de plus (2026-12-11)
+
+- **`SharedArrayBuffer` partagé pour de vrai.** Le message transporte
+  l'`Arc<SharedBuffer>` et non une copie : les deux realms écrivent une seule
+  mémoire. Le worker hérite de l'isolation du document, donc le constructeur
+  existe des deux côtés ou d'aucun. Test :
+  `worker.rs::a_shared_buffer_is_shared_between_the_page_and_its_worker` — la
+  page lit les 1000 `Atomics.add` du worker. Limite : une vue typée sur un buffer
+  partagé est refusée dans un message ; il faut envoyer le buffer.
+- **`fetch` dans le worker.** La requête tourne sur le fil du worker ; la
+  promesse se règle avant la fin du gestionnaire, car le worker n'a qu'une file
+  de tâches. La réponse porte `ok`, `status`, `statusText`, `url`, `text()` et
+  `json()` (ce dernier parse avec le `JSON.parse` du worker). Test :
+  `a_worker_fetches_a_url`. Limites : pas d'`AbortController`, pas de flux, pas
+  d'en-têtes, et le contrôle CSP et CORS de la page ne s'applique pas.
+- **Worker module.** `new Worker(url, { type: 'module' })` exécute le script
+  comme un module et résout ses `import` sur le réseau, avec un transport créé
+  dans le fil. `importScripts` y lève une `TypeError`, comme la spec le demande.
+  Tout autre `type` lève une `TypeError`. Test :
+  `a_module_worker_imports_another_module`.
+- **Une erreur de gestionnaire ne tue plus le worker.** `ToPage::Uncaught`
+  remonte un événement `error` à la page et le worker garde la main : le message
+  suivant arrive. Seul l'échec du script (chargement, parse, démarrage) termine
+  le worker. Test : `a_message_handler_that_throws_does_not_stop_the_worker`.
+
+Limites restantes, écrites : worker partagé, worker imbriqué, worklets, vue
+partagée dans un message, `fetch` sans flux, processus par worker. Vérifié :
+`cargo test -p swiftforge-webapi --test worker` → 12 verts.
+
+## Worker : `fetch` sous la politique de la page (2026-12-11)
+
+Le `fetch` du worker ne contourne plus CORS ni la CSP. Il vit dans
+`swiftforge-webapi/src/worker_fetch.rs` et appelle les mêmes décisions que le
+`fetch` de la page (`context/install/fetch_policy.rs`) :
+
+- contenu mixte refusé pour un document https ;
+- `connect-src` refuse la destination **avant** que la requête parte ;
+- préflight pour une méthode non simple ou un en-tête non safelisted d'une autre
+  origine ;
+- `Access-Control-Allow-Origin` exigé pour lire une réponse d'une autre origine.
+
+Un refus est une promesse rejetée qui nomme la raison (`blocked by CORS`,
+`blocked by connect-src`, `blocked by mixed content`) : le corps n'arrive jamais
+dans le worker. La politique ne peut pas être empruntée depuis un autre fil, donc
+`FetchPolicy` est un instantané (origine, `connect-src`, URL du document) pris au
+démarrage du worker ; il ne porte aucune poignée vers la page.
+
+Tests : `worker.rs::a_worker_fetch_follows_the_same_cors_policy_as_the_page` (une
+origine sans en-tête est refusée et son corps ne passe pas ; la même requête vers
+un serveur qui envoie `*` se lit) et
+`a_worker_fetch_obeys_the_page_connect_src` (destination refusée et zéro connexion
+acceptée par le serveur). Vérifié :
+`cargo test -p swiftforge-webapi --test worker` → 14 verts.
+
 ## Étape 3 de la parité : `object-fit` et polices web (2026-12-11)
 
 Deux éléments de l'étape 3, chacun avec son test écrit avant le code.
@@ -372,3 +426,63 @@ Vérifié : `cargo test -p swiftforge-css -p swiftforge-text -p swiftforge-layou
 --no-fail-fast` → vert ; `cargo test -p swiftforge-page --test webfonts --test
 object_fit --test images --test text_metrics --test inline_runs --no-fail-fast`
 → 21 verts.
+
+## Étape 3 : rayons par coin et elliptiques (2026-12-11)
+
+`border-radius` prend maintenant une à quatre valeurs, un `/` pour les rayons
+verticaux (`50px / 20px` fait une ellipse), `px`/`em`/`%` et les quatre
+longhands. Un pourcentage se mesure sur la boîte elle-même, donc il attend la
+taille finale : `resolve_corners` le résout dans
+`swiftforge-layout/src/tree/builder/finish.rs`, puis applique la règle CSS qui
+réduit tous les rayons d'un même facteur quand deux rayons d'un côté dépassent
+ce côté (`Corners::fit`, `swiftforge-layout/src/geometry.rs`).
+
+Le fond et la bordure peignent chaque coin séparément, rond ou elliptique :
+`corners_coverage` et `inside_corners` remplacent le rayon unique dans
+`swiftforge-render/src/software/geom.rs`, et la bordure retire à chaque coin
+intérieur ses propres épaisseurs (`Corners::inset`). Les opérations de peinture
+portent `Corners` au lieu d'un `f32` (`swiftforge-display/src/builder.rs`).
+
+Tests : `swiftforge-page/tests/border_radii.rs::a_mixed_radius_rounds_only_the_corners_it_names`,
+`an_elliptical_radius_rounds_both_axes`,
+`a_mixed_radius_border_rings_only_its_rounded_corner`.
+
+Limites écrites : le clip d'`overflow`, un dégradé de fond, une ombre et le
+motif d'une bordure pointillée prennent encore le plus grand rayon
+(`LayoutBox::border_radius`) ; `rem` et `calc()` ne sont pas lus.
+
+Vérifié : `cargo test -p swiftforge-layout -p swiftforge-display --no-fail-fast`
+→ vert ; `cargo test -p swiftforge-page --test border_radii … --no-fail-fast`
+(six suites de bordure, ombre, contour, clip, image, dégât, échelle) → 52 verts.
+
+## Le clip d'`overflow` suit les rayons par coin (2026-12-11)
+
+`Clip` porte maintenant `Corners` au lieu d'un `f32` : le clip d'une boîte
+`overflow: hidden` découpe la même ellipse que son fond. `Clip::radius()` donne
+le plus grand rayon aux hôtes qui ne savent peindre qu'un cercle (le texte de la
+coquille, sérialisé en `[x,y,w,h,rayon]`).
+
+- `clipped` dans `swiftforge-display/src/builder.rs` garde le coin le plus
+  interne, coin par coin : une boîte ronde dans une boîte carrée reste ronde,
+  et un rayon mixte garde ses quatre coins.
+- Le rasteriseur lit `corners_coverage` pour le clip
+  (`swiftforge-render/src/software.rs`, `fill.rs`), y compris le chemin d'un
+  dégradé qui compose son propre clip.
+- Le clip d'une image `object-fit` perd la bordure et le padding de chaque
+  coin (`image_clip`, `swiftforge-page/src/interactive/images.rs`).
+- Un rayon plus grand que la boîte est réduit par `Corners::fit` dans
+  `corners_coverage` : le test oracle
+  `rounded_fill.rs::the_radius_is_clamped_to_half_the_shorter_side` a attrapé
+  ce cas pendant la relecture.
+
+Test : `swiftforge-page/tests/border_radii.rs::an_overflow_clip_cuts_the_same_ellipse_as_the_box`.
+
+Limites : le texte que la coquille peint par-dessus l'image de page garde un
+clip circulaire (le plus grand rayon) ; le masque oracle utilise aussi le plus
+grand rayon.
+
+Vérifié : `cargo test -p swiftforge-oracle -p swiftforge-render -p
+swiftforge-display --no-fail-fast` → vert ; `cargo test -p swiftforge-page
+--test border_radii --test rounded_clip --test rounded_background --test
+rounded_border --test overflow_hidden --test images --test object_fit --test
+device_scale --test damage --no-fail-fast` → 38 verts.

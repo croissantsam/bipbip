@@ -171,7 +171,7 @@ mod damage_tests {
             paint: Paint::FillRect {
                 rect,
                 color: colour,
-                border_radius: 0.0,
+                corners: Default::default(),
                 opacity: 1.0,
             },
         }

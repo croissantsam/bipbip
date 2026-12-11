@@ -89,6 +89,21 @@ impl Corners {
         }
     }
 
+    /// Every radius multiplied by one factor: a device-pixel scale, or the
+    /// factor CSS applies when two radii on a side overrun it.
+    pub fn scaled(&self, factor: f32) -> Self {
+        let scale = |c: Corner| Corner {
+            x: c.x * factor,
+            y: c.y * factor,
+        };
+        Corners {
+            tl: scale(self.tl),
+            tr: scale(self.tr),
+            br: scale(self.br),
+            bl: scale(self.bl),
+        }
+    }
+
     /// The corner radii of the padding box, given the four border widths: each
     /// corner loses the borders that meet it on its own axes.
     pub fn inset(&self, top: f32, right: f32, bottom: f32, left: f32) -> Self {

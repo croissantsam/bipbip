@@ -161,13 +161,13 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
             Paint::FillRect {
                 rect: a,
                 color: c1,
-                border_radius: r1,
+                corners: r1,
                 opacity: o1,
             },
             Paint::FillRect {
                 rect: b,
                 color: c2,
-                border_radius: r2,
+                corners: r2,
                 opacity: o2,
             },
         ) if c1 == c2
@@ -183,13 +183,13 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
             Paint::Gradient {
                 rect: a,
                 gradient: g1,
-                border_radius: r1,
+                corners: r1,
                 opacity: o1,
             },
             Paint::Gradient {
                 rect: b,
                 gradient: g2,
-                border_radius: r2,
+                corners: r2,
                 opacity: o2,
             },
         ) if g1 == g2
@@ -205,7 +205,7 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
             Paint::BorderRect {
                 rect: a,
                 colors: c1,
-                border_radius: r1,
+                corners: r1,
                 top: t1,
                 right: ri1,
                 bottom: b1,
@@ -216,7 +216,7 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
             Paint::BorderRect {
                 rect: b,
                 colors: c2,
-                border_radius: r2,
+                corners: r2,
                 top: t2,
                 right: ri2,
                 bottom: b2,
@@ -242,7 +242,7 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
             Paint::BoxShadow {
                 rect: a,
                 inset: in1,
-                border_radius: r1,
+                corners: r1,
                 dx: dx1,
                 dy: dy1,
                 blur: bl1,
@@ -253,7 +253,7 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
             Paint::BoxShadow {
                 rect: b,
                 inset: in2,
-                border_radius: r2,
+                corners: r2,
                 dx: dx2,
                 dy: dy2,
                 blur: bl2,

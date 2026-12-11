@@ -45,14 +45,14 @@ fn inset_shadow(list: &DisplayList, node: u32) -> (swiftforge_display::Rect, f32
     for item in &list.items {
         if let Paint::BoxShadow {
             rect,
-            border_radius,
+            corners,
             blur,
             inset: true,
             ..
         } = &item.paint
         {
             if item.node == node {
-                return (*rect, *border_radius, *blur);
+                return (*rect, corners.max(), *blur);
             }
         }
     }

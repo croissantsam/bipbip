@@ -47,7 +47,7 @@ fn half_clipped_ring() -> DisplayList {
         ring_with_alpha(rect(10.0, 10.0, 100.0, 60.0), 16.0, 8.0, INK, 1.0, 0.5),
         Some(Clip {
             rect: rect(10.0, 10.0, 50.0, 60.0),
-            radius: 0.0,
+            corners: swiftforge_display::Corners::uniform(0.0),
         }),
     )
 }
@@ -59,7 +59,7 @@ fn half_clipped_shadow() -> DisplayList {
         translucent_shadow(rect(30.0, 30.0, 40.0, 40.0), 8.0, 4.0, 4.0, 6.0, INK, 0.5),
         Some(Clip {
             rect: rect(0.0, 0.0, 54.0, 100.0),
-            radius: 0.0,
+            corners: swiftforge_display::Corners::uniform(0.0),
         }),
     )
 }
@@ -74,7 +74,7 @@ fn rounded_clipped_ring() -> DisplayList {
         ring_with_alpha(rect(10.0, 10.0, 100.0, 60.0), 0.0, 8.0, INK, 1.0, 0.5),
         Some(Clip {
             rect: rect(10.0, 10.0, 100.0, 60.0),
-            radius: 8.0,
+            corners: swiftforge_display::Corners::uniform(8.0),
         }),
     )
 }
@@ -88,7 +88,7 @@ fn rounded_clipped_shadow() -> DisplayList {
         translucent_shadow(rect(30.0, 30.0, 40.0, 40.0), 0.0, 4.0, 4.0, 6.0, INK, 0.5),
         Some(Clip {
             rect: rect(28.0, 28.0, 52.0, 52.0),
-            radius: 14.0,
+            corners: swiftforge_display::Corners::uniform(14.0),
         }),
     )
 }
@@ -104,7 +104,7 @@ fn corner_cut_rounded_fill() -> DisplayList {
         translucent(rect(10.0, 10.0, 100.0, 100.0), 20.0, INK, 0.5),
         Some(Clip {
             rect: rect(10.0, 10.0, 100.0, 100.0),
-            radius: 22.0,
+            corners: swiftforge_display::Corners::uniform(22.0),
         }),
     )
 }
@@ -121,14 +121,14 @@ fn double_clipped_fills() -> DisplayList {
             paint.clone(),
             Some(Clip {
                 rect: rect(20.0, 20.0, 80.0, 80.0),
-                radius: 20.0,
+                corners: swiftforge_display::Corners::uniform(20.0),
             }),
         ),
         (
             paint,
             Some(Clip {
                 rect: rect(10.0, 10.0, 100.0, 100.0),
-                radius: 20.0,
+                corners: swiftforge_display::Corners::uniform(20.0),
             }),
         ),
     ])
@@ -429,7 +429,7 @@ fn a_translucent_rounded_fill_under_a_clip_that_cuts_its_corner_inks_the_clip_on
         translucent(rect(10.0, 10.0, 100.0, 100.0), 0.0, INK, 0.5),
         Some(Clip {
             rect: rect(10.0, 10.0, 100.0, 100.0),
-            radius: 22.0,
+            corners: swiftforge_display::Corners::uniform(22.0),
         }),
     );
     let shared = Diff::between(&ours(&list, 140, 140), &ours(&square, 140, 140), Budget::EXACT);

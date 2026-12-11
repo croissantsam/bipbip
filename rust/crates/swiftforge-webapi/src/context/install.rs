@@ -8,7 +8,7 @@ mod custom_elements_api;
 mod dom;
 mod dom_parser;
 mod fetch;
-mod fetch_policy;
+pub(crate) mod fetch_policy;
 mod history_api;
 mod isolation;
 mod jquery;
