@@ -38,8 +38,9 @@ The capability matrices are kept in step with the code:
 
 ## Working on the code
 
-Read `AGENTS.md` first: build and test commands, the crate map, the rules a
-change must follow, and the traps. `docs/README.md` indexes the documentation.
+Read `AGENTS.md` first: the rules and the everyday commands. The crate map, the
+testing rules and the workflow are in `docs/engineering/`. `docs/README.md`
+indexes the documentation.
 
 ## Requirements
 

@@ -8,6 +8,21 @@ root has the build commands, the crate map and the rules.
 - `architecture/overview.md` — how the Rust engine, the C ABI and the Swift
   shell fit; threading; status codes. **Start here.**
 
+## Engineering
+
+The working rules. `AGENTS.md` is the short contract; these pages hold the
+procedure.
+
+- `engineering/rust-guidelines.md` — **single source** for the hard file and
+  crate limits, the size targets and the crate-separation rules. Read it before
+  creating, splitting or merging a crate.
+- `engineering/testing.md` — the commands, the "run only what changed" steps,
+  the safety rules and the hand-off report.
+- `engineering/crate-map.md` — where code lives and which family each crate
+  owns. Read it before you look for an owner.
+- `engineering/workflow.md` — how to change something, parallel work,
+  conventions and the definition of done.
+
 ## Standards (capability matrices)
 
 Each row says what the engine does, how it is tested, and what is missing. Read

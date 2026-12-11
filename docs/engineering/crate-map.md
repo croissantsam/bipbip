@@ -1,0 +1,54 @@
+# Repository map
+
+Where code lives, and which family each crate owns. `AGENTS.md` rule 7 says a
+crate holds one family; the row for a crate names it in one line.
+
+| Path | What lives there |
+| --- | --- |
+| `swiftforge-js` | Tree-walking interpreter, value model, builtins, modules, cycle collector, profiler and the bytecode tier. No front end (that is `swiftforge-js-syntax`) and no WebAssembly (that is `swiftforge-wasm`, installed by the host, ADR 0047). Start at `rust/crates/swiftforge-js/src/runtime.rs`. |
+| `swiftforge-js-syntax` | The JavaScript front end: lexer, AST and recursive-descent parser. Reads source, answers a `Program`, holds no value and no host; `swiftforge-js` depends on it (ADR 0053). |
+| `swiftforge-js-regex` | The JavaScript RegExp engine: pattern compile, backtracking match, captures and lookaround. A leaf with no dependency; `swiftforge-js` depends on it (ADR 0053). |
+| `swiftforge-wasm` | WebAssembly decoder, instantiator and interpreter. A host module of the engine, not a second runtime: `swiftforge-wasm/src/lib.rs` installs the global into an `Interpreter`. |
+| `swiftforge-webapi` | The page host layer: DOM bindings, events, timers, event loop, frames, forms, observers. Start at `rust/crates/swiftforge-webapi/src/context.rs` and `rust/crates/swiftforge-webapi/src/dom/`. |
+| `swiftforge-canvas` | HTML canvas 2D and WebGL 1: the surface registry, the JS context objects, paths, text, gradients and the software triangle fill. `rust/crates/swiftforge-canvas/src/lib.rs` holds the surface and the `NodeAccess` contract. |
+| `swiftforge-indexeddb` | The `indexedDB` binding: factory, databases, object stores, indexes, cursors and requests. It takes the origin and a later task from the host through its own `Host` trait (ADR 0048); `swiftforge-webapi` implements it in `src/indexed_db_host.rs`. |
+| `swiftforge-opfs` | `navigator.storage` and the origin private file system: directory/file handles, writables, `estimate`. Takes the origin through its own `Host` trait (ADR 0052). |
+| `swiftforge-cache-storage` | `window.caches` and `Cache`: `open`, `put`, `match`, `keys`, `delete`, and the response objects. Takes the origin, the document URL and a resolved URL through its own `Host` trait (ADR 0052). |
+| `swiftforge-webaudio` | Web Audio: `AudioContext`, the oscillator → gain → analyser graph, `AudioBuffer`, `AudioParam`. Takes the document clock through its own `Host` trait (ADR 0051). |
+| `swiftforge-media` | `<video>` and `<audio>`: element state, transport, `MEDIA_ERR_*`. Takes the clock, a later task, a fetch and an event dispatch through its own `Host` trait (ADR 0051). |
+| `swiftforge-selection` | `Range` and `Selection`: boundary points, the text between them, one selection per document. Takes the documents, the node wrappers and the selection cache through its own `Host` trait (ADR 0051). |
+| `swiftforge-media-codec` | The two containers the engine decodes whole: PCM `WAVE` and MJPEG `AVI`. A leaf crate, shared by `swiftforge-webaudio` and `swiftforge-media`. |
+| `swiftforge-dom` | Arena DOM, node handles, attributes. |
+| `swiftforge-html` | Tokenizer and tree builder. |
+| `swiftforge-css` | Tokenizer/parser, selectors, cascade, media, keyframes. |
+| `swiftforge-layout` | Block/inline/flex/grid/table layout, text wrapping. Start at `rust/crates/swiftforge-layout/src/tree.rs`. |
+| `swiftforge-text` | Shaping/measurement abstraction; platform metrics via ADR 0011. |
+| `swiftforge-display` | Display list (paint order, stacking, clips). |
+| `swiftforge-render` | Software RGBA rasterizer, image cache. |
+| `swiftforge-page` | End-to-end pipeline, interaction, scrolling, navigation. `rust/crates/swiftforge-page/src/interactive.rs` is the main loop; its methods live in `src/interactive/` (policy, scripts, events, frames, paint, images, svg). |
+| `swiftforge-product` | Browser product features built on the page API, not on the pipeline: `zoom`, `find` (find in page), `print` (PDF), `reader`, `devtools` (DOM snapshot). Depends on `swiftforge-page`; nothing in the pipeline may depend on it (ADR 0044). |
+| `swiftforge-net` | `Fetcher` trait, `MockFetcher`, `UreqFetcher`, cookies, cache. |
+| `swiftforge-origin` | Origin/site identity and normalization. |
+| `swiftforge-core` | Browser/Page lifecycle. |
+| `swiftforge-ffi` | C ABI (`sf_*`), C header, status codes. |
+| `swiftforge-ipc` | Browser ↔ renderer protocol, framing, transports. |
+| `swiftforge-browser` | Renderer session: spawn, frames, crash detection, limits. |
+| `swiftforge-renderer` | The renderer process binary. |
+| `swiftforge-oracle` | Differential raster oracle (tiny-skia). |
+| `swiftforge-bench` | Microbenchmarks, Speedometer harness, real-site probes. |
+| `swiftforge-test-support` | Shared capability probes. |
+| `macos/Shell` | AppKit UI: windows, tabs, menus, bookmarks store, engine bridge. |
+| `macos/SwiftForgeAppTests` | Swift unit tests. |
+| `scripts/` | Build, run, fetch fixtures, release smoke. |
+| `fixtures/` | Static HTML/CSS/JS inputs for tests. |
+| `docs/` | Architecture, ADRs, standards matrices, security, plans, performance. See `docs/README.md`. |
+
+**The ADR 0047 debt is paid.** Web Audio, media elements and selection left
+`swiftforge-webapi` the way canvas, IndexedDB, OPFS and Cache Storage did: the
+family declares the few facts it needs as a trait, the bindings implement it,
+and the dependency edge points one way (ADR 0051). Keep it that way. A new web
+API family gets its own crate from the start; if it needs something from the
+host state, it declares that as a trait method instead of taking the object.
+
+Tests live in each crate's `tests/` directory as integration tests; unit tests
+sit next to the code with `#[cfg(test)]`.
