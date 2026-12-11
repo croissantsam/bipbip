@@ -176,10 +176,22 @@ Tests : `contenteditable.rs` (3), `text_control_selection.rs` (2),
 de 2 px sur la hauteur de ligne (le plan disait « quatre pixels ») : une barre
 visible est plus utile qu'un point de test.
 
-Reste ouvert et écrit dans la matrice : sélection de plage dans
-`contenteditable` (et sa synchronisation avec `getSelection()`), IME et
-composition, `beforeinput` annulable, Entrée comme paragraphe, `bold`/`italic`,
-correction orthographique, glisser-déposer, remplissage automatique.
+**Sélection de plage et IME (2026-12-11).** Une sélection dans
+`contenteditable` se construit avec `Shift`+flèche et `Shift`+`Home`/`End`,
+traverse plusieurs nœuds de texte, et une touche ou `Retour arrière` la
+remplace ; chaque boîte de texte couverte peint sa bande. `getSelection()` lit
+cette plage en direct depuis le moteur (accesseurs, pas un instantané). Un IME
+écrit du texte marqué qui se remplace lui-même : `sf_page_composition` le pose
+en `insertCompositionText` avec `isComposing`, et
+`compositionstart`/`compositionupdate`/`compositionend` l'entourent. La coquille
+macOS passe par `NSTextInputClient`, donc la saisie japonaise et chinoise arrive
+par le même chemin. Tests : `contenteditable.rs` (6 pour la plage et la
+composition), `caret.rs::a_contenteditable_range_paints_between_its_carets`.
+
+Reste ouvert et écrit dans la matrice : `beforeinput` annulable, Entrée comme
+paragraphe, `bold`/`italic`/`insertParagraph`, un script qui déplace le caret
+du `contenteditable` via `getSelection()`, correction orthographique,
+glisser-déposer, remplissage automatique.
 
 ## Étape 3 — CSS visible : transitions, webfonts, images
 

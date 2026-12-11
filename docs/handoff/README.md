@@ -899,3 +899,43 @@ Observation en marge : dans le test, un callback qui change un style ou ajoute u
 élément ne se voit pas dans la peinture suivante, et `setTimeout` fait la même
 chose. Le test observe donc l'état de l'élément (`muted`, `volume`) et pas les
 pixels.
+
+## Sélection de plage dans `contenteditable` et composition IME (2026-12-11)
+
+Les deux limites d'édition encore écrites dans `compat.md` sont fermées.
+
+- Le modèle de `swiftforge-webapi::editing` garde maintenant un couple
+  ancre/focus par hôte, pas un caret seul. `Shift`+flèche et `Shift`+`Home`/`End`
+  étendent une plage à travers plusieurs nœuds de texte ; une touche imprimable
+  la remplace, `Retour arrière`/`Suppr` la supprime en une édition. Les
+  événements `beforeinput`/`input` gardent leur ordre.
+  Tests : `shift_arrow_selects_a_range_that_typing_replaces`,
+  `backspace_deletes_a_range_across_two_text_nodes`.
+- `window.getSelection()` lit cette plage en direct : les propriétés de
+  `Selection` sont des accesseurs qui interrogent le host
+  (`Host::editable_selection`), donc une touche qui déplace le caret est visible
+  sans notification. La plage qu'un script pose reste celle qui répond quand
+  aucun hôte éditable n'a le focus.
+- Une composition IME vit dans `editing/composition.rs` : le texte marqué
+  remplace le texte écrit avant (jamais un ajout), avec `compositionstart`,
+  `compositionupdate`, `beforeinput`/`input` (`isComposing=true`) et
+  `compositionend`. Un commit sans composition ouverte est une édition
+  `insertText` ordinaire, que la coquille utilise pour la frappe simple.
+  Tests : `a_composition_replaces_its_marked_text_and_ends_once`,
+  `a_composition_writes_into_a_contenteditable_host`,
+  `text_without_a_composition_is_one_insert_text_edit`.
+- Côté coquille, `PageSurfaceView` implémente `NSTextInputClient` : le texte
+  marqué part en `sf_page_composition` (nouvelle fonction `sf_*`), un commit
+  ferme la composition. `keyDown` garde les touches nommées (Tab, Retour,
+  flèches, Échap) pour le moteur et passe le reste au contexte d'entrée, sauf
+  pendant une composition.
+- La peinture suit : `swiftforge-page` calcule une bande par boîte de texte
+  couverte (`caret.rs::a_contenteditable_range_paints_between_its_carets`) et un
+  clic dans un hôte à plusieurs nœuds de texte place le caret dans le bon nœud.
+
+Limites dites dans la matrice : `beforeinput` non annulable, Entrée n'est pas un
+paragraphe, `execCommand` reste `insertText`, la sélection d'un contrôle texte au
+clavier ne s'étend pas, et un script qui fixe `getSelection()` ne déplace pas le
+caret du `contenteditable`. La saisie réelle par un IME (japonais ou chinois)
+n'a pas été essayée dans l'app : le chemin moteur et la compilation de la
+coquille sont vérifiés, pas une frappe dans une fenêtre.

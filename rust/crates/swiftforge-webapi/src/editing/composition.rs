@@ -130,15 +130,24 @@ pub fn compose(
         }
     };
 
-    let changed = session.as_ref().map(|s| s.text != text).unwrap_or(!text.is_empty());
+    let changed = session.as_ref().map(|s| s.text != text).unwrap_or(true);
     let mut next_end = end;
-    if changed && !text.is_empty() {
-        fire_fields(dispatch, "compositionupdate", &[("data", text)]);
+    if changed {
+        // An empty update cancels the composition: the marked text goes too,
+        // as a browser removes it.
+        let input_type = if text.is_empty() {
+            "deleteCompositionText"
+        } else {
+            "insertCompositionText"
+        };
+        if !text.is_empty() {
+            fire_fields(dispatch, "compositionupdate", &[("data", text)]);
+        }
         fire_fields(
             dispatch,
             "beforeinput",
             &[
-                ("inputType", "insertCompositionText"),
+                ("inputType", input_type),
                 ("data", text),
                 ("isComposing", "true"),
             ],
@@ -148,21 +157,25 @@ pub fn compose(
             dispatch,
             "input",
             &[
-                ("inputType", "insertCompositionText"),
+                ("inputType", input_type),
                 ("data", text),
                 ("isComposing", "true"),
             ],
         );
-        composing_map(|map| {
-            map.insert(
-                (doc_key, node),
-                Composing {
-                    start,
-                    end: next_end,
-                    text: text.to_string(),
-                },
-            );
-        });
+        if text.is_empty() {
+            composing_map(|map| map.remove(&(doc_key, node)));
+        } else {
+            composing_map(|map| {
+                map.insert(
+                    (doc_key, node),
+                    Composing {
+                        start,
+                        end: next_end,
+                        text: text.to_string(),
+                    },
+                );
+            });
+        }
     }
 
     if commit {

@@ -26,6 +26,20 @@ final class ShellInputTests: XCTestCase {
         )
     }
 
+    func testShiftArrowsExtendASelectionAndTextIsNotNamed() {
+        // Shift+arrow is the engine's name for extending a selection; a plain
+        // printable key is not a named key, so an IME can compose it.
+        XCTAssertEqual(
+            ShellInput.namedKey(keyCode: 123, shift: true),
+            "Shift+ArrowLeft"
+        )
+        XCTAssertEqual(
+            ShellInput.namedKey(keyCode: 124, shift: true),
+            "Shift+ArrowRight"
+        )
+        XCTAssertNil(ShellInput.namedKey(keyCode: 0))
+    }
+
     func testControlCharactersAreNotTyped() {
         XCTAssertNil(ShellInput.engineKey(keyCode: 0, characters: "\u{7f}"))
         XCTAssertNil(ShellInput.engineKey(keyCode: 0, characters: nil))

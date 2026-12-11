@@ -45,8 +45,8 @@ pub(crate) fn exit_method(ctx: &WebContext, doc_key: usize) -> Value {
     let dom = ctx.dom_handle().doc(doc_key);
     Value::Function(Rc::new(Function::Native(Box::new(
         move |it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
-            if let Some(held) = held_in(&media) {
-                swiftforge_media::transport(&dom, held, "pip-exit", 0.0);
+            if let Some(held) = media.iter().find(|m| m.picture_in_picture) {
+                swiftforge_media::transport(&dom, held.node, "pip-exit", 0.0);
             }
             let promise = it.new_promise();
             it.resolve_promise(promise.clone(), Value::Undefined)?;
@@ -55,8 +55,3 @@ pub(crate) fn exit_method(ctx: &WebContext, doc_key: usize) -> Value {
     ))))
 }
 
-/// The element the caller read before the method ran: the request it answers is
-/// the state at that instant, as the document reported it.
-fn held_in(media: &[crate::context::MediaElement]) -> Option<NodeId> {
-    media.iter().find(|m| m.picture_in_picture).map(|m| m.node)
-}

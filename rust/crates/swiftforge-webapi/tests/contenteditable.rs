@@ -228,6 +228,35 @@ fn a_composition_writes_into_a_contenteditable_host() {
 }
 
 #[test]
+fn an_empty_update_cancels_the_composition_and_removes_its_text() {
+    let (ctx, mut interp) = setup("<div id='e' contenteditable>ab</div>");
+    let (root, text) = host(&ctx, "e");
+    swiftforge_webapi::editing::place_caret(0, root, text, 1);
+    let mut dispatch = |event: &str, fields: &[(&str, &str)]| {
+        EventLoop::dispatch_with(&mut interp, &ctx, root, event, fields);
+    };
+    assert!(swiftforge_webapi::editing::compose(
+        &ctx.state.dom,
+        0,
+        root,
+        "k",
+        false,
+        &mut dispatch
+    ));
+    // The method cancels its candidate: the marked text goes, nothing stays.
+    assert!(swiftforge_webapi::editing::compose(
+        &ctx.state.dom,
+        0,
+        root,
+        "",
+        true,
+        &mut dispatch
+    ));
+    let d = ctx.state.dom.borrow();
+    assert_eq!(d.text_content(root), "ab", "a cancelled composition leaves no text");
+}
+
+#[test]
 fn text_without_a_composition_is_one_insert_text_edit() {
     let (ctx, mut interp) = setup("<input id='i' value='ab'>");
     let node = {
