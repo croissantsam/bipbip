@@ -478,8 +478,8 @@ cargo build --release -p swiftforge-renderer --features mimalloc --target aarch6
 ```
 
 That crate and `scripts/build-app.sh` belong to the renderer's owner, so the
-change is requested in `HANDOFF.md` rather than applied from this chantier. The
-engine keeps its allocator-free default: `swiftforge-js`'s `mimalloc` feature is
+change is requested in `docs/handoff/README.md` rather than applied from this
+chantier. The engine keeps its allocator-free default: `swiftforge-js`'s `mimalloc` feature is
 opt-in and only the probe turns it on.
 
 ## Pause

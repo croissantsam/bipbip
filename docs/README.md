@@ -81,11 +81,15 @@ first.
   ownership, waves) plus one file per stream, so several can work at once
   without touching the same file.
 
+## History
+
+- `handoff/README.md` — append-only work log: the newest day, plus the index of
+  the archived days. French, one section per agent, never edited.
+
 ## Ground truth outside `docs/`
 
 - `README.md` — requirements, build, run, environment variables.
 - `AGENTS.md` — the working contract for agents.
-- `HANDOFF.md` — append-only work log. Search it; do not read it end to end.
 - `instruction (3).md` — the original project brief and goals.
 
 ## Updating docs

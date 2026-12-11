@@ -108,7 +108,7 @@ Every test command, the test knobs and the "run only what changed" rules are in
 | Croissant (React 19) status | `STREAMING_HYDRATION_STATUS.md` |
 | Build and run, environment variables | `README.md` |
 | The original brief and goals | `instruction (3).md` |
-| Recent work log | `HANDOFF.md` |
+| Recent work log | `docs/handoff/README.md` |
 
 `docs/README.md` is the index of every page. The definition of done is in
 `docs/engineering/workflow.md`.

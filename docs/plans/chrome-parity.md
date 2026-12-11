@@ -525,7 +525,7 @@ Aucune de ces portes n'est franchie par une impression. Chacune a une commande.
 - Le découpage par agent pour les étapes 8 à 15 est dans `agents/README.md`
   (une brief par flux, propriété des fichiers, vagues de départ).
 - Une étape commencée met à jour la ligne de la matrice le même jour.
-- Une étape finie ajoute une ligne à `HANDOFF.md` (log en français, append-only)
-  avec le test qui la prouve.
+- Une étape finie ajoute une ligne à `docs/handoff/README.md` (log en français,
+  append-only) avec le test qui la prouve.
 - Une étape abandonnée reste dans ce plan avec sa raison, plutôt que d'être
   effacée : un manque écrit vaut mieux qu'un manque oublié.

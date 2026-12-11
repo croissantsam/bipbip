@@ -1,7 +1,7 @@
 # Streaming Hydration — Status Summary
 
 > Snapshot of the work finished 2026-12-02. Later engine work is in
-> `HANDOFF.md` and `docs/performance/speedometer-run.md`.
+> `docs/handoff/README.md` and `docs/performance/speedometer-run.md`.
 
 ## TL;DR
 
