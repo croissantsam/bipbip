@@ -5,8 +5,11 @@ Status: accepted (2026-12-11). Implemented: the engine half of slice 1 in
 encoder, render pass, clear and triangles through the shared rasterizer;
 `swiftforge-webgpu/tests/paint.rs` and `tests/wgsl.rs`). Not implemented:
 `navigator.gpu`, the two Promises and `getContext("webgpu")`, so no page can
-reach it and both matrices still list WebGPU as absent. Next: that JS
-boundary, then `createBuffer`/`writeBuffer` and `queue.submit` in the pass.
+reach it and both matrices still list WebGPU as absent. The crate numbers
+every object (`BufferId`, `PipelineId`, `TextureId`, `ViewId`, `EncoderId`,
+`PassId`, `CommandBufferId`), so a pass survives the separate calls a page
+makes, and it paints at `submit`, not at `end`: a recorded pass that is
+never submitted changes no pixel (`tests/paint.rs::recording_a_pass_changes_no_pixel_until_the_submit`). Next: the JS boundary.
 
 ## Context
 
