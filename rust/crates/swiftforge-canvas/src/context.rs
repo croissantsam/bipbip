@@ -13,6 +13,7 @@ use crate::*;
 
 mod draw_image;
 mod gradients;
+mod pattern_calls;
 mod paths;
 mod pixels;
 mod text_calls;
@@ -49,10 +50,14 @@ pub fn context_2d(
             &mut o,
             surface.clone(),
             state.clone(),
-            draw_image::Sources { canvases, nodes },
+            draw_image::Sources {
+                canvases: canvases.clone(),
+                nodes: nodes.clone(),
+            },
         );
         text_calls::install(&mut o, surface, state.clone());
         gradients::install(&mut o);
+        pattern_calls::install(&mut o, draw_image::Sources { canvases, nodes });
     }
 
     value
