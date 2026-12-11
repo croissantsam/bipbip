@@ -12,12 +12,14 @@ use std::rc::Rc;
 
 use swiftforge_dom::NodeId;
 use swiftforge_js::{Function, Interpreter, Value};
-use swiftforge_media_codec::avi::{self, Avi};
-use swiftforge_media_codec::mp4::{self, Codec, VideoTrack};
+use swiftforge_media_codec::avi;
+use swiftforge_media_codec::mp4;
 use swiftforge_media_codec::wav;
 use swiftforge_media_codec::webm;
-use swiftforge_video_decode::{Decoder, Frame};
 
+use crate::data_url::data_url_bytes;
+use crate::play_types::can_play;
+use crate::source::{self, Source, StreamSource};
 use crate::{host, HostRef, SharedDom};
 
 /// How long one `timeupdate` lasts, in virtual milliseconds.
@@ -26,34 +28,6 @@ const TIMEUPDATE_MS: f64 = 250.0;
 /// `MediaError` codes, as the spec numbers them.
 const ERR_DECODE: u16 = 3;
 const ERR_SRC_NOT_SUPPORTED: u16 = 4;
-
-/// The decoded source of an element.
-enum Source {
-    /// No source yet, or a source that failed (`error` says which).
-    None,
-    /// An MJPEG AVI: its frames, in order.
-    Video { avi: Avi, duration: f64 },
-    /// PCM audio: how long it runs.
-    Audio { duration: f64 },
-    /// A coded video track (MP4, WebM or Matroska) the platform decoder takes.
-    /// The file's bytes stay here because a sample is decoded when the playhead
-    /// reaches it, not when the source loads.
-    Coded {
-        track: VideoTrack,
-        /// `None` when the platform decoder would not start: the metadata is
-        /// there, the picture is not (the shell's player draws it, ADR 0066).
-        decoder: Option<Decoder>,
-        data: Vec<u8>,
-        /// The picture in hand: which sample it is, and the picture itself.
-        frame: Option<(usize, Frame)>,
-        /// The last sample the decoder has already seen, so playing forward
-        /// decodes each sample once instead of from the key frame every time.
-        decoded_upto: Option<usize>,
-        /// Bumped every time a different picture is decoded, so the page's
-        /// damage diff sees the new pixels.
-        version: u64,
-    },
-}
 
 /// One element's state.
 struct Element {
@@ -76,6 +50,8 @@ struct Element {
     /// The MediaSource generation the source was read at, when `src` is an
     /// object URL: a later append bumps it, and the element reloads (MSE).
     source_generation: Option<u64>,
+    /// The page's `srcObject` value, so a read answers the object it set.
+    src_object: Option<Value>,
     /// `requestVideoFrameCallback` callbacks waiting for a picture: the handle
     /// the page gets back, the callback, and the element it is called on.
     frame_callbacks: Vec<FrameCallback>,
@@ -116,6 +92,7 @@ impl Element {
             error: None,
             tried: false,
             source_generation: None,
+            src_object: None,
             frame_callbacks: Vec::new(),
             next_frame_callback: 1,
             picture_in_picture: false,
@@ -125,12 +102,7 @@ impl Element {
     }
 
     fn duration(&self) -> f64 {
-        match &self.source {
-            Source::Video { duration, .. } => *duration,
-            Source::Audio { duration, .. } => *duration,
-            Source::Coded { track, .. } => track.duration,
-            Source::None => 0.0,
-        }
+        self.source.duration()
     }
 
     /// The playhead, from the clock when playing. A playhead at the end stops
@@ -156,91 +128,10 @@ impl Element {
         t
     }
 
-    /// `HAVE_NOTHING` until a source loads, then `HAVE_ENOUGH_DATA`. A failed
-    /// source stays at 0: it has no data, only an `error`. A video whose decoder
-    /// could not start has its container's metadata and no picture, which is
-    /// `HAVE_METADATA` (ADR 0066: the shell plays that one).
+    /// The source's own answer: `HAVE_NOTHING` with no source, metadata for a
+    /// container whose decoder would not start, and data for the rest.
     fn ready_state(&self) -> f64 {
-        match &self.source {
-            Source::None => 0.0,
-            Source::Coded { decoder: None, .. } => 1.0,
-            _ => 4.0,
-        }
-    }
-}
-
-/// The codec a `codecs=` parameter names, when this engine knows it.
-fn codec_of(token: &str) -> Option<Codec> {
-    let token = token.trim().trim_matches('"').to_ascii_lowercase();
-    if token.starts_with("avc1") || token.starts_with("avc3") {
-        Some(Codec::H264)
-    } else if token.starts_with("hvc1") || token.starts_with("hev1") {
-        Some(Codec::Hevc)
-    } else if token == "vp8" || token.starts_with("vp08") {
-        Some(Codec::Vp8)
-    } else if token.starts_with("vp09") || token.starts_with("vp9") {
-        Some(Codec::Vp9)
-    } else if token.starts_with("av01") {
-        Some(Codec::Av1)
-    } else {
-        None
-    }
-}
-
-/// Which source a `canPlayType` answer reports for `kind` (`video`/`audio`).
-///
-/// "probably" means the container and the codec are both real on this machine:
-/// the answer asks the decoder, so a build without one answers "" instead of
-/// promising a picture it cannot show.
-fn can_play(tag: &str, kind: &str) -> &'static str {
-    let mut parts = kind.split(';');
-    let mime = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-    let codecs = parts
-        .find_map(|p| p.trim().strip_prefix("codecs="));
-    match (tag, mime.as_str()) {
-        ("video", "video/x-msvideo") | ("video", "video/avi") => "probably",
-        ("audio", "audio/wav") | ("audio", "audio/x-wav") | ("audio", "audio/wave") => "probably",
-        // An MP4 this engine can demux: a codec parameter it cannot decode is a
-        // "", and a bare `video/mp4` is a "maybe" because the codec is unknown
-        // until the file arrives.
-        ("video", "video/mp4") => match codecs {
-            Some(list) => {
-                let supported = list
-                    .split(',')
-                    .filter_map(codec_of)
-                    .any(swiftforge_video_decode::is_supported);
-                if supported {
-                    "probably"
-                } else {
-                    ""
-                }
-            }
-            None => "maybe",
-        },
-        // The demuxer reads WebM and Matroska, so the container is real. The
-        // engine decodes H.264, HEVC and AV1 from it; VP8 and VP9 carry no
-        // configuration record, so the engine's own decoder cannot start and
-        // the answer stays "maybe" (the shell's platform player may show it).
-        ("video", "video/webm") | ("video", "video/x-matroska") | ("video", "video/mkv") => {
-            match codecs {
-                Some(list) => {
-                    let named: Vec<Codec> = list.split(',').filter_map(codec_of).collect();
-                    let tokens = list.split(',').filter(|t| !t.trim().is_empty()).count();
-                    if named.is_empty() || named.len() != tokens {
-                        ""
-                    } else if named.iter().all(|c| {
-                        matches!(c, Codec::H264 | Codec::Hevc | Codec::Av1)
-                            && swiftforge_video_decode::is_supported(*c)
-                    }) {
-                        "probably"
-                    } else {
-                        "maybe"
-                    }
-                }
-                None => "maybe",
-            }
-        }
-        _ => "",
+        self.source.ready_state()
     }
 }
 
@@ -273,56 +164,6 @@ fn media_tag(tag: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// Standard base64 with optional padding, and percent escapes: the two ways a
-/// `data:` URL carries bytes without a network.
-fn data_url_bytes(src: &str) -> Option<Vec<u8>> {
-    let rest = src.strip_prefix("data:")?;
-    let (meta, payload) = rest.split_once(',')?;
-    if !meta.contains(";base64") {
-        return Some(percent_decode(payload));
-    }
-    let mut out = Vec::with_capacity(payload.len() * 3 / 4);
-    let mut acc = 0u32;
-    let mut bits = 0u32;
-    for c in payload.bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' | b'\n' | b'\r' | b' ' => continue,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
-    }
-    Some(out)
-}
-
-fn percent_decode(text: &str) -> Vec<u8> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == b'%' && at + 2 < bytes.len() {
-            let hex = |b: u8| (b as char).to_digit(16);
-            if let (Some(h), Some(l)) = (hex(bytes[at + 1]), hex(bytes[at + 2])) {
-                out.push((h * 16 + l) as u8);
-                at += 3;
-                continue;
-            }
-        }
-        out.push(bytes[at]);
-        at += 1;
-    }
-    out
-}
-
 /// Fetch the bytes `src` names: a `data:` URL decoded here, or the host's own
 /// fetch, which resolves the URL against the document and applies its policy.
 fn fetch_bytes(host: &HostRef, src: &str) -> Result<Vec<u8>, String> {
@@ -341,6 +182,11 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
         return;
     }
     let el = element_for(dom, node);
+    // A `srcObject` stream is the source: its pictures change, its URL does
+    // not, and the `src` attribute does not take over until the page clears it.
+    if matches!(&el.borrow().source, Source::Stream { .. }) {
+        return;
+    }
     let src = {
         let d = dom.borrow();
         d.node(node)
@@ -426,9 +272,9 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
             })
             .ok_or_else(|| "the AVI is not an MJPEG stream this engine decodes".to_string())
     } else if mp4::is_mp4(&bytes) {
-        load_mp4(bytes)
+        source::load_mp4(bytes)
     } else if webm::is_webm(&bytes) {
-        load_webm(bytes)
+        source::load_webm(bytes)
     } else {
         Err("the source is not a container this engine decodes".to_string())
     };
@@ -450,118 +296,6 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
     // them: a handler that reads `duration` in `loadedmetadata` sees the value.
     queue_event(dom, node, "loadstart", 0.0);
     queue_event(dom, node, "loadedmetadata", 0.0);
-}
-
-/// Load the video track of an MP4. The bytes stay with the element: a sample is
-/// decoded when the playhead reaches it.
-fn load_mp4(bytes: Vec<u8>) -> Result<Source, String> {
-    let track = mp4::video_track(&bytes)
-        .ok_or_else(|| "the MP4 carries no video track this engine reads".to_string())?;
-    if !swiftforge_video_decode::is_supported(track.codec) {
-        return Err(format!(
-            "{} video is not decodable on this machine",
-            track.codec.name()
-        ));
-    }
-    // The decoder is only for the picture. A confined renderer cannot start the
-    // codec service, and the shell's player draws that picture instead (ADR
-    // 0066), so a decoder that refuses leaves the metadata and no error.
-    let decoder = Decoder::new(&track).ok();
-    Ok(Source::Coded {
-        track,
-        decoder,
-        data: bytes,
-        frame: None,
-        decoded_upto: None,
-        version: 0,
-    })
-}
-
-/// Load the video track of a WebM or Matroska file.
-///
-/// The container is read for every track this crate names. The picture needs a
-/// decoder and the configuration record it takes: H.264 and HEVC carry theirs
-/// in `CodecPrivate` (the same `avcC`/`hvcC` an MP4 has), AV1 its `av1C`. VP8
-/// and VP9 carry none, so the decoder stays absent while the metadata, the
-/// duration and the samples are real; the shell's platform player shows the
-/// picture (ADR 0066).
-fn load_webm(bytes: Vec<u8>) -> Result<Source, String> {
-    let track = webm::video_track(&bytes)
-        .ok_or_else(|| "the file has no WebM/Matroska video track this engine reads".to_string())?;
-    if !swiftforge_video_decode::is_supported(track.codec)
-        && !matches!(track.codec, Codec::Vp8 | Codec::Vp9)
-    {
-        return Err(format!(
-            "{} video is not decodable on this machine",
-            track.codec.name()
-        ));
-    }
-    let decoder = if track.config.is_empty() {
-        None
-    } else {
-        Decoder::new(&track).ok()
-    };
-    Ok(Source::Coded {
-        track,
-        decoder,
-        data: bytes,
-        frame: None,
-        decoded_upto: None,
-        version: 0,
-    })
-}
-
-/// The picture the element shows at `seconds`, decoding what is missing.
-///
-/// Playing forward decodes only the samples between the picture in hand and the
-/// target. A seek backwards resets the decoder, because the pictures in hand
-/// refer to frames it no longer has.
-fn picture_at(el: &Rc<RefCell<Element>>, seconds: f64) -> Option<(u64, u32, u32, Vec<u8>)> {
-    let mut e = el.borrow_mut();
-    let Source::Coded {
-        track,
-        decoder,
-        data,
-        frame,
-        decoded_upto,
-        version,
-    } = &mut e.source
-    else {
-        return None;
-    };
-    // No decoder, no picture: the container was read, the frames were not.
-    let decoder = decoder.as_mut()?;
-    let target = track.sample_at(seconds)?;
-    if let Some((index, have)) = frame.as_ref() {
-        if *index == target {
-            return Some((*version, have.width, have.height, have.rgba.clone()));
-        }
-    }
-    // Continue from the picture in hand, or restart at the key frame before the
-    // target: a picture refers to the ones decoded before it.
-    let from = match decoded_upto {
-        Some(seen) if *seen < target && frame.is_some() => *seen + 1,
-        _ => {
-            decoder.reset();
-            *decoded_upto = None;
-            track.key_before(target)?
-        }
-    };
-    let mut decoded = frame.as_ref().map(|(_, picture)| picture.clone());
-    for i in from..=target {
-        let bytes = track.sample_bytes(data, i)?;
-        match decoder.decode(bytes) {
-            Ok(Some(picture)) => decoded = Some(picture),
-            Ok(None) => {}
-            Err(_) => break,
-        }
-        *decoded_upto = Some(i);
-    }
-    let picture = decoded?;
-    *version += 1;
-    let answer = (*version, picture.width, picture.height, picture.rgba.clone());
-    *frame = Some((target, picture));
-    Some(answer)
 }
 
 /// Schedule one media event on `node`, `delay_ms` of virtual time from now.
@@ -685,6 +419,7 @@ pub fn is_media_key(key: &str) -> bool {
             | "error"
             | "videoWidth"
             | "videoHeight"
+            | "srcObject"
             | "play"
             | "pause"
             | "load"
@@ -927,12 +662,13 @@ pub fn element_property(
         }
         "videoWidth" => {
             ensure_loaded(dom, node);
-            Some(Value::Number(f64::from(decode_size(&el).0)))
+            Some(Value::Number(f64::from(el.borrow().source.decode_size().0)))
         }
         "videoHeight" => {
             ensure_loaded(dom, node);
-            Some(Value::Number(f64::from(decode_size(&el).1)))
+            Some(Value::Number(f64::from(el.borrow().source.decode_size().1)))
         }
+        "srcObject" => Some(el.borrow().src_object.clone().unwrap_or(Value::Null)),
         _ => None,
     }
 }
@@ -1162,18 +898,6 @@ pub fn method(
     }
 }
 
-/// The pixel size the container header names, for `videoWidth`/`videoHeight`.
-/// A file that names none answers 0, which is what a browser reports before the
-/// first frame has decoded.
-fn decode_size(el: &Rc<RefCell<Element>>) -> (u32, u32) {
-    let e = el.borrow();
-    match &e.source {
-        Source::Video { avi: a, .. } => (a.width, a.height),
-        Source::Coded { track, .. } => (track.width, track.height),
-        _ => (0, 0),
-    }
-}
-
 /// One picture of a media element, as the page paints it.
 pub struct VideoFrame {
     pub width: u32,
@@ -1196,7 +920,7 @@ pub fn frame_at(dom: &SharedDom, node: NodeId, now_ms: f64) -> Option<VideoFrame
     ensure_loaded(dom, node);
     let el = element_for(dom, node);
     let seconds = el.borrow_mut().current_time(now_ms);
-    let (version, width, height, rgba) = picture_at(&el, seconds)?;
+    let (version, width, height, rgba) = el.borrow_mut().source.picture_at(seconds)?;
     let frame = VideoFrame {
         width,
         height,
@@ -1206,4 +930,53 @@ pub fn frame_at(dom: &SharedDom, node: NodeId, now_ms: f64) -> Option<VideoFrame
     // A decoded picture is a presented one: the page asked for it to show it.
     present_frame(dom, node, &frame, seconds, now_ms);
     Some(frame)
+}
+
+/// `video.srcObject = stream`: the element shows the stream's picture.
+///
+/// The picture comes from the source closure the host built, so this crate
+/// never names a capture crate. `object` is the page's own value, kept so a
+/// read of `srcObject` answers the stream it set. `None` clears it and gives
+/// the `src` attribute back.
+///
+/// `Some(true)` means the node is a `<video>` and the write was media's.
+pub fn set_src_object(
+    dom: &SharedDom,
+    node: NodeId,
+    stream: Option<StreamSource>,
+    object: Value,
+) -> Option<bool> {
+    if media_tag(dom.borrow().node(node).tag()) != Some("video") {
+        return None;
+    }
+    let el = element_for(dom, node);
+    let now = host().map(|h| h.now_ms()).unwrap_or(0.0);
+    {
+        let mut e = el.borrow_mut();
+        e.src_object = match object {
+            Value::Null => None,
+            other => Some(other),
+        };
+        e.source = match stream {
+            Some(source) => Source::Stream {
+                source,
+                frame: None,
+                version: 0,
+            },
+            None => Source::None,
+        };
+        e.tried = false;
+        e.loaded_src.clear();
+        e.error = None;
+        e.position = 0.0;
+        e.anchor_ms = now;
+        e.paused = true;
+        e.ended = false;
+        // Take the stream's current picture now, so `videoWidth` and
+        // `readyState` answer at once, as they do after `loadedmetadata`.
+        e.source.picture_at(0.0);
+    }
+    queue_event(dom, node, "loadstart", 0.0);
+    queue_event(dom, node, "loadedmetadata", 0.0);
+    Some(true)
 }

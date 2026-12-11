@@ -1118,17 +1118,35 @@ Le cinquième trou de la liste « média absent » a son premier morceau.
 - `swiftforge-webapi` dépend de la crate, installe le processeur et ajoute
   `captureStream` aux méthodes d'un `<video>` (`dom/handle/get.rs`).
 
-Tests : `swiftforge-webapi/tests/capture.rs` → 2 verts :
+- `stop()` libère ce que la piste tenait : entrée de `TRACKS`, entrée de
+  `STREAMS`, écouteurs, et la fermeture de lecture. Des compteurs de diagnostic
+  (`live_tracks`, `live_streams`, `live_listeners`) le rendent visible au test.
+- `video.srcObject = stream` joue le flux : l'élément prend l'image courante par
+  une fermeture (`first_track_frame`), répond `duration` Infinity et
+  `readyState` 4, et `null` rend le `src`. Pour cela, la gestion des sources est
+  sortie de `element.rs` vers `source.rs` (le fichier était à 1209 lignes, au-delà
+  de la limite) ; il est maintenant à 982 lignes, et `swiftforge-media` ne dépend
+  pas de `swiftforge-capture`.
+
+- `srcObject = null` efface le flux et rend le `src` : l'élément recharge
+  l'attribut comme avant le flux (`clearing_src_object_gives_the_src_back`).
+  Après un `stop()` du flux capturé, l'élément qui le jouait garde sa dernière
+  taille, ne peint plus de nouvelle image et ne tire pas `ended`.
+
+Tests : `swiftforge-webapi/tests/capture.rs` → 4 verts :
 `a_video_element_captures_a_live_video_track` (piste, taille, stop et
-événements, absence sur `<audio>`, nouvelle piste à chaque appel) et
-`a_captured_track_reads_the_elements_picture` (macOS : lecture à 0,3 s, frame
-64x64 rouge, `done` après `stop`).
+événements, absence sur `<audio>`, nouvelle piste à chaque appel, compteurs à
+zéro après `stop`), `a_captured_track_reads_the_elements_picture` (macOS :
+lecture à 0,3 s, frame 64x64 rouge, `done` après `stop`),
+`a_video_plays_a_captured_stream_through_src_object` (macOS : les deux éléments
+peignent l'image rouge) et `clearing_src_object_gives_the_src_back` (macOS :
+`srcObject = null`, puis la durée et l'image du `src`). Les tests média restent
+verts (webapi 11, ffi 9, page 4).
 
 Limites : pas de file d'images (une lecture entre deux images rend la même), une
 lecture avant la première image rejette en `InvalidStateError`, pas de piste
-audio, `captureStream` absent sur `<audio>`, et pas de `srcObject`,
-`MediaRecorder` ni `RTCPeerConnection` : la piste se lit, elle ne se publie pas
-encore.
+audio, `captureStream` absent sur `<audio>`, et pas de `MediaRecorder` ni
+`RTCPeerConnection` : le flux se lit et se joue, il ne s'enregistre pas encore.
 
 Docs : ADR 0073, `docs/standards/parity.md` 3.6, `compat.md`,
 `engineering/crate-map.md`, `plans/agents/04-graphics-media.md`.

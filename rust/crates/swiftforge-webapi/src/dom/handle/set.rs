@@ -6,6 +6,13 @@ impl DOMHandle {
     /// Set a property on a DOM node wrapper. Routes to `doc_key`.
     pub fn set(&self, doc_key: usize, node: NodeId, key: &str, value: Value) -> bool {
         let dom = self.doc(doc_key);
+        // `video.srcObject = mediaStream | null` is the capture family: the
+        // element plays the stream's pictures, not a URL.
+        if key == "srcObject" {
+            if let Some(done) = crate::capture::set_src_object(&dom, node, &value) {
+                return done;
+            }
+        }
         // A media element's own properties are its state, not attributes.
         if swiftforge_media::is_media_key(key) {
             if let Some(done) = swiftforge_media::set_property(&dom, node, key, &value) {

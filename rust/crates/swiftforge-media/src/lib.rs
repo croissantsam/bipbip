@@ -37,6 +37,11 @@
 //! path ([`media_source`]). This slice reads one whole file per source, not
 //! fragmented media segments.
 //!
+//! A `srcObject` stream is the other kind of source ([`StreamSource`]): the
+//! element asks the host for the stream's current picture and paints it, with
+//! `duration` Infinity. The host builds the closure, so this crate never names
+//! the capture family.
+//!
 //! Absent, and reported as absent rather than faked: EME/DRM, `captureStream`,
 //! WebCodecs, an audio output device (a renderer
 //! cannot open one, ADR 0010), the audio track of an MP4 or a WebM (AAC/Opus
@@ -49,12 +54,17 @@ use std::rc::Rc;
 use swiftforge_dom::{Document, NodeId};
 use swiftforge_js::{Interpreter, Value};
 
+mod data_url;
 mod element;
 pub mod media_source;
+mod play_types;
+mod source;
 
 pub use element::{
-    element_property, frame_at, is_media_key, method_fn, set_property, transport, VideoFrame,
+    element_property, frame_at, is_media_key, method_fn, set_property, set_src_object, transport,
+    VideoFrame,
 };
+pub use source::StreamSource;
 
 /// A document as the host registry keeps it.
 pub type SharedDom = Rc<RefCell<Document>>;

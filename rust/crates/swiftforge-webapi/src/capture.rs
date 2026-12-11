@@ -10,6 +10,25 @@ use std::rc::Rc;
 use swiftforge_dom::NodeId;
 use swiftforge_js::{Function, Interpreter, Value};
 
+/// `video.srcObject = mediaStream`: the element shows the stream's picture.
+///
+/// The media crate takes a closure, not a stream object, so it never depends on
+/// the capture crate. `None` means the value is not a `MediaStream` or `null`,
+/// and the write is not media's.
+pub(crate) fn set_src_object(
+    dom: &swiftforge_media::SharedDom,
+    node: NodeId,
+    value: &Value,
+) -> Option<bool> {
+    if matches!(value, Value::Null) {
+        return swiftforge_media::set_src_object(dom, node, None, Value::Null);
+    }
+    let stream = swiftforge_capture::stream_id(value)?;
+    let source: swiftforge_media::StreamSource =
+        Rc::new(move || swiftforge_capture::first_track_frame(stream));
+    swiftforge_media::set_src_object(dom, node, Some(source), value.clone())
+}
+
 /// The `captureStream` method on a `<video>` element.
 pub(crate) fn capture_stream_method(dom: &swiftforge_media::SharedDom, node: NodeId) -> Value {
     let dom = dom.clone();

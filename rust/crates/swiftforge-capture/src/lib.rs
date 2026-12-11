@@ -19,8 +19,10 @@
 //! Limits, reported rather than hidden: there is no frame queue, so a read
 //! between two pictures answers the same picture again, and a read before the
 //! element has one rejects with `InvalidStateError`; the track carries no audio;
-//! `captureStream()` on an `<audio>` does not exist; and `MediaRecorder`,
-//! `RTCPeerConnection` and `srcObject` have no consumer here yet.
+//! `captureStream()` on an `<audio>` does not exist; and `MediaRecorder` and
+//! `RTCPeerConnection` have no consumer here yet. A stream does play in a
+//! `<video srcObject>`: the media crate takes the pictures through
+//! [`first_track_frame`], so the element never depends on this crate.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -36,15 +38,11 @@ pub type Captured = Option<(u32, u32, Vec<u8>, f64)>;
 /// The picture source the host hands the crate.
 pub type Source = Rc<dyn Fn() -> Captured>;
 
-/// One live track's state.
+/// One live track's state. `stop()` removes it, which is how `readyState`,
+/// `active` and a reader learn that the track ended; there is no second
+/// `ended` flag to keep in step.
 struct Track {
     source: Source,
-    /// The size the element named when the stream was captured.
-    settings: (u32, u32),
-    ended: bool,
-    /// The page's track object: the stream keeps its track alive, as a real
-    /// stream does, until `stop()` releases both.
-    _value: Value,
     /// The stream that owns it, for `inactive`.
     stream: Value,
 }
@@ -90,13 +88,7 @@ pub fn stream_id(value: &Value) -> Option<u64> {
 /// playhead in seconds. `None` when the stream is stopped or has no picture.
 pub fn first_track_frame(stream_id: u64) -> Option<(u32, u32, Vec<u8>, f64)> {
     let track_id = STREAMS.with(|s| s.borrow().get(&stream_id).copied())?;
-    let source = TRACKS.with(|t| {
-        let tracks = t.borrow();
-        match tracks.get(&track_id) {
-            Some(track) if !track.ended => Some(track.source.clone()),
-            _ => None,
-        }
-    })?;
+    let source = TRACKS.with(|t| t.borrow().get(&track_id).map(|track| track.source.clone()))?;
     source()
 }
 
@@ -183,7 +175,7 @@ fn same(a: &Value, b: &Value) -> bool {
 
 /// Call `kind`'s listeners on `target`, after its `on<kind>` attribute.
 fn fire(it: &mut Interpreter, target: &Value, kind: &str, extra: Option<(&str, Value)>) {
-    let mut event = Value::object();
+    let event = Value::object();
     {
         let mut e = event.as_object().borrow_mut();
         e.class = "Event".to_string();
@@ -238,10 +230,8 @@ pub fn capture_stream(
     {
         let ready_state = Value::Function(Rc::new(Function::Native(Box::new(
             move |_it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
-                let ended = TRACKS.with(|t| {
-                    t.borrow().get(&track_id).map(|track| track.ended).unwrap_or(true)
-                });
-                Ok(Value::string(if ended { "ended" } else { "live" }))
+                let live = TRACKS.with(|t| t.borrow().contains_key(&track_id));
+                Ok(Value::string(if live { "live" } else { "ended" }))
             },
         ))));
         track
@@ -268,7 +258,7 @@ pub fn capture_stream(
             .borrow_mut()
             .set("getSettings", get_settings);
     }
-    {
+    let stream = {
         let for_stop = track.clone();
         let stop = Value::Function(Rc::new(Function::Native(Box::new(
             move |it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
@@ -278,11 +268,9 @@ pub fn capture_stream(
                 let Some(state) = TRACKS.with(|t| t.borrow_mut().remove(&track_id)) else {
                     return Ok(Value::Undefined);
                 };
-                if !state.ended {
-                    fire(it, &for_stop, "ended", None);
-                    if matches!(state.stream, Value::Object(_)) {
-                        fire(it, &state.stream, "inactive", None);
-                    }
+                fire(it, &for_stop, "ended", None);
+                if matches!(state.stream, Value::Object(_)) {
+                    fire(it, &state.stream, "inactive", None);
                 }
                 STREAMS.with(|s| s.borrow_mut().retain(|_, track| *track != track_id));
                 LISTENERS.with(|l| {
@@ -299,25 +287,18 @@ pub fn capture_stream(
                 track_id,
                 Track {
                     source,
-                    settings,
-                    ended: false,
-                    _value: track.clone(),
                     stream: Value::Undefined,
                 },
             )
         });
-        build_stream(it, stream_id, track_id, &track);
-    }
-    let stream = STREAMS
-        .with(|s| s.borrow().get(&stream_id).copied())
-        .and_then(|track_id| TRACKS.with(|t| t.borrow().get(&track_id).map(|t| t.stream.clone())))
-        .unwrap_or(Value::Undefined);
+        build_stream(stream_id, track_id, &track)
+    };
     fire(it, &stream, "addtrack", Some(("track", track.clone())));
     stream
 }
 
 /// Build the `MediaStream` object and connect it to its track.
-fn build_stream(_it: &mut Interpreter, stream_id: u64, track_id: u64, track: &Value) {
+fn build_stream(stream_id: u64, track_id: u64, track: &Value) -> Value {
     let stream = Value::object();
     {
         let mut o = stream.as_object().borrow_mut();
@@ -331,12 +312,9 @@ fn build_stream(_it: &mut Interpreter, stream_id: u64, track_id: u64, track: &Va
         let id = stream_id;
         let active = Value::Function(Rc::new(Function::Native(Box::new(
             move |_it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
-                let live = STREAMS.with(|s| {
-                    s.borrow()
-                        .get(&id)
-                        .and_then(|track| TRACKS.with(|t| t.borrow().get(track).map(|t| !t.ended)))
-                        .unwrap_or(false)
-                });
+                let live = STREAMS.with(|s| s.borrow().get(&id).copied())
+                    .map(|track| TRACKS.with(|t| t.borrow().contains_key(&track)))
+                    .unwrap_or(false);
                 Ok(Value::Bool(live))
             },
         ))));
@@ -388,6 +366,7 @@ fn build_stream(_it: &mut Interpreter, stream_id: u64, track_id: u64, track: &Va
             track.stream = stream.clone();
         }
     });
+    stream
 }
 
 /// `new MediaStreamTrackProcessor({ track })`: its `readable`.
@@ -423,14 +402,8 @@ fn reader_value(track_id: u64) -> Value {
     let read = Value::Function(Rc::new(Function::Native(Box::new(
         move |it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
             let promise = it.new_promise();
-            let (ended, source) = TRACKS.with(|t| {
-                let tracks = t.borrow();
-                match tracks.get(&track_id) {
-                    Some(track) => (track.ended, Some(track.source.clone())),
-                    None => (true, None),
-                }
-            });
-            let Some(source) = source.filter(|_| !ended) else {
+            let source = TRACKS.with(|t| t.borrow().get(&track_id).map(|track| track.source.clone()));
+            let Some(source) = source else {
                 it.resolve_promise(promise.clone(), chunk_result(None))?;
                 return Ok(Value::Promise(promise));
             };

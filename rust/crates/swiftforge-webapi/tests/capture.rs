@@ -122,6 +122,93 @@ document.title = 'ok';
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_video_plays_a_captured_stream_through_src_object() {
+    // The stream has a consumer: a second element takes it as `srcObject` and
+    // paints the same picture. That is the loop a recording or a preview uses.
+    let html = format!(
+        "<html><body><video id='from' src='data:video/mp4;base64,{}'></video><video id='to'></video></body></html>",
+        base64(RED_H264)
+    );
+    let (ctx, mut interp) = setup(&html);
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var from = document.getElementById('from');
+from.currentTime = 0.3;
+var to = document.getElementById('to');
+to.srcObject = from.captureStream();
+if (to.srcObject === null) { throw new Error('srcObject is empty'); }
+if (to.videoWidth !== 64 || to.videoHeight !== 64) {
+  throw new Error('size ' + to.videoWidth + 'x' + to.videoHeight);
+}
+if (to.duration !== Infinity) { throw new Error('duration ' + to.duration); }
+if (to.readyState !== 4) { throw new Error('readyState ' + to.readyState); }
+if (to.error) { throw new Error('error ' + to.error.message); }
+",
+    );
+    let frames = ctx.video_snapshots();
+    assert_eq!(frames.len(), 2, "both videos paint a picture");
+    for (_, width, height, _, rgba) in &frames {
+        assert_eq!((*width, *height), (64, 64));
+        let at = ((32 * 64) + 32) * 4;
+        assert!(
+            rgba[at] > 200 && rgba[at + 1] < 70 && rgba[at + 2] < 70,
+            "the centre pixel is red: {:?}",
+            &rgba[at..at + 4]
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn clearing_src_object_gives_the_src_back() {
+    // `srcObject = null` must not leave the element on a dead stream: the `src`
+    // attribute is the source again, and the file loads as it did before.
+    let html = format!(
+        "<html><body><video id='from' src='data:video/mp4;base64,{}'></video><video id='to' src='data:video/mp4;base64,{}'></video></body></html>",
+        base64(RED_H264),
+        base64(RED_H264)
+    );
+    let (ctx, mut interp) = setup(&html);
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var from = document.getElementById('from');
+from.currentTime = 0.3;
+var to = document.getElementById('to');
+to.srcObject = from.captureStream();
+if (to.duration !== Infinity) { throw new Error('duration with a stream ' + to.duration); }
+to.srcObject = null;
+if (to.srcObject !== null) { throw new Error('srcObject is still set'); }
+if (to.currentSrc.indexOf('data:video/mp4') !== 0) {
+  throw new Error('currentSrc ' + to.currentSrc.slice(0, 20));
+}
+if (Math.abs(to.duration - 1) > 0.01) { throw new Error('duration after null ' + to.duration); }
+if (to.videoWidth !== 64 || to.videoHeight !== 64) {
+  throw new Error('size ' + to.videoWidth + 'x' + to.videoHeight);
+}
+if (to.readyState !== 4) { throw new Error('readyState ' + to.readyState); }
+if (to.error) { throw new Error('error ' + to.error.message); }
+",
+    );
+    // The `src` really plays again: both elements paint the fixture's red frame.
+    let frames = ctx.video_snapshots();
+    assert_eq!(frames.len(), 2, "both videos paint a picture");
+    for (_, width, height, _, rgba) in &frames {
+        assert_eq!((*width, *height), (64, 64));
+        let at = ((32 * 64) + 32) * 4;
+        assert!(
+            rgba[at] > 200 && rgba[at + 1] < 70 && rgba[at + 2] < 70,
+            "the centre pixel is red: {:?}",
+            &rgba[at..at + 4]
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_captured_track_reads_the_elements_picture() {
     // The frames a reader gets are the element's decoded picture at its
     // playhead: 300 ms into the red fixture is a red 64x64 frame.
