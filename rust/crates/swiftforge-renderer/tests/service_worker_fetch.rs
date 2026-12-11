@@ -47,7 +47,7 @@ fn text(session: &mut Session, expression: &str) -> String {
 }
 
 /// A registry with one activated worker for `https://site.test/app/`.
-fn controlled_store() -> ServiceWorkerStore {
+fn controlled_store() -> std::sync::Arc<ServiceWorkerStore> {
     let store = ServiceWorkerStore::new();
     let origin = Origin::from_page_url("https://site.test/app/page.html");
     store

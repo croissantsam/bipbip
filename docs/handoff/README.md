@@ -371,4 +371,4 @@ marges, nommée par l'étape 3, était déjà faite et testée
 Vérifié : `cargo test -p swiftforge-css -p swiftforge-text -p swiftforge-layout
 --no-fail-fast` → vert ; `cargo test -p swiftforge-page --test webfonts --test
 object_fit --test images --test text_metrics --test inline_runs --no-fail-fast`
-→ 30 verts.
+→ 21 verts.

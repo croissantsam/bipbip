@@ -134,8 +134,14 @@ seen=$((pass + fail + unsupported))
 # A file the driver never got an answer for is a gap, not a silence.
 sed "s|^$SUITE/||" "$LIST" | sort > "$RESULTS.paths"
 comm -23 "$RESULTS.paths" <(cut -f1 "$RESULTS" | sort -u) > "$RESULTS.missing"
+# A line whose second field is not RESULT is not a verdict either.
+awk -F'\t' '$2 != "RESULT" { print $1 }' "$RESULTS" | sort -u > "$RESULTS.bad"
+cat "$RESULTS.bad" >> "$RESULTS.missing"
+sort -u -o "$RESULTS.missing" "$RESULTS.missing"
+# The raw verdicts stay beside the report, so a reader can regroup them.
+cp "$RESULTS" "${OUT%.md}.tsv"
 missing=$(wc -l < "$RESULTS.missing" | tr -d ' ')
-trap 'rm -f "$LIST" "$RESULTS" "$RESULTS.paths" "$RESULTS.missing"' EXIT
+trap 'rm -f "$LIST" "$RESULTS" "$RESULTS.paths" "$RESULTS.bad" "$RESULTS.missing"' EXIT
 pct=$(awk -v p="$pass" -v t="$TOTAL" 'BEGIN { if (t == 0) print "0.0"; else printf "%.1f", 100 * p / t }')
 
 {

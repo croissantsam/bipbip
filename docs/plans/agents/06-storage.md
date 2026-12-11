@@ -45,13 +45,16 @@ worker global inside the fetch path.
 
 1. **A worker script that runs, and `fetch` interception.** D5 is done
    (2026-12-11): the registry is the browser's, and a registration survives the
-   tab that made it. The honest gap that remains: `register()` still installs
-   and activates with no worker global scope, so nothing can `respondWith` and
-   `postMessage` is absent. Three pieces, in order: a worker global scope in the
-   renderer that loads the script through the broker (ADR 0058 D1/D2, the new
-   `swiftforge-workers` crate); `swiftforge-browser/src/*` to own a worker host
-   per origin; the review of the request in the broker, with the 5 s deadline
-   (D6).
+   tab that made it. The broker's half of D6 is done too: a controlled request
+   is offered to its worker before the network, and falls back when no worker
+   answers (`swiftforge-browser/src/service_workers.rs::ServiceWorkers::intercept`,
+   `swiftforge-renderer/tests/service_worker_fetch.rs`). The honest gap that
+   remains: `register()` still installs and activates with no worker global
+   scope, so nothing can `respondWith` and `postMessage` is absent. Two pieces,
+   in order: a worker global scope in the renderer that loads the script through
+   the broker (ADR 0058 D1/D2, the new `swiftforge-workers` crate); a worker host
+   process per origin that implements `FetchInterceptor` over the pipe, with the
+   5 s deadline (D6).
    Test: `service_worker.rs::a_cached_response_answers_the_fetch_with_the_network_off`.
 2. **Storage eviction policy**, and the persistent-storage permission (the
    permission path is stream 07's and now works for a renderer page).

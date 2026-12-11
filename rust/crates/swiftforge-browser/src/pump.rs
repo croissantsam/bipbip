@@ -189,6 +189,11 @@ impl Session {
         if self.arrived_after_stop(&msg) {
             return Ok(());
         }
+        // The service worker registry is this browser's own state, so its verbs
+        // are answered before the document's messages (ADR 0058, D5).
+        if let Some(answer) = self.service_workers.handle(&msg) {
+            return self.send(answer);
+        }
         match msg {
             Message::Frame {
                 width,
@@ -344,6 +349,31 @@ impl Session {
                     referrer,
                     referrer_policy: self.referrer_policy.clone(),
                 };
+                // A request inside an activated worker's scope is offered to
+                // that worker before the network (ADR 0058, D6). `None` means
+                // no worker controls it, so the network answers.
+                let origin = swiftforge_origin::Origin::from_page_url(&request.url);
+                match self.service_workers.intercept(&origin, &request.url) {
+                    Some(FetchAnswer::Response {
+                        status,
+                        content_type,
+                        body,
+                    }) => {
+                        self.send(Message::ResourceReady {
+                            request_id,
+                            status,
+                            content_type,
+                            body,
+                        })?;
+                        return Ok(());
+                    }
+                    Some(FetchAnswer::Failed(reason)) => {
+                        self.send(Message::ResourceFailed { request_id, reason })?;
+                        return Ok(());
+                    }
+                    // A worker that declined, or no worker at all.
+                    Some(FetchAnswer::Fallback) | None => {}
+                }
                 let answer = match &self.resource_handler {
                     Some(handler) => (handler.borrow_mut())(&request),
                     None => Err("no resource handler".to_string()),
@@ -462,25 +492,4 @@ impl Session {
 
 }
 
-/// The wire form of one registration, as the browser hands it to a renderer.
-fn worker_registration(
-    registration: &swiftforge_origin::service_worker::Registration,
-) -> swiftforge_ipc::WorkerRegistration {
-    swiftforge_ipc::WorkerRegistration {
-        script_url: registration.script_url.clone(),
-        scope: registration.scope.clone(),
-        state: registration.state().token().to_string(),
-    }
-}
 
-/// The error name a refused registration reads as in script.
-fn refusal_kind(
-    error: &swiftforge_origin::service_worker::RegisterError,
-) -> &'static str {
-    match error {
-        swiftforge_origin::service_worker::RegisterError::ScopeOutsideScriptDirectory {
-            ..
-        } => "TypeError",
-        _ => "SecurityError",
-    }
-}

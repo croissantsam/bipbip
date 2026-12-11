@@ -120,6 +120,68 @@ struct TabItemView: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(tab.isActive ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.10))
         )
+        // SwiftUI has no gesture for the middle button, so the row carries the
+        // AppKit view that claims it. A left click falls through to the buttons.
+        .overlay(MiddleClickClose(model: model, tabID: tab.id))
+    }
+}
+
+/// The middle-click target of one tab row.
+///
+/// It claims only mouse button 2: every other event is passed through, so the
+/// tab's own button still selects it and the menu system still gets the right
+/// button. A middle click closes the tab the row belongs to, as every other
+/// browser does.
+@MainActor
+final class TabMiddleClickView: NSView {
+    weak var model: ChromeModel?
+    var tabID: UUID?
+
+    /// Whether an event of this type and button is the row's. Button 2 is the
+    /// middle one (0 is the left, 1 the right), the same numbering the page's
+    /// own middle-click recognizer uses.
+    static func claims(buttonNumber: Int, type: NSEvent.EventType) -> Bool {
+        guard buttonNumber == 2 else { return false }
+        switch type {
+        case .otherMouseDown, .otherMouseUp, .otherMouseDragged:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// The event being dispatched decides, so a click that is not a middle click
+    /// belongs to whatever is under this view. No current event means nothing is
+    /// being dispatched, so nothing is claimed either.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let event = NSApp.currentEvent,
+              Self.claims(buttonNumber: event.buttonNumber, type: event.type)
+        else { return nil }
+        return super.hitTest(point)
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        guard let model, let tabID else { return }
+        model.controller?.requestCloseTab(id: tabID)
+    }
+}
+
+/// Hosts the row's middle-click target over the SwiftUI row.
+@MainActor
+struct MiddleClickClose: NSViewRepresentable {
+    let model: ChromeModel
+    let tabID: UUID
+
+    func makeNSView(context: Context) -> TabMiddleClickView {
+        let view = TabMiddleClickView()
+        view.model = model
+        view.tabID = tabID
+        return view
+    }
+
+    func updateNSView(_ view: TabMiddleClickView, context: Context) {
+        view.model = model
+        view.tabID = tabID
     }
 }
 

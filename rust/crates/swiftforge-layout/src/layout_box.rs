@@ -88,8 +88,13 @@ pub struct LayoutBox {
     pub background: Option<(u8, u8, u8, f32)>,
     /// `background-image` gradient layers, topmost first.
     pub background_gradients: Vec<swiftforge_css::Gradient>,
-    /// Border radius (px) for rounded corners.
+    /// The largest corner radius (px), kept for the one-number users: an
+    /// `overflow` clip and the dash pattern of a border.
     pub border_radius: f32,
+    /// The four corner radii, resolved against the final border box. Background
+    /// and border paint read these; a mixed or elliptical radius has no single
+    /// number to fall back on.
+    pub border_corners: Corners,
     /// Resolved border color per side — top, right, bottom, left — as RGB plus
     /// source alpha; `None` for a side that does not paint.
     pub border_colors: [Option<(u8, u8, u8, f32)>; 4],
@@ -257,6 +262,7 @@ impl LayoutBox {
             background: None,
             background_gradients: Vec::new(),
             border_radius: 0.0,
+            border_corners: Corners::default(),
             border_colors: [None; 4],
             border_styles: [0; 4],
             outline_width: 0.0,

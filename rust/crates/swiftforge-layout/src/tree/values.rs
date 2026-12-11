@@ -903,6 +903,7 @@ pub(crate) fn make_text_box(
         background: None,
         background_gradients: Vec::new(),
         border_radius: 0.0,
+        border_corners: crate::Corners::default(),
         border_colors: [None; 4],
         border_styles: [0; 4],
         outline_width: 0.0,

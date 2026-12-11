@@ -25,7 +25,22 @@ and a registration that the browser could not activate stays installing
 is installed on a `Backend::Local` page too, so the debug/test escape does not
 refuse what a renderer page is allowed to do
 (`swiftforge-ffi/src/backend.rs::tests::an_in_process_page_registers_into_the_engines_store`).
-D1 to D4 and D6 to D7 stay as written and are not started.
+**D6, broker half (2026-12-11).** `swiftforge-browser/src/service_workers.rs`
+holds the registry verbs and the interception point: `ServiceWorkers::intercept`
+returns the controller's answer for a request inside an activated scope, and
+`None` sends the request to the network. The worker itself is a seam,
+`FetchInterceptor`, which the D2 worker host implements over the pipe; a browser
+with none installed never intercepts, so a registration that cannot answer
+changes nothing. Tests:
+`swiftforge-renderer/tests/service_worker_fetch.rs::a_controlled_request_is_answered_by_its_worker`
+(the network handler is never asked for the controlled URL) and
+`a_request_outside_the_scope_reaches_the_network`. The 5 s deadline and the
+`FetchEvent` verbs land with the host, because a timeout needs a process to
+time out. `swiftforge-browser/src/lib.rs` gave 207 lines to `host.rs` (the
+renderer process) and its service worker state to `service_workers.rs` on the
+same day.
+
+D1 to D4 and the rest of D6 to D7 stay as written and are not started.
 
 ## Context
 

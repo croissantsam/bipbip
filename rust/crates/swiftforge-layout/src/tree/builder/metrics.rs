@@ -39,7 +39,9 @@ pub(crate) struct Edges {
     pub border_colors: [Option<(u8, u8, u8, f32)>; 4],
     pub border_styles: [u8; 4],
     pub outline: Outline,
-    pub radius: f32,
+    /// `border-radius` before the box's own size is known: a percentage can
+    /// only resolve against the final border box.
+    pub corners: RadiusSpec,
     /// `margin-left: auto` / `margin-right: auto`, so flex and block layout can
     /// absorb free space with them.
     pub margin_auto_left: bool,
@@ -163,10 +165,7 @@ impl<'a> Builder<'a> {
             // `outline` is painted outside the border box and takes no space,
             // so nothing below subtracts it from the authored size.
             outline: resolve_outline(style, font_size, avail_width, color),
-            radius: style
-                .get("border-radius")
-                .map(|v| v.to_px(font_size, avail_width))
-                .unwrap_or(0.0),
+            corners: radius_spec(style, font_size),
             margin_auto_left: is_auto(style.get("margin-left")) || is_auto(style.get("margin")),
             margin_auto_right: is_auto(style.get("margin-right")) || is_auto(style.get("margin")),
         }
@@ -514,6 +513,96 @@ fn axis_position(token: &str, font_size: f32) -> crate::Origin {
             }
         }
     }
+}
+
+/// The four corner radii an author asks for, before the box's size is known.
+///
+/// `border-radius` takes one to four values, and an optional `/` splits the
+/// horizontal radii from the vertical ones (`10px / 20px` makes an ellipse).
+/// A longhand overrides the shorthand for its own corner, as the cascade says.
+fn radius_spec(style: &ComputedStyle, font_size: f32) -> RadiusSpec {
+    let shorthand = style_text(style, "border-radius").unwrap_or_default();
+    let (horizontal, vertical) = match shorthand.split_once('/') {
+        Some((h, v)) => (h.trim(), Some(v.trim())),
+        None => (shorthand.trim(), None),
+    };
+    let h = expand_radius_group(horizontal, font_size);
+    let v = match vertical {
+        Some(text) => expand_radius_group(text, font_size),
+        // One group of values means circular corners: the same radii on both axes.
+        None => h,
+    };
+    let mut corners = [(h[0], v[0]), (h[1], v[1]), (h[2], v[2]), (h[3], v[3])];
+    let names = [
+        "border-top-left-radius",
+        "border-top-right-radius",
+        "border-bottom-right-radius",
+        "border-bottom-left-radius",
+    ];
+    for (slot, name) in corners.iter_mut().zip(names) {
+        let Some(text) = style_text(style, name) else {
+            continue;
+        };
+        let mut parts = text.split_whitespace();
+        let Some(x) = parts.next().and_then(|t| radius_length(t, font_size)) else {
+            continue;
+        };
+        // `border-top-left-radius: 10px` rounds both axes; `10px 20px` is the
+        // elliptical form.
+        let y = parts
+            .next()
+            .and_then(|t| radius_length(t, font_size))
+            .unwrap_or(x);
+        *slot = (x, y);
+    }
+    RadiusSpec {
+        tl: corners[0],
+        tr: corners[1],
+        br: corners[2],
+        bl: corners[3],
+    }
+}
+
+/// Expand one group of one to four radii over the four corners, as CSS does:
+/// the missing corners copy the ones that are present.
+fn expand_radius_group(text: &str, font_size: f32) -> [RadiusLength; 4] {
+    let values: Vec<RadiusLength> = text
+        .split_whitespace()
+        .filter_map(|token| radius_length(token, font_size))
+        .collect();
+    let at = |i: usize| values.get(i).copied().unwrap_or(RadiusLength::Px(0.0));
+    match values.len() {
+        0 => [RadiusLength::Px(0.0); 4],
+        1 => [at(0); 4],
+        2 => [at(0), at(1), at(0), at(1)],
+        3 => [at(0), at(1), at(2), at(1)],
+        _ => [at(0), at(1), at(2), at(3)],
+    }
+}
+
+/// One radius token: a length, a percentage of the box's own axis, or zero.
+fn radius_length(token: &str, font_size: f32) -> Option<RadiusLength> {
+    let token = token.trim();
+    if let Some(fraction) = token.strip_suffix('%') {
+        return fraction
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .map(|percent| RadiusLength::Percent(percent / 100.0));
+    }
+    let split = token
+        .find(|c: char| c.is_ascii_alphabetic())
+        .unwrap_or(token.len());
+    let number = token[..split].parse::<f32>().ok()?;
+    let px = match &token[split..] {
+        "" if number == 0.0 => 0.0,
+        "" => return None,
+        "px" => number,
+        "em" => number * font_size,
+        "pt" => number * 96.0 / 72.0,
+        _ => return None,
+    };
+    Some(RadiusLength::Px(px))
 }
 
 /// A property as text, whether the cache kept it typed or raw. A value that

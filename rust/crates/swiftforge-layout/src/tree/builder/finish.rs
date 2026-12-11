@@ -15,6 +15,7 @@ impl<'a> Builder<'a> {
         cursor_y: f32,
     ) {
         self.final_size(id, ctx, layout, cursor_y);
+        self.resolve_corners(ctx, layout);
         self.final_columns(ctx, layout);
         self.visibility(ctx, layout);
         self.transform(ctx, layout);
@@ -57,6 +58,22 @@ impl<'a> Builder<'a> {
                 child.rect.width = child.rect.width.max(content_width);
             }
         }
+    }
+
+    /// The `border-radius` corners, resolved against the final border box. A
+    /// percentage waits until now because it measures the box itself, and the
+    /// arcs are scaled down when two on a side would overrun it.
+    fn resolve_corners(&self, ctx: &BoxCtx, layout: &mut LayoutBox) {
+        let border_box = layout.border_rect();
+        let corners = ctx
+            .metrics
+            .edges
+            .corners
+            .resolve(border_box.width, border_box.height);
+        layout.border_corners = corners;
+        // The one-number users (an overflow clip, a dashed ring) take the
+        // largest radius: it never leaves a corner uncovered.
+        layout.border_radius = corners.max();
     }
 
     /// Whether this box is a replaced box: its size comes from its own content,

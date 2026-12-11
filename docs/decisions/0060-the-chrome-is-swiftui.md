@@ -51,15 +51,17 @@ the pointer and the keyboard — so the two concerns were mixed in one framework
   `presentFind`, not in the drawing view.
 - Loading is a transparent overlay that takes no pointer input; a failure is
   opaque and takes it, so the page behind it cannot be clicked.
-- **Two behaviours changed, and are not hidden here:**
-  - **A middle click on a tab no longer closes it.** SwiftUI has no middle-button
-    gesture on a `Button`; the × and ⌘W remain. The page's middle click (open a
-    link in a new tab) is unchanged, because the page is still an `NSView` with
-    its own `NSClickGestureRecognizer`.
-  - **The strip's horizontal overflow is the framework's.** `TabStripView` is a
-    `ScrollView(.horizontal)` and scrolls the active tab into view with
-    `ScrollViewReader`; no shell test pins that scrolling now, so it is not
-    claimed as tested.
+- **The middle click on a tab still closes that tab.** SwiftUI has no gesture
+  for mouse button 2, so each row carries a thin AppKit view
+  (`TabMiddleClickView`) that claims only that button: `hitTest` returns nothing
+  for any other event, so a left click still selects the tab and a right click
+  still reaches the menu system. The page's own middle click (open a link in a
+  new tab) is unchanged, because the page is still an `NSView` with its own
+  `NSClickGestureRecognizer`.
+- **One behaviour changed:** the strip's horizontal overflow is the framework's.
+  `TabStripView` is a `ScrollView(.horizontal)` and scrolls the active tab into
+  view with `ScrollViewReader`; no shell test pins that scrolling now, so it is
+  not claimed as tested.
 
 ## Gates
 
@@ -79,8 +81,14 @@ the pointer and the keyboard — so the two concerns were mixed in one framework
 - `macos/SwiftForgeAppTests/LoadOverlayTests.swift` pins the overlay model: what
   each mode shows, whether it offers a retry, and that a retry reaches the
   controller's callback.
-- `::testMiddleClickOnAPageWithoutALinkDoesNothing` still finds the page's own
-  middle-click recognizer: the surface is the same `NSView`.
+- `macos/SwiftForgeAppTests/TabMiddleClickTests.swift::testOnlyTheMiddleButtonIsClaimed`
+  pins the row's claim rule: button 2 of a mouse-down, mouse-up or drag is the
+  row's, and a left click, a right click and a move are not.
+- `::testAMiddleClickClosesTheTabItLandsOn` sends the middle click the row
+  receives and checks that the background tab it names closes while the tab on
+  screen stays; `::testAClickWithNoTabChangesNothing` covers a row with no tab.
+- `Extra::testMiddleClickOnAPageWithoutALinkDoesNothing` still finds the page's
+  own middle-click recognizer: the surface is the same `NSView`.
 
 ## Limits
 
@@ -101,3 +109,4 @@ the pointer and the keyboard — so the two concerns were mixed in one framework
 | `macos/Shell/ShellTab.swift` | a tab carries its own `id` |
 | `macos/Shell/LoadOverlayView.swift`, `FindBar.swift`, `HistorySheet.swift`, `DownloadsSheet.swift` | removed: their state and drawing live in the chrome |
 | `macos/SwiftForgeAppTests/{TabsTests,LoadOverlayTests,LoadErrorTests}.swift` | the same claims, read through the model |
+| `macos/SwiftForgeAppTests/TabMiddleClickTests.swift` | new: the middle click on a tab row |
