@@ -1,0 +1,322 @@
+# 0058 — Background scripts get a context of their own
+
+Status: proposed (2026-12-11).
+
+## Context
+
+`navigator.serviceWorker` registers a worker, and nothing else happens. The
+registry (`swiftforge-origin/src/service_worker.rs`, 242 lines) holds the
+script URL, the scope and the state machine; `register()` advances Installing →
+Activated as the next task, exactly as a browser does when its install has
+nothing to do. There is no worker global scope, so no script is fetched, no
+`install` runs, and no `respondWith` can answer a fetch.
+`swiftforge-webapi/src/service_worker.rs` says this in its own module doc, and
+`postMessage` is absent rather than a no-op.
+
+Two facts make the gap structural, not a missing method:
+
+1. **The registry lives on the wrong side.** Its doc says "the browser process
+   decides whether a request is inside a scope, because the renderer has no
+   network and must never be the one that says this response is served
+   offline". The code does the opposite: `REGISTRY` is a `thread_local` in
+   `swiftforge-webapi`, so it lives in whichever process holds the page. A tab
+   that closes loses every registration it made, and `swiftforge-browser`
+   (`pump.rs`, the `RequestResource` arm) has nothing to consult.
+2. **There is nowhere to run a script that has no document.** `InteractivePage`
+   owns one `Interpreter` over a `WebContext` over `WebState`, and that context
+   answers DOM questions by design. A worker has no DOM, no `window`, no
+   document URL, and — for a service worker — no document lifetime at all.
+
+What a background script needs is small and known: a context, a message
+channel, a lifetime, and a fetch path. This ADR decides all four, plus where the
+code lives under AGENTS.md rule 7.
+
+## Decision
+
+**Background scripts get their own family, `swiftforge-workers`, and a worker
+runs where its lifetime can be honest: a dedicated worker as a thread of the
+page's renderer, a service worker as a process the browser owns.**
+
+### D1. A worker is an `Interpreter` with a `WorkerContext`, not a page
+
+A worker is a second `Interpreter` built with a `WorkerContext`, a
+`swiftforge_js::Context` implementation that answers the handful of globals a
+worker has and nothing else. `get_prop`/`set_prop`/`call_method` answer `None`
+for everything that is not a worker global, so a DOM-shaped object cannot be
+reached even by name: `document`, `window`, `localStorage`, `parent` and
+`top` are absent, and reading them is a plain `ReferenceError`, not a refusal
+that says the engine knows what they are.
+
+The precedent is already in the tree: `swiftforge-webapi/src/context/frames.rs`
+builds a child `Interpreter::new(&ctx)` over its own globals and installs them
+one by one. A worker does the same with a narrower context and no DOM at all.
+
+The worker global scope (`global.rs`) holds: `self` and `globalThis` (the same
+object), `postMessage`, `onmessage` plus `addEventListener('message')`,
+`removeEventListener`, `close`, `setTimeout`/`clearTimeout`/`setInterval`/
+`clearInterval` and `queueMicrotask` over the worker's own timer queue (not the
+page's), `console`, `location` (the script's URL), `navigator` with `userAgent`
+and `language` only, `performance.now`, `crypto.randomUUID`, `atob`/`btoa`,
+`fetch` over the crate's `Host`, and `importScripts` for a classic worker.
+
+Module workers (`new Worker(url, {type: 'module'})`) run the same way through
+`EventLoop::run_module_source`, which already exists for documents; they are
+part of this decision because the entry point costs one branch, not a second
+mechanism. `importScripts` is refused in a module worker, as the spec says.
+
+Test: `a_worker_runs_its_script_and_its_globals_are_the_worker_ones`,
+`a_worker_has_no_document_and_no_window`.
+
+### D2. A dedicated worker is a thread inside the page's renderer; a service worker is a process
+
+The two lifetimes differ, so the two mechanisms differ. This is not two designs
+for one feature; it is the same `Interpreter` and the same channel under two
+owners.
+
+| | Dedicated worker (`new Worker`) | Service worker |
+| --- | --- | --- |
+| Lives in | the page's renderer, one thread per worker | its own worker-host process, one per origin |
+| Lifetime | the `Worker` object: `terminate()`, the document's navigation, the renderer's death | independent of any document: idle timeout, browser quit |
+| Network | through the renderer's brokered `Link` | through its own `Link` to the browser broker |
+| Why | a page's helper is dead when the page is dead | a registration that dies with its tab is what a service worker exists to prevent |
+
+A thread is enough for a dedicated worker because the renderer is already the
+untrusted side (ADR 0010) and the worker needs no privilege the page does not
+have. It must not touch the page's memory: `Value` is `Rc`-based and not
+`Send` (ADR 0045 says the same of `SFPage`), so nothing crosses by reference.
+The worker thread owns its `Interpreter` exclusively for its whole life; the
+thread is created for it and is never handed to the engine thread.
+
+Thread confinement (ADR 0045) is not weakened: that rule is about `sf_*` and
+the `SFEngine`/`SFPage` handles, and a worker never crosses the ABI. There is no
+`sf_worker_*` call in v1, and `SFPage` never holds a worker (ADR 0046: one
+backend per page, and a worker is not a page).
+
+The service worker needs a process because it must outlive the renderer that
+registered it. It reuses the renderer binary behind a role flag
+(`swiftforge-renderer --worker-host`), so there is no new executable, and the
+spawn, seatbelt profile and limits path in `swiftforge-browser` is the one
+already proven for a renderer. One host process per origin: two origins never
+share an `Interpreter`, which keeps the origin partition of ADR 0010 true for
+background scripts too.
+
+Test: `terminate_stops_a_worker_that_never_returns`,
+`a_navigating_document_terminates_its_workers`,
+`a_registration_outlives_the_tab_that_made_it`.
+
+### D3. The message channel carries a clone, not a string
+
+`postMessage` takes a structured-clone **subset**, encoded by `clone.rs` into a
+self-describing byte buffer:
+
+| Encodes | Refuses with `DataCloneError` |
+| --- | --- |
+| `null`, `undefined`, `true`/`false`, finite numbers and `NaN`/`±Infinity`, strings | functions, symbols, `Promise`, `WeakMap`/`WeakSet` |
+| arrays (dense, any nesting) | any host object: DOM node, canvas, `Event`, `ArrayBuffer` view over a transferred buffer |
+| plain objects and their own enumerable string keys | accessors, proxies, objects with a prototype that is not `Object.prototype` |
+| `Date` (as milliseconds), `RegExp` (as source and flags), `Error` (as name, message) | cycles wider than the encoder's 64-deep stack |
+| `ArrayBuffer`/typed arrays as length plus bytes | a transfer list (`postMessage(msg, [..])`) |
+
+Strings only would break every real caller: `postMessage({type: 'render',
+payload})` is the shape a framework uses, and React's scheduler reaches for
+`MessageChannel` when it can. A clone subset is real behaviour, and each row of
+the table is one test.
+
+Not in v1, and named as missing rather than faked: `MessagePort` and
+`MessageChannel` (a port is a second channel with its own lifetime and its own
+close rule), transfer lists (a transferred `ArrayBuffer` has to be detached in
+the sender's realm, which needs the arena ADR 0050 step 2 builds),
+`SharedArrayBuffer` (it needs a memory model, not a channel), and `Atomics`.
+
+Tests: `a_message_crosses_as_a_plain_object_and_keeps_its_shape`,
+`a_function_in_post_message_is_a_data_clone_error`,
+`a_typed_array_travels_as_bytes_and_does_not_alias`.
+
+### D4. The page and the worker talk `postMessage`; the crate talks messages
+
+`swiftforge-workers` declares the facts it needs and nothing more, the recipe of
+ADR 0048 and ADR 0051:
+
+```rust
+pub trait Host {
+    /// Run `task` at the worker's next task boundary (the page's own clock
+    /// decides what "next" means, so an ordering test is possible).
+    fn schedule_task(&self, delay_ms: f64, callback: Value);
+    /// A fetch from inside the worker, brokered like a page's.
+    fn fetch(&self, url: &str) -> Result<Vec<u8>, String>;
+    /// The clock `performance.now` reads.
+    fn now_ms(&self) -> f64;
+    /// A message for the page (or the browser, for a service worker).
+    fn post_to_owner(&self, bytes: Vec<u8>) -> Result<(), String>;
+}
+```
+
+The crate depends on `swiftforge-js` (the `Interpreter`, `Value`, `Context`) and
+`swiftforge-origin` (the registration and its scope check). It does not depend
+on `swiftforge-webapi`, on `swiftforge-page`, or on `swiftforge-ipc`.
+`swiftforge-webapi` depends on it to build `new Worker`, `swiftforge-browser`
+depends on it to own the registrations, `swiftforge-renderer` depends on it to
+host a worker thread. The edges point one way and no crate above it is named.
+
+The one trap: `Link` (the renderer's pipe handle) is not `Send`, so a worker
+thread never holds one. It sends through an `mpsc::Sender` to the serve loop,
+which allocates the request id and owns the `Link`; the worker blocks on its own
+receiver. The serve loop never blocks on the worker, or a page whose worker is
+busy would stop answering the browser.
+
+Test: `a_worker_fetch_goes_through_the_browser_broker_and_not_the_local_client`.
+
+### D5. The registry moves to the browser process
+
+`ServiceWorkerRegistry` stays where it is (`swiftforge-origin`), and the `Rc`
+that owns it moves out of the renderer: `swiftforge-browser` holds one registry
+per origin for the whole session, and the page's `navigator.serviceWorker`
+becomes a proxy over three new IPC verbs.
+
+```text
+renderer → browser   RegisterWorker { request_id, script_url, scope, type }
+                     GetRegistration { request_id, scope }
+                     UnregisterWorker { request_id, scope }
+browser → renderer   WorkerRegistered { request_id, registration_json }
+                     WorkerRefused { request_id, kind }   // SecurityError | TypeError
+```
+
+The scope check, the origin check and the state machine still run in
+`swiftforge-origin`; the browser is only the process that owns the result. This
+fixes the contradiction in the module doc, and it fixes a second bug the current
+code has: a registration made by one tab is invisible to the next, because the
+`thread_local` died with the renderer.
+
+A refused registration keeps the messages the page sees today: the same
+`SecurityError` for a cross-origin script or scope, the same `TypeError` for a
+scope outside the script's directory. The existing tests
+(`swiftforge-webapi/tests/service_worker.rs`) move to the page path unchanged,
+because they assert the page's answer, not where the registry lives.
+
+Tests: `a_registration_made_in_one_tab_controls_a_later_document`,
+`a_scope_outside_the_script_directory_is_a_type_error`,
+`a_cross_origin_script_is_a_security_error`.
+
+### D6. Fetch interception runs in the browser broker, with a deadline
+
+Every network request already passes one point: `swiftforge-browser/src/pump.rs`
+answers `RequestResource { request_id, url, kind, credentials, referrer }` and
+the top-level `Navigate`. That is where a controlled request is recognized —
+the request's origin, then the longest registration scope whose path contains
+the URL.
+
+```text
+browser  → worker host   FetchEvent { request_id, url, method, mode,
+                                       destination, headers }
+worker   → browser       FetchResponded { request_id, status, headers, body }
+                         FetchFallback { request_id }        // no respondWith
+                         FetchRejected { request_id, reason } // respondWith threw
+```
+
+The worker runs `dispatch('fetch')` with one listener table, as any event. If
+`respondWith` is never called, the browser serves the request from the network:
+that is what the spec says, and it is the difference between "no worker" and
+"a worker that does not answer". A `respondWith` received after the event has
+been answered is ignored and logged, not applied to the wrong request.
+
+**A stalled worker must not become a stalled tab.** Three bounds:
+
+- **Deadline.** The browser holds 5 000 ms per intercepted request. At expiry
+  the event is marked failed, the frame's `respondWith` is ignored, the request
+  goes to the network, and the page gets a `Console` line naming the worker and
+  the URL. No page is held open by a worker that never answers.
+- **Crash.** A worker host that dies makes its registration `Redundant` in the
+  registry, so the next request is not intercepted at all. The tab loads from
+  the network, and the shell shows the crash as it already does for a renderer
+  (ADR 0010), naming a worker rather than a tab.
+- **Idle.** A host with no event for 30 s is asked to exit; the registration
+  survives in the browser's registry, and the next event starts a fresh host
+  and runs `activate`'s install path again. A worker's in-memory state is not
+  durable, and pretending otherwise would be a lie about persistence.
+
+Tests: `a_controlled_request_is_answered_by_the_workers_fetch_event`,
+`a_worker_that_never_calls_respond_with_falls_back_to_the_network`,
+`a_stalled_worker_loses_the_request_at_the_deadline_and_the_page_still_loads`,
+`a_dead_worker_host_leaves_the_registration_redundant_and_the_page_loads`,
+`an_intercepted_response_never_crosses_an_origin_boundary`.
+
+### D7. The code lives in one new crate, one family
+
+| Crate | Row for the map | Lines (estimate) |
+| --- | --- | --- |
+| `swiftforge-workers` | Web Workers and service workers: the worker global scope, the message clone, the fetch event | ~1 800 in 6 files |
+
+Files, each under the 1000-line rule: `lib.rs` (the `Worker` object, `new
+Worker`, `install`), `host.rs` (the trait, no logic), `global.rs` (the worker
+scope's globals), `clone.rs` (the format and its refusals), `dedicated.rs` (the
+thread, its lifetime, `terminate`), `service.rs` (the fetch event and
+`respondWith`). The registry stays in `swiftforge-origin`, where it is today.
+
+`swiftforge-webapi/src/service_worker.rs` (268 lines) shrinks to the proxy of
+D5 and the `install` call; it does not grow. `swiftforge-js` gains nothing: a
+worker is an `Interpreter`, not a second VM.
+
+Test: `cargo test -p swiftforge-workers` has at least one test per line of the
+tables above, and `wc -l` on the new crate stays under 20 000.
+
+## Alternatives
+
+- **Run the worker on the engine's thread, interleaved with the page.** No new
+  threading, and one `Interpreter` per worker still. Rejected: a worker's whole
+  purpose is to keep a long computation off the page's path; interleaving makes
+  `postMessage` a scheduling trick and a busy worker still freezes the tab.
+- **A process per worker, dedicated ones included.** The cleanest isolation, and
+  it matches Chrome for service workers. Rejected for v1 on cost: a `new
+  Worker` in a loop would spawn a process per call, and the spawn path has a
+  crash page, a PID and a seatbelt profile per worker.
+- **Strings only.** One encoder line instead of a format. Rejected: it breaks
+  the first real caller and makes `postMessage({..})` a silent `"[object
+  Object]"`.
+- **Keep the registry in the renderer and let it answer from a cache.** No IPC
+  verbs. Rejected: the renderer would be the side that says "serve this
+  offline", which the registry's own doc forbids, and a tab's registrations
+  would still die with the tab.
+- **Give `swiftforge-workers` the whole `WebState`.** Cycle: `swiftforge-webapi`
+  installs the global. Rejected for the reason ADR 0048 gives.
+
+## Consequences
+
+- `navigator.serviceWorker` keeps its current answers and gains one: a
+  registration now survives the document that made it, and the browser is the
+  side that decides a request is controlled.
+- A page gets real `Worker`, `postMessage` and `terminate`, with the clone
+  limits written down. `docs/standards/parity.md` rows 3.8 and 3.10 move from
+  "registration only" to "runs", with the test names, and the rows that stay
+  missing (`MessagePort`, transfer lists, `SharedWorker`, push, Background
+  Sync) get their own line rather than a general "workers absent".
+- The renderer gets a thread per dedicated worker. The node, memory and CPU
+  limits of ADR 0010 count the worker's allocations under the same target, or a
+  worker becomes a way around the page's budget.
+- `swiftforge-browser` grows a second role for a spawned process. The crash
+  path is shared, but the shell's crash page must say "worker" and not "tab",
+  or a dead worker looks like a dead page.
+- No `sf_*` call is added. The ABI does not expose workers in v1; the shell
+  cannot start one, and nothing in the app changes.
+- **What this does not fix.** No push notifications, no Background Sync, no
+  WebSocket inside a worker, no worker for a `file:`/`data:` origin (opaque
+  origins refuse registration already), no persistence of a worker's memory
+  across an idle exit, and no `test262`/WPT run for the worker global. Those are
+  rows, not promises.
+
+## References
+
+- `rust/crates/swiftforge-webapi/src/service_worker.rs` — the binding that says
+  what it cannot do.
+- `rust/crates/swiftforge-origin/src/service_worker.rs` — the registry and the
+  scope rule.
+- `rust/crates/swiftforge-browser/src/pump.rs` — the `RequestResource` arm, the
+  interception point.
+- `rust/crates/swiftforge-renderer/src/brokered.rs` — the fetched-a-resource
+  path a worker's `fetch` reuses.
+- `rust/crates/swiftforge-ipc/src/message.rs` — `ToTarget`/`FromTarget`, the
+  envelope a worker id rides in.
+- `docs/decisions/0010-process-isolation-and-origin-model.md` — D2 roles, D6
+  sandbox, phase 4.
+- `docs/decisions/0048-a-family-takes-only-the-host-state-it-needs.md` — the
+  `Host` trait recipe.
+- `docs/standards/parity.md` — 3.8 and 3.10, step 11.

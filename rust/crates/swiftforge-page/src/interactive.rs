@@ -162,7 +162,13 @@ pub struct InteractivePage {
     styles_reusable: bool,
     /// The device-pixel region the last render repainted, or `None` when it
     /// painted the whole canvas (or nothing at all).
+    ///
+    /// `None` alone cannot say which: a full repaint and a frame whose pixels
+    /// did not move both answer `None`. `frame_full` is what tells them apart,
+    /// so a host that patches the previous frame knows when it must not.
     frame_damage: Option<Rect>,
+    /// Whether the last frame was a full repaint (first frame, resize, scroll).
+    frame_full: bool,
     display_items: usize,
     /// Security: maximum DOM nodes allowed (resource limit).
     max_nodes: usize,
@@ -322,6 +328,7 @@ impl InteractivePage {
             sheet_revision: 0,
             styles_reusable: true,
             frame_damage: None,
+            frame_full: false,
             display_items: 0,
             max_nodes: 100_000,
             text_runs: Vec::new(),

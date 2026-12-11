@@ -39,6 +39,26 @@ enum SFPageState: String {
     }
 }
 
+/// One damaged rectangle of a frame, in device pixels (ADR 0055).
+///
+/// The engine reports what the last frame changed, so the view patches that
+/// region into the buffer it already shows instead of copying the whole
+/// surface — 16.4 MB at 2x for a 1280x800 viewport, per keystroke.
+struct DamageRect: Equatable {
+    var x: Int32
+    var y: Int32
+    var width: UInt32
+    var height: UInt32
+
+    /// The same rect in a view's points, for `setNeedsDisplay`.
+    func inView(scale: CGFloat) -> CGRect {
+        CGRect(x: CGFloat(x) * scale,
+               y: CGFloat(y) * scale,
+               width: CGFloat(width) * scale,
+               height: CGFloat(height) * scale)
+    }
+}
+
 /// Result of an FFI call that returns a status code.
 struct SFResult {
     let code: SFStatus
@@ -525,6 +545,76 @@ final class Page {
             guard count > 0, count <= capacity else { return false }
             let n = sf_page_copy_pixels(handle, dst.assumingMemoryBound(to: UInt8.self), count)
             return n == count
+        }
+    }
+
+    /// What the last frame changed, and how far it scrolled, in device pixels.
+    ///
+    /// Both are read in one engine job, so no render can land between the rects
+    /// and the shift and leave the caller describing a different frame. An empty
+    /// list means the pixels did not move: the view already shows that frame.
+    func damage() -> (rects: [DamageRect], shift: Int32) {
+        guard let handle else { return ([], 0) }
+        return SFEngineThread.sync {
+            let count = sf_page_damage_count(handle)
+            var rects: [DamageRect] = []
+            rects.reserveCapacity(count)
+            for index in 0..<count {
+                var rect = SFRect()
+                guard sf_page_damage_rect(handle, index, &rect).code == 0 else { continue }
+                rects.append(DamageRect(x: rect.x, y: rect.y,
+                                        width: rect.width, height: rect.height))
+            }
+            return (rects, sf_page_damage_shift(handle))
+        }
+    }
+
+    /// Read what the last frame changed and copy those rects into `dst`, in one
+    /// engine job.
+    ///
+    /// `dst` is the frame buffer, `stride` its row size in bytes; each rect is
+    /// patched at its own corner. Answers what was patched and how far the frame
+    /// scrolled — `shift` is not zero when the whole frame moved, and then
+    /// nothing is copied: the caller blits the frame whole.
+    ///
+    /// Reading the damage and copying it must not be two calls. Between them
+    /// another job can render, and the rects would then describe a different
+    /// frame than the pixels copied from it.
+    func copyDamage(
+        into dst: UnsafeMutableRawPointer, stride: Int
+    ) -> (rects: [DamageRect], shift: Int32) {
+        guard let handle else { return ([], 0) }
+        return SFEngineThread.sync {
+            let shift = sf_page_damage_shift(handle)
+            let count = sf_page_damage_count(handle)
+            var rects: [DamageRect] = []
+            rects.reserveCapacity(count)
+            for index in 0..<count {
+                var rect = SFRect()
+                guard sf_page_damage_rect(handle, index, &rect).code == 0 else { continue }
+                rects.append(DamageRect(x: rect.x, y: rect.y,
+                                        width: rect.width, height: rect.height))
+            }
+            // A scroll moved every row: the caller blits the frame whole, so a
+            // band copied now would be work on pixels it discards.
+            guard shift == 0, stride > 0, !rects.isEmpty else { return (rects, shift) }
+            var copied: [DamageRect] = []
+            copied.reserveCapacity(rects.count)
+            for rect in rects {
+                guard rect.width > 0, rect.height > 0 else { continue }
+                let needed = (Int(rect.height) - 1) * stride + Int(rect.width) * 4
+                let bytes = Int(rect.width) * 4 * Int(rect.height)
+                let origin = Int(rect.y) * stride + Int(rect.x) * 4
+                let n = sf_page_copy_pixels_rect(
+                    handle, rect.x, rect.y, rect.width, rect.height, stride,
+                    dst.advanced(by: origin).assumingMemoryBound(to: UInt8.self), needed
+                )
+                // A refused rect leaves a partly patched buffer, so the answer
+                // is empty: the caller blits the frame whole, which repairs it.
+                guard n == bytes else { return ([], 0) }
+                copied.append(rect)
+            }
+            return (copied, shift)
         }
     }
 

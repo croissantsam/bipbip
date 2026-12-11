@@ -77,6 +77,43 @@ impl Backend {
         }
     }
 
+    /// The device-pixel rectangles the last frame changed (ADR 0055).
+    ///
+    /// A local page answers at most one, and only when the frame was a diff of
+    /// the previous canvas. A full repaint or a scroll is reported as the whole
+    /// surface: the host did not build those pixels from its own buffer, so it
+    /// has nothing to patch.
+    pub(crate) fn damage_rects(&self) -> Vec<crate::SFRect> {
+        match self {
+            Backend::Remote(page) => page.damage().iter().map(crate::SFRect::from_ipc).collect(),
+            Backend::Local(page) => {
+                let Some(canvas) = page.canvas() else {
+                    return Vec::new();
+                };
+                let (w, h) = (canvas.width, canvas.height);
+                if page.last_frame_is_full() {
+                    return vec![crate::SFRect::surface(w as u32, h as u32)];
+                }
+                page.last_damage()
+                    .and_then(|rect| {
+                        crate::SFRect::clip(rect.x, rect.y, rect.width, rect.height, w, h)
+                    })
+                    .into_iter()
+                    .collect()
+            }
+        }
+    }
+
+    /// How far the last frame scrolled, in device pixels.
+    pub(crate) fn damage_shift(&self) -> i32 {
+        match self {
+            Backend::Remote(page) => page.damage_shift(),
+            // A local scroll rebuilds its canvas and reports a full rect, so a
+            // host has no shift to apply on that side.
+            Backend::Local(_) => 0,
+        }
+    }
+
     pub(crate) fn node_count(&self) -> usize {
         match self {
             Backend::Remote(page) => page.node_count(),

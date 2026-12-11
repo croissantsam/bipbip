@@ -188,6 +188,11 @@ impl Session {
                 rgba,
                 text_runs,
             } => {
+                // A whole frame arrived over the pipe: every pixel is new, and
+                // nothing scrolled. Saying so keeps the host from patching a
+                // rect list left over from the frame before it.
+                self.damage = vec![full_damage(width, height)];
+                self.damage_shift = 0;
                 self.base = Some(BaseFrame {
                     width,
                     height,
@@ -273,6 +278,7 @@ impl Session {
                             base.text_runs = text_runs;
                         }
                         self.damage = damage.clone();
+                        self.damage_shift = shift;
                         self.shared_frames = true;
                         true
                     }

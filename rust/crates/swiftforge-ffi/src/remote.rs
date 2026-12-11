@@ -417,6 +417,16 @@ impl RemotePage {
             .map(|frame| (frame.rgba.as_slice(), frame.width, frame.height))
     }
 
+    /// Rects the last frame reported as changed, in device pixels.
+    pub fn damage(&self) -> &[swiftforge_ipc::Rect] {
+        self.session.last_damage()
+    }
+
+    /// How far the last frame scrolled, in device pixels.
+    pub fn damage_shift(&self) -> i32 {
+        self.session.last_damage_shift()
+    }
+
     /// The last frame's glyph runs, in the JSON shape the shell parses.
     pub fn text_runs_json(&self) -> Option<String> {
         let frame = self.session.frame()?;

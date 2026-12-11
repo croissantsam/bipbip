@@ -716,6 +716,9 @@ pub struct Session {
     shared_frames: bool,
     /// Rects the last shared frame reported as changed (empty means identical).
     damage: Vec<Rect>,
+    /// How far the last frame scrolled, in device pixels: the host must move
+    /// the pixels it already shows by this much before it patches `damage`.
+    damage_shift: i32,
     /// How many frames this session has received, so `pump` can tell a new
     /// frame from the one it already handed out.
     frames: u64,

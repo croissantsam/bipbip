@@ -872,6 +872,21 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     func presentCurrentFrame() {
         guard let page, !loading else { return }
         refreshTitle()
+        // One engine job reads the damage and patches the view's buffer: the
+        // read and the copy are the same call, so they cannot describe two
+        // different frames.
+        if contentView.canPatch(width: page.pixelWidth, height: page.pixelHeight) {
+            let patched = contentView.presentDamage(
+                width: page.pixelWidth,
+                height: page.pixelHeight,
+                textRunsJSON: page.textRunsJSON()
+            ) { dst, stride in
+                page.copyDamage(into: dst, stride: stride)
+            }
+            if patched { return }
+        }
+        // A full frame, a scroll (the engine rebuilt its canvas, so every row
+        // moved), or a view with no frame at this size yet.
         contentView.present(
             width: page.pixelWidth,
             height: page.pixelHeight,

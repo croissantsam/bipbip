@@ -172,6 +172,8 @@ take the packages that read it into the run.
 ### 7. Keep the run fast
 
 - Reuse `target/`. Do not run `cargo clean` to "be safe".
+- Run `cargo clean` from time to time (for example when the disk fills up or
+  the build acts strange). Do it between runs, never to hide a failure.
 - Combine the affected packages into one command.
 - Use `cargo nextest` and `sccache` when they are on the machine.
 - Do not repeat a command that already passed on the same tree.

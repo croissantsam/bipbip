@@ -33,6 +33,7 @@ impl Session {
             shared: None,
             shared_frames: false,
             damage: Vec::new(),
+            damage_shift: 0,
             frames: 0,
             site: None,
             crash_page: false,
@@ -168,6 +169,17 @@ impl Session {
     /// were identical to the previous frame.
     pub fn last_damage(&self) -> &[Rect] {
         &self.damage
+    }
+
+    /// How far the last frame scrolled, in device pixels (negative moves the
+    /// content up). A host that patches `last_damage()` must move the pixels it
+    /// shows by this much first, or the band lands at the old offset.
+
+    /// How far the last frame scrolled, in device pixels (negative moves the
+    /// content up). A host that patches `last_damage()` must move the pixels it
+    /// shows by this much first, or the band lands at the old offset.
+    pub fn last_damage_shift(&self) -> i32 {
+        self.damage_shift
     }
 
     /// Whether the last frame arrived through shared memory rather than being

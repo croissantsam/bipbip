@@ -137,8 +137,85 @@ final class PageSurfaceView: NSView {
         else { return false }
         self.image = img
         self.runs = TextRun.parse(textRunsJSON)
+        lastDirtyRects = [bounds]
         needsDisplay = true
         return true
+    }
+
+    /// The rects the last frame marked dirty, in this view's coordinates. A
+    /// damaged frame invalidates only what it painted; the test reads this to
+    /// check that.
+    private(set) var lastDirtyRects: [NSRect] = []
+
+    /// Whether the view already holds a frame of this size, so a damaged frame
+    /// can be patched into it instead of copied whole.
+    func canPatch(width: UInt32, height: UInt32) -> Bool {
+        !frames.isEmpty && engineSize.w == Int(width) && engineSize.h == Int(height)
+    }
+
+    /// Patch the damaged rects of the frame the view already shows.
+    ///
+    /// `patch` runs **once**, inside the view's buffer, and must read the damage
+    /// and copy it in one engine job: a read followed by a copy is two jobs, and
+    /// the rects then describe a frame the copy no longer reads. It answers what
+    /// it patched and how far the frame scrolled.
+    ///
+    /// Only those rects are copied: a caret or a keystroke costs a band, not the
+    /// whole surface. The displayed buffer is mutated on the main thread only,
+    /// and the image is rebuilt over it before anything can draw — the invariant
+    /// that makes in-place patching safe (ADR 0055, D5).
+    ///
+    /// Returns false when the view has no frame of this size, when nothing
+    /// changed, or when the whole frame moved, so the caller falls back to a
+    /// full blit.
+    @discardableResult
+    func presentDamage(
+        width: UInt32,
+        height: UInt32,
+        textRunsJSON: String?,
+        patch: (UnsafeMutableRawPointer, Int) -> (rects: [DamageRect], shift: Int32)
+    ) -> Bool {
+        guard canPatch(width: width, height: height) else { return false }
+        let bytesPerRow = Int(width) * 4
+        var patched: [DamageRect] = []
+        var shift: Int32 = 0
+        frames[frameIndex].withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            (patched, shift) = patch(base, bytesPerRow)
+        }
+        guard shift == 0, !patched.isEmpty, let image = rebuildImage() else { return false }
+        self.image = image
+        self.runs = TextRun.parse(textRunsJSON)
+        // Only what changed is invalidated. AppKit clips `draw` to this, and
+        // `drawText` skips the runs outside it, so the CoreText walk no longer
+        // grows with the document.
+        let scale = bounds.width / CGFloat(engineSize.w)
+        lastDirtyRects = patched.map { $0.inView(scale: scale) }
+        for rect in lastDirtyRects {
+            setNeedsDisplay(rect)
+        }
+        return true
+    }
+
+    /// Build a `CGImage` over the current frame buffer without copying it.
+    private func rebuildImage() -> CGImage? {
+        let w = engineSize.w, h = engineSize.h
+        guard w > 0, h > 0,
+              let provider = CGDataProvider(data: frames[frameIndex] as CFData)
+        else { return nil }
+        return CGImage(
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: w * 4,
+            space: cs,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )
     }
 
 #if DEBUG
@@ -220,11 +297,11 @@ final class PageSurfaceView: NSView {
 #if DEBUG
         let blitted = CFAbsoluteTimeGetCurrent()
         // Text: draw with CoreText in the view's (top-left) coordinate space.
-        let drawn = textEnabled ? drawText(ctx) : 0
+        let drawn = textEnabled ? drawText(ctx, in: dirtyRect) : 0
         onFrameDrawn?(blitted - started, CFAbsoluteTimeGetCurrent() - blitted, drawn)
 #else
         // Text: draw with CoreText in the view's (top-left) coordinate space.
-        drawText(ctx)
+        drawText(ctx, in: dirtyRect)
 #endif
     }
 
@@ -241,7 +318,7 @@ final class PageSurfaceView: NSView {
 #endif
 
     @discardableResult
-    private func drawText(_ ctx: CGContext?) -> Int {
+    private func drawText(_ ctx: CGContext?, in dirty: NSRect) -> Int {
         guard !runs.isEmpty else { return 0 }
         var drawn = 0
         let sx = bounds.width / CGFloat(engineSize.w)
@@ -277,6 +354,14 @@ final class PageSurfaceView: NSView {
             }
             let x = CGFloat(run.x) * sx
             let baseline = CGFloat(run.y) * sy
+            // A damaged frame redraws only the rects it invalidated: a run whose
+            // box lies outside that rect was painted by an earlier pass and is
+            // still on screen. Without this the text walk costs the whole page
+            // for a one-line change (ADR 0055, D5).
+            let margin: CGFloat = run.rotation == nil ? 0 : size
+            if runIsOutside(line, x: x, baseline: baseline, margin: margin, dirty: dirty) {
+                continue
+            }
             ctx?.saveGState()
             // `transform: rotate()` turns the run with its box. The pivot is in
             // engine space (y down); this context's y runs upwards, so the pivot
@@ -315,6 +400,28 @@ final class PageSurfaceView: NSView {
             drawn += 1
         }
         return drawn
+    }
+
+    /// Whether a shaped run falls entirely outside the region being redrawn.
+    ///
+    /// The box is the line's typographic bounds around its baseline, grown by
+    /// `margin` on every side — a rotated run needs the whole line's height, so
+    /// its turned glyphs are never skipped.
+    private func runIsOutside(
+        _ line: CTLine, x: CGFloat, baseline: CGFloat, margin: CGFloat, dirty: NSRect
+    ) -> Bool {
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        let top = bounds.height - baseline
+        let box = NSRect(
+            x: x - margin,
+            y: top - descent - margin,
+            width: width + margin * 2,
+            height: ascent + descent + margin * 2
+        )
+        return !box.intersects(dirty)
     }
 
 }

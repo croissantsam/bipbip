@@ -125,6 +125,126 @@ final class ScrollFrameTests: XCTestCase {
         XCTAssertGreaterThan(textSeconds, 0, "and reported what it cost")
     }
 
+    /// A page with two boxes far apart, so one change damages one small rect.
+    private func twoBoxPage() throws -> String {
+        let html = """
+        <html><head><style>body{margin:0;background:#ffffff;font-family:Helvetica}
+        #a{position:absolute;left:20px;top:20px;width:40px;height:40px;background:#ff0000}
+        #b{position:absolute;left:260px;top:160px;width:40px;height:40px;background:#00ff00}
+        </style></head><body><div id="a"></div><div id="b"></div></body></html>
+        """
+        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("sf-damage-\(UUID().uuidString).html")
+        try html.write(to: url, atomically: true, encoding: .utf8)
+        return url.path
+    }
+
+    /// Patching the damaged rects into the frame already on screen must give
+    /// the same pixels as blitting that whole frame into a clean buffer.
+    func testAPatchedFrameMatchesAFullBlitAtTheSameOffset() throws {
+        TestEngine.inProcess()
+        let path = try twoBoxPage()
+        let engine = Engine(userAgent: "SwiftForge/test (Macintosh)", diagnostics: false)
+        let page = try XCTUnwrap(engine.makePage())
+        let view = PageSurfaceView(frame: NSRect(x: 0, y: 0, width: 400, height: 240))
+        window.contentView = view
+        window.orderBack(nil)
+
+        XCTAssertTrue(page.loadFile(path).ok, "the local page loads")
+        page.setViewport(width: 400, height: 240, scale: 2)
+
+        func presentFull() {
+            let filled = view.present(
+                width: page.pixelWidth,
+                height: page.pixelHeight,
+                textRunsJSON: page.textRunsJSON()
+            ) { dst, count in
+                page.copyPixels(into: dst, capacity: count)
+            }
+            XCTAssertTrue(filled, "the frame reaches the view")
+        }
+
+        func capture() throws -> NSBitmapImageRep {
+            view.needsDisplay = true
+            view.displayIfNeeded()
+            return try XCTUnwrap(view.captureBitmap())
+        }
+
+        presentFull()
+        // One box turns blue: the engine reports that box, and the view patches
+        // it into the frame it already shows.
+        _ = page.evalString("document.getElementById('a').style.background = '#0000ff'")
+        // `evalString` only runs the script; `render` paints the frame it changed.
+        page.render()
+        let damage = page.damage()
+        XCTAssertEqual(damage.rects.count, 1, "one box changed")
+        XCTAssertEqual(damage.shift, 0, "nothing scrolled")
+        XCTAssertTrue(view.canPatch(width: page.pixelWidth, height: page.pixelHeight))
+        let patched = view.presentDamage(
+            width: page.pixelWidth,
+            height: page.pixelHeight,
+            textRunsJSON: page.textRunsJSON()
+        ) { dst, stride in
+            page.copyDamage(into: dst, stride: stride)
+        }
+        XCTAssertTrue(patched, "the damaged rect reached the view")
+        let damagedFrame = try capture()
+
+        // The reference: the same frame copied whole into a clean buffer.
+        presentFull()
+        let reference = try capture()
+
+        let differing = Self.differingRows(damagedFrame, reference)
+        XCTAssertTrue(
+            differing.isEmpty,
+            "\(differing.count) rows differ from a full blit, first \(differing.prefix(5))"
+        )
+    }
+
+    /// A damaged frame invalidates the rects it painted, not the whole view:
+    /// the point of the patch path is that the rest of the frame is untouched.
+    func testTheDirtyRectIsTheDamagedRect() throws {
+        TestEngine.inProcess()
+        let path = try twoBoxPage()
+        let engine = Engine(userAgent: "SwiftForge/test (Macintosh)", diagnostics: false)
+        let page = try XCTUnwrap(engine.makePage())
+        let view = PageSurfaceView(frame: NSRect(x: 0, y: 0, width: 400, height: 240))
+        window.contentView = view
+        window.orderBack(nil)
+
+        XCTAssertTrue(page.loadFile(path).ok, "the local page loads")
+        page.setViewport(width: 400, height: 240, scale: 2)
+        XCTAssertTrue(
+            view.present(width: page.pixelWidth, height: page.pixelHeight,
+                         textRunsJSON: page.textRunsJSON()) { dst, count in
+                page.copyPixels(into: dst, capacity: count)
+            }
+        )
+
+        _ = page.evalString("document.getElementById('b').style.background = '#0000ff'")
+        // `evalString` only runs the script; `render` paints the frame it changed.
+        page.render()
+        let damage = page.damage()
+        XCTAssertFalse(damage.rects.isEmpty)
+        XCTAssertTrue(
+            view.presentDamage(width: page.pixelWidth, height: page.pixelHeight,
+                               textRunsJSON: page.textRunsJSON()) { dst, stride in
+                page.copyDamage(into: dst, stride: stride)
+            }
+        )
+
+        let scale = view.bounds.width / CGFloat(page.pixelWidth)
+        let expected = damage.rects.map { $0.inView(scale: scale) }
+        XCTAssertEqual(view.lastDirtyRects.count, expected.count)
+        for (got, want) in zip(view.lastDirtyRects, expected) {
+            XCTAssertEqual(got, want, "the view invalidated the engine's rect")
+        }
+        XCTAssertFalse(
+            view.lastDirtyRects.contains(view.bounds),
+            "a damaged frame must not invalidate the whole view"
+        )
+    }
+
     /// Every device row whose bytes differ — background and text alike.
     private static func differingRows(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) -> [Int] {
         guard a.pixelsWide == b.pixelsWide, a.pixelsHigh == b.pixelsHigh,

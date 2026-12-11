@@ -46,6 +46,15 @@ impl InteractivePage {
     pub fn last_damage(&self) -> Option<Rect> {
         self.frame_damage
     }
+    /// Whether the last frame repainted the whole canvas.
+    ///
+    /// A host that patches the previous frame must read this before it trusts
+    /// `last_damage()`: a frame can report no damage because its pixels did not
+    /// move, or because it repainted everything. Only the first case may be
+    /// patched.
+    pub fn last_frame_is_full(&self) -> bool {
+        self.frame_full
+    }
     /// Recompute styles, layout, display list and pixels from the current DOM.
     pub fn render(&mut self) -> &Canvas {
         let mut marks = [std::time::Instant::now(); 5];
@@ -291,6 +300,9 @@ impl InteractivePage {
             marks[3] = std::time::Instant::now();
             self.frame_damage =
                 changed_region(&old, &previous_keys, &list, &keys, scale, pw, ph);
+            // No damage means the pixels did not move: the canvas is the
+            // previous one, not a full repaint.
+            self.frame_full = false;
             if let Some(region) = self.frame_damage {
                 canvas.clear_rect(region);
                 canvas.damage = Some(region);
@@ -329,6 +341,7 @@ impl InteractivePage {
         // A full render is not a scroll: the content may have changed anywhere,
         // so the next frame must not be built by shifting the previous one.
         self.frame_damage = None;
+        self.frame_full = true;
         self.display_list = Some(list);
         self.display_keys = keys;
         self.last_canvas = None;
@@ -407,6 +420,8 @@ impl InteractivePage {
             .is_some_and(|c| c.width == w && c.height == h);
         // Nothing moved: what is on screen is already the answer.
         if delta == 0.0 && reusable {
+            self.frame_damage = None;
+            self.frame_full = false;
             return self.last_canvas.as_ref().unwrap();
         }
         let mut list = match self.display_list.take() {
@@ -431,6 +446,8 @@ impl InteractivePage {
             // Less than half a device pixel of travel: nothing to paint, the
             // frame stays as it is and the offset waits for the next event.
             self.display_list = Some(list);
+            self.frame_damage = None;
+            self.frame_full = false;
             return self.last_canvas.as_ref().unwrap();
         } else if reusable && rows < h && !list.has_sticky_paint() && !list.has_fixed_paint() {
             self.scroll_pending -= step as f32;
@@ -476,6 +493,11 @@ impl InteractivePage {
         let _workers = paint_tiles(&mut canvas, &list);
         self.display_list = Some(list);
         self.last_canvas = Some(canvas);
+        // A scroll built a new canvas from the previous one: a host holding the
+        // old pixels cannot patch the band alone, because everything above or
+        // below it moved. It is a full frame to any host.
+        self.frame_damage = None;
+        self.frame_full = true;
         self.last_canvas_scroll = self.scroll_y;
         self.frame_stages.raster = raster_started.elapsed().as_secs_f64() * 1000.0;
         self.last_canvas.as_ref().unwrap()
