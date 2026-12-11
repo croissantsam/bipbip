@@ -262,8 +262,8 @@ impl Documents {
                 // controls. The wait for a subresource is already reading the
                 // pipe, so the event is answered here (ADR 0058, D6).
                 Some(Message::ServiceWorkerFetch { id, url, method }) => {
-                    let outcome = crate::service_worker::fetch_outcome(&url, &method);
-                    self.send(target, Message::ServiceWorkerFetchAnswer { id, outcome })?;
+                    let answer = crate::service_worker::answer_fetch(id, &url, &method);
+                    self.send(target, answer)?;
                 }
                 Some(Message::Shutdown) => {
                     self.link.defer(Message::Shutdown);
@@ -282,8 +282,8 @@ impl Documents {
                         return Ok(());
                     }
                     Message::ServiceWorkerFetch { id, url, method } => {
-                        let outcome = crate::service_worker::fetch_outcome(&url, &method);
-                        self.send(target, Message::ServiceWorkerFetchAnswer { id, outcome })?;
+                        let answer = crate::service_worker::answer_fetch(id, &url, &method);
+                        self.send(target, answer)?;
                     }
                     other => self.link.defer(Message::ToTarget {
                         target: t,

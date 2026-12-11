@@ -136,6 +136,13 @@ pub(crate) fn position_grid(
     } else {
         cb_height
     };
+    // A subgrid has no tracks of its own: its children were measured against the
+    // parent's columns when the box was built (`builder/children.rs`), so only
+    // their place in the rows is left to decide.
+    if plant.grid_subgrid {
+        position_subgrid(plant, content_x, content_y, child_cb_height);
+        return;
+    }
     let cols = if !plant.grid_tracks.is_empty() {
         plant.grid_tracks.len()
     } else {
@@ -264,6 +271,123 @@ pub(crate) fn position_grid(
     }
     let total_height = row_y.last().copied().unwrap_or(0.0) + row_heights.last().copied().unwrap_or(0.0);
     plant.rect.height = total_height.max(plant.rect.height);
+}
+
+/// Stack a subgrid's children on the columns it inherited from its parent.
+///
+/// Their widths came out of those columns at build time, so a row is just the
+/// children in source order, each after the previous one and one inherited gap
+/// apart, `grid_columns` of them per row. A row is as tall as its tallest
+/// child, and the box grows to hold every row.
+fn position_subgrid(plant: &mut LayoutBox, content_x: f32, content_y: f32, cb_height: f32) {
+    let cols = (plant.grid_columns as usize).max(1);
+    let gap = plant.grid_col_gap.max(0.0);
+    let row_gap = plant.grid_row_gap;
+    let n = plant.children.len();
+    if n == 0 {
+        return;
+    }
+    let mut y = content_y;
+    for row in 0..n.div_ceil(cols) {
+        let mut x = content_x;
+        let mut row_height: f32 = 0.0;
+        let end = ((row + 1) * cols).min(n);
+        for i in row * cols..end {
+            let child = &mut plant.children[i];
+            let outer_w = child.rect.width
+                + child.margin.horizontal()
+                + child.padding.horizontal()
+                + child.border.horizontal();
+            let outer_h = child.rect.height
+                + child.margin.vertical()
+                + child.padding.vertical()
+                + child.border.vertical();
+            child.rect.x = x + child.margin.left + child.padding.left + child.border.left;
+            child.rect.y = y + child.margin.top + child.padding.top + child.border.top;
+            let cx = child.rect.x;
+            let cy = child.rect.y;
+            position_children(child, cx, cy, cb_height);
+            x += outer_w + gap;
+            row_height = row_height.max(outer_h);
+        }
+        y += row_height + row_gap;
+    }
+    // The loop adds a row gap after the last row, which the height must not
+    // count.
+    plant.rect.height = plant.rect.height.max(y - content_y - row_gap);
+}
+
+/// The tracks a subgrid takes from its parent grid: the parent's columns from
+/// `start`, `span` of them, resolved against the subgrid's own width.
+///
+/// The slice is resolved against the space the subgrid itself was given, so a
+/// subgrid that covers every parent track gets exactly the parent's sizes, and
+/// one that covers only some of them gets the same proportions for `px` and
+/// `fr` tracks. A `minmax()` minimum mixed across the slice can differ by a few
+/// px from the parent's own resolution.
+pub(crate) fn subgrid_tracks(
+    parent_specs: &[GridTrack],
+    start: usize,
+    span: usize,
+    width: f32,
+    gap: f32,
+) -> Vec<f32> {
+    if parent_specs.is_empty() || span == 0 {
+        return Vec::new();
+    }
+    let start = start.min(parent_specs.len() - 1);
+    let end = start + span.min(parent_specs.len() - start);
+    resolved_track_sizes(
+        &parent_specs[start..end],
+        (end - start) as u32,
+        width,
+        gap,
+    )
+}
+
+/// Where a `grid-column` value puts an item in its container: the column it
+/// starts at (0-based) and how many columns it spans. `span n` leaves the start
+/// to auto-placement, so it answers column 0.
+pub(crate) fn grid_column_start(value: Option<&swiftforge_css::Value>) -> (usize, usize) {
+    let Some(text) = value_text(value) else {
+        return (0, 1);
+    };
+    let s = text.replace(' ', "");
+    if let Some(rest) = s.strip_prefix("span") {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        return (0, digits.parse::<usize>().unwrap_or(1).max(1));
+    }
+    if let Some((a, b)) = s.split_once('/') {
+        let start: usize = a.parse().unwrap_or(1).max(1);
+        let end: usize = b.parse().unwrap_or(start + 1).max(start + 1);
+        return (start - 1, end - start);
+    }
+    match s.parse::<usize>() {
+        Ok(line) => (line.saturating_sub(1), 1),
+        Err(_) => (0, 1),
+    }
+}
+
+/// A container's `column-gap`, from `column-gap` or from `gap` (whose second
+/// value is the column gap; a single value sets both).
+pub(crate) fn column_gap(style: &ComputedStyle, font_size: f32, basis: f32) -> Option<f32> {
+    // A single length is stored as a typed value (`20px` is a `Length`), not as
+    // text, so both forms are read.
+    fn px(value: &swiftforge_css::Value, font_size: f32, basis: f32) -> Option<f32> {
+        match value {
+            swiftforge_css::Value::Length(..) | swiftforge_css::Value::Number(..) => {
+                Some(value.to_px(font_size, basis))
+            }
+            other => value_text(Some(other)).and_then(|text| px_length(&text, font_size, basis)),
+        }
+    }
+    if let Some(gap) = style.get("column-gap").and_then(|v| px(v, font_size, basis)) {
+        return Some(gap);
+    }
+    let text = value_text(style.get("gap"))?;
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    let column = parts.get(1).or_else(|| parts.first())?;
+    px_length(column, font_size, basis)
 }
 
 /// Resolve column track specs (px, `fr`, auto) against the container.

@@ -153,7 +153,7 @@ fn a_buffer_rewritten_shorter_before_the_submit_is_an_error() {
     device.draw(pass, 0, 3).expect("the draw is valid when recorded");
     device.end_pass(pass).expect("the pass ends");
     let commands = device.finish(encoder).expect("the encoder finishes");
-    device.write_buffer(buffer, &COVERING[..3]).expect("the write lands");
+    device.write_buffer(buffer, 0, &COVERING[..3]).expect("the write lands");
     let message = device.submit(&[commands]).expect_err("the buffer is too short now");
     assert!(message.contains("floats"), "the message counts them: {message}");
     assert_eq!(pixel(&surface, 4, 4)[2], 0, "nothing was painted");

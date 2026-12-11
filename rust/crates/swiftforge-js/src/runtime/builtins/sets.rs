@@ -70,7 +70,7 @@ pub(crate) fn set_elements(v: &Value) -> Vec<Value> {
 }
 
 /// Build a Set object from an element list (deduped, insertion order).
-pub(crate) fn set_new(elements: Vec<Value>) -> Value {
+pub fn set_new(elements: Vec<Value>) -> Value {
     let obj = Value::object();
     // Per-instance methods, constructor prototype for `instanceof` and
     // `Object.getPrototypeOf`.

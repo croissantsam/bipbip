@@ -149,13 +149,6 @@ impl Renderer {
                 }
                 Vec::new()
             }
-            // A request the browser offered the worker this process runs, before
-            // the network (ADR 0058, D6). The answer is what the page would have
-            // received from `respondWith`.
-            Message::ServiceWorkerFetch { id, url, method } => vec![Message::ServiceWorkerFetchAnswer {
-                id: *id,
-                outcome: crate::service_worker::fetch_outcome(url, method),
-            }],
             Message::PermissionAnswer {
                 request_id,
                 granted,

@@ -99,10 +99,17 @@ none`). The page's own `fetch()` keeps its in-process interception, which is
 the one path the broker never sees. Test:
 `swiftforge-renderer/tests/service_worker_subresource.rs::a_subresource_is_answered_by_the_worker_with_the_network_off`.
 
+**Cache Storage is shared, and scripts can be imported (2026-12-11).** One
+`StorageManager` per process, keyed by origin, serves the page and the worker
+alike, so a page can pre-cache its shell and its worker answers from it
+(`swiftforge-webapi/tests/service_worker_script.rs::the_page_and_the_worker_share_one_cache`).
+`importScripts` loads a helper into the worker's own realm under the document's
+policy (`…::an_imported_script_runs_in_the_worker_scope`).
+
 What this does not do: the worker lives in the document's process rather than in
 a host process of its own (D2); the page's own `fetch()` is still decided in the
-page's process rather than by the broker; the worker's Cache Storage is its
-thread's store; and `postMessage`, push and Background Sync are absent.
+page's process rather than by the broker; and `postMessage`, push and Background
+Sync are absent.
 
 ## Context
 

@@ -638,6 +638,82 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Break a text box again, line by line, where each line's room comes from
+    /// `width_at(top_of_line)`.
+    ///
+    /// The build stage wraps a box at the one width it had. A float takes part
+    /// of some lines' room and not others (`tree/floats.rs`), so the box is
+    /// re-broken one line at a time: the first line of the remaining text is
+    /// taken, the cursor moves past it, and the next width is asked for.
+    pub(crate) fn rebreak_text(&self, tb: &mut LayoutBox, width_at: &dyn Fn(f32) -> f32) {
+        if tb.kind != BoxKind::Text || tb.text.is_empty() {
+            return;
+        }
+        let runs: Vec<TextRunSpec> = if tb.runs.is_empty() {
+            vec![TextRunSpec {
+                start: 0,
+                end: tb.text.len(),
+                font: tb.font.clone(),
+                color: tb.color,
+                font_size: tb.font_size,
+                letter_spacing: tb.letter_spacing,
+                word_spacing: tb.word_spacing,
+            }]
+        } else {
+            let mut runs = tb.runs.clone();
+            runs.sort_by_key(|run| run.start);
+            runs
+        };
+        // A text box keeps no `white-space` of its own; ordinary wrapping with
+        // a breakable long word is what the box was given around a float.
+        let flow = TextFlow {
+            white_space: WhiteSpace::Normal,
+            break_words: true,
+            letter_spacing: tb.letter_spacing,
+            word_spacing: tb.word_spacing,
+        };
+        let normal = tb.font_size * 1.2;
+        let mut lines: Vec<LineBox> = Vec::new();
+        let mut start = 0usize;
+        let mut y = 0.0f32;
+        while start < tb.text.len() && lines.len() < 4096 {
+            let width = width_at(y);
+            let tail = &tb.text[start..];
+            let tail_runs = shifted_runs(&runs, start, tb.text.len());
+            let ranges = self.break_ranges(tail, &tail_runs, width, flow);
+            let Some(&(first, last)) = ranges.first() else {
+                break;
+            };
+            let (from, to) = (start + first, start + last);
+            if to <= from {
+                break;
+            }
+            let (line_width, ascent, descent, pieces) = self.line_pieces(&tb.text, from, to, &runs);
+            let content = ascent + descent;
+            let height = (if tb.line_height > 0.0 { tb.line_height } else { normal }).max(content);
+            lines.push(LineBox {
+                y,
+                height,
+                width: line_width,
+                baseline: (height - content) / 2.0 + ascent,
+                start: from,
+                end: to,
+                ascent,
+                pieces,
+                ellipsis: false,
+                ellipsis_x: 0.0,
+                ellipsis_width: 0.0,
+            });
+            y += height;
+            start = to;
+        }
+        if lines.is_empty() {
+            return;
+        }
+        tb.rect.height = y;
+        tb.lines = lines;
+    }
+
     pub(crate) fn spacing(
         &self,
         style: &ComputedStyle,
@@ -664,6 +740,24 @@ impl<'a> Builder<'a> {
             left: pick("left"),
         }
     }
+}
+
+/// `runs` clipped to `from..to` and shifted so their offsets start at 0: what
+/// the breaker sees when it is handed the rest of a text.
+fn shifted_runs(runs: &[TextRunSpec], from: usize, to: usize) -> Vec<TextRunSpec> {
+    runs.iter()
+        .filter_map(|run| {
+            let start = run.start.max(from);
+            let end = run.end.min(to);
+            if end <= start {
+                return None;
+            }
+            let mut clipped = run.clone();
+            clipped.start = start - from;
+            clipped.end = end - from;
+            Some(clipped)
+        })
+        .collect()
 }
 
 /// A line with no text: what a whitespace-only flow keeps for its height.

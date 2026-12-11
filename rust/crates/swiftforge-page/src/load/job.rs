@@ -69,7 +69,7 @@ enum Stage {
 }
 
 /// The load's accumulated state between steps.
-pub struct LoadJob<F: Fetcher + Clone + Sync + 'static> {
+pub struct LoadJob<F: Fetcher + Clone + Sync + Send + 'static> {
     fetcher: F,
     url: String,
     viewport: Viewport,
@@ -97,7 +97,7 @@ pub struct LoadJob<F: Fetcher + Clone + Sync + 'static> {
     debug_time: bool,
 }
 
-impl<F: Fetcher + Clone + Sync + 'static> LoadJob<F> {
+impl<F: Fetcher + Clone + Sync + Send + 'static> LoadJob<F> {
     /// Build a load. The stop flag comes from `options.stop`, so a caller that
     /// holds a clone can stop it from another thread.
     pub fn new(fetcher: &F, url: &str, viewport: Viewport, options: NavigateOptions) -> Self {
@@ -440,6 +440,15 @@ impl<F: Fetcher + Clone + Sync + 'static> LoadJob<F> {
         // that skipped the identity checks.
         if let Some(broker) = self.broker.as_ref() {
             page.set_fetcher(Rc::new(broker.clone()));
+            // The same broker, shared with the fetch workers: a page script's
+            // `fetch` runs off the interpreter and keeps the document's
+            // identity and cookies (ADR 0056, step 2).
+            let fetch_broker = broker.clone();
+            page.set_fetch_dispatch(std::sync::Arc::new(
+                move |req: &swiftforge_net::FetchRequest| {
+                    swiftforge_net::Fetcher::fetch_request(&fetch_broker, req)
+                },
+            ));
         }
         page.set_page_url(self.base.clone());
         // `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy`
@@ -570,13 +579,19 @@ impl<F: Fetcher + Clone + Sync + 'static> LoadJob<F> {
     fn modules(&mut self) {
         let doc = self.doc.as_ref().expect("the document is in");
         let base = self.base.clone();
+        let group = self.options.group.clone();
         {
             let Self { page, broker, seen, report, .. } = self;
+            let broker = broker.as_ref().expect("the broker exists");
+            // The same dispatch the stylesheet and image batches use, so a
+            // module script keeps the document's identity and cookies.
+            let dispatch = |req: &swiftforge_net::ResourceRequest| broker.fetch_resource(req);
             load_modules(
                 page.as_mut().expect("the page exists before modules"),
                 doc,
                 &base,
-                broker.as_ref().expect("the broker exists"),
+                &dispatch,
+                &group,
                 seen,
                 report,
             );

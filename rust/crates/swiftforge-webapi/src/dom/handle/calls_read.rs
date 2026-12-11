@@ -158,14 +158,33 @@ pub(super) fn canvas(c: Call<'_>, method: &str) -> swiftforge_js::Result<Value> 
             // 0 is the 2D context, 1 WebGL 1, 2 WebGL 2. A canvas answers one
             // kind of WebGL context only, as a browser does; the kind it
             // answered is stamped on the object as `__glkind`.
+            // 3 is WebGPU, which is not a WebGL context but obeys the same
+            // one-kind rule.
             let gl_kind: u8 = match kind.as_str() {
                 "2d" => 0,
                 "webgl" | "experimental-webgl" => 1,
                 "webgl2" => 2,
+                "webgpu" => 3,
                 _ => return Ok(Value::Null),
             };
             let canvas = wrap_node_keyed(&dom, doc_key, node);
-            let slot = if gl_kind == 0 { "__ctx2d" } else { "__ctxwebgl" };
+            let slot = match gl_kind {
+                0 => "__ctx2d",
+                3 => "__ctxgpu",
+                _ => "__ctxwebgl",
+            };
+            // A canvas carries one drawing API: one that already has the other
+            // family answers `null`, as a browser does.
+            let other = match gl_kind {
+                3 => Some("__ctxwebgl"),
+                1 | 2 => Some("__ctxgpu"),
+                _ => None,
+            };
+            if let Some(other) = other {
+                if canvas.as_object().borrow().get(other).is_some() {
+                    return Ok(Value::Null);
+                }
+            }
             // One context per element: a second `getContext("2d")` answers
             // the same object, as a browser does.
             if let Some(existing) = canvas.as_object().borrow().get(slot) {
@@ -206,6 +225,7 @@ pub(super) fn canvas(c: Call<'_>, method: &str) -> swiftforge_js::Result<Value> 
                     nodes,
                     &options,
                 ),
+                3 => crate::webgpu::context(surface),
                 _ => swiftforge_canvas::context_webgl(
                     canvas.clone(),
                     surface,

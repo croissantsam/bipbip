@@ -28,7 +28,22 @@ impl InteractivePage {
         // A frame boundary: run the `requestAnimationFrame` callbacks queued for
         // it before the cascade, so what they changed is what gets painted.
         self.run_animation_frame();
-        swiftforge_css::set_anim_time(self.created.elapsed().as_secs_f64() as f32 * 1000.0);
+        // A caller that owns the clock (a test rendering chosen instants) pins
+        // it; a normal page follows the frame clock, as `@keyframes` does.
+        if !swiftforge_css::anim_time_overridden() {
+            swiftforge_css::set_anim_time(self.created.elapsed().as_secs_f64() as f32 * 1000.0);
+        }
+        // A running transition needs one frame per step. Queuing an empty
+        // animation frame is what tells the host to draw the next one; it stops
+        // by itself when the last transition reaches its value.
+        if swiftforge_css::has_running_transitions() {
+            let noop = swiftforge_js::Value::Function(std::rc::Rc::new(
+                swiftforge_js::Function::Native(Box::new(|_it, _t, _a| {
+                    Ok(swiftforge_js::Value::Undefined)
+                })),
+            ));
+            self.ctx.state.timers.borrow_mut().schedule_raf(noop);
+        }
         // `:hover` is a property of the document being cascaded, so the chain is
         // rebuilt from this page's DOM on every render rather than left behind
         // by whichever page rendered last.

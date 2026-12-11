@@ -87,14 +87,14 @@ Beyond the probes, two real applications run unmodified through the engine:
 | Gap | Blocks |
 |---|---|
 | A range selection inside `contenteditable`, IME/composition, Enter as a paragraph, `execCommand('bold'/'italic'/'insertParagraph')` | editors (CodeMirror, TipTap) beyond plain typing |
-| WebGPU (WebGL 1 and WebGL 2 both run, with mipmaps, stencil and anti-aliasing) | 3D libraries, GPU-driven chart engines |
+| **WebGPU**, as a subset: `navigator.gpu` with a real `features` `Set`, a device, `configure`, `getCurrentTexture().createView()`, one WGSL `@vertex`/`@fragment` pair, a render pipeline, one vertex buffer written from a `Float32Array`, a command encoder and a render pass that paints clear and triangles at `queue.submit` (`swiftforge-webapi/tests/webgpu.rs::a_navigator_gpu_triangle_reaches_the_canvas_pixels`, `a_wgsl_shader_outside_the_subset_is_a_validation_error`, `a_canvas_that_has_webgl_answers_null_for_webgpu`). Missing: textures and bind groups, compute, multisampling, a depth attachment, `drawIndexed`, more than one instance per draw, and error scopes | 3D libraries, GPU-driven chart engines |
 | `Intl` beyond the `en`/`fr`/`ja` tables the engine carries, and a real tz database (the zone table applies today's rules to every year; `Date`'s own local time stays UTC) | localized dates/numbers, some UI libraries |
 | Tracing/generational GC (only a cycle collector exists) | long-running pages, tab stability |
 | VoiceOver: the tree reaches the shell through `sf_page_accessibility_json` and its frames follow the scroll, but nothing drives VoiceOver in a test and Tab focus order is absent | any screen-reader use |
 | WebRTC, `getUserMedia`, camera and microphone | video calls, camera and mic apps, video sites |
 | No continuous position source (`watchPosition` stops after one fix) and no OS notification authorization at launch | turn-by-turn, live location, real banners |
 | A granted notification on a renderer page is not forwarded to the shell (the renderer's host leaves `deliver_notification` at its default) | notifications from a real (out-of-process) page |
-| A service worker intercepts the page's own `fetch()` only: a navigation and a subresource the load pipeline requests still reach the browser broker with no worker, the worker is per document rather than per origin, and push and Background Sync are absent | a reload served offline, push notifications, background sync |
+| A service worker answers the page's `fetch()`, a navigation's document and every subresource the pipeline requests; `importScripts` runs, Cache Storage is shared with the page; the worker lives in the document's process rather than in a host process per origin; push and Background Sync are absent | a worker that outlives every tab (a host process per origin), push notifications, background sync |
 | Web Audio reaches its analysers but no output device, and it cannot decode a buffer | any app that plays a sound |
 | CSS transitions | animated UI (`z-index`/stacking works; see `css.md`) |
 | `object-fit`, `filter`, `backdrop-filter` | image/video layouts, modern design systems |

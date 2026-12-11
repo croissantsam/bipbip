@@ -5,7 +5,10 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use swiftforge_net::{Fetcher, LoadGroup, RedirectPolicy};
+use swiftforge_net::{
+    FetchError, Fetcher, LoadGroup, LoadOutcome, RedirectPolicy, ResourceKind, ResourceRequest,
+    ResourceScheduler, Response,
+};
 
 use crate::interactive::InteractivePage;
 use crate::load::{LoadStep, StopFlag};
@@ -60,7 +63,7 @@ pub struct NavigateOptions {
 /// resource scheduler; scripts and stylesheets keep document order.
 pub fn navigate<F>(fetcher: &F, url: &str, viewport: Viewport) -> Result<(InteractivePage, NavigationReport), String>
 where
-    F: Fetcher + Clone + Sync + 'static,
+    F: Fetcher + Clone + Sync + Send + 'static,
 {
     let options = NavigateOptions {
         cache: crate::loaders::cache_from_env(),
@@ -78,7 +81,7 @@ pub fn navigate_with_cache<F>(
     cache: swiftforge_net::DiskCache,
 ) -> Result<(InteractivePage, NavigationReport), String>
 where
-    F: Fetcher + Clone + Sync + 'static,
+    F: Fetcher + Clone + Sync + Send + 'static,
 {
     let options = NavigateOptions {
         cache: Some(cache),
@@ -95,7 +98,7 @@ pub fn navigate_with_options<F>(
     options: NavigateOptions,
 ) -> Result<(InteractivePage, NavigationReport), String>
 where
-    F: Fetcher + Clone + Sync + 'static,
+    F: Fetcher + Clone + Sync + Send + 'static,
 {
     // One load path: the blocking call is the stepper with no budget, so every
     // caller and every test runs the stage machine the shell runs (ADR 0054).
@@ -110,14 +113,23 @@ where
     }
 }
 
-pub(crate) fn load_modules<F: Fetcher>(
+/// The document's `<script type="module">` sources, fetched as one batch and
+/// then registered and run in document order.
+///
+/// A module script is a subresource like a stylesheet: the scheduler fetches
+/// them together, so script *N* does not wait for *N+1* to leave. Evaluation
+/// keeps the document's order, not the answers' (ADR 0056 D4).
+pub(crate) fn load_modules<D>(
     page: &mut InteractivePage,
     doc: &swiftforge_dom::Document,
     base: &str,
-    fetcher: &F,
+    dispatch: &D,
+    group: &LoadGroup,
     seen: &mut HashSet<String>,
     report: &mut NavigationReport,
-) {
+) where
+    D: Fn(&ResourceRequest) -> Result<Response, FetchError> + Sync,
+{
     let specs: Vec<Option<String>> = doc
         .descendants(doc.root())
         .into_iter()
@@ -131,30 +143,41 @@ pub(crate) fn load_modules<F: Fetcher>(
         })
         .map(|id| doc.node(id).attributes().get("src").map(|s| resolve(base, s)))
         .collect();
+    let mut urls: Vec<String> = Vec::new();
     for src in specs {
-        if let Some(url) = src {
-            // CSP applies to module scripts too.
-            if !page.allow_external_script(&url) {
-                continue;
-            }
-            if !seen.insert(url.clone()) {
-                continue;
-            }
-            match fetcher.fetch(&url, RedirectPolicy::default()) {
-                Ok(r) => {
-                    let res = r.into_resource();
-                    let source = res.text();
-                    // Register under the absolute URL and its path so relative
-                    // and absolute specifiers resolve.
-                    page.register_module(&url, &source);
-                    if let Err(e) = page.run_module(&url) {
-                        report.failed.push(format!("{url}: module error: {e}"));
-                    } else {
-                        report.scripts += 1;
-                    }
+        let Some(url) = src else { continue };
+        // CSP applies to module scripts too.
+        if !page.allow_external_script(&url) {
+            continue;
+        }
+        if !seen.insert(url.clone()) {
+            continue;
+        }
+        urls.push(url);
+    }
+    if urls.is_empty() {
+        return;
+    }
+    let requests: Vec<ResourceRequest> = urls
+        .iter()
+        .map(|url| ResourceRequest::get(url.clone(), ResourceKind::Module))
+        .collect();
+    let outcomes = ResourceScheduler::default().load(dispatch, requests, group);
+    for (url, outcome) in urls.into_iter().zip(outcomes) {
+        match outcome {
+            LoadOutcome::Fetched(r) => {
+                let source = r.into_resource().text();
+                // Register under the absolute URL and its path so relative
+                // and absolute specifiers resolve.
+                page.register_module(&url, &source);
+                if let Err(e) = page.run_module(&url) {
+                    report.failed.push(format!("{url}: module error: {e}"));
+                } else {
+                    report.scripts += 1;
                 }
-                Err(e) => report.failed.push(format!("{url}: {e}")),
             }
+            LoadOutcome::Cancelled => report.cancelled += 1,
+            LoadOutcome::Failed(e) => report.failed.push(format!("{url}: {e}")),
         }
     }
 }

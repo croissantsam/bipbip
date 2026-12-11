@@ -86,11 +86,7 @@ impl Fetcher for BrokeredFetch {
             // waiting on each other: this call is already reading the pipe
             // (ADR 0058, D6).
             if let Message::ServiceWorkerFetch { id, url, method } = &msg {
-                let outcome = crate::service_worker::fetch_outcome(url, method);
-                let answer = Message::ServiceWorkerFetchAnswer {
-                    id: *id,
-                    outcome,
-                };
+                let answer = crate::service_worker::answer_fetch(*id, url, method);
                 let scoped = if self.target == 0 {
                     answer
                 } else {

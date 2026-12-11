@@ -79,11 +79,21 @@ pub(super) fn drive_coroutine(
     if !interp.pumping_async && interp.pump_host_on_await {
         interp.pumping_async = true;
         let mut guard = 0u32;
+        // A `fetch` on a worker settles without a timer; this loop waits for
+        // it for as long as a page would.
+        let async_started = std::time::Instant::now();
         loop {
             if promise.borrow().state != PromiseState::Pending {
                 break;
             }
             let _ = interp.drain_microtasks();
+            if promise.borrow().state != PromiseState::Pending {
+                break;
+            }
+            {
+                let ctx = interp.ctx;
+                ctx.poll_async(interp);
+            }
             if promise.borrow().state != PromiseState::Pending {
                 break;
             }
@@ -96,7 +106,19 @@ pub(super) fn drive_coroutine(
                     }
                     let _ = interp.drain_microtasks();
                 }
-                None => break,
+                None => {
+                    if interp.ctx.has_async_work()
+                        && async_started.elapsed() < std::time::Duration::from_secs(30)
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        guard += 1;
+                        if guard > 100_000 {
+                            break;
+                        }
+                        continue;
+                    }
+                    break;
+                }
             }
             guard += 1;
             if guard > 100_000 {

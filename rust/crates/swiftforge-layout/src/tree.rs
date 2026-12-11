@@ -76,7 +76,7 @@ fn layout_with_viewport(
     // an absolutely positioned box with no positioned ancestor is a share of the
     // viewport height.
     let initial_cb_height = viewport_height.unwrap_or(root_box.rect.height.max(0.0));
-    position_children(&mut root_box, 0.0, 0.0, initial_cb_height);
+    position_children_with(&mut root_box, 0.0, 0.0, initial_cb_height, Some(&builder));
     // A fixed box anchored by `bottom` needs a bottom edge. Without a viewport
     // height, the document's own laid-out height is the only honest one.
     let bottom_edge = viewport_height.unwrap_or_else(|| root_box.rect.height.max(0.0));
@@ -178,7 +178,22 @@ pub(crate) fn collapse_vertical_margins(a: f32, b: f32) -> f32 {
 
 /// Assign absolute coordinates to a box's children given the box's content
 /// origin. Children stack vertically (block flow) with margins/padding/border.
+///
+/// No shaper is available here, so a box laid out through this entry point
+/// (a grid item, a fixed box) keeps the lines it was built with: floats narrow
+/// text only where the builder is still alive (`position_children_with`).
 fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32, cb_height: f32) {
+    position_children_with(plant, content_x, content_y, cb_height, None)
+}
+
+/// The same pass, with the builder the floats need to re-break text.
+fn position_children_with(
+    plant: &mut LayoutBox,
+    content_x: f32,
+    content_y: f32,
+    cb_height: f32,
+    ctx: Option<&Builder>,
+) {
     // The containing block for this box's absolutely positioned children: the
     // box itself when it is positioned, otherwise whatever contains it.
     // `top`/`left` are measured from its **padding box** (one padding inward
@@ -224,7 +239,7 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32, cb_h
                 child.rect.y = cb_y + top;
                 let cx = child.rect.x;
                 let cy = child.rect.y;
-                position_children(child, cx, cy, child_cb_height);
+                position_children_with(child, cx, cy, child_cb_height, ctx);
                 apply_translate_offsets(child);
                 child.rect.width *= child.sx;
                 child.rect.height *= child.sy;
@@ -237,6 +252,8 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32, cb_h
     // margin collapses with it instead of adding to it. An out-of-flow box
     // breaks nothing: it is skipped and leaves the pending margin in place.
     let mut prev_bottom: Option<f32> = None;
+    // The floats placed so far in this block's flow, in its content coordinates.
+    let mut floats: Vec<floats::Placed> = Vec::new();
     for child in &mut plant.children {
         if child.position == 2 || child.position == 3 {
             // absolute/fixed: remove from flow
@@ -246,7 +263,7 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32, cb_h
             child.rect.y = cb_y + top;
             let cx = child.rect.x;
             let cy = child.rect.y;
-            position_children(child, cx, cy, child_cb_height);
+            position_children_with(child, cx, cy, child_cb_height, ctx);
             // An out-of-flow box carries its own transform too; without this an
             // absolutely positioned `translate(-50%,-50%)` box stays in the
             // bottom-right quadrant (Speedometer's test frame did).
@@ -255,6 +272,31 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32, cb_h
             child.rect.height *= child.sy;
             continue;
         }
+        let top_margin = match prev_bottom {
+            Some(bottom) => collapse_vertical_margins(bottom, child.margin.top),
+            None => child.margin.top,
+        };
+        // A float leaves the block flow: it takes a side at the height the flow
+        // has reached, and what follows narrows beside it.
+        if child.float != 0 {
+            let placed = floats::place(child, plant.rect.width, content_x, y + top_margin);
+            let (cx, cy) = (child.rect.x, child.rect.y);
+            position_children_with(child, cx, cy, child_cb_height, ctx);
+            // It was built at the room it had; its own text now wraps for the
+            // width it kept.
+            floats::rebreak(child, &[], ctx);
+            apply_translate_offsets(child);
+            floats.push(placed);
+            continue;
+        }
+        let child_top = y + top_margin;
+        // The room this child has once the floats beside it are taken out.
+        let (band_x0, band_x1) = floats::usable(
+            &floats,
+            child_top + child.margin.top + child.border.top + child.padding.top,
+            content_x,
+            content_x + plant.rect.width,
+        );
         let child_x = if child.margin_auto_left && child.margin_auto_right {
             let avail = plant.rect.width - (child.rect.width + child.padding.horizontal() + child.border.horizontal());
             content_x + (avail / 2.0).max(0.0) + child.padding.left + child.border.left
@@ -264,17 +306,29 @@ fn position_children(plant: &mut LayoutBox, content_x: f32, content_y: f32, cb_h
         } else if child.margin_auto_right {
             content_x + child.margin.left + child.padding.left + child.border.left
         } else {
-            content_x + child.margin.left + child.padding.left + child.border.left
+            band_x0 + child.margin.left + child.padding.left + child.border.left
         };
-        let top_margin = match prev_bottom {
-            Some(bottom) => collapse_vertical_margins(bottom, child.margin.top),
-            None => child.margin.top,
-        };
+        // Beside a float the box is narrower: the room left after its own edges.
+        if !floats.is_empty() {
+            let room = (band_x1 - band_x0
+                - child.margin.horizontal()
+                - child.padding.horizontal()
+                - child.border.horizontal())
+                .max(0.0);
+            if room < child.rect.width {
+                child.rect.width = room;
+            }
+        }
         child.rect.x = child_x;
-        child.rect.y = y + top_margin + child.padding.top + child.border.top;
+        child.rect.y = child_top + child.padding.top + child.border.top;
         let child_content_x = child.rect.x;
         let child_content_y = child.rect.y;
-        position_children(child, child_content_x, child_content_y, child_cb_height);
+        position_children_with(child, child_content_x, child_content_y, child_cb_height, ctx);
+        // The text it holds re-breaks line by line around the floats, and the
+        // block grows when the narrower lines need more of them.
+        if !floats.is_empty() {
+            floats::rebreak(child, &floats, ctx);
+        }
         // transform (translate/scale) applies to the rendered box. A `%`
         // translate is a share of the box's own border box, known only here.
         apply_translate_offsets(child);
@@ -689,6 +743,7 @@ struct Builder<'a> {
 mod builder;
 mod columns;
 mod flex;
+mod floats;
 mod inline;
 mod logical;
 mod values;

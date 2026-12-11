@@ -257,6 +257,16 @@ impl Context for WebContext {
             .push(format!("[uncaught] {message}"));
     }
 
+    fn poll_async(&self, it: &mut swiftforge_js::Interpreter) {
+        // A `fetch` answered on a worker: settle it here, on the page's
+        // thread, which is where the blocking `await` waits (ADR 0056).
+        let _ = crate::fetch_async::poll(it, &self.state);
+    }
+
+    fn has_async_work(&self) -> bool {
+        !self.state.pending_fetches.borrow().is_empty()
+    }
+
     fn pump_event_loop(&self) -> Option<swiftforge_js::Value> {
         let cb = next_loop_callback(&self.state)?;
         // Only a real callback spends the allowance: an `await` with nothing to

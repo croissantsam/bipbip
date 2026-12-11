@@ -36,6 +36,17 @@ impl WebContext {
         *self.state.fetcher.borrow_mut() = Some(f);
     }
 
+    /// Install a transport that page `fetch` may run on a worker, so the
+    /// interpreter keeps running while the network answers (ADR 0056, step 2).
+    ///
+    /// The transport must be `Send + Sync`: several fetches can be in flight
+    /// at once, and none of them runs on this thread. A host that leaves this
+    /// unset keeps the blocking call, which is right for a fetcher that reads
+    /// a pipe inline (the renderer) or a test's `Rc` mock.
+    pub fn set_fetch_dispatch(&self, dispatch: crate::fetch_async::Dispatch) {
+        *self.state.fetch_dispatch.borrow_mut() = Some(dispatch);
+    }
+
     /// Set the absolute URL of the loaded document (for resolving relative
     /// `fetch()` / import specifiers against the page origin) and populate
     /// `window.location` (href/pathname/search/hash) from it.
@@ -94,6 +105,10 @@ impl WebContext {
             console: RefCell::new(Vec::new()),
             modules: RefCell::new(std::collections::HashMap::new()),
             fetcher: RefCell::new(None),
+            fetch_dispatch: RefCell::new(None),
+            pending_fetches: RefCell::new(std::collections::HashMap::new()),
+            next_fetch_id: std::cell::Cell::new(1),
+            fetch_done: crate::fetch_async::done_queue(),
             sourcemaps: RefCell::new(std::collections::HashMap::new()),
             window_handlers: RefCell::new(Vec::new()),
             documents: documents.clone(),

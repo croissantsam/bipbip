@@ -411,6 +411,10 @@ impl<'a> Interpreter<'a> {
         match v {
             Value::Promise(p) => {
                 let mut guard = 0;
+                // A `fetch` runs on a worker, so this loop may wait for real
+                // work with no timer to pump. The bound is a page's patience,
+                // not a request deadline: the transport has its own.
+                let async_started = std::time::Instant::now();
                 loop {
                     // Run only as many microtasks as this promise needs to
                     // settle. Draining the whole queue here executes unrelated
@@ -458,6 +462,15 @@ impl<'a> Interpreter<'a> {
                                 }
                                 return Ok(Value::Undefined);
                             }
+                            // A host request settles without a timer: take
+                            // whatever answered while this loop ran.
+                            {
+                                let ctx = self.ctx;
+                                ctx.poll_async(self);
+                                if p.borrow().state != PromiseState::Pending {
+                                    continue;
+                                }
+                            }
                             // Drive the host loop (timers/rAF) to settle it.
                             match self.ctx.pump_event_loop() {
                                 Some(cb) => {
@@ -471,6 +484,15 @@ impl<'a> Interpreter<'a> {
                                     }
                                 }
                                 None => {
+                                    // A request still on a worker is not a
+                                    // timer, but it is work: wait for it.
+                                    if self.ctx.has_async_work()
+                                        && async_started.elapsed()
+                                            < std::time::Duration::from_secs(30)
+                                    {
+                                        std::thread::sleep(std::time::Duration::from_millis(1));
+                                        continue;
+                                    }
                                     if let Some(id) = await_id {
                                         eprintln!("AWAIT#{id} give-up (no events) off={}", self.last_call_offset);
                                     }

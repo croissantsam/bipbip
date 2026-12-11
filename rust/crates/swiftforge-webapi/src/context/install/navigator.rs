@@ -90,6 +90,8 @@ impl WebContext {
         crate::service_worker::install(interp, &self.state, &navigator);
         let opfs_host: Rc<dyn swiftforge_opfs::Host> = self.state.clone();
         swiftforge_opfs::install(&navigator, &opfs_host);
+        // `navigator.gpu` and the usage constants a page reads as globals.
+        crate::webgpu::install(&navigator, global);
         global
             .borrow_mut()
             .define("navigator".to_string(), navigator);

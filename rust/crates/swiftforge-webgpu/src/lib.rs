@@ -120,15 +120,23 @@ impl Device {
         id
     }
 
-    /// `queue.writeBuffer`: replace a buffer's floats.
-    pub fn write_buffer(&mut self, buffer: BufferId, values: &[f32]) -> Result<(), String> {
-        match self.buffers.get_mut(&buffer) {
-            Some(slot) => {
-                slot.values = values.to_vec();
-                Ok(())
-            }
-            None => Err(format!("there is no buffer {buffer}")),
+    /// `queue.writeBuffer`: write `values` at `offset` words, which is the
+    /// byte offset WebGPU takes divided by four. A write past the end grows the
+    /// buffer with zeros, as a page that sized it too small deserves.
+    pub fn write_buffer(
+        &mut self,
+        buffer: BufferId,
+        offset: usize,
+        values: &[f32],
+    ) -> Result<(), String> {
+        let Some(slot) = self.buffers.get_mut(&buffer) else {
+            return Err(format!("there is no buffer {buffer}"));
+        };
+        if slot.values.len() < offset + values.len() {
+            slot.values.resize(offset + values.len(), 0.0);
         }
+        slot.values[offset..offset + values.len()].copy_from_slice(values);
+        Ok(())
     }
 
     /// `createRenderPipeline`, validation included.

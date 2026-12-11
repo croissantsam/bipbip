@@ -14,14 +14,14 @@ use swiftforge_page::service_worker::{ServiceWorkerHost, WorkerRecord};
 
 use crate::link::Link;
 
-/// The answer this process's worker gives a request the browser offered it
-/// before the network (ADR 0058, D6).
+/// The answer to one `ServiceWorkerFetch`, ready to send back to the browser.
 ///
 /// Only a realm already running here can answer: a worker that never started
 /// answers `Fallback`, and the browser uses the network. `controlled_fetch`
 /// carries the engine's own view of whether a registration covers the URL.
-pub(crate) fn fetch_outcome(url: &str, method: &str) -> FetchOutcome {
-    match swiftforge_page::service_worker::controlled_fetch(url, method) {
+/// Every loop that can see a fetch event builds its answer here (ADR 0058, D6).
+pub(crate) fn answer_fetch(id: u64, url: &str, method: &str) -> Message {
+    let outcome = match swiftforge_page::service_worker::controlled_fetch(url, method) {
         Some(Ok((status, content_type, body))) => FetchOutcome::Response {
             status,
             content_type,
@@ -29,7 +29,8 @@ pub(crate) fn fetch_outcome(url: &str, method: &str) -> FetchOutcome {
         },
         Some(Err(reason)) => FetchOutcome::Failed(reason),
         None => FetchOutcome::Fallback,
-    }
+    };
+    Message::ServiceWorkerFetchAnswer { id, outcome }
 }
 
 /// A request this page makes of the browser's registry.

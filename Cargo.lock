@@ -2325,6 +2325,7 @@ dependencies = [
  "swiftforge-selection",
  "swiftforge-wasm",
  "swiftforge-webaudio",
+ "swiftforge-webgpu",
  "tracing",
 ]
 

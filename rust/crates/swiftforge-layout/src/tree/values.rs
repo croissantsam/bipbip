@@ -976,5 +976,11 @@ pub(crate) fn make_text_box(
         snap_axis: 0,
         snap_mandatory: false,
         snap_align: 0,
+        backdrop: 0.0,
+        float: 0,
+        grid_subgrid: false,
+        marker: None,
+        first_line: None,
+        first_letter: None,
     }
 }

@@ -28,6 +28,9 @@ thread_local! {
 /// Set the animation clock (ms).
 pub fn set_anim_time(ms: f32) { ANIM_MS.with(|c| c.set(ms)); }
 
+/// The animation clock (ms) `@keyframes` and transitions read.
+pub(crate) fn anim_time() -> f32 { ANIM_MS.with(|c| c.get()) }
+
 thread_local! {
     /// Whether `style` attributes are applied at all. A document whose policy
     /// does not allow inline styles (`style-src` without `'unsafe-inline'`)
@@ -102,7 +105,11 @@ pub fn cascade_with_container(
         containers,
         timing,
     };
+    // A transition belongs to one document: a new one starts with no past.
+    crate::transition::begin(doc as *const Document as usize);
     request.compute_subtree(doc.root(), None, &mut out);
+    // A node the walk did not reach (it left the tree) keeps no rows.
+    crate::transition::prune(&out.keys().copied().collect::<Vec<_>>());
     let walk_ns = walk_clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
     crate::timing::set_extra(build_ns, walk_ns);
     crate::timing::finish();
@@ -180,6 +187,11 @@ impl<'a> StyleRequest<'a> {
         // it here lets the next family in the list apply, which is what a browser
         // shows while the font is still missing.
         crate::fonts::drop_unloaded_font_family(&mut style, self.sheet);
+
+        // A property that changed since the last cascade walks to its new value
+        // instead of jumping; the style the rest of the engine reads is the one
+        // written here (see `transition.rs`).
+        crate::transition::apply(id, &mut style);
 
         let apply_ns = apply_started.map_or(0, |t| t.elapsed().as_nanos() as u64);
         if timing {
@@ -637,7 +649,7 @@ fn animation_time_ms(value: &Value) -> f32 {
 /// `linear` and an absent function are the identity; the named curves are the
 /// CSS cubic-béziers, and `steps(n, start|end)` quantizes the fraction to `n`
 /// steps. An unknown or malformed function falls back to linear.
-fn ease(name: Option<&str>, t: f32) -> f32 {
+pub(crate) fn ease(name: Option<&str>, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     let Some(raw) = name else { return t };
     let name = raw.trim().to_ascii_lowercase();

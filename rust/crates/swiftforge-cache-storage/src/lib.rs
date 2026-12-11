@@ -10,7 +10,6 @@
 //! [`CacheKey`], so `put('/a')` and `match('/a')` name one entry and a relative
 //! URL never depends on when it was written.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use swiftforge_js::value::PromiseState;
@@ -38,32 +37,23 @@ pub trait Host {
 /// A page's host, shared by every object this crate builds for it.
 pub type HostRef = Rc<dyn Host>;
 
-thread_local! {
-    /// One store for the thread, partitioned by origin inside.
-    ///
-    /// A page and a later document of the same origin in this process must see
-    /// the same entries (`caches` crosses a navigation, unlike `sessionStorage`),
-    /// and a manager per context would hand each document its own copy.
-    static STORE: RefCell<Option<StorageManager>> = RefCell::new(None);
-}
+static STORE: std::sync::Mutex<Option<StorageManager>> = std::sync::Mutex::new(None);
 
+/// Run `f` against the process's store.
+///
+/// The store is the process's, not the thread's: a page and the service worker
+/// that answers for it run on different threads, and `caches` must show both the
+/// entries the other wrote (a page caches its shell, the worker answers from it).
+/// A manager per thread would hand each one its own copy.
 fn with_store<R>(f: impl FnOnce(&mut StorageManager) -> R) -> R {
-    STORE.with(|slot| {
-        // The borrow must end before the write: `if slot.borrow().is_none()`
-        // keeps its temporary for the whole `if` in edition 2021.
-        let missing = slot.borrow().is_none();
-        if missing {
-            // The budget is the host's policy (`SF_STORAGE_QUOTA_BYTES`), not a
-            // constant baked into the binding.
-            let origin_limit = origin_limit_from_environment();
-            *slot.borrow_mut() = Some(StorageManager::with_limits(
-                origin_limit,
-                MAX_TOTAL_BYTES.max(origin_limit),
-            ));
-        }
-        let mut guard = slot.borrow_mut();
-        f(guard.as_mut().expect("the store was just created"))
-    })
+    let mut guard = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let store = guard.get_or_insert_with(|| {
+        // The budget is the host's policy (`SF_STORAGE_QUOTA_BYTES`), not a
+        // constant baked into the binding.
+        let origin_limit = origin_limit_from_environment();
+        StorageManager::with_limits(origin_limit, MAX_TOTAL_BYTES.max(origin_limit))
+    });
+    f(store)
 }
 
 /// The origin a storage call belongs to, or the message a page should see.

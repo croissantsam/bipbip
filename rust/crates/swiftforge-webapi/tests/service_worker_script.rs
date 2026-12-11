@@ -240,6 +240,76 @@ fn a_worker_outlives_the_document_that_registered_it() {
 }
 
 /// A loopback HTTP server that serves the scripts of one test.
+/// The page writes a cache entry and the worker reads it, on another thread: one
+/// Cache Storage per process, so a page can pre-cache its shell and its worker
+/// can answer from it.
+#[test]
+fn the_page_and_the_worker_share_one_cache() {
+    let scripts = Scripts::start(vec![(
+        "/sw.js",
+        "self.addEventListener('fetch', function (event) {\n\
+           event.respondWith(caches.match('/shared.txt').then(function (hit) {\n\
+             return hit || new Response('miss');\n\
+           }));\n\
+         });",
+    )]);
+    let (ctx, mut interp) = setup(&scripts.url("/app/page.html"));
+
+    register(&ctx, &mut interp, "/sw.js");
+    // The page's own thread writes; `put` settles before this program ends.
+    run(
+        &ctx,
+        &mut interp,
+        "caches.open('v1').then(function (c) {\n\
+           return c.put('/shared.txt', new Response('from the page'));\n\
+         });",
+    );
+    assert_eq!(
+        page_fetch(&ctx, &mut interp, "/app/data.txt"),
+        "from the page",
+        "the worker must read the entry the page wrote: console = {:?}",
+        ctx.state.console.borrow()
+    );
+}
+
+/// A worker whose script imports another: the imported globals are the worker's,
+/// so `install` and `fetch` can call them.
+#[test]
+fn an_imported_script_runs_in_the_worker_scope() {
+    let mut scripts = Scripts::start(vec![
+        ("/helper.js", "function twice(n) { return n * 2; }"),
+        (
+            "/sw.js",
+            "importScripts('/helper.js');\n\
+             self.addEventListener('fetch', function (event) {\n\
+               event.respondWith(new Response(String(twice(21))));\n\
+             });",
+        ),
+    ]);
+    let (ctx, mut interp) = setup(&scripts.url("/app/page.html"));
+
+    register(&ctx, &mut interp, "/sw.js");
+    assert_eq!(
+        page_fetch(&ctx, &mut interp, "/app/data.txt"),
+        "42",
+        "the imported `twice` must be visible to the worker's script: console = {:?}",
+        ctx.state.console.borrow()
+    );
+    // The import happened while the script loaded; the answer needs no network.
+    scripts.stop();
+    assert_eq!(
+        page_fetch(&ctx, &mut interp, "/app/data.txt"),
+        "42",
+        "the imported script must stay loaded with the network off: console = {:?}",
+        ctx.state.console.borrow()
+    );
+    assert_eq!(
+        scripts.hits(),
+        2,
+        "the worker script and its one import reached the server"
+    );
+}
+
 struct Scripts {
     base: String,
     stop: Arc<AtomicBool>,

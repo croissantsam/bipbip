@@ -276,6 +276,21 @@ pub struct LayoutBox {
     /// `scroll-snap-align` of this box inside its scroll container: 0 = none,
     /// 1 = start, 2 = center, 3 = end.
     pub snap_align: u8,
+    /// `backdrop-filter: blur(<n>px)`: the pixels already painted under this
+    /// box soften over this distance before the box paints itself; 0 = none.
+    pub backdrop: f32,
+    /// `float`: 0 = none, 1 = left, 2 = right.
+    pub float: u8,
+    /// `grid-template-columns: subgrid`: this grid takes its parent's column
+    /// tracks instead of making its own.
+    pub grid_subgrid: bool,
+    /// The list marker this box paints before its content (`::marker`): the
+    /// text (a bullet, or `n.`) and its colour. `None` = no marker.
+    pub marker: Option<(String, (u8, u8, u8))>,
+    /// `::first-line` colour: the box's first line of text takes it.
+    pub first_line: Option<(u8, u8, u8)>,
+    /// `::first-letter` colour: the first letter of the first line takes it.
+    pub first_letter: Option<(u8, u8, u8)>,
     /// `overflow`: 0 = visible, 1 = hidden (paint is clipped to the padding box).
     pub overflow: u8,
     /// `column-count` this box asked for, or the count `column-width` implies;
@@ -379,6 +394,12 @@ impl LayoutBox {
             snap_axis: 0,
             snap_mandatory: false,
             snap_align: 0,
+            backdrop: 0.0,
+            float: 0,
+            grid_subgrid: false,
+            marker: None,
+            first_line: None,
+            first_letter: None,
         }
     }
 }

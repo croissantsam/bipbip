@@ -1,5 +1,4 @@
-//! A group of page globals, installed by `WebContext::install_globals`.
-//!
+//! A group of page globals, installed by `WebContext::install_globals`.\n//!
 //! Split out of `context/install.rs` to keep every file under the size
 //! limit (`AGENTS.md` rule 6). The code is the same; only where it lives
 //! changed.
@@ -8,15 +7,17 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use swiftforge_js::{Function, Interpreter, Object, Value};
+use swiftforge_net::{FetchError, FetchRequest, Fetcher, Method, Response};
 
 use crate::context::WebContext;
+use crate::fetch_async::Pending;
 use super::fetch_policy::*;
 use super::super::resolve_against;
 
 impl WebContext {
     /// Installed by `install_globals`.
     pub(crate) fn install_fetch(&self, interp: &mut Interpreter, global: &swiftforge_js::runtime::Env) {
-        // fetch: minimal synchronous fetch returning a resolved Promise.
+        // fetch: a promise that a transport answers, on this thread or off it.
         let state = self.state.clone();
         // The document whose scripts get this `fetch`: a frame's relative
         // requests resolve against the frame's own URL, not the top page's.
@@ -104,99 +105,105 @@ impl WebContext {
             } else if refused_by_csp {
                 (0u16, String::new(), false, true)
             } else if resolved.starts_with("http://") || resolved.starts_with("https://") {
-                // The engine supplies identity headers; page script cannot.
-                // Use the host's fetcher when one was installed (tests, hosts
-                // with a custom transport); otherwise the built-in HTTP client.
-                let fetcher: Rc<dyn swiftforge_net::Fetcher> = state
-                    .fetcher
-                    .borrow()
-                    .clone()
-                    .unwrap_or_else(|| Rc::new(swiftforge_net::UreqFetcher::new()));
-                let doc_origin = state.document_origin.borrow().clone();
-                // CORS preflight: a non-simple method across origins is asked for
-                // first, and the real request is not sent until the answer allows
-                // it.
-                let mut refusal: Option<String> = None;
+                let origin = state.document_origin.borrow().clone();
                 let unsafe_headers = unsafe_request_headers(&script_headers);
-                if is_cross_origin(doc_origin.as_ref(), &resolved)
+                // The request the page asked for, with the engine's identity
+                // headers: page script cannot set those.
+                let mut request = FetchRequest::new(resolved.clone(), method);
+                if let Some(body) = body_bytes.clone() {
+                    request.body = Some(body);
+                    // A `content-type` the page set wins over the default.
+                    if !script_headers
+                        .iter()
+                        .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+                    {
+                        request.content_type = Some("text/plain;charset=UTF-8".to_string());
+                    }
+                }
+                request.extra_headers.extend(script_headers.iter().cloned());
+                if let Some(origin) = origin.clone() {
+                    request = request.with_origin(origin);
+                }
+                if let Some(referrer) = swiftforge_origin::referrer_for_policy(
+                    state.referrer_policy.borrow().unwrap_or_default(),
+                    &state.page_url.borrow(),
+                    &resolved,
+                ) {
+                    request = request.with_referer(referrer);
+                }
+                // CORS preflight: a non-simple method or header across origins
+                // is asked for first, and the real request waits for it.
+                let preflight = if is_cross_origin(origin.as_ref(), &resolved)
                     && (!method.is_simple() || !unsafe_headers.is_empty())
                 {
-                    let mut preflight = swiftforge_net::FetchRequest::new(
-                        resolved.clone(),
-                        swiftforge_net::Method::Options,
-                    );
-                    if let Some(origin) = doc_origin.clone() {
-                        preflight = preflight.with_origin(origin);
+                    let mut ask = FetchRequest::new(resolved.clone(), Method::Options);
+                    if let Some(origin) = origin.clone() {
+                        ask = ask.with_origin(origin);
                     }
-                    preflight.extra_headers.push((
+                    ask.extra_headers.push((
                         "access-control-request-method".to_string(),
                         method.as_str().to_string(),
                     ));
                     if !unsafe_headers.is_empty() {
-                        preflight.extra_headers.push((
+                        ask.extra_headers.push((
                             "access-control-request-headers".to_string(),
                             unsafe_headers.join(", "),
                         ));
                     }
-                    match swiftforge_net::Fetcher::fetch_request(&*fetcher, &preflight) {
-                        Ok(resp) => {
-                            refusal = preflight_refusal(
-                                &resp,
-                                doc_origin.as_ref(),
-                                &method,
-                                &unsafe_headers,
-                            )
-                        }
-                        Err(e) => refusal = Some(format!("preflight failed: {e}")),
-                    }
-                }
-                if let Some(why) = refusal {
-                    state.console.borrow_mut().push(format!(
-                        "CORS: preflight for {} {resolved} blocked ({why})",
-                        method.as_str()
-                    ));
-                    (0u16, String::new(), false, true)
+                    Some(ask)
                 } else {
-                    let mut req =
-                        swiftforge_net::FetchRequest::new(resolved.clone(), method.clone());
-                    if let Some(body) = body_bytes {
-                        req.body = Some(body);
-                        // A `content-type` the page set wins over the default.
-                        if !script_headers
-                            .iter()
-                            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-                        {
-                            req.content_type = Some("text/plain;charset=UTF-8".to_string());
+                    None
+                };
+                // A transport the host made `Send + Sync` runs the request on
+                // a worker: the promise is pending now, and the answer settles
+                // it at a later task (ADR 0056, step 2).
+                if let Some(dispatch) = state.fetch_dispatch.borrow().clone() {
+                    let promise = it.new_promise();
+                    let id = state.next_fetch_id.get();
+                    state.next_fetch_id.set(id + 1);
+                    state.pending_fetches.borrow_mut().insert(
+                        id,
+                        Pending {
+                            promise: Value::Promise(promise.clone()),
+                            url: url.clone(),
+                        },
+                    );
+                    let done = state.fetch_done.clone();
+                    let origin = origin.clone();
+                    let unsafe_headers = unsafe_headers.clone();
+                    std::thread::spawn(move || {
+                        let answer = network_answer(
+                            &*dispatch,
+                            &request,
+                            preflight.as_ref(),
+                            origin.as_ref(),
+                            &method,
+                            &unsafe_headers,
+                        );
+                        if let Ok(mut queue) = done.lock() {
+                            queue.push((id, answer));
                         }
-                    }
-                    req.extra_headers.extend(script_headers);
-                    if let Some(origin) = doc_origin.clone() {
-                        req = req.with_origin(origin);
-                    }
-                    if let Some(referrer) = swiftforge_origin::referrer_for_policy(
-                        state.referrer_policy.borrow().unwrap_or_default(),
-                        &state.page_url.borrow(),
-                        &resolved,
-                    ) {
-                        req = req.with_referer(referrer);
-                    }
-                    match swiftforge_net::Fetcher::fetch_request(&*fetcher, &req) {
-                        Ok(resp) => {
-                            // CORS: a cross-origin response is readable only when
-                            // it says so. Same-origin responses need no header.
-                            if cors_allows(doc_origin.as_ref(), &resp.url, &resp.headers) {
-                                let r = resp.into_resource();
-                                (200u16, r.text(), true, false)
-                            } else {
-                                state.console.borrow_mut().push(format!(
-                                    "CORS: fetch to {resolved} blocked (no matching Access-Control-Allow-Origin)"
-                                ));
-                                (0u16, String::new(), false, true)
-                            }
-                        }
-                        Err(_) => (404u16, String::new(), false, false),
-                    }
+                    });
+                    return Ok(Value::Promise(promise));
                 }
+                // A host with no dispatch keeps the request on this thread.
+                let fetcher = state
+                    .fetcher
+                    .borrow()
+                    .clone()
+                    .unwrap_or_else(|| Rc::new(swiftforge_net::UreqFetcher::new()));
+                let answer = network_answer(
+                    &|req: &FetchRequest| Fetcher::fetch_request(&*fetcher, req),
+                    &request,
+                    preflight.as_ref(),
+                    origin.as_ref(),
+                    &method,
+                    &unsafe_headers,
+                );
+                if let Some(line) = answer.console.clone() {
+                    state.console.borrow_mut().push(line);
+                }
+                (answer.status, answer.text, answer.ok, answer.blocked)
             } else {
                 let root = state.mirror_root.borrow().clone();
                 let fetcher = swiftforge_net::FileFetcher::new(&root);
@@ -220,40 +227,95 @@ impl WebContext {
                 it.reject_promise(promise.clone(), Value::string("TypeError: Failed to fetch"))?;
                 return Ok(Value::Promise(promise));
             }
-            let resp = Value::object();
-            resp.as_object().borrow_mut().set("ok", Value::Bool(ok));
-            resp.as_object()
-                .borrow_mut()
-                .set("status", Value::Number(status as f64));
-            resp.as_object()
-                .borrow_mut()
-                .set("url", Value::string(url.clone()));
-            let text_c = text.clone();
-            resp.as_object().borrow_mut().set(
-                "text",
-                Value::Function(Rc::new(Function::Native(Box::new(
-                    move |interp, _t, _a| {
-                        let p = interp.new_promise();
-                        interp.resolve_promise(p.clone(), Value::string(text_c.clone()))?;
-                        Ok(Value::Promise(p))
-                    },
-                )))),
-            );
-            let text_c = text.clone();
-            resp.as_object().borrow_mut().set(
-                "json",
-                Value::Function(Rc::new(Function::Native(Box::new(
-                    move |interp, _t, _a| {
-                        let p = interp.new_promise();
-                        interp.resolve_promise(p.clone(), Value::string(text_c.clone()))?;
-                        Ok(Value::Promise(p))
-                    },
-                )))),
-            );
+            let resp = crate::fetch_async::response_object(&url, status, ok, &text);
             it.resolve_promise(promise.clone(), resp)?;
             Ok(Value::Promise(promise))
         }))));
         global.borrow_mut().define("fetch".to_string(), fetch_fn);
+    }
+}
+
+/// What a network request produced, in plain data, so a worker can build it
+/// and the page's thread can push the console line.
+///
+/// CORS is decided here, once, for both paths: the rule cannot depend on which
+/// thread made the request.
+fn network_answer<D>(
+    dispatch: &D,
+    request: &FetchRequest,
+    preflight: Option<&FetchRequest>,
+    origin: Option<&swiftforge_origin::Origin>,
+    method: &Method,
+    unsafe_headers: &[String],
+) -> crate::fetch_async::Answer
+where
+    D: Fn(&FetchRequest) -> Result<Response, FetchError> + ?Sized,
+{
+    if let Some(ask) = preflight {
+        match dispatch(ask) {
+            Ok(resp) => {
+                if let Some(why) = preflight_refusal(&resp, origin, method, unsafe_headers) {
+                    return crate::fetch_async::Answer {
+                        status: 0,
+                        text: String::new(),
+                        ok: false,
+                        blocked: true,
+                        console: Some(format!(
+                            "CORS: preflight for {} {} blocked ({why})",
+                            method.as_str(),
+                            request.url
+                        )),
+                    };
+                }
+            }
+            Err(error) => {
+                return crate::fetch_async::Answer {
+                    status: 0,
+                    text: String::new(),
+                    ok: false,
+                    blocked: true,
+                    console: Some(format!(
+                        "CORS: preflight for {} {} blocked (preflight failed: {error})",
+                        method.as_str(),
+                        request.url
+                    )),
+                };
+            }
+        }
+    }
+    match dispatch(request) {
+        // CORS: a cross-origin response is readable only when it says so.
+        // Same-origin responses need no header.
+        Ok(resp) => {
+            if cors_allows(origin, &resp.url, &resp.headers) {
+                let r = resp.into_resource();
+                crate::fetch_async::Answer {
+                    status: 200,
+                    text: r.text(),
+                    ok: true,
+                    blocked: false,
+                    console: None,
+                }
+            } else {
+                crate::fetch_async::Answer {
+                    status: 0,
+                    text: String::new(),
+                    ok: false,
+                    blocked: true,
+                    console: Some(format!(
+                        "CORS: fetch to {} blocked (no matching Access-Control-Allow-Origin)",
+                        request.url
+                    )),
+                }
+            }
+        }
+        Err(_) => crate::fetch_async::Answer {
+            status: 404,
+            text: String::new(),
+            ok: false,
+            blocked: false,
+            console: None,
+        },
     }
 }
 

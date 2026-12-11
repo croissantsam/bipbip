@@ -19,6 +19,8 @@ pub(crate) struct Metrics {
     pub filter: crate::Filter,
     /// `scroll-snap-type` and `scroll-snap-align` of one box.
     pub snap: Snap,
+    /// The decorations that sit beside the box's own chrome.
+    pub decor: Decor,
     pub edges: Edges,
     pub sizing: Sizing,
     pub item: Item,
@@ -130,6 +132,23 @@ pub(crate) struct Snap {
     pub align: u8,
 }
 
+/// What a box adds beside its own chrome: a backdrop filter, a float, a subgrid,
+/// and the pseudo-elements whose paint the box itself drives.
+pub(crate) struct Decor {
+    /// `backdrop-filter: blur(<n>px)`; 0 = none.
+    pub backdrop: f32,
+    /// `float`: 0 = none, 1 = left, 2 = right.
+    pub float: u8,
+    /// `grid-template-columns: subgrid`.
+    pub subgrid: bool,
+    /// The `::marker` text and colour, when this box paints one.
+    pub marker: Option<(String, (u8, u8, u8))>,
+    /// `::first-line` colour.
+    pub first_line: Option<(u8, u8, u8)>,
+    /// `::first-letter` colour.
+    pub first_letter: Option<(u8, u8, u8)>,
+}
+
 impl<'a> Builder<'a> {
     /// Resolve every scalar the style answers for `id`, at `avail_width`.
     pub(super) fn metrics(&self, id: NodeId, style: &ComputedStyle, avail_width: f32) -> Metrics {
@@ -150,6 +169,7 @@ impl<'a> Builder<'a> {
             background_gradients: resolve_gradients(style),
             filter: filter(style, font_size),
             snap: snap(style),
+            decor: self.decor(id, style, font_size, color),
             sizing: sizing(style, font_size, avail_width, &edges),
             item: item(style, font_size, avail_width),
             placement: placement(style, font_size, avail_width),
@@ -187,6 +207,67 @@ impl<'a> Builder<'a> {
             margin_auto_left: is_auto(style.get("margin-left")) || is_auto(style.get("margin")),
             margin_auto_right: is_auto(style.get("margin-right")) || is_auto(style.get("margin")),
         }
+    }
+
+    /// The decorations of one box: its backdrop filter, its float, its subgrid,
+    /// its list marker and the two pseudo-element colours it paints.
+    fn decor(
+        &self,
+        id: NodeId,
+        style: &ComputedStyle,
+        font_size: f32,
+        color: (u8, u8, u8),
+    ) -> Decor {
+        Decor {
+            backdrop: style_text(style, "backdrop-filter")
+                .map(|text| largest_blur(&text, font_size))
+                .unwrap_or(0.0),
+            float: float_side(style),
+            subgrid: style_text(style, "grid-template-columns")
+                .map(|text| text.to_ascii_lowercase().contains("subgrid"))
+                .unwrap_or(false),
+            marker: self.marker(id, style, color),
+            first_line: pseudo_colour(style, "__first-line:color"),
+            first_letter: pseudo_colour(style, "__first-letter:color"),
+        }
+    }
+
+    /// The marker a `<li>` paints before its content: `•` in a `ul`/`menu`,
+    /// `n.` in an `ol`, in the `::marker` colour when a rule sets one, or the
+    /// item's own colour. `list-style-type: none` paints nothing.
+    fn marker(
+        &self,
+        id: NodeId,
+        style: &ComputedStyle,
+        color: (u8, u8, u8),
+    ) -> Option<(String, (u8, u8, u8))> {
+        if self.doc.node(id).tag() != Some("li") {
+            return None;
+        }
+        let list_style = ["list-style-type", "list-style"]
+            .iter()
+            .filter_map(|name| style_text(style, name))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        if list_style.contains("none") {
+            return None;
+        }
+        let parent = self.doc.node(id).parent()?;
+        let ordered = matches!(self.doc.node(parent).tag(), Some("ol"));
+        let siblings = self.doc.node(parent).children();
+        let at = siblings.iter().position(|&s| s == id)?;
+        let index = siblings[..at]
+            .iter()
+            .filter(|&&s| self.doc.node(s).tag() == Some("li"))
+            .count()
+            + 1;
+        let text = if ordered {
+            format!("{index}.")
+        } else {
+            "•".to_string()
+        };
+        Some((text, pseudo_colour(style, "__marker:color").unwrap_or(color)))
     }
 
     /// The fill this box paints, including the browser's own chrome for a form
@@ -574,6 +655,38 @@ fn filter(style: &ComputedStyle, font_size: f32) -> crate::Filter {
     }
     out.blur = out.blur.max(0.0);
     out
+}
+
+/// The largest `blur(<length>)` in a filter list or a `backdrop-filter`.
+fn largest_blur(text: &str, font_size: f32) -> f32 {
+    let lower = text.to_ascii_lowercase();
+    let mut largest: f32 = 0.0;
+    let mut rest = lower.as_str();
+    while let Some(at) = rest.find("blur(") {
+        let after = &rest[at + 5..];
+        let Some(end) = after.find(')') else {
+            break;
+        };
+        if let Some(RadiusLength::Px(px)) = radius_length(after[..end].trim(), font_size) {
+            largest = largest.max(px);
+        }
+        rest = &after[end + 1..];
+    }
+    largest.max(0.0)
+}
+
+/// One pseudo-element colour stored by the cascade under `key`.
+fn pseudo_colour(style: &ComputedStyle, key: &str) -> Option<(u8, u8, u8)> {
+    style.get(key).and_then(|v| v.to_rgb())
+}
+
+/// `float`, mapped to the side the box takes: 1 = left, 2 = right.
+fn float_side(style: &ComputedStyle) -> u8 {
+    match style_text(style, "float").map(|t| t.trim().to_ascii_lowercase()) {
+        Some(side) if side == "left" || side == "inline-start" => 1,
+        Some(side) if side == "right" || side == "inline-end" => 2,
+        _ => 0,
+    }
 }
 
 /// A `brightness()`/`opacity()`/`grayscale()` argument: a number, or a

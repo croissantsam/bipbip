@@ -370,6 +370,12 @@ impl InteractivePage {
     pub fn set_fetcher(&mut self, f: Rc<dyn swiftforge_net::Fetcher>) {
         self.ctx.set_fetcher(f);
     }
+    /// Let page script's `fetch` run on a worker instead of holding the
+    /// interpreter (ADR 0056, step 2). The transport must be `Send + Sync`;
+    /// a page given none keeps the blocking call.
+    pub fn set_fetch_dispatch(&mut self, dispatch: swiftforge_webapi::Dispatch) {
+        self.ctx.set_fetch_dispatch(dispatch);
+    }
     pub fn set_mirror_root(&mut self, root: &str) {
         self.ctx
             .state

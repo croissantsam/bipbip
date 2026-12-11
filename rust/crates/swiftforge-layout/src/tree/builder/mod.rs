@@ -230,6 +230,12 @@ impl<'a> Builder<'a> {
         layout.snap_axis = metrics.snap.axis;
         layout.snap_mandatory = metrics.snap.mandatory;
         layout.snap_align = metrics.snap.align;
+        layout.backdrop = metrics.decor.backdrop;
+        layout.float = metrics.decor.float;
+        layout.grid_subgrid = metrics.decor.subgrid;
+        layout.marker = metrics.decor.marker.clone();
+        layout.first_line = metrics.decor.first_line;
+        layout.first_letter = metrics.decor.first_letter;
         layout.background_gradients = metrics.background_gradients.clone();
         layout.border_colors = metrics.edges.border_colors;
         layout.border_styles = metrics.edges.border_styles;

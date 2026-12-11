@@ -1,0 +1,594 @@
+//! WebGPU for a page: `navigator.gpu`, `getContext("webgpu")`, and the
+//! wrappers that reach the device `swiftforge-webgpu` owns.
+//!
+//! The device numbers every object, so a page keeps plain JS objects that carry
+//! a `__gpuid`, the way a WebGL object carries `__glid`. The chain is the one a
+//! page writes: `requestAdapter`, `requestDevice`, `configure`,
+//! `getCurrentTexture().createView()`, `createShaderModule`,
+//! `createRenderPipeline`, `createBuffer`, `queue.writeBuffer`, a command
+//! encoder, a render pass, then `queue.submit`.
+//!
+//! Slice 1 paints clear and triangles, from a vertex buffer, with a constant
+//! fragment colour. A call outside that subset fails with a `GPUValidationError`
+//! whose message names the fault, and it never paints a wrong frame silently.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use std::cell::Cell;
+
+use swiftforge_canvas::CanvasSurface;
+use swiftforge_js::{Error, Function, Interpreter, Object, Result, Value};
+use swiftforge_webgpu::{Attribute, Device, Kind};
+
+/// The device and the shader modules of one WebGPU context.
+struct Gpu {
+    device: Device,
+    modules: HashMap<u32, String>,
+    next_module: u32,
+}
+
+impl Gpu {
+    fn new() -> Gpu {
+        Gpu {
+            device: Device::new(),
+            modules: HashMap::new(),
+            next_module: 0,
+        }
+    }
+
+    fn module(&mut self, code: String) -> u32 {
+        self.next_module += 1;
+        self.modules.insert(self.next_module, code);
+        self.next_module
+    }
+}
+
+type Shared = Rc<RefCell<Gpu>>;
+
+thread_local! {
+    /// The devices a page created, numbered, so `configure` can find the one
+    /// it is handed. A page has one device in practice.
+    static DEVICES: RefCell<Vec<(u32, Shared)>> = RefCell::new(Vec::new());
+    static NEXT_DEVICE: Cell<u32> = Cell::new(0);
+}
+
+/// Register a device and give it a number, which its wrapper carries.
+fn register(shared: &Shared) -> u32 {
+    NEXT_DEVICE.with(|next| {
+        let id = next.get() + 1;
+        next.set(id);
+        DEVICES.with(|devices| devices.borrow_mut().push((id, shared.clone())));
+        id
+    })
+}
+
+/// The device a wrapper names, if the page created it.
+fn lookup(id: u32) -> Option<Shared> {
+    DEVICES.with(|devices| {
+        devices
+            .borrow()
+            .iter()
+            .find(|(other, _)| *other == id)
+            .map(|(_, shared)| shared.clone())
+    })
+}
+
+/// One native method, with the interpreter and its arguments.
+fn method<F>(f: F) -> Value
+where
+    F: Fn(&mut Interpreter, &[Value]) -> Result<Value> + 'static,
+{
+    Value::Function(Rc::new(Function::Native(Box::new(move |it, _this, args| {
+        f(it, &args)
+    }))))
+}
+
+/// The device id a wrapper object carries.
+fn id_of(v: &Value) -> Option<u32> {
+    match v {
+        Value::Object(o) => o
+            .borrow()
+            .get("__gpuid")
+            .map(|v| v.to_number() as u32),
+        _ => None,
+    }
+}
+
+/// A named wrapper around one device id.
+fn wrapper(class: &str, id: u32) -> Value {
+    let o = Value::object();
+    {
+        let mut b = o.as_object().borrow_mut();
+        b.class = class.to_string();
+        b.set("__gpuid", Value::Number(f64::from(id)));
+    }
+    o
+}
+
+/// A validation failure, as the error a page can read.
+fn invalid(message: impl Into<String>) -> Error {
+    Error::new(format!("GPUValidationError: {}", message.into()))
+}
+
+/// The floats of a typed array or an array, which is what a vertex buffer is.
+fn numbers(v: &Value) -> Option<Vec<f32>> {
+    let Value::Object(o) = v else { return None };
+    let b = o.borrow();
+    if !b.elements.is_empty() {
+        return Some(b.elements.iter().map(|e| e.to_number() as f32).collect());
+    }
+    let len = b.get("length").map(|v| v.to_number() as usize).unwrap_or(0);
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        out.push(b.get(&i.to_string()).map(|v| v.to_number() as f32).unwrap_or(0.0));
+    }
+    Some(out)
+}
+
+/// The string a property holds, or `""`.
+fn text(v: &Value, name: &str) -> String {
+    match v {
+        Value::Object(o) => match o.borrow().get(name) {
+            Some(v) => v.to_string(),
+            None => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
+/// Install `navigator.gpu` on `navigator`, and the usage constants a page reads
+/// as globals.
+pub(crate) fn install(navigator: &Value, global: &swiftforge_js::runtime::Env) {
+    let usage = Value::object();
+    {
+        let mut u = usage.as_object().borrow_mut();
+        u.set("VERTEX", Value::Number(32.0));
+        u.set("INDEX", Value::Number(16.0));
+        u.set("UNIFORM", Value::Number(64.0));
+        u.set("COPY_DST", Value::Number(8.0));
+        u.set("COPY_SRC", Value::Number(4.0));
+    }
+    global.borrow_mut().define("GPUBufferUsage".to_string(), usage);
+
+    let gpu = Value::object();
+    {
+        let mut b = gpu.as_object().borrow_mut();
+        b.set(
+            "getPreferredCanvasFormat",
+            method(|_it, _args| Ok(Value::string("bgra8unorm"))),
+        );
+        b.set("requestAdapter", method(|it, _args| {
+            let promise = it.new_promise();
+            it.resolve_promise(promise.clone(), adapter())?;
+            Ok(Value::Promise(promise))
+        }));
+    }
+    navigator.as_object().borrow_mut().set("gpu", gpu);
+}
+
+/// The adapter a page gets: one device to ask for, no optional feature.
+fn adapter() -> Value {
+    let shared: Shared = Rc::new(RefCell::new(Gpu::new()));
+    let o = Value::object();
+    let mut b = o.as_object().borrow_mut();
+    b.set("features", Interpreter::set_new(Vec::new()));
+    let limits = Value::object();
+    {
+        let mut l = limits.as_object().borrow_mut();
+        l.set("maxVertexBuffers", Value::Number(8.0));
+        l.set("maxVertexAttributes", Value::Number(16.0));
+    }
+    b.set("limits", limits);
+    let device_state = shared.clone();
+    b.set(
+        "requestDevice",
+        method(move |it, _args| {
+            let promise = it.new_promise();
+            it.resolve_promise(promise.clone(), device(&device_state))?;
+            Ok(Value::Promise(promise))
+        }),
+    );
+    drop(b);
+    o
+}
+
+/// The device a page holds, with its queue.
+fn device(shared: &Shared) -> Value {
+    let o = Value::object();
+    let mut b = o.as_object().borrow_mut();
+    b.set("__device", Value::Number(f64::from(register(shared))));
+
+    let create_module = shared.clone();
+    b.set(
+        "createShaderModule",
+        method(move |_it, args| {
+            let desc = args.first().cloned().unwrap_or(Value::Undefined);
+            let code = text(&desc, "code");
+            let id = create_module.borrow_mut().module(code);
+            Ok(wrapper("GPUShaderModule", id))
+        }),
+    );
+
+    let create_pipeline = shared.clone();
+    b.set(
+        "createRenderPipeline",
+        method(move |_it, args| {
+            let desc = args.first().cloned().unwrap_or(Value::Undefined);
+            build_pipeline(&create_pipeline, &desc)
+        }),
+    );
+
+    let create_buffer = shared.clone();
+    b.set(
+        "createBuffer",
+        method(move |_it, args| {
+            let desc = args.first().cloned().unwrap_or(Value::Undefined);
+            let size = match &desc {
+                Value::Object(o) => o.borrow().get("size").map(|v| v.to_number() as usize),
+                _ => None,
+            }
+            .ok_or_else(|| invalid("`createBuffer` needs a `size`"))?;
+            let floats = size.div_ceil(4);
+            let id = create_buffer
+                .borrow_mut()
+                .device
+                .create_buffer(&vec![0.0f32; floats]);
+            let buffer = wrapper("GPUBuffer", id);
+            {
+                let mut b = buffer.as_object().borrow_mut();
+                b.set("size", Value::Number(size as f64));
+                b.set("usage", Value::Number(0.0));
+            }
+            Ok(buffer)
+        }),
+    );
+
+    let encoder_state = shared.clone();
+    b.set(
+        "createCommandEncoder",
+        method(move |_it, _args| {
+            let id = encoder_state.borrow_mut().device.create_encoder();
+            Ok(encoder(&encoder_state, id))
+        }),
+    );
+
+    b.set("queue", queue(shared));
+    drop(b);
+    o
+}
+
+/// `device.queue`: the writes and the submit that paints.
+fn queue(shared: &Shared) -> Value {
+    let q = Value::object();
+    let mut b = q.as_object().borrow_mut();
+    let write_state = shared.clone();
+    b.set(
+        "writeBuffer",
+        method(move |_it, args| {
+            let Some(buffer) = args.first().and_then(id_of) else {
+                return Err(invalid("`writeBuffer` needs a buffer"));
+            };
+            let offset = args.get(1).map(|v| v.to_number() as usize).unwrap_or(0) / 4;
+            let Some(values) = args.get(2).and_then(numbers) else {
+                return Err(invalid("`writeBuffer` needs an array or a typed array"));
+            };
+            write_state
+                .borrow_mut()
+                .device
+                .write_buffer(buffer, offset, &values)
+                .map_err(invalid)?;
+            Ok(Value::Undefined)
+        }),
+    );
+    let submit_state = shared.clone();
+    b.set(
+        "submit",
+        method(move |_it, args| {
+            let Some(Value::Object(list)) = args.first() else {
+                return Err(invalid("`submit` needs an array of command buffers"));
+            };
+            let ids: Vec<u32> = list.borrow().elements.iter().filter_map(id_of).collect();
+            submit_state
+                .borrow_mut()
+                .device
+                .submit(&ids)
+                .map_err(invalid)?;
+            Ok(Value::Undefined)
+        }),
+    );
+    drop(b);
+    q
+}
+
+/// Build a pipeline from a JS descriptor and a WGSL module.
+fn build_pipeline(shared: &Shared, desc: &Value) -> Result<Value> {
+    let Value::Object(o) = desc else {
+        return Err(invalid("`createRenderPipeline` needs a descriptor"));
+    };
+    let d = o.borrow();
+    let stage = |name: &str| d.get(name).cloned().unwrap_or(Value::Undefined);
+    let vertex = stage("vertex");
+    let fragment = stage("fragment");
+    let vertex_entry = text(&vertex, "entryPoint");
+    let fragment_entry = text(&fragment, "entryPoint");
+    let module_id = match vertex.as_object().borrow().get("module").and_then(|m| id_of(&m)) {
+        Some(id) => id,
+        None => return Err(invalid("`vertex.module` is not a shader module")),
+    };
+    let code = shared
+        .borrow()
+        .modules
+        .get(&module_id)
+        .cloned()
+        .ok_or_else(|| invalid("the shader module is gone"))?;
+    // One vertex buffer: its stride, and the attributes the shader reads.
+    let layout = vertex
+        .as_object()
+        .borrow()
+        .get("buffers")
+        .and_then(|b| match b {
+            Value::Object(list) => list.borrow().elements.first().cloned(),
+            _ => None,
+        })
+        .unwrap_or(Value::Undefined);
+    let stride = match &layout {
+        Value::Object(l) => l.borrow().get("arrayStride").map(|v| v.to_number() as u32),
+        _ => None,
+    }
+    .unwrap_or(0);
+    let mut attributes: Vec<Attribute> = Vec::new();
+    if let Value::Object(l) = &layout {
+        if let Some(Value::Object(list)) = l.borrow().get("attributes") {
+            for a in list.borrow().elements.iter() {
+                let Value::Object(a) = a else { continue };
+                let a = a.borrow();
+                let location = a.get("shaderLocation").map(|v| v.to_number() as u32).unwrap_or(0);
+                let offset = a.get("offset").map(|v| v.to_number() as u32).unwrap_or(0);
+                let format = match a.get("format") {
+                    Some(v) => v.to_string(),
+                    None => String::new(),
+                };
+                let kind = match format.as_str() {
+                    "float32x2" => Kind::Float2,
+                    "float32x3" => Kind::Float3,
+                    other => {
+                        return Err(invalid(format!(
+                            "this subset reads `float32x2` and `float32x3`; `{other}` is refused"
+                        )))
+                    }
+                };
+                attributes.push(Attribute::new(location, offset, kind));
+            }
+        }
+    }
+    let id = shared
+        .borrow_mut()
+        .device
+        .create_pipeline(&code, &vertex_entry, &fragment_entry, stride, attributes)
+        .map_err(invalid)?;
+    Ok(wrapper("GPURenderPipeline", id))
+}
+
+/// A command encoder: one pass, then `finish`.
+fn encoder(shared: &Shared, id: u32) -> Value {
+    let o = wrapper("GPUCommandEncoder", id);
+    {
+        let mut b = o.as_object().borrow_mut();
+        let begin_state = shared.clone();
+        b.set(
+            "beginRenderPass",
+            method(move |_it, args| {
+                let desc = args.first().cloned().unwrap_or(Value::Undefined);
+                let attachment = match &desc {
+                    Value::Object(d) => d
+                        .borrow()
+                        .get("colorAttachments")
+                        .and_then(|list| match list {
+                            Value::Object(l) => l.borrow().elements.first().cloned(),
+                            _ => None,
+                        }),
+                    _ => None,
+                }
+                .ok_or_else(|| invalid("`beginRenderPass` needs one colour attachment"))?;
+                let load = text(&attachment, "loadOp");
+                if load != "clear" {
+                    return Err(invalid(format!(
+                        "this subset loads with `clear`; `{load}` is refused"
+                    )));
+                }
+                let view = attachment
+                    .as_object()
+                    .borrow()
+                    .get("view")
+                    .and_then(|v| id_of(&v))
+                    .ok_or_else(|| invalid("the colour attachment needs a `view`"))?;
+                let clear = match attachment.as_object().borrow().get("clearValue") {
+                    Some(value) => [
+                        text_f32(&value, "r"),
+                        text_f32(&value, "g"),
+                        text_f32(&value, "b"),
+                        text_f32(&value, "a"),
+                    ],
+                    None => [0.0, 0.0, 0.0, 1.0],
+                };
+                let pass = begin_state
+                    .borrow_mut()
+                    .device
+                    .begin_render_pass(id, view, clear)
+                    .map_err(invalid)?;
+                Ok(pass_object(&begin_state, pass))
+            }),
+        );
+        let finish_state = shared.clone();
+        b.set(
+            "finish",
+            method(move |_it, _args| {
+                let id = finish_state
+                    .borrow_mut()
+                    .device
+                    .finish(id)
+                    .map_err(invalid)?;
+                Ok(wrapper("GPUCommandBuffer", id))
+            }),
+        );
+    }
+    o
+}
+
+/// One channel of a clear value.
+fn text_f32(v: &Value, name: &str) -> f32 {
+    match v {
+        Value::Object(o) => o
+            .borrow()
+            .get(name)
+            .map(|v| v.to_number() as f32)
+            .unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+/// One open render pass: set the pipeline and the buffer, draw, end.
+fn pass_object(shared: &Shared, id: u32) -> Value {
+    let o = wrapper("GPURenderPassEncoder", id);
+    {
+        let mut b = o.as_object().borrow_mut();
+        let pipeline_state = shared.clone();
+        b.set(
+            "setPipeline",
+            method(move |_it, args| {
+                let pipeline = args
+                    .first()
+                    .and_then(id_of)
+                    .ok_or_else(|| invalid("`setPipeline` needs a pipeline"))?;
+                pipeline_state
+                    .borrow_mut()
+                    .device
+                    .set_pipeline(id, pipeline)
+                    .map_err(invalid)?;
+                Ok(Value::Undefined)
+            }),
+        );
+        let buffer_state = shared.clone();
+        b.set(
+            "setVertexBuffer",
+            method(move |_it, args| {
+                let buffer = args
+                    .get(1)
+                    .and_then(id_of)
+                    .ok_or_else(|| invalid("`setVertexBuffer` needs a buffer"))?;
+                buffer_state
+                    .borrow_mut()
+                    .device
+                    .set_vertex_buffer(id, buffer)
+                    .map_err(invalid)?;
+                Ok(Value::Undefined)
+            }),
+        );
+        let draw_state = shared.clone();
+        b.set(
+            "draw",
+            method(move |_it, args| {
+                let count = args.first().map(|v| v.to_number() as u32).unwrap_or(0);
+                let instances = args.get(1).map(|v| v.to_number() as u32).unwrap_or(1);
+                let first = args.get(2).map(|v| v.to_number() as u32).unwrap_or(0);
+                if instances > 1 {
+                    return Err(invalid(
+                        "this subset draws one instance; `draw` with a second instance is refused",
+                    ));
+                }
+                draw_state
+                    .borrow_mut()
+                    .device
+                    .draw(id, first, count)
+                    .map_err(invalid)?;
+                Ok(Value::Undefined)
+            }),
+        );
+        let end_state = shared.clone();
+        b.set(
+            "end",
+            method(move |_it, _args| {
+                end_state.borrow_mut().device.end_pass(id).map_err(invalid)?;
+                Ok(Value::Undefined)
+            }),
+        );
+    }
+    o
+}
+
+/// `canvas.getContext("webgpu")`: the canvas context a page configures and
+/// whose current texture a pass paints.
+pub(crate) fn context(surface: Rc<RefCell<CanvasSurface>>) -> Value {
+    // `configure` hands the context the device the page made; until then it has
+    // none, and `getCurrentTexture` refuses rather than guessing.
+    let configured: Rc<RefCell<Option<Shared>>> = Rc::new(RefCell::new(None));
+    let o = Value::object();
+    {
+        let mut b = o.as_object().borrow_mut();
+        b.class = "GPUCanvasContext".to_string();
+        b.set("__glkind", Value::Number(3.0));
+        let configure_state = configured.clone();
+        b.set(
+            "configure",
+            method(move |_it, args| {
+                let desc = args.first().cloned().unwrap_or(Value::Undefined);
+                // The device wrapper carries the number `register` gave it.
+                let number = match &desc {
+                    Value::Object(d) => match d.borrow().get("device") {
+                        Some(Value::Object(device)) => device
+                            .borrow()
+                            .get("__device")
+                            .map(|v| v.to_number() as u32),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Some(shared) = number.and_then(lookup) else {
+                    return Err(invalid("`configure` needs the device a page created"));
+                };
+                *configure_state.borrow_mut() = Some(shared);
+                Ok(Value::Undefined)
+            }),
+        );
+        let width = surface.borrow().width();
+        let height = surface.borrow().height();
+        let texture_configured = configured.clone();
+        b.set(
+            "getCurrentTexture",
+            method(move |_it, _args| {
+                let configured_now = texture_configured.borrow().clone();
+                let Some(texture_state) = configured_now else {
+                    return Err(Error::new(
+                        "InvalidStateError: call `configure` before `getCurrentTexture`",
+                    ));
+                };
+                let id = texture_state
+                    .borrow_mut()
+                    .device
+                    .create_texture(surface.clone());
+                let texture = wrapper("GPUTexture", id);
+                {
+                    let mut t = texture.as_object().borrow_mut();
+                    t.set("width", Value::Number(f64::from(width)));
+                    t.set("height", Value::Number(f64::from(height)));
+                }
+                let view_state = texture_state.clone();
+                texture.as_object().borrow_mut().set(
+                    "createView",
+                    method(move |_it, _args| {
+                        let view = view_state
+                            .borrow_mut()
+                            .device
+                            .create_view(id)
+                            .map_err(invalid)?;
+                        Ok(wrapper("GPUTextureView", view))
+                    }),
+                );
+                Ok(texture)
+            }),
+        );
+    }
+    o
+}

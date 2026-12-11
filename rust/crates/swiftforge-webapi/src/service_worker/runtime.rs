@@ -22,11 +22,13 @@
 //! channel, so the worker's `Interpreter` and every JS value it holds stay on
 //! the thread that built them (ADR 0045).
 //!
-//! What this step does not do, named rather than hidden: the worker lives in the
-//! process that hosts the document (a browser keeps one in a host process of its
-//! own, which is the next step), Cache Storage inside it is the worker thread's
-//! store, a navigation's own document bytes are still the browser's, and there
-//! is no `postMessage`, push or Background Sync.
+//! Cache Storage is the process's store (one `StorageManager` per process), so a
+//! page and its worker see each other's entries, and `importScripts` loads
+//! helper scripts into the same realm. What this step does not do, named rather
+//! than hidden: the worker lives in the process that hosts the document (a
+//! browser keeps one in a host process of its own, which is the next step), a
+//! navigation's own document bytes are still the browser's, and there is no
+//! `postMessage`, push or Background Sync.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -535,6 +537,33 @@ fn install_globals(
     });
     let caches = swiftforge_cache_storage::install(&scope, &host);
     global.borrow_mut().define("caches".to_string(), caches);
+
+    // `importScripts`: load the named scripts, in order, in this very realm, so
+    // a helper's globals are the worker's (ADR 0058, D1). The load passes the
+    // document's policy checks, as `fetch` does.
+    let import_policy = policy.clone();
+    let import_base = script_url.to_string();
+    let import_scope = scope.clone();
+    global.borrow_mut().define(
+        "importScripts".to_string(),
+        Value::Function(Rc::new(Function::Native(Box::new(
+            move |it, _this, args| {
+                for arg in &args {
+                    let url = resolve_against(&import_base, &arg.to_string());
+                    let source = import_policy.load(&url).ok_or_else(|| {
+                        swiftforge_js::Error::new(format!(
+                            "NetworkError: importScripts({url}) is blocked by the document's policy"
+                        ))
+                    })?;
+                    let program = swiftforge_js::parse(&source).map_err(|e| {
+                        swiftforge_js::Error::new(format!("SyntaxError: {url} did not parse: {e}"))
+                    })?;
+                    it.run_with_this(&program, import_scope.clone())?;
+                }
+                Ok(Value::Undefined)
+            },
+        )))),
+    );
 
     // `fetch` under the document's own policy: the same helpers the page's
     // `fetch` uses, so a worker is not a way around CORS or `connect-src`.

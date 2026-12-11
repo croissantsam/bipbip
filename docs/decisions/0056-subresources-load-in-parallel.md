@@ -1,8 +1,9 @@
 # 0056 — Subresources load in parallel, and the browser owns the pool
 
-Status: accepted (2026-12-11). Steps 1 and 3 of the "Order" section have
-landed (see "What landed" at the end); step 2, the browser-wide per-host
-ceiling and wire-level abort are still open.
+Status: accepted (2026-12-11). Steps 1, 2 and 3 of the "Order" section have
+landed, and the browser-wide six-per-host ceiling of D3 is now one budget for
+one session (see "What landed" at the end); the module graph below a script's
+own imports, and wire-level abort, are still open.
 
 ## Context
 
@@ -275,7 +276,40 @@ Measured with `wc -l` on 2026-12-11:
   rather than `Rc<RefCell<Box<dyn FnMut>>>`: a mutex around the closure would
   serialise the workers, which is the thing this ADR removes. Test:
   `swiftforge-renderer/tests/parallel_resources.rs::a_slow_subresource_does_not_hold_the_pump`.
-- **Not done.** Step 2 (a script `fetch` still blocks the interpreter), the
-  browser-wide six-per-host ceiling of D3 (each document's pool is independent),
-  and wire-level abort (D7). Each is named where it is missing in
-  `docs/standards/networking.md`.
+- **The browser-wide ceiling (D3).** `HostLimiter` in
+  `swiftforge-browser/src/resources.rs` is one slot table for the whole session,
+  with a `Condvar` per waiting worker and `PER_HOST = 6`. A tab creates it, its
+  isolated frames adopt it, and every worker takes its host's slot before the
+  handler runs and gives it back after. Tests:
+  `one_host_never_has_more_than_six_requests_from_two_documents` (two documents,
+  4 + 4 to one host: eight answers, never more than six on the wire) and
+  `a_busy_host_does_not_hold_another_host_back`.
+- **Module scripts, one batch.** The load job's module stage sends every
+  `<script type="module">` source of the document through the same dispatch as
+  the stylesheet batch, then registers and runs them in document order, so a
+  faster second answer never runs first. Test:
+  `swiftforge-page/tests/modules.rs::the_documents_module_scripts_go_out_together`.
+- **Step 2, a `fetch` that does not hold the interpreter.** `fetch` builds
+  its request, then hands it to a transport the host installed with
+  `WebContext::set_fetch_dispatch` (`Arc<dyn Fn + Send + Sync>`) and returns a
+  pending promise at once. The worker pushes its answer into a queue; the
+  event loop's pump drains it (`fetch_async::poll`) and settles the promise on
+  the page's thread, so a page sees the answer at a task boundary like a
+  timer. The CORS decision moved into `network_answer`, one function both
+  paths call, so a worker and this thread cannot disagree. Tests:
+  `swiftforge-webapi/tests/fetch_async.rs::a_statement_after_fetch_runs_before_the_answer`
+  (a 300 ms transport; the statement after `fetch` runs first, the `then`
+  later) and `an_awaited_fetch_answers`.
+- **The blocking `await` waits for a worker.** The interpreter's `await` is a
+  loop, not a suspension: it used to end when no timer was due. `Context` now
+  has `poll_async` and `has_async_work`, and the two await loops (the plain
+  one and the coroutine driver) settle answered fetches and wait while one is
+  in flight, bounded at 30 s. An `await fetch` therefore still holds the
+  script that awaited it; a `fetch` whose promise is not awaited does not.
+- **Not done.** The module graph below a script's own imports (a specifier is
+  known only after its parent's source arrives, and `load_module_graph` keeps
+  its fetcher generic, so it cannot share one across threads), and wire-level
+  abort (D7). The renderer's own transport (`BrokeredFetch`) reads the pipe
+  inline and is not `Send + Sync`, so it installs no dispatch: a page in a
+  renderer process still waits inside `fetch`. Each is named where it is
+  missing in `docs/standards/networking.md`.

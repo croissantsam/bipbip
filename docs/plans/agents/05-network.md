@@ -24,6 +24,9 @@ the shell.
 | DNS over HTTPS in front of HTTP/1.1, HTTP/2 and HTTP/3, with `SF_DOH`/`SF_DOH_ROOT` | `tests/doh.rs::a_name_is_resolved_by_the_doh_endpoint_and_its_address_is_used`, `the_endpoint_comes_from_the_environment` |
 | A slow resource answered off the browser's pump loop (ADR 0056 step 3) | `swiftforge-renderer/tests/parallel_resources.rs::a_slow_subresource_does_not_hold_the_pump` |
 | `Alt-Svc: h3` makes the next request to that authority try QUIC (ADR 0064) | `tests/http3_altsvc.rs::an_alt_svc_answer_makes_the_next_request_use_http_3` |
+| A document's module scripts go out as one batch, then run in document order (ADR 0056 D4) | `swiftforge-page/tests/modules.rs::the_documents_module_scripts_go_out_together` |
+| One six-per-host budget for a whole browser session and its frames (ADR 0056 D3) | `swiftforge-browser/src/resources.rs::one_host_never_has_more_than_six_requests_from_two_documents` |
+| A script `fetch` runs on a worker, so the statement after it runs first (ADR 0056 step 2) | `swiftforge-webapi/tests/fetch_async.rs::a_statement_after_fetch_runs_before_the_answer`, `an_awaited_fetch_answers` |
 | WebSocket RFC 6455 over `ws`/`wss`, on by default (`websocket`) | `tests/websocket.rs::a_sent_message_comes_back_through_the_socket`, `a_ping_is_answered_with_a_pong`, `a_fragmented_message_is_joined`, `a_handshake_with_the_wrong_accept_key_is_refused`, `an_answer_that_is_not_101_is_refused`, `a_secure_socket_handshakes_over_tls` |
 
 The HTTP/2 dependencies are behind the `http2` default feature, licences written

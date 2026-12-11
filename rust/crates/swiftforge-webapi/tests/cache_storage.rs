@@ -15,6 +15,9 @@ fn small_quota() {
     ONCE.call_once(|| std::env::set_var("SF_STORAGE_QUOTA_BYTES", "4096"));
 }
 
+/// One store serves the whole process, as it does for a page and its worker, so
+/// each test writes under its own origin: two tests on one origin would see each
+/// other's entries.
 fn setup(url: &str) -> (WebContext, Interpreter<'static>) {
     small_quota();
     let dom = Rc::new(RefCell::new(parse("<div id='out'></div>")));
@@ -42,7 +45,7 @@ fn out(ctx: &WebContext) -> String {
 /// `match` for that same request, and not for one that was never stored.
 #[test]
 fn a_put_entry_is_read_back_by_its_request() {
-    let (ctx, mut interp) = setup("https://app.test/page.html");
+    let (ctx, mut interp) = setup("https://read.test/page.html");
     run(
         &ctx,
         &mut interp,
@@ -72,7 +75,7 @@ var out = document.getElementById('out');
 /// is that a second origin in the same process is still another store.
 #[test]
 fn a_put_entry_is_never_served_to_another_origin() {
-    let (ctx, mut interp) = setup("https://app.test/page.html");
+    let (ctx, mut interp) = setup("https://written.test/page.html");
     run(
         &ctx,
         &mut interp,
@@ -110,7 +113,7 @@ fn a_put_entry_is_never_served_to_another_origin() {
 /// a test rather than by its presence on the object.
 #[test]
 fn cache_storage_lists_matches_and_deletes_its_entries() {
-    let (ctx, mut interp) = setup("https://app.test/page.html");
+    let (ctx, mut interp) = setup("https://list.test/page.html");
     run(
         &ctx,
         &mut interp,
@@ -145,7 +148,7 @@ fn cache_storage_lists_matches_and_deletes_its_entries() {
 /// bytes it replaces are freed first.
 #[test]
 fn a_write_past_the_quota_is_refused_and_changes_nothing() {
-    let (ctx, mut interp) = setup("https://app.test/page.html");
+    let (ctx, mut interp) = setup("https://quota.test/page.html");
     run(
         &ctx,
         &mut interp,

@@ -23,7 +23,7 @@ pub mod gc;
 /// subset, with the tree walker kept as the oracle (ADR 0042 step 2).
 pub mod bytecode;
 
-mod builtins;
+pub mod builtins;
 
 /// A lexical environment: a scope with a parent.
 pub type Env = Rc<RefCell<Scope>>;
@@ -217,6 +217,18 @@ pub trait Context {
     /// custom elements whose constructor and `connectedCallback` must still
     /// run, exactly as a browser upgrades them when they are inserted.
     fn settle_host(&self, _it: &mut Interpreter) {}
+
+    /// Settle host-level asynchronous work that does not need a timer: a
+    /// `fetch` answered on a worker, which the blocking `await` below has no
+    /// event loop for. The web layer settles its pending promises here.
+    fn poll_async(&self, _it: &mut Interpreter) {}
+
+    /// Whether a host-level request is still in flight, so the blocking
+    /// `await` waits for it instead of giving up as it does when no timer
+    /// is due.
+    fn has_async_work(&self) -> bool {
+        false
+    }
     /// Host factory used by `new` on a registered custom element class.
     fn create_element(&self, _tag: &str) -> Option<Value> { None }
     /// The propagation path of a host node: the node first, then each ancestor

@@ -9,6 +9,7 @@ mod context;
 mod dom;
 mod event;
 mod eventloop;
+mod fetch_async;
 mod fullscreen;
 mod geolocation;
 mod indexed_db_host;
@@ -26,6 +27,7 @@ mod storage_host;
 mod timers;
 mod timing;
 mod websocket;
+mod webgpu;
 mod worker;
 mod worker_fetch;
 
@@ -35,6 +37,7 @@ pub use dom::{bind_dom, unwrap_doc_key, unwrap_node, DOMHandle};
 pub use event::{dispatch_dom_event_with, fire_document_ready};
 pub use eventloop::{default_pump_budget, EventLoop, PUMP_BUDGET, PUMP_MS};
 pub use observers::{LayoutBoxRect, LayoutSnapshot};
+pub use fetch_async::Dispatch;
 pub use timers::TimerQueue;
 
 /// Move `document.activeElement` in `doc_key` to `node`, or clear it.

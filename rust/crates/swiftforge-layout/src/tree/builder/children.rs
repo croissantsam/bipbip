@@ -8,6 +8,18 @@ use super::*;
 struct GridShape {
     sizes: Vec<f32>,
     areas: Vec<Vec<String>>,
+    /// The column gap those sizes leave between them.
+    gap: f32,
+}
+
+impl GridShape {
+    fn empty() -> GridShape {
+        GridShape {
+            sizes: Vec::new(),
+            areas: Vec::new(),
+            gap: 0.0,
+        }
+    }
 }
 
 impl<'a> Builder<'a> {
@@ -32,7 +44,19 @@ impl<'a> Builder<'a> {
         // Track widths for grid auto-placement (a grid item is laid out against
         // the tracks it occupies, not the container width: e.g. a
         // `lg:col-span-2` hero panel).
-        let grid = self.grid_shape(ctx);
+        let grid = if layout.grid_subgrid && ctx.display == "grid" {
+            self.subgrid_shape(id, ctx)
+        } else {
+            self.grid_shape(ctx)
+        };
+        // A subgrid owns no tracks: it has as many columns as the parent columns
+        // it covers, and `position_grid` places its children with that count.
+        if layout.grid_subgrid && !grid.sizes.is_empty() {
+            layout.grid_columns = grid.sizes.len().max(1) as u32;
+            if layout.grid_col_gap <= 0.0 {
+                layout.grid_col_gap = grid.gap;
+            }
+        }
         let mut grid_col = 0usize;
         let child_ids: Vec<NodeId> = self.doc.node(id).children().to_vec();
         for child in child_ids {
@@ -197,10 +221,7 @@ impl<'a> Builder<'a> {
     /// width to split.
     fn grid_shape(&self, ctx: &BoxCtx) -> GridShape {
         if ctx.display != "grid" || ctx.metrics.sizing.width <= 0.0 {
-            return GridShape {
-                sizes: Vec::new(),
-                areas: Vec::new(),
-            };
+            return GridShape::empty();
         }
         let areas = parse_grid_areas(ctx.style.get("grid-template-areas"));
         let sizes = resolved_track_sizes(
@@ -213,7 +234,67 @@ impl<'a> Builder<'a> {
             ctx.metrics.sizing.width,
             ctx.metrics.grid.col_gap,
         );
-        GridShape { sizes, areas }
+        GridShape {
+            sizes,
+            areas,
+            gap: ctx.metrics.grid.col_gap,
+        }
+    }
+
+    /// The columns a `grid-template-columns: subgrid` box takes from its parent
+    /// grid.
+    ///
+    /// The box covers the parent columns its `grid-column` (or its parent area)
+    /// names; with neither it covers the one column auto-placement gives it,
+    /// which is the same track the parent measured it against. Their specs are
+    /// resolved against the width the box itself was given, so a subgrid that
+    /// covers every parent track gets exactly the parent's sizes and one that
+    /// covers some of them keeps the same `px` and `fr` proportions.
+    ///
+    /// One level only: a subgrid whose parent is itself a subgrid falls back to
+    /// one auto track, because the parent's own columns come from further up the
+    /// tree and are not read twice. A `span n` with no start line is read from
+    /// column 1, which is the column the engine's auto-placement starts it at.
+    fn subgrid_shape(&self, id: NodeId, ctx: &BoxCtx) -> GridShape {
+        let Some(parent) = self.doc.node(id).parent() else {
+            return GridShape::empty();
+        };
+        let Some(parent_style) = self.style(parent) else {
+            return GridShape::empty();
+        };
+        if !matches!(parent_style.display(), "grid" | "inline-grid") {
+            return GridShape::empty();
+        }
+        let parent_value = parent_style.get("grid-template-columns");
+        let parent_specs = parse_grid_tracks(parent_value, ctx.metrics.font_size, ctx.pct_basis);
+        if parent_specs.is_empty() {
+            return GridShape::empty();
+        }
+        let parent_is_subgrid = parent_value
+            .map(|value| match value {
+                Value::Ident(text) | Value::Raw(text) => text.to_ascii_lowercase().contains("subgrid"),
+                _ => false,
+            })
+            .unwrap_or(false);
+        if parent_is_subgrid {
+            return GridShape::empty();
+        }
+        let gap = column_gap(parent_style, ctx.metrics.font_size, ctx.pct_basis).unwrap_or(0.0);
+        let parent_areas = parse_grid_areas(parent_style.get("grid-template-areas"));
+        let name = grid_area_name(Some(&ctx.style));
+        let (start, span) = match area_rect(&parent_areas, &name) {
+            Some(area) => (area.column, area.columns),
+            None => match ctx.style.get("grid-column") {
+                Some(value) => grid_column_start(Some(value)),
+                // A bare `subgrid` takes the one column it is placed in.
+                None => (0, 1),
+            },
+        };
+        GridShape {
+            sizes: subgrid_tracks(&parent_specs, start, span, ctx.metrics.sizing.width, gap),
+            areas: parse_grid_areas(ctx.style.get("grid-template-areas")),
+            gap,
+        }
     }
 
     /// The column span and start column of an item that names a template area.

@@ -28,6 +28,8 @@ swiftforge-origin = { path = "../swiftforge-origin" }
 # The canvas family: 2D context, WebGL subset and their surfaces (ADR 0047).
 # The bindings stay here; the rasteriser and the JS context objects do not.
 swiftforge-canvas = { path = "../swiftforge-canvas" }
+# The WebGPU device: ids, WGSL and the paint. The page bindings stay here.
+swiftforge-webgpu = { path = "../swiftforge-webgpu" }
 # Web Audio, media elements and selection each take what they need from the
 # host through their own trait, so none of them depends on this crate (ADR
 # 0051). The WAVE/AVI decoders they share stay inside their own crates.

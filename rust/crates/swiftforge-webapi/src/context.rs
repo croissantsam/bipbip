@@ -232,6 +232,15 @@ pub struct WebState {
     pub modules: RefCell<std::collections::HashMap<String, String>>,
     /// Optional network fetcher for on-demand module loading (dynamic import).
     pub fetcher: RefCell<Option<Rc<dyn swiftforge_net::Fetcher>>>,
+    /// The transport page `fetch` may run on a worker (ADR 0056, step 2).
+    /// `None` keeps the request on this thread.
+    pub fetch_dispatch: RefCell<Option<crate::fetch_async::Dispatch>>,
+    /// Fetches in flight: the promise each answer settles.
+    pub pending_fetches: crate::fetch_async::PendingMap,
+    /// The id the next async fetch gets.
+    pub next_fetch_id: std::cell::Cell<u64>,
+    /// Answers the fetch workers have queued, drained by the next pump.
+    pub fetch_done: crate::fetch_async::DoneQueue,
     /// Source maps by module URL (for minified name linking).
     pub sourcemaps: RefCell<std::collections::HashMap<String, crate::sourcemap::SourceMap>>,
     /// window event handlers: (type, callback).

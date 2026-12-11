@@ -100,6 +100,9 @@ impl EventLoop {
     /// is the document's, spent here and renewed only by a frame or a dispatch;
     /// the slice is per call, so one expensive callback cannot eat it all.
     fn pump(interp: &mut Interpreter, ctx: &WebContext) -> swiftforge_js::Result<()> {
+        // A fetch that answered since the last pump settles here, at a task
+        // boundary on the page's thread, before any timer (ADR 0056, step 2).
+        crate::fetch_async::poll(interp, &ctx.state)?;
         let deadline = Instant::now() + pump_time_slice(ctx);
         // A chain that a timer or a promise resumes hands control back at its
         // next `await` instead of running to its end inside this pump: the rest
