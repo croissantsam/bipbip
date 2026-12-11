@@ -14,9 +14,10 @@
 //! bindings; this crate never reads `__nodeId` itself.
 //!
 //! Text goes through `text.rs`, which shapes with `swiftforge-text` — the same
-//! shaper layout uses. Gradients are in `gradient.rs`, the drawing state in
-//! `state.rs`. Deliberately absent (documented in `docs/standards/compat.md`):
-//! `createPattern`. WebGL has its own subset in `webgl/`; it paints through the
+//! shaper layout uses. Gradients are in `gradient.rs`, patterns in
+//! `pattern.rs`, the drawing state in `state.rs`. Deliberately absent
+//! (documented in `docs/standards/compat.md`): `Path2D`, `OffscreenCanvas` and
+//! `ImageBitmap`. WebGL has its own subset in `webgl/`; it paints through the
 //! same surface, so a WebGL draw reaches the page like a 2D one.
 
 use std::cell::RefCell;
@@ -29,6 +30,7 @@ use tiny_skia::Pixmap;
 mod context;
 mod gradient;
 mod image;
+mod pattern;
 mod registry;
 mod shading;
 mod state;
@@ -39,6 +41,9 @@ pub use context::context_2d;
 pub use image::data_url;
 pub use registry::CanvasRegistry;
 pub use shading::{DrawState, ShadedVertex};
+pub use pattern::create as create_pattern;
+pub use pattern::is_pattern;
+pub use pattern::repetition as pattern_repetition;
 pub use webgl::context_webgl;
 
 /// A shared, mutable DOM document.

@@ -5,11 +5,13 @@
 //! triangles are filled by `canvas.rs`'s `paint_triangles`, so a WebGL draw
 //! reaches the page through the same path a 2D canvas does.
 //!
-//! What the subset does NOT carry is stated here rather than faked: varyings
-//! (a fragment colour comes from the uniforms), textures, depth and stencil,
-//! `drawElements` with a type other than `UNSIGNED_SHORT`, `texImage2D`, and
-//! every `getExtension`. A call outside it sets an error or is absent, and a
-//! shader outside the subset fails `compileShader` with an info log.
+//! What the subset carries: attributes and uniforms, varyings interpolated
+//! across the triangle, RGBA textures with nearest and linear filtering and
+//! repeat or clamp wrapping, a depth buffer with the eight comparisons, and
+//! `drawArrays`/`drawElements`. What it does not carry is stated here rather
+//! than faked: mipmaps, stencil, multi-sample anti-aliasing, every
+//! `getExtension`, and WebGL 2. A call outside it sets an error or is absent,
+//! and a shader outside the subset fails `compileShader` with an info log.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -73,10 +75,15 @@ fn location(v: &Value) -> Option<(u32, String)> {
 
 /// The WebGL context for one `<canvas>` element. One per element, like the 2D
 /// context: a second `getContext("webgl")` answers the same object.
-pub fn context_webgl(canvas: Value, surface: Rc<RefCell<CanvasSurface>>) -> Value {
+pub fn context_webgl(
+    canvas: Value,
+    surface: Rc<RefCell<CanvasSurface>>,
+    canvases: SharedCanvases,
+    nodes: Rc<dyn NodeAccess>,
+) -> Value {
     let obj = Rc::new(RefCell::new(Object::new("WebGLRenderingContext")));
     let value = Value::Object(obj.clone());
-    let state = Rc::new(RefCell::new(GlState::new(surface)));
+    let state = Rc::new(RefCell::new(GlState::new(surface, canvases, nodes)));
 
     {
         let mut o = obj.borrow_mut();
@@ -121,6 +128,27 @@ const CONSTANTS: &[(&str, u32)] = &[
     ("FLOAT", FLOAT),
     ("UNSIGNED_BYTE", UNSIGNED_BYTE),
     ("UNSIGNED_SHORT", UNSIGNED_SHORT),
+    ("TEXTURE_2D", TEXTURE_2D),
+    ("TEXTURE0", TEXTURE0),
+    ("TEXTURE_MIN_FILTER", TEXTURE_MIN_FILTER),
+    ("TEXTURE_MAG_FILTER", TEXTURE_MAG_FILTER),
+    ("TEXTURE_WRAP_S", TEXTURE_WRAP_S),
+    ("TEXTURE_WRAP_T", TEXTURE_WRAP_T),
+    ("NEAREST", NEAREST),
+    ("LINEAR", LINEAR),
+    ("REPEAT", REPEAT),
+    ("CLAMP_TO_EDGE", CLAMP_TO_EDGE),
+    ("DEPTH_FUNC", DEPTH_FUNC),
+    ("DEPTH_WRITEMASK", DEPTH_WRITEMASK),
+    ("DEPTH_CLEAR_VALUE", DEPTH_CLEAR_VALUE),
+    ("NEVER", crate::shading::NEVER),
+    ("LESS", crate::shading::LESS),
+    ("EQUAL", crate::shading::EQUAL),
+    ("LEQUAL", crate::shading::LEQUAL),
+    ("GREATER", crate::shading::GREATER),
+    ("NOTEQUAL", crate::shading::NOTEQUAL),
+    ("GEQUAL", crate::shading::GEQUAL),
+    ("ALWAYS", crate::shading::ALWAYS),
     ("POINTS", POINTS),
     ("LINES", LINES),
     ("LINE_LOOP", LINE_LOOP),

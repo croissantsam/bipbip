@@ -125,6 +125,8 @@ impl WebContext {
             selection: RefCell::new(std::collections::HashMap::new()),
             permissions: RefCell::new(crate::permissions::Permissions::default()),
             sockets: RefCell::new(Vec::new()),
+            fullscreen: RefCell::new(None),
+            workers: RefCell::new(Vec::new()),
         });
         // A new page starts with nothing focused: focus is per thread, so a
         // previous page's element must not answer `document.activeElement`.
@@ -249,6 +251,8 @@ impl WebContext {
         self.install_navigator(interp, &global, &window);
         // `WebSocket`: the socket lives in `swiftforge-net`, the binding here.
         self.install_websocket(interp, &global, &window);
+        // `Worker`: a realm of its own, owned by this document.
+        self.install_worker(interp, &global, &window);
         self.install_dom_parser(interp, &global);
         self.install_xhr(interp, &global);
         // Event constructors as globals are native `event_ctor`; also `document.createEvent`.

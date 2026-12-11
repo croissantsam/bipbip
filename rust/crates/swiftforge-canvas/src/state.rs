@@ -8,11 +8,12 @@
 use std::rc::Rc;
 
 use tiny_skia::{
-    BlendMode, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Rect as SkRect, Shader, Stroke,
-    Transform,
+    BlendMode, FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pattern, Pixmap,
+    Rect as SkRect, Shader, SpreadMode, Stroke, Transform,
 };
 
 use crate::gradient;
+use crate::pattern;
 use crate::text::TextPaint;
 use crate::*;
 
@@ -33,6 +34,10 @@ pub(crate) struct Style {
     /// page's object; `None` means the solid colour applies.
     fill_gradient: Option<Value>,
     stroke_gradient: Option<Value>,
+    /// The pattern a page assigned, which takes precedence over a gradient and
+    /// a colour. Kept as the page's object, like a gradient.
+    fill_pattern: Option<Value>,
+    stroke_pattern: Option<Value>,
     line_width: f32,
     pub(crate) alpha: f32,
 }
@@ -55,6 +60,9 @@ pub(crate) enum PathOp {
 /// The drawing state: the transform, the current path, the clip and the style.
 #[derive(Clone)]
 pub(crate) struct Draw {
+    /// Where a pattern's pixels live. Kept here so a fill can read the tile its
+    /// style names; it is shared with the surfaces, not copied on `save`.
+    pub(crate) canvases: SharedCanvases,
     pub(crate) style: Style,
     pub(crate) transform: [f32; 6],
     pub(crate) ops: Vec<PathOp>,
@@ -84,13 +92,16 @@ pub(crate) const SAVED_PROPS: &[&str] = &[
 ];
 
 impl Draw {
-    pub(crate) fn new() -> Draw {
+    pub(crate) fn new(canvases: SharedCanvases) -> Draw {
         Draw {
+            canvases,
             style: Style {
                 fill: [0.0, 0.0, 0.0, 1.0],
                 stroke: [0.0, 0.0, 0.0, 1.0],
                 fill_gradient: None,
                 stroke_gradient: None,
+                fill_pattern: None,
+                stroke_pattern: None,
                 line_width: 1.0,
                 alpha: 1.0,
             },
@@ -110,19 +121,27 @@ impl Draw {
     pub(crate) fn set_prop(&mut self, key: &str, v: &Value) {
         match key {
             "fillStyle" => {
-                if gradient::is_gradient(v) {
+                if pattern::is_pattern(v) {
+                    self.style.fill_pattern = Some(v.clone());
+                } else if gradient::is_gradient(v) {
                     self.style.fill_gradient = Some(v.clone());
+                    self.style.fill_pattern = None;
                 } else if let Some(c) = parse_colour(v) {
                     self.style.fill = c;
                     self.style.fill_gradient = None;
+                    self.style.fill_pattern = None;
                 }
             }
             "strokeStyle" => {
-                if gradient::is_gradient(v) {
+                if pattern::is_pattern(v) {
+                    self.style.stroke_pattern = Some(v.clone());
+                } else if gradient::is_gradient(v) {
                     self.style.stroke_gradient = Some(v.clone());
+                    self.style.stroke_pattern = None;
                 } else if let Some(c) = parse_colour(v) {
                     self.style.stroke = c;
                     self.style.stroke_gradient = None;
+                    self.style.stroke_pattern = None;
                 }
             }
             "lineWidth" => {
@@ -196,36 +215,124 @@ impl Draw {
         ];
     }
 
-    fn paint(&self, gradient: Option<&Value>, colour: [f32; 4], clear: bool) -> Option<Paint<'static>> {
+    /// Paint `path` with the current style: a pattern first, else a gradient,
+    /// else the solid colour. `stroke` selects the stroke fields and, when it
+    /// is `Some`, strokes the path with that width. `false` means nothing was
+    /// painted, which is what a gradient with no stop and a pattern with no
+    /// pixels do.
+    fn paint_path(
+        &self,
+        pixmap: &mut Pixmap,
+        path: &Path,
+        stroke: Option<Stroke>,
+        clear: bool,
+    ) -> bool {
+        let (pattern, gradient, colour) = match stroke {
+            Some(_) => (
+                self.style.stroke_pattern.as_ref(),
+                self.style.stroke_gradient.as_ref(),
+                self.style.stroke,
+            ),
+            None => (
+                self.style.fill_pattern.as_ref(),
+                self.style.fill_gradient.as_ref(),
+                self.style.fill,
+            ),
+        };
         let alpha = (colour[3] * self.style.alpha).clamp(0.0, 1.0);
         let a = if clear { 1.0 } else { alpha };
-        let c = tiny_skia::Color::from_rgba(
+        let Some(c) = tiny_skia::Color::from_rgba(
             (colour[0] / 255.0).clamp(0.0, 1.0),
             (colour[1] / 255.0).clamp(0.0, 1.0),
             (colour[2] / 255.0).clamp(0.0, 1.0),
             a,
-        )?;
-        // A gradient replaces the colour. One with no usable stop paints
-        // nothing, which is the specification's rule: falling back to the last
-        // solid colour would hide the page's mistake.
-        let shader = if clear {
-            Shader::SolidColor(c)
-        } else {
-            match gradient {
-                Some(g) => gradient::shader(g, self.style.alpha)?,
-                None => Shader::SolidColor(c),
-            }
+        ) else {
+            return false;
         };
-        Some(Paint {
-            shader,
-            blend_mode: if clear {
-                BlendMode::Clear
-            } else {
-                BlendMode::SourceOver
-            },
-            anti_alias: true,
-            force_hq_pipeline: false,
-        })
+        let mut paint = Paint::default();
+        paint.blend_mode = if clear {
+            BlendMode::Clear
+        } else {
+            BlendMode::SourceOver
+        };
+        paint.anti_alias = true;
+        // A pattern's shader borrows its tile, so the tile lives until the
+        // paint call ends. It comes first: a pattern replaces the colour and
+        // the gradient a page set before it.
+        let tile = if clear {
+            None
+        } else {
+            pattern.and_then(|p| pattern::tile(p, &self.canvases))
+        };
+        if let Some((tile, spread)) = &tile {
+            paint.shader = Pattern::new(
+                (&**tile).as_ref(),
+                *spread,
+                FilterQuality::Nearest,
+                self.style.alpha,
+                Transform::identity(),
+            );
+        } else if !clear {
+            match gradient {
+                // A gradient with no usable stop paints nothing, which is the
+                // specification's rule: falling back to the last solid colour
+                // would hide the page's mistake.
+                Some(g) => match gradient::shader(g, self.style.alpha) {
+                    Some(shader) => paint.shader = shader,
+                    None => return false,
+                },
+                None => paint.shader = Shader::SolidColor(c),
+            }
+        } else {
+            paint.shader = Shader::SolidColor(c);
+        }
+        // `no-repeat` must leave the area past the first tile untouched; a
+        // padded shader would smear the edge texel there. The mask keeps the
+        // paint inside one tile, and inside any clip already in force.
+        if let Some((tile, SpreadMode::Pad)) = &tile {
+            if let Some(mask) = self.no_repeat_mask(pixmap, &**tile) {
+                match stroke {
+                    Some(stroke) => {
+                        pixmap.stroke_path(path, &paint, &stroke, Transform::identity(), Some(&mask))
+                    }
+                    None => pixmap.fill_path(
+                        path,
+                        &paint,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        Some(&mask),
+                    ),
+                }
+                return true;
+            }
+        }
+        match stroke {
+            Some(stroke) => pixmap.stroke_path(path, &paint, &stroke, self.matrix(), self.mask()),
+            None => pixmap.fill_path(path, &paint, FillRule::Winding, self.matrix(), self.mask()),
+        }
+        true
+    }
+
+    /// The mask one `no-repeat` tile paints through: the tile's rect in device
+    /// space, intersected with the clip.
+    fn no_repeat_mask(&self, pixmap: &Pixmap, tile: &Pixmap) -> Option<Mask> {
+        let rect = SkRect::from_xywh(
+            0.0,
+            0.0,
+            tile.width() as f32,
+            tile.height() as f32,
+        )?;
+        let mut pb = PathBuilder::new();
+        pb.push_rect(rect);
+        let path = pb.finish()?;
+        let mut mask = Mask::new(pixmap.width(), pixmap.height())?;
+        mask.fill_path(&path, FillRule::Winding, true, self.matrix());
+        if let Some(clip) = &self.clip {
+            for (a, b) in mask.data_mut().iter_mut().zip(clip.data()) {
+                *a = ((u16::from(*a) * u16::from(*b)) / 255) as u8;
+            }
+        }
+        Some(mask)
     }
 
     pub(crate) fn mask(&self) -> Option<&Mask> {
@@ -257,48 +364,30 @@ impl Draw {
 
     pub(crate) fn fill_rect(&self, pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, clear: bool) -> bool {
         let Some(path) = self.rect_path(x, y, w, h) else { return false };
-        let Some(paint) = self.paint(self.style.fill_gradient.as_ref(), self.style.fill, clear) else {
-            return false;
-        };
-        pixmap.fill_path(&path, &paint, FillRule::Winding, self.matrix(), self.mask());
-        true
+        self.paint_path(pixmap, &path, None, clear)
     }
 
     pub(crate) fn stroke_rect(&self, pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32) -> bool {
         let Some(path) = self.rect_path(x, y, w, h) else { return false };
-        let Some(paint) = self.paint(self.style.stroke_gradient.as_ref(), self.style.stroke, false)
-        else {
-            return false;
-        };
         let stroke = Stroke {
             width: self.style.line_width,
             ..Stroke::default()
         };
-        pixmap.stroke_path(&path, &paint, &stroke, self.matrix(), self.mask());
-        true
+        self.paint_path(pixmap, &path, Some(stroke), false)
     }
 
     pub(crate) fn fill(&self, pixmap: &mut Pixmap) -> bool {
         let Some(path) = self.path() else { return false };
-        let Some(paint) = self.paint(self.style.fill_gradient.as_ref(), self.style.fill, false) else {
-            return false;
-        };
-        pixmap.fill_path(&path, &paint, FillRule::Winding, self.matrix(), self.mask());
-        true
+        self.paint_path(pixmap, &path, None, false)
     }
 
     pub(crate) fn stroke(&self, pixmap: &mut Pixmap) -> bool {
         let Some(path) = self.path() else { return false };
-        let Some(paint) = self.paint(self.style.stroke_gradient.as_ref(), self.style.stroke, false)
-        else {
-            return false;
-        };
         let stroke = Stroke {
             width: self.style.line_width,
             ..Stroke::default()
         };
-        pixmap.stroke_path(&path, &paint, &stroke, self.matrix(), self.mask());
-        true
+        self.paint_path(pixmap, &path, Some(stroke), false)
     }
 
     /// `clip()`: the current path becomes the clip, intersected with any clip

@@ -220,13 +220,13 @@ var vs = gl.createShader(gl.VERTEX_SHADER);
 gl.shaderSource(vs, 'attribute vec2 aPos; void main() { gl_Position = vec4(aPos, 0.0, 1.0); }');
 gl.compileShader(vs);
 var fs = gl.createShader(gl.FRAGMENT_SHADER);
-// A varying is not in the subset: the compile must fail and say so.
-gl.shaderSource(fs, 'varying vec4 vColor; void main() { gl_FragColor = vColor; }');
+// A loop is not in the subset: the compile must fail and say so.
+gl.shaderSource(fs, 'void main() { for (int i = 0; i < 3; i++) { } gl_FragColor = vec4(1.0); }');
 gl.compileShader(fs);
-if (gl.getShaderParameter(fs, gl.COMPILE_STATUS) !== false) { throw new Error('a varying compiled'); }
+if (gl.getShaderParameter(fs, gl.COMPILE_STATUS) !== false) { throw new Error('a loop compiled'); }
 var log = gl.getShaderInfoLog(fs);
 if (log.length === 0) { throw new Error('the failed compile has no info log'); }
-if (log.indexOf('subset') < 0 && log.indexOf('varying') < 0) {
+if (log.indexOf('subset') < 0 && log.indexOf('unsupported') < 0) {
   throw new Error('the info log does not name the problem: ' + log);
 }
 var p = gl.createProgram();

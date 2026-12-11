@@ -33,6 +33,8 @@ pub(crate) enum Expr {
 pub(crate) struct Parsed {
     pub stage: Stage,
     pub uniforms: Vec<String>,
+    /// The uniforms declared `sampler2D`, which `texture2D` reads.
+    pub samplers: Vec<String>,
     pub attributes: Vec<String>,
     /// The varyings the shader declares, in source order. The vertex stage
     /// writes them; the fragment stage reads them.
@@ -53,28 +55,12 @@ impl Parsed {
     }
 }
 
-/// What an expression can read: the values the caller supplies, and the
-/// texture a sampler uniform names.
-///
-/// The draw path passes the uniform map and, per pixel, the interpolated
-/// varyings; the unit tests pass a plain map. Neither case needs to know how
-/// the other resolves a name.
-pub(crate) struct Ctx<'a> {
-    pub lookup: &'a dyn Fn(&str) -> Option<Vec<f32>>,
-    /// `(sampler uniform name, u, v)` → straight RGBA. An unbound sampler
-    /// answers the black a GPU supplies for an incomplete texture.
-    pub sample: &'a dyn Fn(&str, f32, f32) -> [f32; 4],
-}
-
-impl<'a> Ctx<'a> {
-    /// A context for a shader that never samples a texture, over a uniform map.
-    pub(crate) fn uniforms(map: &'a HashMap<String, Vec<f32>>) -> Ctx<'a> {
-        Ctx {
-            lookup: &|name: &str| map.get(name).cloned(),
-            sample: &|_, _, _| [0.0, 0.0, 0.0, 1.0],
-        }
-    }
-}
+/// What an expression can read: `lookup` answers a declared name (a uniform, or
+/// the varying values a pixel carries), and `sample` reads a sampler uniform's
+/// texture. An unbound sampler answers the black a GPU supplies for an
+/// incomplete texture.
+pub(crate) type Lookup<'a> = &'a dyn Fn(&str) -> Option<Vec<f32>>;
+pub(crate) type Sample<'a> = &'a dyn Fn(&str, f32, f32) -> [f32; 4];
 
 /// Remove `//` and `/* */` comments. A shader comment never carries meaning.
 fn strip_comments(src: &str) -> String {
@@ -103,12 +89,13 @@ fn strip_comments(src: &str) -> String {
 /// Parse a shader source. The error is the info log a page reads back.
 pub(crate) fn parse(source: &str, stage: Stage) -> Result<Parsed, String> {
     let src = strip_comments(source);
-    let (uniforms, attributes, varyings) = declarations(&src, stage)?;
+    let (uniforms, samplers, attributes, varyings) = declarations(&src, stage)?;
     let body = main_body(&src)?;
     let statements = main_statements(&body, stage, &varyings)?;
     Ok(Parsed {
         stage,
         uniforms,
+        samplers,
         attributes,
         varyings,
         statements,
@@ -117,8 +104,9 @@ pub(crate) fn parse(source: &str, stage: Stage) -> Result<Parsed, String> {
 
 /// The `uniform`, `attribute` and `varying` names a shader declares outside
 /// `main`, in source order, after the checks this subset makes on them.
-fn declarations(src: &str, stage: Stage) -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
+fn declarations(src: &str, stage: Stage) -> Result<(Vec<String>, Vec<String>, Vec<String>, Vec<String>), String> {
     let mut uniforms = Vec::new();
+    let mut samplers = Vec::new();
     let mut attributes = Vec::new();
     let mut varyings = Vec::new();
 
@@ -132,7 +120,12 @@ fn declarations(src: &str, stage: Stage) -> Result<(Vec<String>, Vec<String>, Ve
         let name = words[words.len() - 1].trim();
         let name = name.split('[').next().unwrap_or(name);
         match words[0] {
-            "uniform" => uniforms.push(name.to_string()),
+            "uniform" => {
+                uniforms.push(name.to_string());
+                if words[1] == "sampler2D" {
+                    samplers.push(name.to_string());
+                }
+            }
             "attribute" => attributes.push(name.to_string()),
             "varying" => {
                 if stage == Stage::Vertex {
@@ -150,7 +143,7 @@ fn declarations(src: &str, stage: Stage) -> Result<(Vec<String>, Vec<String>, Ve
     if stage == Stage::Fragment && !attributes.is_empty() {
         return Err("a fragment shader cannot declare an attribute".to_string());
     }
-    Ok((uniforms, attributes, varyings))
+    Ok((uniforms, samplers, attributes, varyings))
 }
 
 /// The assignments `body` makes, in source order, each checked against the
@@ -475,14 +468,19 @@ impl<'a> Parser<'a> {
 
 /// Evaluate one expression. A vector of length 1 broadcasts against any other
 /// length, which is how GLSL mixes a `float` with a `vec4`.
-pub(crate) fn eval(expr: &Expr, ctx: &Ctx) -> Result<Vec<f32>, String> {
+pub(crate) fn eval(
+    expr: &Expr,
+    lookup: Lookup,
+    sample: Sample,
+) -> Result<Vec<f32>, String> {
     match expr {
         Expr::Num(n) => Ok(vec![*n]),
-        Expr::Var(name) => (ctx.lookup)(name)
-            .ok_or_else(|| format!("`{name}` is not declared")),
-        Expr::Neg(inner) => Ok(eval(inner, ctx)?.iter().map(|v| -v).collect()),
+        Expr::Var(name) => {
+            lookup(name).ok_or_else(|| format!("`{name}` is not declared"))
+        }
+        Expr::Neg(inner) => Ok(eval(inner, lookup, sample)?.iter().map(|v| -v).collect()),
         Expr::Swizzle(inner, letters) => {
-            let value = eval(inner, ctx)?;
+            let value = eval(inner, lookup, sample)?;
             let mut out = Vec::with_capacity(letters.len());
             for c in letters.chars() {
                 let index = component(c).ok_or_else(|| format!("`{c}` is not a swizzle"))?;
@@ -494,8 +492,8 @@ pub(crate) fn eval(expr: &Expr, ctx: &Ctx) -> Result<Vec<f32>, String> {
             Ok(out)
         }
         Expr::Bin(op, l, r) => {
-            let a = eval(l, ctx)?;
-            let b = eval(r, ctx)?;
+            let a = eval(l, lookup, sample)?;
+            let b = eval(r, lookup, sample)?;
             let len = a.len().max(b.len());
             if a.len() != b.len() && a.len() != 1 && b.len() != 1 {
                 return Err(format!(
@@ -518,13 +516,13 @@ pub(crate) fn eval(expr: &Expr, ctx: &Ctx) -> Result<Vec<f32>, String> {
             }
             Ok(out)
         }
-        Expr::Call(name, args) => call(name, args, ctx),
+        Expr::Call(name, args) => call(name, args, lookup, sample),
     }
 }
 
 /// A built-in call: the constructors, `texture2D`, and the functions a page's
 /// shader uses most. An unknown name is reported, not ignored.
-fn call(name: &str, args: &[Expr], ctx: &Ctx) -> Result<Vec<f32>, String> {
+fn call(name: &str, args: &[Expr], lookup: Lookup, sample: Sample) -> Result<Vec<f32>, String> {
     if name == "texture2D" {
         let [sampler, uv] = args else {
             return Err("`texture2D` takes a sampler and a coordinate".to_string());
@@ -532,15 +530,15 @@ fn call(name: &str, args: &[Expr], ctx: &Ctx) -> Result<Vec<f32>, String> {
         let Expr::Var(sampler) = sampler else {
             return Err("`texture2D` needs a sampler uniform as its first argument".to_string());
         };
-        let uv = eval(uv, ctx)?;
+        let uv = eval(uv, lookup, sample)?;
         let u = uv.first().copied().unwrap_or(0.0);
         let v = uv.get(1).copied().unwrap_or(0.0);
-        return Ok((ctx.sample)(sampler, u, v).to_vec());
+        return Ok(sample(sampler, u, v).to_vec());
     }
 
     let mut flat = Vec::new();
     for a in args {
-        flat.extend(eval(a, ctx)?);
+        flat.extend(eval(a, lookup, sample)?);
     }
     let arity = |n: usize| -> Result<(), String> {
         if flat.len() < n {
@@ -683,8 +681,14 @@ void main() {
             .iter()
             .find(|(d, _)| d == "vUv")
             .expect("the varying is assigned");
-        let value = eval(&Expr::Swizzle(Box::new(expr.clone()), "xy".to_string()), &Ctx::uniforms(&map))
-            .expect("evaluates");
+        let lookup = |name: &str| map.get(name).cloned();
+        let sample = |_: &str, _: f32, _: f32| [0.0, 0.0, 0.0, 1.0];
+        let value = eval(
+            &Expr::Swizzle(Box::new(expr.clone()), "xy".to_string()),
+            &lookup,
+            &sample,
+        )
+        .expect("evaluates");
         assert_eq!(value, vec![0.25, 0.5]);
     }
 
@@ -692,14 +696,10 @@ void main() {
     fn a_texture_sample_reads_through_the_sampler() {
         let sample = |_name: &str, u: f32, v: f32| [u, v, 0.0, 1.0];
         let lookup = |_name: &str| None;
-        let ctx = Ctx {
-            lookup: &lookup,
-            sample: &sample,
-        };
         let expr = Parser::new("texture2D(uTex, vec2(0.5, 0.25))")
             .parse_all()
             .expect("parses");
-        let value = eval(&expr, &ctx).expect("evaluates");
+        let value = eval(&expr, &lookup, &sample).expect("evaluates");
         assert_eq!(value, vec![0.5, 0.25, 0.0, 1.0]);
     }
 }

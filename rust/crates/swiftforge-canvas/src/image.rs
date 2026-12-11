@@ -57,7 +57,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// Wrap a native closure as a JS function value.
-pub(super) fn premultiplied(w: u32, h: u32, rgba: &[u8]) -> Option<Pixmap> {
+pub(crate) fn premultiplied(w: u32, h: u32, rgba: &[u8]) -> Option<Pixmap> {
     let count = (w as usize).checked_mul(h as usize)?;
     if rgba.len() < count * 4 {
         return None;
@@ -108,7 +108,7 @@ pub(super) fn read_image_data(v: &Value) -> Option<(u32, u32, Vec<u8>)> {
 
 /// The pixels a `drawImage` source names: another canvas, an `<img>` whose
 /// source the host can decode, or an `ImageData`.
-pub(super) fn source_pixels(
+pub(crate) fn source_pixels(
     src: &Value,
     canvases: &SharedCanvases,
     nodes: &dyn NodeAccess,

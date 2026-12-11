@@ -4,6 +4,7 @@
 
 pub mod a11y;
 pub mod csp;
+mod fullscreen;
 mod interactive;
 pub mod loaders;
 pub mod load;

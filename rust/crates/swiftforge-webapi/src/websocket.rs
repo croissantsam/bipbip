@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use swiftforge_js::{Error, Function, Interpreter, Value};
-use swiftforge_net::websocket::{Message, Options, WebSocket};
+use swiftforge_net::{Message, Options, WebSocket};
 
 use crate::context::{resolve_against, WebContext, WebState};
 use crate::messaging;
@@ -232,6 +232,7 @@ fn build(
 
     // close(code, reason): asks the reader thread to send a close frame.
     let close_target = target.clone();
+    let close_outbox = outbox.clone();
     target.as_object().borrow_mut().set(
         "close",
         Value::Function(Rc::new(Function::Native(Box::new(
@@ -245,7 +246,7 @@ fn build(
                 if let Value::Object(o) = &close_target {
                     o.borrow_mut().set("readyState", Value::Number(CLOSING));
                 }
-                let _ = outbox.send(Outgoing::Close(code, reason));
+                let _ = close_outbox.send(Outgoing::Close(code, reason));
                 Ok(Value::Undefined)
             },
         )))),

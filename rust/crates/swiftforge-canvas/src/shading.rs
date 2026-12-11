@@ -133,16 +133,14 @@ impl CanvasSurface {
         for y in min_y..max_y {
             for x in min_x..max_x {
                 let p = [x as f32 + 0.5, y as f32 + 0.5];
+                // Dividing by the signed area normalises the sign, so a
+                // covered pixel has three non-negative weights whichever way
+                // the triangle winds. Both windings are filled: this context
+                // does no face culling.
                 let w0 = edge(v1.pos, v2.pos, p) * inv;
                 let w1 = edge(v2.pos, v0.pos, p) * inv;
                 let w2 = edge(v0.pos, v1.pos, p) * inv;
-                // The sign of the area decides the winding; both windings are
-                // filled, because this context does no face culling.
-                if area > 0.0 {
-                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-                        continue;
-                    }
-                } else if w0 > 0.0 || w1 > 0.0 || w2 > 0.0 {
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
                     continue;
                 }
 

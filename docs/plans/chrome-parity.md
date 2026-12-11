@@ -1,7 +1,8 @@
 # Plan — Parité fonctionnelle avec Chrome (priorisé, tests d'abord)
 
 Date : 2026-12-09. Statut : **étapes 1 et 2 faites** (2026-12-09, 2026-12-11) ;
-les étapes 3 à 15 ne sont pas commencées.
+**étape 5 partielle** (WebSocket et Worker dédié) et **étape 12 partielle**
+(plein écran) depuis le 2026-12-11 ; les autres étapes ne sont pas commencées.
 
 Objectif : **parité complète avec Chrome** sur trois axes mesurables —
 couverture, vitesse, sûreté. Toute capacité que Chrome possède et que SwiftForge
@@ -311,6 +312,28 @@ Reportés aux étapes 10 et 11 : `ServiceWorker` et les éléments média
 navigation qui n'existent pas ; le second suppose des codecs (platform library)
 et la composition GPU.
 
+**Fait le 2026-12-11 (partiel).** Ce qui existe, et le test qui le prouve :
+
+- **WebSocket** : `new WebSocket(url)`, `send`, `onmessage` et `onclose`, les
+  quatre constantes de `readyState`, sur le transport RFC 6455 de
+  `swiftforge-net`. Le handshake porte l'`Origin` du document, `connect-src` et
+  le contenu mixte sont vérifiés avant l'ouverture, et un fil lecteur propre au
+  socket dépose les messages qu'un pompage de la boucle de la page livre.
+  Tests : `swiftforge-webapi/tests/websocket.rs::a_sent_message_comes_back_through_the_socket`
+  (serveur d'écho local), `a_url_that_is_not_a_socket_throws_a_syntax_error`.
+  Limites : texte seulement, connexion synchrone dans le constructeur, pas de
+  reconnexion ni de proxy.
+- **Worker dédié** : `new Worker`, `postMessage` dans les deux sens, `onmessage`,
+  `terminate`, un clone structuré entre les deux realms et une erreur de script
+  livrée comme événement `error`. Tests : `swiftforge-webapi/tests/worker.rs::a_worker_posts_a_message_back_to_the_page`,
+  `the_worker_runs_in_a_scope_of_its_own`, `a_worker_that_throws_reaches_the_page_as_an_error`,
+  `a_worker_script_from_another_origin_is_refused`.
+  Limite majeure, écrite : le realm partage le fil de la page. Un worker qui
+  attend un message ne coûte rien ; un worker qui boucle bloque la page. Ni
+  `importScripts`, ni worker module ou partagé, ni minuteur dans le worker, ni
+  transfert de `SharedArrayBuffer`.
+- `IndexedDB` était déjà fait (étape 5, item 3) : rien n'a changé.
+
 ## Étape 6 — Performance : bytecode, puis composition GPU
 
 Pourquoi : c'est l'écart que l'utilisateur sent en premier, mais il ne se traite
@@ -520,6 +543,16 @@ ne passe pas n'est pas finie, même si le code est écrit.
   (Worker et IndexedDB gardent leurs tests de l'étape 5.)
 
 **Étape 12 — appareil et temps réel**
+
+**Fait le 2026-12-11 (plein écran).** `element.requestFullscreen()`,
+`document.exitFullscreen()`, `document.fullscreenElement`,
+`document.fullscreenEnabled`, l'événement `fullscreenchange` (un par transition)
+et `Escape` qui sort du plein écran avant le contrôle focalisé. Tests :
+`swiftforge-page/tests/fullscreen.rs::an_element_enters_fullscreen_and_leaves_it_on_escape`,
+`a_script_can_leave_fullscreen_and_a_second_request_fires_one_change`. La
+coquille ne lit pas encore cet état : elle ne masque pas ses barres et ne
+redimensionne pas la fenêtre. Restent WebRTC, `getUserMedia`, WebAuthn, Payment
+Request, glisser-déposer et les autres API de l'appareil.
 
 - `swiftforge-page/tests/permissions.rs::a_prompt_the_user_denies_reaches_the_page_as_an_error`
   (la version accordée est déjà testée en 7a).

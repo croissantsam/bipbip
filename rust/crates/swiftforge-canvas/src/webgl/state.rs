@@ -247,7 +247,7 @@ impl GlState {
             blend: false,
             depth_test: false,
             depth_write: true,
-            depth_func: super::shading::LESS,
+            depth_func: crate::shading::LESS,
             color_mask: [true; 4],
             error: NO_ERROR,
             next_id: 1,

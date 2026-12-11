@@ -9,6 +9,7 @@ mod context;
 mod dom;
 mod event;
 mod eventloop;
+mod fullscreen;
 mod geolocation;
 mod indexed_db_host;
 mod media_host;
@@ -25,6 +26,7 @@ mod storage_host;
 mod timers;
 mod timing;
 mod websocket;
+mod worker;
 
 pub use context::{NavigationRequest, WebContext, WebState};
 pub use timing::{dom_nanos, dom_ops, set_dom_timing};

@@ -27,6 +27,13 @@ Do not touch: `swiftforge-js` (stream 03), `swiftforge-net` (stream 05),
 A new global set goes in a new `install/<name>.rs` module, one file plus one call
 in `install_globals` (`install.rs`); `install/isolation.rs` is the last one added.
 
+A dedicated `Worker` landed on 2026-12-11 in `swiftforge-webapi/src/worker.rs`:
+a second realm with `postMessage`, `onmessage`, `terminate` and a structured
+clone (`swiftforge-webapi/tests/worker.rs`, 4 tests). It shares the page's
+thread, has no timers and no `importScripts`; the matrix in `compat.md` says so.
+It is **not** the service worker below: intercepting a `fetch` still needs a
+worker global inside the fetch path.
+
 ## Work, in this order
 
 1. **A worker script that runs, and `fetch` interception.** This is the honest

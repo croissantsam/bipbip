@@ -187,6 +187,11 @@ impl InteractivePage {
         if key == "Tab" || key == "Shift+Tab" {
             return self.move_focus(key == "Tab");
         }
+        // Escape leaves fullscreen before the focused control sees the key, as
+        // a browser handles it: the page cannot trap the user there.
+        if key == "Escape" && self.exit_fullscreen() {
+            return true;
+        }
         let Some(node) = self.focus else {
             return false;
         };

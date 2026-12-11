@@ -15,6 +15,7 @@ pub(super) fn install(o: &mut Object, state: Rc<RefCell<GlState>>) {
     set_clear(o, state.clone());
     set_viewport(o, state.clone());
     set_colour_mask(o, state.clone());
+    set_depth_state(o, state.clone());
     set_capabilities(o, state.clone());
     set_no_ops(o);
     set_error_query(o, state.clone());
@@ -40,12 +41,16 @@ fn set_clear(o: &mut Object, state: Rc<RefCell<GlState>>) {
         "clear",
         native(move |_i, _t, a| {
             let mask = a.first().map(|v| v.to_number() as u32).unwrap_or(COLOR_BUFFER_BIT);
-            // This context has no depth or stencil buffer, so only the
-            // colour bit has anything to clear.
+            let s = state.borrow_mut();
             if mask & COLOR_BUFFER_BIT != 0 {
-                let s = state.borrow_mut();
                 let colour = s.clear_colour;
                 s.surface.borrow_mut().clear(colour);
+            }
+            // There is no stencil buffer, so `STENCIL_BUFFER_BIT` clears
+            // nothing; the depth buffer is real and is cleared here.
+            if mask & DEPTH_BUFFER_BIT != 0 {
+                let depth = s.clear_depth;
+                s.surface.borrow_mut().clear_depth(depth);
             }
             Ok(Value::Undefined)
         }),
@@ -105,9 +110,53 @@ fn set_capabilities(o: &mut Object, state: Rc<RefCell<GlState>>) {
     }
 }
 
+/// `depthMask`, `clearDepth` and `depthFunc`: the depth test's own state.
+fn set_depth_state(o: &mut Object, state: Rc<RefCell<GlState>>) {
+    let mask_state = state.clone();
+    o.set(
+        "depthMask",
+        native(move |_i, _t, a| {
+            let write = matches!(a.first(), Some(Value::Bool(true)));
+            mask_state.borrow_mut().depth_write = write;
+            Ok(Value::Undefined)
+        }),
+    );
+    let clear_state = state.clone();
+    o.set(
+        "clearDepth",
+        native(move |_i, _t, a| {
+            let value = a.first().map(|v| v.to_number() as f32).unwrap_or(1.0);
+            let mut s = clear_state.borrow_mut();
+            if !(0.0..=1.0).contains(&value) {
+                s.set_error(INVALID_VALUE);
+            } else {
+                s.clear_depth = value;
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+    o.set(
+        "depthFunc",
+        native(move |_i, _t, a| {
+            use crate::shading::{ALWAYS, EQUAL, GEQUAL, GREATER, LEQUAL, LESS, NEVER, NOTEQUAL};
+            let func = a.first().map(|v| v.to_number() as u32).unwrap_or(LESS);
+            let mut s = state.borrow_mut();
+            if matches!(
+                func,
+                NEVER | LESS | EQUAL | LEQUAL | GREATER | NOTEQUAL | GEQUAL | ALWAYS
+            ) {
+                s.depth_func = func;
+            } else {
+                s.set_error(INVALID_ENUM);
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+}
+
 /// The calls this context accepts and does nothing with, then `isContextLost`.
 fn set_no_ops(o: &mut Object) {
-    for name in ["scissor", "depthMask", "clearDepth", "flush", "finish", "bindTexture"] {
+    for name in ["scissor", "flush", "finish"] {
         o.set(name, native(move |_i, _t, _a| Ok(Value::Undefined)));
     }
     o.set("isContextLost", native(move |_i, _t, _a| Ok(Value::Bool(false))));
@@ -148,6 +197,11 @@ fn set_parameter_query(o: &mut Object, state: Rc<RefCell<GlState>>) {
                 VIEWPORT => Value::array(
                     s.viewport.iter().map(|v| Value::Number(f64::from(*v))).collect(),
                 ),
+                DEPTH_FUNC => Value::Number(f64::from(s.depth_func)),
+                DEPTH_WRITEMASK => Value::Bool(s.depth_write),
+                DEPTH_CLEAR_VALUE => Value::Number(f64::from(s.clear_depth)),
+                MAX_TEXTURE_IMAGE_UNITS => Value::Number(TEXTURE_UNITS as f64),
+                MAX_COMBINED_TEXTURE_IMAGE_UNITS => Value::Number(TEXTURE_UNITS as f64),
                 _ => Value::Null,
             })
         }),

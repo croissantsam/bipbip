@@ -30,6 +30,11 @@ pub(super) fn get_prop(ctx: &WebContext, object: &Value, key: &str) -> Option<Va
     if is_event_target_key(key) {
         return Some(event_target_method(ctx, doc_key, node, key));
     }
+    // Fullscreen: `el.requestFullscreen()` on an element, and the three
+    // document members below (`fullscreen.rs`).
+    if key == "requestFullscreen" {
+        return Some(crate::fullscreen::request_method(ctx, doc_key, node));
+    }
     if key == "shadowRoot" {
         return ctx
             .state
@@ -336,6 +341,9 @@ fn document_node_prop(ctx: &WebContext, doc_key: usize, key: &str) -> Option<Val
             })
         }
         "readyState" => Some(Value::string("complete")),
+        "fullscreenElement" => Some(crate::fullscreen::element(ctx, doc_key)),
+        "fullscreenEnabled" => Some(Value::Bool(true)),
+        "exitFullscreen" => Some(crate::fullscreen::exit_method(ctx, doc_key)),
         _ => None,
     }
 }

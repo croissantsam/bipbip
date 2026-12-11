@@ -8,9 +8,9 @@
 //!
 //! Limits, stated rather than hidden: a gradient with no usable stop paints
 //! nothing rather than falling back to black, which is the specification's rule;
-//! a radial gradient's inner radius is ignored, because the rasterizer builds a
-//! two-point conical shape with one radius; and `createPattern` does not exist
-//! yet.
+//! and a radial gradient's inner radius is ignored, because the rasterizer
+//! builds a two-point conical shape with one radius. Patterns live in
+//! `pattern.rs`.
 
 use std::cell::RefCell;
 use std::rc::Rc;

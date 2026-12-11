@@ -238,3 +238,45 @@ atterri.
 - Toujours ouvert : cache de pixels par couche, couches `opacity`/vidéo/canvas,
   frame d'animation `transform` limitée à sa couche, backend Metal branché et
   comparé, et le run Speedometer 20/20 de 6c (dernier : 14/20, 2026-12-10).
+
+## Plateforme : WebSocket, Worker dédié et plein écran (2026-12-11)
+
+Trois trous de l'étape 5 et de l'étape 12 sont fermés, chacun avec ses tests et
+sa ligne de matrice. Aucun résultat synthétique : chaque test passe par le
+chemin normal du moteur, et les limites sont écrites dans la matrice, pas
+tues.
+
+- **`WebSocket`** (`swiftforge-webapi/src/websocket.rs`) : le transport RFC 6455
+  de `swiftforge-net` était là, l'objet de page manquait. `new WebSocket`,
+  `send`, `onmessage`, `onclose`, `readyState` et ses constantes ; `Origin` du
+  document dans le handshake, `connect-src` et contenu mixte vérifiés avant
+  l'ouverture ; un fil lecteur propre au socket dépose les messages, et le
+  pompage de la boucle de la page les livre sur le fil de la page. Tests :
+  `swiftforge-webapi/tests/websocket.rs` (2, serveur d'écho local). Limites :
+  texte seulement, connexion synchrone, pas de reconnexion ni de proxy.
+- **`Worker` dédié** (`swiftforge-webapi/src/worker.rs`) : un second realm JS
+  complet (son `Interpreter`, ses globaux, son `postMessage`), un clone
+  structuré entre les realms, une vérification d'origine, et une erreur de
+  script livrée comme `error`. Tests : `swiftforge-webapi/tests/worker.rs` (4).
+  Limite majeure, écrite : le realm est sur le fil de la page. Un worker qui
+  attend ne coûte rien, un worker qui boucle bloque la page ; pas
+  d'`importScripts`, pas de worker module ou partagé, pas de minuteur dans le
+  worker.
+- **Plein écran** (`swiftforge-webapi/src/fullscreen.rs`,
+  `swiftforge-page/src/fullscreen.rs`) : `requestFullscreen`,
+  `exitFullscreen`, `fullscreenElement`, `fullscreenEnabled`,
+  `fullscreenchange` (un par transition), et `Escape` qui sort avant le contrôle
+  focalisé. Tests : `swiftforge-page/tests/fullscreen.rs` (2). Limite : la
+  coquille ne lit pas encore l'état, donc la fenêtre ne change pas de taille et
+  ses barres restent.
+
+Le pompage de la boucle (`EventLoop::pump`) livre maintenant les files des
+sockets et des workers à chaque tâche ; le WebSocket et le Worker partagent
+`src/messaging.rs` (les `EventTarget` qui ne sont pas des nœuds DOM).
+
+Restent ouverts dans ces deux étapes : un worker sur son propre fil, un service
+worker qui s'exécute et répond `respondWith`, WebRTC, `getUserMedia`, WebAuthn,
+Payment Request et le glisser-déposer. Les lignes de `docs/standards/`
+(`networking.md`, `parity.md`, `compat.md`, `js/host-objects.md`) et
+`docs/plans/chrome-parity.md` disent lesquelles sont fermées et lesquelles ne le
+sont pas.

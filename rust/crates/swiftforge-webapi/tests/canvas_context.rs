@@ -398,3 +398,98 @@ if (!refused) { throw new Error('an offset of 2 was accepted'); }
 ",
     );
 }
+
+#[test]
+fn a_pattern_repeats_its_source_across_the_fill() {
+    let (ctx, mut interp) = setup("<canvas id='c' width='4' height='2'></canvas>");
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var g = document.getElementById('c').getContext('2d');
+// Two texels, red then green, written as a source ImageData.
+var source = { width: 2, height: 1, data: [255, 0, 0, 255, 0, 255, 0, 255] };
+var p = g.createPattern(source, 'repeat');
+if (!p) { throw new Error('createPattern answered ' + p); }
+g.fillStyle = p;
+g.fillRect(0, 0, 4, 2);
+var px = g.getImageData(0, 0, 4, 1).data;
+if (px[0] !== 255 || px[1] !== 0) { throw new Error('the first texel is ' + px[0] + ',' + px[1]); }
+if (px[4] !== 0 || px[5] !== 255) { throw new Error('the second texel is ' + px[4] + ',' + px[5]); }
+if (px[8] !== 255 || px[9] !== 0) { throw new Error('the pattern did not repeat: ' + px[8] + ',' + px[9]); }
+if (px[12] !== 0 || px[13] !== 255) { throw new Error('the repeat lost the second texel: ' + px[12] + ',' + px[13]); }
+",
+    );
+}
+
+#[test]
+fn a_no_repeat_pattern_paints_only_its_own_tile() {
+    let (ctx, mut interp) = setup("<canvas id='c' width='4' height='2'></canvas>");
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var g = document.getElementById('c').getContext('2d');
+var source = { width: 2, height: 1, data: [255, 0, 0, 255, 0, 255, 0, 255] };
+g.fillStyle = g.createPattern(source, 'no-repeat');
+g.fillRect(0, 0, 4, 2);
+var inside = g.getImageData(0, 0, 1, 1).data;
+if (inside[0] !== 255) { throw new Error('the tile did not paint: ' + inside[0]); }
+var outside = g.getImageData(3, 0, 1, 1).data;
+if (outside[3] !== 0) { throw new Error('no-repeat painted past its tile: alpha ' + outside[3]); }
+",
+    );
+}
+
+#[test]
+fn a_pattern_reads_another_canvas_as_its_source() {
+    let (ctx, mut interp) = setup(
+        "<canvas id='src' width='2' height='2'></canvas><canvas id='c' width='4' height='4'></canvas>",
+    );
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var source = document.getElementById('src');
+var s = source.getContext('2d');
+s.fillStyle = '#0000ff';
+s.fillRect(0, 0, 2, 2);
+var g = document.getElementById('c').getContext('2d');
+g.fillStyle = g.createPattern(source, 'repeat');
+g.fillRect(0, 0, 4, 4);
+var px = g.getImageData(3, 3, 1, 1).data;
+if (px[2] !== 255 || px[0] !== 0) { throw new Error('the canvas pattern reads ' + px[0] + ',' + px[2]); }
+",
+    );
+}
+
+#[test]
+fn a_large_pattern_source_keeps_its_pixels_out_of_the_js_object() {
+    // A 1024x1024 source is 4 MiB of pixels. The pattern object must not carry
+    // them as JS numbers: it names the Rust tile by id instead, and the fill
+    // still paints the right texel.
+    let (ctx, mut interp) = setup(
+        "<canvas id='src' width='1024' height='1024'></canvas><canvas id='c' width='4' height='4'></canvas>",
+    );
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var source = document.getElementById('src');
+var s = source.getContext('2d');
+s.fillStyle = '#00ff00';
+s.fillRect(0, 0, 1024, 1024);
+var g = document.getElementById('c').getContext('2d');
+var p = g.createPattern(source, 'repeat');
+if (!p) { throw new Error('createPattern answered ' + p); }
+if (p.__pixels !== undefined) { throw new Error('the pattern carries a JS pixel array'); }
+if (p.__w !== 1024 || p.__h !== 1024) { throw new Error('the pattern reports ' + p.__w + 'x' + p.__h); }
+g.fillStyle = p;
+g.fillRect(0, 0, 4, 4);
+var px = g.getImageData(3, 3, 1, 1).data;
+if (px[1] !== 255 || px[0] !== 0 || px[2] !== 0) {
+  throw new Error('the large pattern painted ' + px[0] + ',' + px[1] + ',' + px[2]);
+}
+",
+    );
+}

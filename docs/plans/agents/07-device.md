@@ -26,9 +26,15 @@ the engine crates owned by other streams.
 `swiftforge-renderer/src/lib.rs` gave up 352 lines to a new `damage.rs` while
 this landed (1894 → 1542).
 
+| **Fullscreen** (2026-12-11): `requestFullscreen`, `exitFullscreen`, `fullscreenElement`, `fullscreenEnabled`, `fullscreenchange`, `Escape` leaves it | `swiftforge-page/tests/fullscreen.rs::an_element_enters_fullscreen_and_leaves_it_on_escape`, `a_script_can_leave_fullscreen_and_a_second_request_fires_one_change` |
+
 ## Work, in this order
 
-1. **Fullscreen.** Needs three files that are outside this brief's hold this
+1. **Fullscreen — done 2026-12-11**, except the shell half: the state lives in
+   `swiftforge-webapi/src/fullscreen.rs`, the page reads it through
+   `InteractivePage::is_fullscreen`/`fullscreen_element`, and nothing in
+   `macos/Shell/` resizes the window or reads the state yet. That is the item
+   that is left. Needs three files that are outside this brief's hold this
    round: `swiftforge-webapi/src/dom/handle.rs` (the element method table and the
    document property table must carry `requestFullscreen`, `exitFullscreen`,
    `fullscreenElement`), `swiftforge-webapi/src/context.rs` (`WebState` holds the

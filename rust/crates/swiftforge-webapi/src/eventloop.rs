@@ -133,8 +133,10 @@ impl EventLoop {
         // after the pump's scripts and timers, once per pump.
         ctx.flush_observers(interp)?;
         // A socket's reader thread only queues; its messages are delivered
-        // here, on the page's thread, at this task boundary.
+        // here, on the page's thread, at this task boundary. A worker's
+        // messages cross realms at the same boundary.
         crate::websocket::poll(interp, &ctx.state)?;
+        crate::worker::poll(interp, &ctx.state)?;
         Ok(())
     }
 

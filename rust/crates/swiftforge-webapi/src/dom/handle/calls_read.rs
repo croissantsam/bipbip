@@ -183,7 +183,12 @@ pub(super) fn canvas(c: Call<'_>, method: &str) -> swiftforge_js::Result<Value> 
                     std::rc::Rc::new(crate::dom::CanvasNodes::new(docs.clone())),
                 )
             } else {
-                swiftforge_canvas::context_webgl(canvas.clone(), surface)
+                swiftforge_canvas::context_webgl(
+                    canvas.clone(),
+                    surface,
+                    canvases.clone(),
+                    std::rc::Rc::new(crate::dom::CanvasNodes::new(docs.clone())),
+                )
             };
             canvas.as_object().borrow_mut().set(slot, ctx.clone());
             Ok(ctx)

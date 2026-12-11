@@ -16,11 +16,13 @@ mod attributes;
 mod context_state;
 mod drawing;
 mod objects;
+mod textures;
 
 /// Install every WebGL method on `o`, family by family, in order.
 pub(super) fn install(o: &mut Object, state: Rc<RefCell<GlState>>) {
     context_state::install(o, state.clone());
     objects::install(o, state.clone());
     attributes::install(o, state.clone());
+    textures::install(o, state.clone());
     drawing::install(o, state);
 }

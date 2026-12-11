@@ -334,6 +334,11 @@ pub struct WebState {
     /// messages here, and the event-loop pump delivers them on this thread
     /// (`websocket.rs`).
     pub(crate) sockets: RefCell<Vec<crate::websocket::Binding>>,
+    /// The element in fullscreen, with the document that owns it. One at a
+    /// time, as the Fullscreen API says (`fullscreen.rs`).
+    pub(crate) fullscreen: RefCell<Option<(usize, NodeId)>>,
+    /// The document's live workers, each with its own realm (`worker.rs`).
+    pub(crate) workers: RefCell<Vec<crate::worker::WorkerBinding>>,
 }
 
 /// Record the document's URL: the origin it belongs to, and the `location`

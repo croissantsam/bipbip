@@ -1,17 +1,22 @@
 //! `drawArrays`/`drawElements`: read the attributes out of the bound buffers,
-//! run the vertex shader for each vertex, assemble triangles and fill them in
-//! the canvas surface. `readPixels` reads the surface back.
+//! run the vertex shader for each vertex, assemble triangles and rasterise them
+//! into the canvas surface. `readPixels` reads the surface back.
 //!
 //! The vertex shader runs for real: its `gl_Position` decides where a vertex
-//! lands. The fragment shader runs once per triangle with the program's
-//! uniforms, because this subset has no varyings — a flat colour is what a
-//! shader without varyings produces anyway. A page that needs an interpolated
-//! colour declares a varying, and the compile step refuses it by name.
+//! lands, and the varyings it writes are interpolated across the triangle, so
+//! the fragment shader runs once per covered pixel with the value that pixel's
+//! place in the triangle gives it. The `z` of its position is the depth the
+//! test uses when `gl.DEPTH_TEST` is on, and `texture2D` samples the texture a
+//! sampler uniform names.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use super::shader::{as_vec4, eval, Parsed};
-use super::state::{GlState, INVALID_OPERATION, INVALID_VALUE, TRIANGLES, TRIANGLE_FAN, TRIANGLE_STRIP};
+use super::state::{
+    GlState, Texture, INVALID_OPERATION, INVALID_VALUE, TRIANGLES, TRIANGLE_FAN, TRIANGLE_STRIP,
+};
+use crate::{DrawState, ShadedVertex};
 
 /// The screen-space position of one vertex, or `None` when it is behind the eye.
 fn project(clip: [f32; 4], viewport: [i32; 4]) -> Option<[f32; 2]> {
@@ -80,37 +85,10 @@ fn vertex_env(
     Ok(env)
 }
 
-/// The colour the fragment shader produces, clamped to what a pixel can hold.
-fn fragment_colour(state: &GlState, program_id: u32) -> [f32; 4] {
-    let Some(program) = state.programs.get(&program_id) else {
-        return [0.0, 0.0, 0.0, 1.0];
-    };
-    let Some(fragment) = program.fragment.as_ref() else {
-        return [0.0, 0.0, 0.0, 1.0];
-    };
-    let env = uniform_env(state, program_id, fragment);
-    let Some(expr) = fragment.assignment("gl_FragColor") else {
-        // The spec leaves the colour undefined here; black is what a GPU
-        // usually leaves, and it is visible rather than invisible.
-        return [0.0, 0.0, 0.0, 1.0];
-    };
-    match eval(expr, &env) {
-        Ok(v) => {
-            let c = as_vec4(&v);
-            [
-                c[0].clamp(0.0, 1.0),
-                c[1].clamp(0.0, 1.0),
-                c[2].clamp(0.0, 1.0),
-                c[3].clamp(0.0, 1.0),
-            ]
-        }
-        Err(_) => [0.0, 0.0, 0.0, 1.0],
-    }
-}
-
-/// Triangles from a vertex list and the primitive a page asked for. A count
-/// that does not fill a whole triangle is a fault, as the spec says.
-fn triangles(mode: u32, verts: &[[f32; 2]], count: usize) -> Result<Vec<[[f32; 2]; 3]>, u32> {
+/// Triangles from a vertex list and the primitive a page asked for, as indices
+/// into that list. A count that does not fill a whole triangle is a fault, as
+/// the spec says.
+fn triangles(mode: u32, count: usize) -> Result<Vec<[usize; 3]>, u32> {
     let mut out = Vec::new();
     match mode {
         TRIANGLES => {
@@ -118,7 +96,7 @@ fn triangles(mode: u32, verts: &[[f32; 2]], count: usize) -> Result<Vec<[[f32; 2
                 return Err(INVALID_OPERATION);
             }
             for i in (0..count).step_by(3) {
-                out.push([verts[i], verts[i + 1], verts[i + 2]]);
+                out.push([i, i + 1, i + 2]);
             }
         }
         TRIANGLE_STRIP => {
@@ -128,9 +106,9 @@ fn triangles(mode: u32, verts: &[[f32; 2]], count: usize) -> Result<Vec<[[f32; 2
             for i in 0..count - 2 {
                 // Every other triangle flips, so the strip keeps one facing.
                 if i % 2 == 0 {
-                    out.push([verts[i], verts[i + 1], verts[i + 2]]);
+                    out.push([i, i + 1, i + 2]);
                 } else {
-                    out.push([verts[i + 1], verts[i], verts[i + 2]]);
+                    out.push([i + 1, i, i + 2]);
                 }
             }
         }
@@ -139,7 +117,7 @@ fn triangles(mode: u32, verts: &[[f32; 2]], count: usize) -> Result<Vec<[[f32; 2
                 return Err(INVALID_OPERATION);
             }
             for i in 1..count - 1 {
-                out.push([verts[0], verts[i], verts[i + 1]]);
+                out.push([0, i, i + 1]);
             }
         }
         _ => return Err(INVALID_OPERATION),
@@ -147,29 +125,54 @@ fn triangles(mode: u32, verts: &[[f32; 2]], count: usize) -> Result<Vec<[[f32; 2
     Ok(out)
 }
 
+/// The texture the fragment shader reads through `sampler`: the unit the
+/// sampler uniform names, and the texture bound to that unit.
+fn sampler_texture(
+    state: &GlState,
+    program_id: u32,
+    sampler: &str,
+) -> Option<Rc<Texture>> {
+    let unit = state
+        .uniforms
+        .get(&(program_id, sampler.to_string()))
+        .and_then(|values| values.first().copied())
+        .unwrap_or(0.0);
+    if unit < 0.0 {
+        return None;
+    }
+    let unit = unit as usize;
+    let id = state.bound_textures.get(unit).copied().flatten()?;
+    state.textures.get(&id).cloned()
+}
+
+/// One vertex after the vertex shader: its clip position, the varying values
+/// it carries, and where it lands.
+struct Vertex {
+    shaded: ShadedVertex,
+    /// The varying values in declaration order, with their lengths.
+    varyings: Vec<Vec<f32>>,
+}
+
 /// Run the program over `indices` and paint the triangles it makes.
-fn run(
-    state: &mut GlState,
-    mode: u32,
-    indices: &[usize],
-) -> Result<(), (u32, String)> {
+fn run(state: &mut GlState, mode: u32, indices: &[usize]) -> Result<(), (u32, String)> {
     let Some(program_id) = state.current_program else {
         return Err((INVALID_OPERATION, "no program is in use".to_string()));
     };
-    let (vertex, viewport) = {
+    let (vertex, fragment, viewport) = {
         let Some(program) = state.programs.get(&program_id) else {
             return Err((INVALID_OPERATION, "no program is in use".to_string()));
         };
         if !program.linked {
             return Err((INVALID_OPERATION, "the program is not linked".to_string()));
         }
-        let Some(vertex) = program.vertex.clone() else {
-            return Err((INVALID_OPERATION, "the program has no vertex shader".to_string()));
+        let (Some(vertex), Some(fragment)) = (program.vertex.clone(), program.fragment.clone())
+        else {
+            return Err((INVALID_OPERATION, "the program has no vertex shader or no fragment shader".to_string()));
         };
-        (vertex, state.viewport)
+        (vertex, fragment, state.viewport)
     };
 
-    let mut verts = Vec::with_capacity(indices.len());
+    let mut verts: Vec<Vertex> = Vec::with_capacity(indices.len());
     for index in indices {
         let env = match vertex_env(state, program_id, &vertex, *index) {
             Ok(env) => env,
@@ -184,30 +187,160 @@ fn run(
         let Some(expr) = vertex.assignment("gl_Position") else {
             return Err((INVALID_OPERATION, "gl_Position is never written".to_string()));
         };
-        let value = match eval(expr, &env) {
-            Ok(v) => as_vec4(&v),
-            Err(message) => return Err((INVALID_OPERATION, message)),
+        let value = {
+            let lookup = |name: &str| env.get(name).cloned();
+            let no_sample = |_: &str, _: f32, _: f32| [0.0, 0.0, 0.0, 1.0];
+            match eval(expr, &lookup, &no_sample) {
+                Ok(v) => as_vec4(&v),
+                Err(message) => return Err((INVALID_OPERATION, message)),
+            }
         };
-        match project(value, viewport) {
-            Some(p) => verts.push(p),
-            // A vertex behind the eye clips the triangle out of the frame. The
-            // whole primitive is dropped rather than wrapped, which is what a
-            // page drawing off-screen geometry expects.
-            None => return Ok(()),
+        // A vertex at or behind the eye clips the primitive out of the frame.
+        // The whole draw is dropped rather than wrapped, which is what a page
+        // drawing off-screen geometry expects.
+        let Some(pos) = project(value, viewport) else {
+            return Ok(());
+        };
+        let w = value[3];
+        let mut varyings = Vec::with_capacity(vertex.varyings.len());
+        for name in &vertex.varyings {
+            let Some(expr) = vertex.assignment(name) else {
+                return Err((
+                    INVALID_OPERATION,
+                    format!("the varying `{name}` is never written"),
+                ));
+            };
+            let value = {
+                let lookup = |name: &str| env.get(name).cloned();
+                let no_sample = |_: &str, _: f32, _: f32| [0.0, 0.0, 0.0, 1.0];
+                eval(expr, &lookup, &no_sample)
+            };
+            match value {
+                Ok(v) => varyings.push(v),
+                Err(message) => return Err((INVALID_OPERATION, message)),
+            }
         }
+        let mut flat = Vec::with_capacity(varyings.iter().map(Vec::len).sum());
+        for v in &varyings {
+            flat.extend_from_slice(v);
+        }
+        verts.push(Vertex {
+            shaded: ShadedVertex {
+                pos,
+                inv_w: 1.0 / w,
+                depth: ((value[2] / w) * 0.5 + 0.5).clamp(0.0, 1.0),
+                varyings: flat,
+            },
+            varyings,
+        });
     }
 
-    let tris = match triangles(mode, &verts, verts.len()) {
+    let tris = match triangles(mode, verts.len()) {
         Ok(t) => t,
         Err(code) => return Err((code, "the vertex count does not fill the primitive".to_string())),
     };
     if tris.is_empty() {
         return Ok(());
     }
-    let colour = fragment_colour(state, program_id);
-    let (blend, mask) = (state.blend, state.color_mask);
-    state.surface.borrow_mut().paint_triangles(&tris, colour, blend, mask);
+
+    // The varying layout is the vertex shader's declaration order. A program
+    // whose vertices disagree on a length cannot be interpolated.
+    let layout: Vec<(String, usize, usize)> = vertex
+        .varyings
+        .iter()
+        .zip(
+            verts
+                .first()
+                .map(|v| v.varyings.iter().map(Vec::len).collect::<Vec<_>>())
+                .unwrap_or_default(),
+        )
+        .scan(0usize, |offset, (name, len)| {
+            let at = *offset;
+            *offset += len;
+            Some((name.clone(), at, len))
+        })
+        .collect();
+
+    let uniforms = uniform_env(state, program_id, &fragment);
+    let samplers: HashMap<String, Option<Rc<Texture>>> = fragment
+        .uniforms
+        .iter()
+        .filter(|name| uniform_is_sampler(state, program_id, name))
+        .map(|name| (name.clone(), sampler_texture(state, program_id, name)))
+        .collect();
+    let draw_state = DrawState {
+        blend: state.blend,
+        color_mask: state.color_mask,
+        depth_test: state.depth_test,
+        depth_write: state.depth_write,
+        depth_func: state.depth_func,
+    };
+
+    let mut shade_error: Option<String> = None;
+    for tri in &tris {
+        let a = &verts[tri[0]].shaded;
+        let b = &verts[tri[1]].shaded;
+        let c = &verts[tri[2]].shaded;
+        let mut shade = |weights: &[f32]| -> [f32; 4] {
+            let lookup = |name: &str| -> Option<Vec<f32>> {
+                if let Some((_, offset, len)) = layout.iter().find(|(n, _, _)| n == name) {
+                    let end = (*offset + *len).min(weights.len());
+                    return Some(weights[*offset..end].to_vec());
+                }
+                uniforms.get(name).cloned()
+            };
+            let sample = |name: &str, u: f32, v: f32| -> [f32; 4] {
+                match samplers.get(name) {
+                    Some(Some(texture)) => texture.sample(u, v),
+                    _ => [0.0, 0.0, 0.0, 1.0],
+                }
+            };
+            let Some(expr) = fragment.assignment("gl_FragColor") else {
+                // The spec leaves the colour undefined here; black is what a
+                // GPU usually leaves, and it is visible rather than invisible.
+                return [0.0, 0.0, 0.0, 1.0];
+            };
+            match eval(expr, &lookup, &sample) {
+                Ok(v) => {
+                    let c = as_vec4(&v);
+                    [
+                        c[0].clamp(0.0, 1.0),
+                        c[1].clamp(0.0, 1.0),
+                        c[2].clamp(0.0, 1.0),
+                        c[3].clamp(0.0, 1.0),
+                    ]
+                }
+                Err(message) => {
+                    shade_error.get_or_insert(message);
+                    [0.0, 0.0, 0.0, 1.0]
+                }
+            }
+        };
+        state
+            .surface
+            .borrow_mut()
+            .shade_triangle(&[a.clone(), b.clone(), c.clone()], &draw_state, &mut shade);
+    }
+    if let Some(message) = shade_error {
+        return Err((INVALID_OPERATION, message));
+    }
     Ok(())
+}
+
+/// Whether a uniform of `program` is declared `sampler2D`. The declaration
+/// carries the type, and only the type tells a sampler from a float.
+fn uniform_is_sampler(state: &GlState, program_id: u32, name: &str) -> bool {
+    state
+        .programs
+        .get(&program_id)
+        .map(|program| {
+            program
+                .vertex
+                .iter()
+                .chain(program.fragment.iter())
+                .any(|stage| stage.samplers.iter().any(|sampler| sampler == name))
+        })
+        .unwrap_or(false)
 }
 
 /// `drawArrays(mode, first, count)`: vertices straight from the bound buffers.

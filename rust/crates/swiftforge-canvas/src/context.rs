@@ -14,6 +14,7 @@ use crate::*;
 mod draw_image;
 mod gradients;
 mod paths;
+mod pattern_calls;
 mod pixels;
 mod text_calls;
 mod transform;
@@ -33,7 +34,7 @@ pub fn context_2d(
 ) -> Value {
     let obj = Rc::new(RefCell::new(Object::new("CanvasRenderingContext2D")));
     let value = Value::Object(obj.clone());
-    let state = Rc::new(RefCell::new(Draw::new()));
+    let state = Rc::new(RefCell::new(Draw::new(canvases.clone())));
     let stack: Rc<RefCell<Vec<(Draw, Vec<(String, Value)>)>>> = Rc::new(RefCell::new(Vec::new()));
     let weak = Rc::downgrade(&obj);
 
@@ -49,10 +50,14 @@ pub fn context_2d(
             &mut o,
             surface.clone(),
             state.clone(),
-            draw_image::Sources { canvases, nodes },
+            draw_image::Sources {
+                canvases: canvases.clone(),
+                nodes: nodes.clone(),
+            },
         );
         text_calls::install(&mut o, surface, state.clone());
         gradients::install(&mut o);
+        pattern_calls::install(&mut o, canvases, nodes);
     }
 
     value
