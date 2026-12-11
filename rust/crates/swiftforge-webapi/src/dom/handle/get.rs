@@ -103,9 +103,11 @@ const DOCUMENT_METHODS: &[&str] = &[
     "createComment",
     "createElementNS",
     "hasFocus",
+    "execCommand",
 ];
 
 const ELEMENT_METHODS: &[&str] = &[
+    "setSelectionRange",
     "querySelector",
     "querySelectorAll",
     "getElementsByTagName",
@@ -336,6 +338,32 @@ fn mirror_facet(
     key: &str,
     is_doc: bool,
 ) -> Option<Value> {
+    // A text control answers its own value and its own selection, which is the
+    // selection of its text, not the document's `Selection`.
+    if crate::editing::is_text_control(d, node) {
+        let value = crate::editing::control_value(d, node);
+        let len = crate::editing::utf16_len(&value);
+        let (start, end, direction) = crate::editing::control_selection(doc_key, node, len);
+        match key {
+            "value" => return Some(Value::string(value)),
+            "selectionStart" => return Some(Value::Number(start as f64)),
+            "selectionEnd" => return Some(Value::Number(end as f64)),
+            "selectionDirection" => return Some(Value::string(direction)),
+            _ => {}
+        }
+    }
+    // `contenteditable` is inherited through the tree; the property reports the
+    // attribute, `isContentEditable` the computed answer.
+    if key == "contentEditable" && d.node(node).kind() == NodeKind::Element {
+        return Some(Value::string(crate::editing::contenteditable_value(
+            d, node,
+        )));
+    }
+    if key == "isContentEditable" && d.node(node).kind() == NodeKind::Element {
+        return Some(Value::Bool(
+            crate::editing::editable_root(d, node).is_some(),
+        ));
+    }
     match key {
         "classList" => Some(class_list_value(dom, doc_key, node)),
         // `NamedNodeMap`: `.length` plus indexed `Attr` entries

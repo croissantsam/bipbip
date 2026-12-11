@@ -26,6 +26,7 @@ use crate::pipeline::Viewport;
 mod budget;
 mod clock;
 mod damage;
+mod editing;
 mod events;
 mod frames;
 mod images;
@@ -196,6 +197,10 @@ pub struct InteractivePage {
     /// Device pixels of scroll not yet applied to the frame: the canvas moves
     /// in whole pixels, so a trackpad's fractional deltas accumulate here.
     scroll_pending: f32,
+    /// What the last scroll frame repainted: the ops whose bounds overlapped a
+    /// repainted region, and those device-pixel regions. `None` when the last
+    /// frame was not a scroll frame.
+    scroll_paint: Option<(usize, Vec<Rect>)>,
     /// Whether any element in the last render had a CSS animation.
     has_animations: bool,
     /// When the last frame was drawn: the timer clock advances by the real time
@@ -253,9 +258,12 @@ pub struct InteractivePage {
     canvas_background: Option<[u8; 4]>,
     /// The cross-site frames of the last render, to be composited elsewhere.
     isolated_frames: Vec<IsolatedFrame>,
-    /// The element a click last focused. Keys go here: a form control takes
-    /// focus, anything else clears it (an approximation of `activeElement`).
+    /// The element a click last focused. Keys go here: a form control or an
+    /// editable host takes focus, anything else clears it.
     focus: Option<NodeId>,
+    /// Whether the last focus move came from Tab. Only then does the engine
+    /// paint its focus ring, so a click does not add one a page never asks for.
+    focus_from_keyboard: bool,
     /// Whether this document's `DOMContentLoaded` and `load` have fired. A
     /// module script is deferred, so its evaluation must finish before them; the
     /// host asks for them once the module scripts have run.
@@ -353,6 +361,7 @@ impl InteractivePage {
             list_scroll: 0.0,
             list_viewport: (0, 0),
             scroll_pending: 0.0,
+            scroll_paint: None,
             has_animations: false,
             last_frame_at: std::time::Instant::now(),
             last_tick_ms: None,
@@ -375,6 +384,7 @@ impl InteractivePage {
             canvas_background: None,
             isolated_frames: Vec::new(),
             focus: None,
+            focus_from_keyboard: false,
             load_events_fired: false,
             hover_node: None,
             script_policy: None,

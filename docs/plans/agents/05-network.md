@@ -19,6 +19,8 @@ the shell.
 | One kept connection per authority; a second request reuses it, and only `GET`/`HEAD`/`OPTIONS` are retried on a fresh connection | `http2.rs::two_requests_to_one_authority_share_a_connection` |
 | Downloads, range, SSE, HSTS | `tests/download.rs::a_download_writes_its_bytes_and_reports_progress`, `range.rs::a_range_request_answers_only_the_asked_bytes`, `sse.rs::an_event_stream_delivers_three_events_in_order`, `hsts.rs::a_plain_http_url_is_upgraded_after_the_header` |
 | `swiftforge-browser/src/lib.rs` split (2238 → 962 + six modules) | `cargo test -p swiftforge-browser` unchanged and green |
+| HTTP/3 over QUIC, off by default (`http3`) | `tests/http3.rs::a_request_over_http_3_is_answered_on_quic`, `a_request_that_asks_for_http_3_goes_over_quic` |
+| WebSocket RFC 6455 over `ws`/`wss`, on by default (`websocket`) | `tests/websocket.rs::a_sent_message_comes_back_through_the_socket`, `a_ping_is_answered_with_a_pong`, `a_fragmented_message_is_joined`, `a_handshake_with_the_wrong_accept_key_is_refused`, `an_answer_that_is_not_101_is_refused`, `a_secure_socket_handshakes_over_tls` |
 
 The HTTP/2 dependencies are behind the `http2` default feature, licences written
 beside them.
@@ -36,7 +38,14 @@ beside them.
    Test: `swiftforge-page/tests/subresources.rs::four_images_are_in_flight_at_once`.
 4. **`zstd`, TLS session resumption, ECH.** One test each, local server.
 5. **OCSP, client certificates, proxy, DoH** — each needs a decision record.
-6. **HTTP/3 (QUIC)** last: a new transport, not a flag.
+6. **HTTP/3 (QUIC)** — done as a new transport, not a flag: `src/http3.rs`,
+   off by default (`http3`), one request per connection with the body read
+   whole.
+7. **WebSocket (RFC 6455)** — the transport is done (`src/websocket/`, on by
+   default): handshake with a checked `Sec-WebSocket-Accept`, masked frames,
+   fragments, ping/pong, close, `ws` and `wss`. The `new WebSocket` page
+   object is step 5 of `chrome-parity.md`, not this stream, and it needs the
+   broker and an IPC message.
 
 ## Traps
 

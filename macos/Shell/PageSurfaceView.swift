@@ -197,6 +197,72 @@ final class PageSurfaceView: NSView {
         return true
     }
 
+    /// Apply a frame the engine produced on another thread. Main thread only.
+    ///
+    /// A whole frame swaps buffers the way `present` does. A damaged frame
+    /// patches the buffer on screen: one memcpy per rect, so no engine work and
+    /// no full-frame copy happens here (ADR 0059).
+    ///
+    /// Answers false when the view cannot patch this frame — no buffer of that
+    /// size yet — so the caller copies it whole.
+    @discardableResult
+    func apply(_ frame: EngineFrame) -> Bool {
+        let w = Int(frame.width), h = Int(frame.height)
+        guard w > 0, h > 0 else { return false }
+        let resized = engineSize.w != w || engineSize.h != h
+        if resized {
+            lineCache.removeAll(keepingCapacity: true)
+            frames.removeAll(keepingCapacity: true)
+        }
+        engineSize = (w, h)
+        let bytesPerRow = w * 4
+        let count = bytesPerRow * h
+        if let whole = frame.whole {
+            guard whole.count == count else { return false }
+            if frames.count != 2 { frames = [Data(count: count), Data(count: count)] }
+            frameIndex = (frameIndex + 1) % frames.count
+            frames[frameIndex] = whole
+            guard let image = rebuildImage() else { return false }
+            self.image = image
+            self.runs = TextRun.parse(frame.textRunsJSON)
+            lastDirtyRects = [bounds]
+            needsDisplay = true
+            return true
+        }
+        // Nothing changed: there is no pixel to patch.
+        guard !frame.pieces.isEmpty else { return true }
+        guard !resized, frame.shift == 0,
+              frames.indices.contains(frameIndex),
+              frames[frameIndex].count == count
+        else { return false }
+        var patched: [DamageRect] = []
+        frames[frameIndex].withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            for piece in frame.pieces {
+                let rect = piece.rect
+                let origin = Int(rect.y) * bytesPerRow + Int(rect.x) * 4
+                frame.pixels.withUnsafeBytes { source in
+                    guard let src = source.baseAddress else { return }
+                    for row in 0..<Int(rect.height) {
+                        let destination = base.advanced(by: origin + row * bytesPerRow)
+                        let line = src.advanced(by: piece.offset + row * piece.bytesPerRow)
+                        destination.copyMemory(from: line, byteCount: piece.bytesPerRow)
+                    }
+                }
+                patched.append(rect)
+            }
+        }
+        guard !patched.isEmpty, let image = rebuildImage() else { return false }
+        self.image = image
+        self.runs = TextRun.parse(frame.textRunsJSON)
+        let scale = bounds.width / CGFloat(engineSize.w)
+        lastDirtyRects = patched.map { $0.inView(scale: scale, viewHeight: bounds.height) }
+        for rect in lastDirtyRects {
+            setNeedsDisplay(rect)
+        }
+        return true
+    }
+
     /// Build a `CGImage` over the current frame buffer without copying it.
     private func rebuildImage() -> CGImage? {
         let w = engineSize.w, h = engineSize.h

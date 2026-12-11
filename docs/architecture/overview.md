@@ -105,7 +105,9 @@ must be read on the thread that made the refused call. The proof is
 `swiftforge-ffi/tests/threads.rs`.
 
 Because a load occupies that thread synchronously and cannot be cancelled, the
-shell queues what arrives meanwhile (ADR 0041).
+shell queues what arrives meanwhile (ADR 0041). The shell never waits on that
+thread from the main one for a frame or a click: the call is queued, and its
+result lands on the main queue (ADR 0059).
 
 ## One backend per page
 

@@ -1,7 +1,7 @@
 # Plan — Parité fonctionnelle avec Chrome (priorisé, tests d'abord)
 
-Date : 2026-12-09. Statut : **étape 1 faite** (2026-12-09) ; les étapes 2 à 15 ne
-sont pas commencées.
+Date : 2026-12-09. Statut : **étapes 1 et 2 faites** (2026-12-09, 2026-12-11) ;
+les étapes 3 à 15 ne sont pas commencées.
 
 Objectif : **parité complète avec Chrome** sur trois axes mesurables —
 couverture, vitesse, sûreté. Toute capacité que Chrome possède et que SwiftForge
@@ -133,6 +133,50 @@ Critère de fin : les cinq tests passent, `accessibility.md` met à jour sa phra
 
 Dette acceptée : pas d'IME, pas de composition de caractères asiatiques, pas de
 glisser-déposer de texte dans cette étape. À noter explicitement dans la matrice.
+
+**Fait le 2026-12-11.** La matrice est mise à jour (`parity.md` 3.5, 3.11,
+`compat.md`, `js/host-objects.md`, `accessibility.md`). Ce qui existe et le test
+qui le prouve :
+
+- Le modèle d'édition vit dans `swiftforge-webapi/src/editing.rs` : sélection
+  UTF-16 par contrôle (`selectionStart`/`selectionEnd`/`selectionDirection`,
+  `setSelectionRange`), caret par hôte `contenteditable`, et l'ordre
+  `beforeinput` → mutation → `input`. `apply_key` planifie l'édition sans tenir
+  d'emprunt du document pendant qu'un listener tourne, puis l'applique.
+- Un clic place le caret (x → offset par le même shaper que la ligne), une
+  touche insère ou supprime, Entrée insère un saut de ligne dans un `textarea`,
+  et `document.execCommand('insertText')` insère au caret. Les autres commandes
+  répondent `false` plutôt que de faire autre chose sous le même nom.
+- Une valeur d'`<input>` se peint dans sa boîte, avec les glyphes de la page ;
+  le caret, la bande de sélection et l'anneau de focus sont ajoutés à la liste
+  d'affichage, donc leur coût est leur propre rectangle.
+- `Tab`/`Shift+Tab` parcourent les éléments focalisables dans l'ordre du
+  document, sautent `disabled` et `tabindex="-1"`, tournent aux extrémités, et
+  `document.activeElement` suit. La coquille envoie maintenant `Tab` (keyCode 48)
+  et `Shift+Tab` au moteur.
+
+Deux corrections de la même passe, chacune avec son test :
+
+- Un `textarea` soumet la valeur que lit `.value` (son contenu texte, jamais un
+  attribut `value` périmé). `forms.rs::a_textarea_submits_the_value_that_value_reads`
+  : le balisage porte `value='stale'`, le texte vaut `old`, une touche ajoute
+  `X`, et la requête porte `t=oldX`.
+- L'anneau de focus du moteur ne double pas un `outline` déjà écrit par la page :
+  une boîte qui peint son propre anneau n'en reçoit pas un second.
+  `focus_order.rs::the_engine_ring_does_not_double_an_authored_outline` : un
+  `#a:focus { outline: 4px solid #00ff00 }` peint le vert et aucun pixel de
+  l'anneau du moteur ; un `#b` sans outline reçoit l'anneau.
+
+Tests : `contenteditable.rs` (3), `text_control_selection.rs` (2),
+`input_events.rs` (2), `caret.rs` (2), `focus_order.rs` (2), `forms.rs` (6) ;
+`keyboard.rs`, `focus_rules.rs`, `webapi` et `layout` passent inchangés. Le caret est une barre
+de 2 px sur la hauteur de ligne (le plan disait « quatre pixels ») : une barre
+visible est plus utile qu'un point de test.
+
+Reste ouvert et écrit dans la matrice : sélection de plage dans
+`contenteditable` (et sa synchronisation avec `getSelection()`), IME et
+composition, `beforeinput` annulable, Entrée comme paragraphe, `bold`/`italic`,
+correction orthographique, glisser-déposer, remplissage automatique.
 
 ## Étape 3 — CSS visible : transitions, webfonts, images
 
@@ -309,6 +353,22 @@ Tests de preuve :
 - `swiftforge-oracle` : les pixels du backend Metal et du raster logiciel sont
   comparés sur les fixtures ; une différence au-delà de la tolérance est un
   échec (`swiftforge-oracle/tests/metal_matches_software.rs`).
+
+État au 2026-12-11, pour que ce qui reste ouvert soit nommé :
+
+- **Fait** — les boîtes `position: fixed` et `position: sticky` sont des
+  couches nommées par la liste d'affichage (`DisplayList::anchored_layers`,
+  `swiftforge-display/tests/layers.rs`). Une frame de scroll copie le contenu et
+  ne repeint que ces couches, plus la bande où leurs anciens pixels ont atterri ;
+  elle reste identique au pixel près à un repeint complet
+  (`swiftforge-page/tests/compositor.rs`). Run daté avant/après, sans
+  pourcentage : `docs/performance/scroll-and-layers.md` (1 603 opérations peintes
+  deviennent 10 à 1x ; le temps n'a pas baissé sur ces fixtures).
+- **Pas fait** — le cache de pixels par couche, la couche `opacity`/vidéo/canvas,
+  une frame d'animation `transform` qui ne repeint que sa couche (aucun test),
+  le backend Metal branché et comparé au raster logiciel, et le run Speedometer
+  20/20 de 6c. Le nom des tests de preuve ci-dessus reste donc la cible : aucun
+  n'existe encore sous ce nom.
 
 ### 6c — Porte de sortie performance
 

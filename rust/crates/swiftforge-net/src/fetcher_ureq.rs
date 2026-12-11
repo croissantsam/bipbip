@@ -74,6 +74,9 @@ pub struct UreqFetcher {
     agent: ureq::Agent,
     /// The budget for one chain, shared by all its hops.
     chain_timeout: Duration,
+    /// Hosts that asked for HTTPS only, shared by every clone: one transport is
+    /// the browser's session, so a pin read on one page holds for the next.
+    hsts: std::sync::Arc<std::sync::Mutex<crate::hsts::HstsStore>>,
     /// HTTP/2 over ALPN. Built with the fetcher, because which authorities
     /// answered `http/1.1` has to outlive one request.
     #[cfg(feature = "http2")]
@@ -124,6 +127,7 @@ impl UreqFetcher {
         UreqFetcher {
             agent: config.new_agent(),
             chain_timeout: timeout,
+            hsts: std::sync::Arc::new(std::sync::Mutex::new(crate::hsts::HstsStore::new())),
             #[cfg(feature = "http2")]
             http2: std::sync::Arc::new(crate::http2::Http2Client::new()),
             #[cfg(feature = "http3")]
@@ -138,11 +142,14 @@ impl UreqFetcher {
     /// dropped, which closes the connection). A body with no length — an event
     /// stream — is why this exists.
     pub fn open(&self, url: &str) -> Result<StreamResponse, FetchError> {
-        let parsed = url::Url::parse(url).map_err(|e| FetchError::BadUrl(e.to_string()))?;
+        // The upgrade the in-memory path applies, so a stream or a download to
+        // a pinned host never leaves in the clear either.
+        let url = self.hsts_upgraded(url);
+        let parsed = url::Url::parse(&url).map_err(|e| FetchError::BadUrl(e.to_string()))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(FetchError::UnsupportedScheme(parsed.scheme().to_string()));
         }
-        let mut request = self.agent.get(url).config().build();
+        let mut request = self.agent.get(url.clone()).config().build();
         request = request.header("user-agent", UA);
         request = request.header("accept", ACCEPT);
         request = request.header("accept-language", ACCEPT_LANG);
@@ -156,9 +163,10 @@ impl UreqFetcher {
             .iter()
             .map(|(name, value)| (name.to_string(), value.to_str().unwrap_or("").to_string()))
             .collect();
+        self.note_hsts(&url, &headers);
         Ok(StreamResponse {
             status,
-            url: url.to_string(),
+            url,
             headers,
             reader: Box::new(response.into_body().into_reader()),
         })
@@ -221,6 +229,11 @@ impl UreqFetcher {
             if remaining.is_some_and(|left| left.is_zero()) {
                 return Err(FetchError::Timeout);
             }
+            // HSTS (RFC 6797): a host that answered over HTTPS with the header
+            // is asked over HTTPS from then on, even when a link, a redirect or
+            // a subresource names `http`. The upgrade happens before the scheme
+            // check, so the plain URL is never sent in the clear.
+            current = self.hsts_upgraded(&current);
             let parsed = url::Url::parse(&current).map_err(|e| FetchError::BadUrl(e.to_string()))?;
             if !matches!(parsed.scheme(), "http" | "https") {
                 return Err(FetchError::UnsupportedScheme(parsed.scheme().to_string()));
@@ -349,6 +362,10 @@ impl UreqFetcher {
                     (status, headers)
                 }
             };
+
+            // Any hop that answered over HTTPS with the header pins its host:
+            // a redirect's answer counts as much as the document's.
+            self.note_hsts(&current, &headers);
 
             // A cookie belongs to the URL that answered, and any hop may answer
             // with one: read them here, before a redirect moves `current` on.
@@ -537,6 +554,36 @@ impl UreqFetcher {
             headers: answer.headers,
             body: answer.body,
         }))
+    }
+}
+
+impl UreqFetcher {
+    /// `url` with `http` upgraded to `https` when its host has pinned itself.
+    ///
+    /// Applied at the start of every hop, so a redirect that names `http` and
+    /// each subresource URL are upgraded too, not only the first address.
+    fn hsts_upgraded(&self, url: &str) -> String {
+        let now = crate::disk_cache::now_seconds();
+        self.hsts
+            .lock()
+            .ok()
+            .and_then(|store| store.upgrade(url, now))
+            .unwrap_or_else(|| url.to_string())
+    }
+
+    /// Read a hop's `Strict-Transport-Security` into the store.
+    fn note_hsts(&self, url: &str, headers: &[(String, String)]) {
+        if let Ok(mut store) = self.hsts.lock() {
+            store.note(url, headers, crate::disk_cache::now_seconds());
+        }
+    }
+
+    /// Whether `host` is pinned right now.
+    pub fn hsts_pinned(&self, host: &str) -> bool {
+        self.hsts
+            .lock()
+            .map(|store| store.is_pinned(host, crate::disk_cache::now_seconds()))
+            .unwrap_or(false)
     }
 }
 

@@ -34,15 +34,18 @@ extension BrowserViewController {
         if newTab {
             // Resolve the link without following it, so a link inside an
             // isolated frame opens beside the page instead of loading there.
-            guard let link = page.newTabClick(x: Float(p.x), y: Float(p.y)) else { return }
-            openInNewTab(link)
+            page.clickAsync(x: Float(p.x), y: Float(p.y), newTab: true) { [weak self] link in
+                guard let self, !self.loading, let link else { return }
+                self.openInNewTab(link)
+            }
         } else {
             follow(linkAtX: Float(p.x), y: Float(p.y))
         }
     }
 
     /// Hands a pointer position to the engine so `:hover` rules follow it; during
-    /// a load it waits in `pendingPointer`.
+    /// a load it waits in `pendingPointer`. The answer lands on the main thread,
+    /// so a frame in flight does not freeze the pointer (ADR 0059).
     func handleMouseMove(_ p: NSPoint) {
         guard !loading else {
             pendingPointer = p
@@ -56,14 +59,28 @@ extension BrowserViewController {
         let q = ShellGeometry.enginePoint(viewPoint: p, surface: contentView.bounds.size)
         // The line names the link under the pointer, as a browser's does; the
         // page state comes back when the pointer leaves it.
-        let pointer = page.pointer(x: Float(q.x), y: Float(q.y))
-        if pointer.link?.url != hoverURL {
-            hoverURL = pointer.link?.url
+        page.pointerAsync(x: Float(q.x), y: Float(q.y)) { [weak self] changed, link in
+            guard let self else { return }
+            self.applyPointer(changed: changed, link: link)
+        }
+    }
+
+    /// Show what a pointer move produced. A hover the engine could not answer
+    /// yet is not lost: the answer lands and updates the line here.
+    func applyPointer(changed: Bool, link: Page.ClickNavigation?) {
+        if link?.url != hoverURL {
+            hoverURL = link?.url
             refreshStatus()
         }
-        if pointer.changed {
+        if changed {
             presentCurrentFrame()
         }
+    }
+
+    /// A pointer the shell kept during a load: it is queued on the engine thread
+    /// like any other, so it lands after the load's first frame.
+    func movePointerAfterLoad(to p: NSPoint) {
+        movePointer(to: p)
     }
 
     /// The pointer left the page: no link is under it any more.
@@ -75,19 +92,26 @@ extension BrowserViewController {
 
     /// Follows a link when the click landed on one; otherwise shows whatever the
     /// page's own click handlers changed.
+    ///
+    /// The click runs on the engine thread, so a handler that starts a long job
+    /// does not freeze the window (ADR 0059). The reads below run before the
+    /// frame is asked for, so they do not wait behind it.
     func follow(linkAtX x: Float, y: Float) {
         guard let page else { return }
-        guard let navigation = page.click(x: x, y: y) else {
-            // A click may move focus (`:focus`, `:focus-within`) or change the
-            // DOM, so the page is restyled, not just re-blitted.
-            renderCurrentPage()
-            updateStatus()
-            return
-        }
-        if navigation.opensInNewTab {
-            openInNewTab(navigation)
-        } else {
-            load(navigation.url, referrerPolicy: navigation.referrerPolicy)
+        page.clickAsync(x: x, y: y, newTab: false) { [weak self] navigation in
+            guard let self, !self.loading else { return }
+            guard let navigation else {
+                // A click may move focus (`:focus`, `:focus-within`) or change the
+                // DOM, so the page is restyled, not just re-blitted.
+                self.updateStatus()
+                self.renderCurrentPage()
+                return
+            }
+            if navigation.opensInNewTab {
+                self.openInNewTab(navigation)
+            } else {
+                self.load(navigation.url, referrerPolicy: navigation.referrerPolicy)
+            }
         }
     }
 
@@ -125,24 +149,38 @@ extension BrowserViewController {
         // document (ADR 0010); only the rest of the surface scrolls the page.
         // The surface is unflipped, so flip y the way hit-testing does.
         let p = ShellGeometry.enginePoint(viewPoint: viewPoint, surface: contentView.bounds.size)
-        if page.scrollChild(x: Float(p.x), y: Float(p.y), dy: -Float(deltaY)) {
-            lastScrollAt = Date()
-            presentCurrentFrame()
-            // The accessible frames move with the content, not with the document.
-            presentAccessibilityAtCurrentScroll()
-            return
+        let x = Float(p.x), y = Float(p.y)
+        let viewportHeight = contentView.bounds.height
+        // The offset and the frame are read and made on the engine thread: the
+        // wheel must not wait behind a frame a page is running (ADR 0059).
+        SFEngineThread.async { [weak self] in
+            if page.scrollChild(x: x, y: y, dy: -Float(deltaY)) {
+                DispatchQueue.main.async { self?.showScrolledFrame(scrollY: nil) }
+                return
+            }
+            // Engine-side scroll only re-rasterizes its cached layout (~1.5 ms),
+            // so no full pipeline run is needed here.
+            let next = ShellGeometry.clampedScroll(
+                CGFloat(page.scrollY) - deltaY,
+                contentHeight: CGFloat(page.contentHeight),
+                viewportHeight: viewportHeight
+            )
+            page.setScroll(Float(next))
+            let scrollY = CGFloat(page.scrollY)
+            DispatchQueue.main.async { self?.showScrolledFrame(scrollY: scrollY) }
         }
-        // Engine-side scroll only re-rasterizes its cached layout (~1.5 ms), so
-        // no full pipeline run is needed here.
-        let next = ShellGeometry.clampedScroll(
-            CGFloat(page.scrollY) - deltaY,
-            contentHeight: CGFloat(page.contentHeight),
-            viewportHeight: contentView.bounds.height
-        )
-        page.setScroll(Float(next))
+    }
+
+    /// Present the frame a scroll produced, and move what a screen reader reads
+    /// with it. `scrollY` is nil when an isolated frame took the wheel: only its
+    /// own document moved.
+    private func showScrolledFrame(scrollY: CGFloat?) {
         lastScrollAt = Date()
         presentCurrentFrame()
-        // What a screen reader reads has to follow the page it reads.
-        presentAccessibilityAtCurrentScroll()
+        if let scrollY {
+            presentAccessibilityAtCurrentScroll(scrollY: scrollY)
+        } else {
+            presentAccessibilityAtCurrentScroll()
+        }
     }
 }

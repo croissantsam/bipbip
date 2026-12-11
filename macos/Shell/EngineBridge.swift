@@ -277,15 +277,15 @@ final class Engine {
         }
     }
 
-    fileprivate var raw: OpaquePointer? { handle }
+    var raw: OpaquePointer? { handle }
 }
 
 /// RAII wrapper around the opaque `SFPage` handle.
 final class Page {
     // Held strongly: a page must never outlive the engine it renders through,
     // and the engine never holds its pages, so this cannot form a cycle.
-    private let engine: Engine
-    private var handle: OpaquePointer?
+    let engine: Engine
+    private(set) var handle: OpaquePointer?
 
     fileprivate init(engine: Engine, handle: OpaquePointer) {
         self.engine = engine
@@ -466,6 +466,7 @@ final class Page {
         SFEngineThread.sync { _ = sf_page_set_color_scheme(handle, dark) }
     }
 
+
     func setViewport(width: UInt32, height: UInt32, scale: Float) {
         guard let handle, let eng = engine.raw else { return }
         SFEngineThread.sync {
@@ -498,6 +499,7 @@ final class Page {
         return SFEngineThread.sync { key.withCString { sf_page_key(handle, $0) } }
     }
 
+
     /// Re-run the full pipeline (style, layout, raster) to advance time-based
     /// CSS animations. Costs tens of milliseconds on a real page.
     func render() {
@@ -512,7 +514,10 @@ final class Page {
     /// means the host can drop the tick and ask at the next one (ADR 0055 D1).
     func frameDue(atMilliseconds now: Double) -> Bool {
         guard let handle else { return false }
-        return SFEngineThread.sync { sf_page_frame_due(handle, now) }
+        // A busy engine is a page that already has a frame in flight, so a beat
+        // it cannot answer is a beat with nothing to draw. Waiting here would
+        // freeze the window behind whatever frame the engine is running.
+        return SFEngineThread.trySync { sf_page_frame_due(handle, now) } ?? false
     }
 
     /// Tell the page whether its window is on screen. A hidden page is not
@@ -521,6 +526,7 @@ final class Page {
         guard let handle else { return }
         SFEngineThread.sync { sf_page_set_visible(handle, visible) }
     }
+
 
     /// Whether the page currently has a running CSS animation.
     var hasAnimations: Bool {
@@ -722,12 +728,16 @@ final class Page {
     /// repainted. One round-trip per move, in process or out.
     func pointer(x: Float, y: Float) -> (changed: Bool, link: ClickNavigation?) {
         guard let handle else { return (false, nil) }
-        return SFEngineThread.sync {
+        // A hover is state, not a command: a move the engine cannot take now is
+        // a move the next one re-asks. It must never wait for a frame.
+        let answer: (Bool, ClickNavigation?)? = SFEngineThread.trySync {
             var navigation = SFNavigation(url: nil, referrer_policy: nil, target: nil)
             let changed = sf_page_pointer(handle, x, y, &navigation)
             guard let target = navigation.url else { return (changed, nil) }
             return (changed, Self.navigation(from: navigation, url: String(cString: target)))
         }
+        guard let (changed, link) = answer else { return (false, nil) }
+        return (changed, link)
     }
 
 
@@ -764,7 +774,7 @@ final class Page {
     /// The strings behind an `SFNavigation`, or nil for an empty URL. The
     /// pointers are thread-local and only valid until the next FFI call, so the
     /// conversion happens inside the engine-thread closure.
-    private static func navigation(from c: SFNavigation, url: String) -> ClickNavigation? {
+    static func navigation(from c: SFNavigation, url: String) -> ClickNavigation? {
         guard !url.isEmpty else { return nil }
         return ClickNavigation(
             url: url,

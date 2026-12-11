@@ -72,6 +72,33 @@ fn a_post_form_sends_its_encoding_as_the_body() {
 }
 
 #[test]
+fn a_textarea_submits_the_value_that_value_reads() {
+    // The `value` attribute is stale on purpose: a textarea's value is its text
+    // content, so the form must send the text (and the edit), never the
+    // attribute.
+    let ctx = ctx_with(
+        "<form action='/t'><textarea id='t' name='t' value='stale'>old</textarea></form>",
+    );
+    let node = {
+        let d = ctx.state.dom.borrow();
+        d.get_element_by_id(d.root(), "t").expect("textarea")
+    };
+    let mut dispatch = |_event: &str, _fields: &[(&str, &str)]| {};
+    assert!(
+        swiftforge_webapi::editing::apply_key(&ctx.state.dom, 0, node, "X", &mut dispatch),
+        "the textarea must take the key"
+    );
+    let read = submit(ctx, "document.getElementById('t').value").to_string();
+    assert_eq!(read, "oldX", ".value reads the text content and the edit");
+    submit(ctx, "document.getElementsByTagName('form')[0].submit()");
+    assert_eq!(
+        pending(ctx),
+        Some("https://site.test/t?t=oldX".to_string()),
+        "the form sends the value .value reads, not the stale attribute"
+    );
+}
+
+#[test]
 fn a_select_sends_its_selected_option() {
     let ctx = ctx_with(
         "<form action='/x'>\

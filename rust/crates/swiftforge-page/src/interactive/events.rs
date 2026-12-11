@@ -74,16 +74,33 @@ impl InteractivePage {
         // from whatever had it, as in a browser.
         let Some(node) = self.element_at(x, y) else {
             self.focus = None;
+            self.focus_from_keyboard = false;
+            swiftforge_webapi::set_active_element(0, None);
             return None;
         };
-        // The click moves focus the way a browser does: a form control or a link
-        // takes it, anything else clears it.
-        let tag = self.dom.borrow().node(node).tag().map(|t| t.to_string());
-        self.focus = matches!(
-            tag.as_deref(),
-            Some("input") | Some("textarea") | Some("button") | Some("a")
-        )
-        .then_some(node);
+        // The click moves focus the way a browser does: a text control, a
+        // button, a link or a `contenteditable` host takes it, anything else
+        // clears it. The caret lands where the click did.
+        let (tag, editable) = {
+            let d = self.dom.borrow();
+            (
+                d.node(node).tag().map(|t| t.to_string()),
+                swiftforge_webapi::editing::editable_root(&d, node),
+            )
+        };
+        let focus = editable.or_else(|| {
+            matches!(
+                tag.as_deref(),
+                Some("input") | Some("textarea") | Some("button") | Some("select") | Some("a")
+            )
+            .then_some(node)
+        });
+        self.focus = focus;
+        self.focus_from_keyboard = false;
+        swiftforge_webapi::set_active_element(0, focus);
+        if let Some(target) = focus {
+            self.place_caret_at(target, x, y);
+        }
         if tag.as_deref() == Some("iframe") {
             let frame_rect = self.hit_root().and_then(|root| find_box(root, node)).map(|b| b.rect);
             if let Some(rect) = frame_rect {
@@ -159,11 +176,17 @@ impl InteractivePage {
         }
     }
     /// Deliver one key to the focused element, as a browser does: `keydown`
-    /// first, then the edit a text control makes of it (a printable character
-    /// is inserted, `Backspace` deletes one, `Enter` fires `change`). Returns
-    /// whether a text control took the key, so the shell knows the page consumed
-    /// it.
+    /// first, then the edit the focused control makes of it (`beforeinput`, the
+    /// DOM change, `input`). `Tab`/`Shift+Tab` move focus instead, and `Enter`
+    /// in a one-line field fires `change` and submits its form.
+    ///
+    /// Returns whether the page took the key, so the shell knows it consumed
+    /// it. A named key a text control does not use (a modifier, `Escape`) is
+    /// still the control's own.
     pub fn key(&mut self, key: &str) -> bool {
+        if key == "Tab" || key == "Shift+Tab" {
+            return self.move_focus(key == "Tab");
+        }
         let Some(node) = self.focus else {
             return false;
         };
@@ -172,54 +195,27 @@ impl InteractivePage {
             return false;
         }
         self.dispatch_with(node.0, "keydown", &[("key", key)]);
-        if !matches!(tag.as_deref(), Some("input") | Some("textarea")) {
-            return false;
+        // A text control or an editable host applies the edit itself, and fires
+        // `beforeinput` before the DOM changes and `input` after it.
+        let dom = self.dom.clone();
+        let applied = {
+            let mut dispatch = |event: &str, fields: &[(&str, &str)]| {
+                self.dispatch_with(node.0, event, fields);
+            };
+            swiftforge_webapi::editing::apply_key(&dom, 0, node, key, &mut dispatch)
+        };
+        if applied {
+            return true;
         }
-        let current = self
-            .dom
-            .borrow()
-            .node(node)
-            .attributes()
-            .get("value")
-            .unwrap_or("")
-            .to_string();
-        if key == "Enter" {
-            // Enter in a textarea is a newline; in a field it submits the form.
-            if tag.as_deref() == Some("textarea") {
-                let next = format!("{current}\n");
-                self.dom
-                    .borrow_mut()
-                    .node_mut(node)
-                    .attributes_mut()
-                    .set("value".into(), next);
-                self.dispatch(node.0, "input");
-                return true;
-            }
+        if tag.as_deref() == Some("input") && key == "Enter" {
             self.dispatch(node.0, "change");
             if let Some(form) = self.form_of(node) {
                 self.submit_form(form);
             }
             return true;
         }
-        let next = match key {
-            "Backspace" => {
-                let mut s = current.clone();
-                s.pop();
-                s
-            }
-            other if other.chars().count() == 1 => format!("{current}{other}"),
-            // Named keys (arrows, modifiers, Escape) change no text.
-            _ => current.clone(),
-        };
-        if next != current {
-            self.dom
-                .borrow_mut()
-                .node_mut(node)
-                .attributes_mut()
-                .set("value".into(), next);
-            self.dispatch(node.0, "input");
-        }
-        true
+        let editable = swiftforge_webapi::editing::editable_root(&self.dom.borrow(), node).is_some();
+        matches!(tag.as_deref(), Some("input") | Some("textarea")) || editable
     }
     /// The URL the document's script asked to navigate to (`location.assign`,
     /// `replace`, `reload`), resolved against the page's own URL, if any.

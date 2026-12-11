@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use swiftforge_layout::LayoutBox;
 
+use crate::layers::{Layer, LayerKind};
 use self_paint::emit_self;
 
 /// A rectangle in device-independent pixels.
@@ -215,6 +216,74 @@ impl DisplayList {
     /// applied by shifting the pixels: the whole frame is repainted instead.
     pub fn has_fixed_paint(&self) -> bool {
         self.fixed_paint
+    }
+
+    /// The layers anchored to the viewport (`position: fixed` and
+    /// `position: sticky`), in paint order.
+    ///
+    /// A scroll frame moves the content and leaves these ranges in place, so
+    /// this is what a host repaints after shifting the rest by copy.
+    pub fn anchored_layers(&self) -> Vec<Layer> {
+        let mut out: Vec<Layer> = Vec::new();
+        let mut push = |kind: LayerKind, start: usize, end: usize| {
+            if end <= start || start >= self.items.len() {
+                return;
+            }
+            if out.iter().any(|l| l.start == start && l.end == end) {
+                return;
+            }
+            out.push(Layer {
+                kind,
+                start,
+                end,
+                rect: crate::layers::range_rect(&self.items, start, end),
+            });
+        };
+        for &(start, end) in &self.fixed_ranges {
+            push(LayerKind::Fixed, start, end);
+        }
+        for sticky in &self.stickies {
+            push(LayerKind::Sticky, sticky.start, sticky.end);
+        }
+        out.sort_by_key(|l| l.start);
+        out
+    }
+
+    /// Every layer the list names, in paint order: the anchored ones and each
+    /// turned box that is not already inside one of them.
+    pub fn layers(&self) -> Vec<Layer> {
+        let mut out = self.anchored_layers();
+        for &(start, end, _) in &self.rotations {
+            let covered = out.iter().any(|l| start >= l.start && start < l.end);
+            if end <= start || covered || start >= self.items.len() {
+                continue;
+            }
+            out.push(Layer {
+                kind: LayerKind::Turned,
+                start,
+                end,
+                rect: crate::layers::range_rect(&self.items, start, end),
+            });
+        }
+        out.sort_by_key(|l| l.start);
+        out
+    }
+
+    /// The paint ops no layer names: the content that a scroll moves.
+    pub fn content_ranges(&self) -> Vec<(usize, usize)> {
+        let layers = self.layers();
+        let mut out = Vec::new();
+        let mut next = 0usize;
+        for layer in &layers {
+            if layer.start > next {
+                out.push((next, layer.start));
+            }
+            next = next.max(layer.end);
+        }
+        if next < self.items.len() {
+            out.push((next, self.items.len()));
+        }
+        out
     }
 
     /// Whether item `index` belongs to a `position: fixed` subtree.

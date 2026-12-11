@@ -15,6 +15,30 @@ impl DOMHandle {
         args: Vec<Value>,
         interp: &mut swiftforge_js::Interpreter,
     ) -> swiftforge_js::Result<Value> {
+        // `document.execCommand` edits the focused `contenteditable` host and
+        // fires its own `beforeinput`/`input`, which needs the interpreter, so
+        // it is served here rather than through `call_impl`.
+        if method == "execCommand" {
+            let command = args.first().map(|v| v.to_string()).unwrap_or_default();
+            let value = args.get(2).map(|v| v.to_string()).unwrap_or_default();
+            let target = crate::dom::focus::focused_in(doc_key).unwrap_or(node);
+            let events = dom.clone();
+            let mut dispatch = |event: &str, fields: &[(&str, &str)]| {
+                if let Some(focused) = crate::dom::focus::focused_in(doc_key) {
+                    crate::event::dispatch_dom_event_with(
+                        interp,
+                        &events,
+                        focused,
+                        event,
+                        fields,
+                    );
+                }
+            };
+            let done = crate::editing::exec_command(
+                dom, doc_key, target, &command, &value, &mut dispatch,
+            );
+            return Ok(Value::Bool(done));
+        }
         // The legacy mutation event WebKit's components listen for: a node
         // inserted into a document fires it on itself, without bubbling
         // (Element.prototype/DOMNodeInsertedIntoDocument). Components render

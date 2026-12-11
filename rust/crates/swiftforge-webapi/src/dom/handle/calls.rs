@@ -50,6 +50,7 @@ pub(super) fn dispatch(c: Call<'_>, method: &str) -> swiftforge_js::Result<Value
         "getBoundingClientRect" | "focus" | "blur" | "click" => calls_read::geometry(c, method),
         "matches" | "closest" | "contains" => calls_read::selectors(c, method),
         "compareDocumentPosition" => calls_read::compare_position(c),
+        "setSelectionRange" => set_selection_range(c),
         "hasFocus" => Ok(Value::Bool(focus::has_focus(c.doc_key))),
         _ => missing_method(method),
     }
@@ -310,6 +311,36 @@ fn attributes(c: Call<'_>, method: &str) -> swiftforge_js::Result<Value> {
         }
         _ => missing_method(method),
     }
+}
+
+/// `setSelectionRange(start, end, direction)`: a text control's own selection,
+/// in UTF-16 offsets into its value.
+fn set_selection_range(c: Call<'_>) -> swiftforge_js::Result<Value> {
+    let Call {
+        d, doc_key, node, args, ..
+    } = c;
+    if !crate::editing::is_text_control(&d, node) {
+        return missing_method("setSelectionRange");
+    }
+    let offset = |value: Option<&Value>| match value {
+        Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 => *n as usize,
+        _ => 0,
+    };
+    let text = crate::editing::control_value(&d, node);
+    let len = crate::editing::utf16_len(&text);
+    let direction = args
+        .get(2)
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "none".to_string());
+    crate::editing::set_control_selection(
+        doc_key,
+        node,
+        offset(args.first()),
+        offset(args.get(1)),
+        &direction,
+        len,
+    );
+    Ok(Value::Undefined)
 }
 
 /// The `create*` methods, which answer a fresh node wrapped for this document.

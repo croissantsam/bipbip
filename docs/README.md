@@ -49,7 +49,7 @@ the one for the layer you touch, then keep it true.
 
 ## Decisions (ADRs)
 
-`docs/decisions/`, files `0001` to `0058`, numbered, oldest first. An accepted
+`docs/decisions/`, files `0001` to `0059`, numbered, oldest first. An accepted
 ADR is history: to change a decision, add a new ADR and a "Superseded by" line.
 `0010` (process isolation and origin model) is the longest; read its phase table
 first.
@@ -66,9 +66,10 @@ first.
 - `performance/frame-stages.md` — dated runs of the frame-stage test: what a
   mutation frame costs in cascade (setup, match, apply, CSS), layout, display
   and raster. Log; append only.
-- `performance/frame-pacing.md` — dated runs of the frame-pacing test: the
-  inter-tick interval at 60 Hz and 120 Hz, the histogram against the period, and
-  the ticks a slow frame swallowed. Log; append only.
+- `performance/scroll-and-layers.md` — dated runs of the scroll-frame test:
+  how many paint ops a scroll step repaints when the page carries a
+  `position: fixed` or `position: sticky` layer, at 1x and 2x. Plan step 6b; no
+  speed claim. Log; append only.
 - `performance/speedometer-run.md` — dated run reports, one section per pass.
   That file is a log: the block under the title states the current state (14 of
   20 suites answer OK, 6 fail on an uncaught page error of their own,

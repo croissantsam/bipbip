@@ -38,6 +38,10 @@ impl InteractivePage {
         let canvases = self.ctx.canvas_snapshots();
         add_canvas_paints(painted, &mut list, &mut keys, &canvases);
         self.key_frame_images(&list, &mut keys);
+        // The caret, the selected range and the keyboard focus ring are not the
+        // document's paint: they are layered on the list here, so an edit costs
+        // their own small rects and not a re-layout of the page.
+        self.paint_editing(painted, &mut list, &mut keys);
         debug_assert_eq!(
             keys.len(),
             list.items.len(),

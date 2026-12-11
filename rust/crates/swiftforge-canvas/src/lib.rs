@@ -24,12 +24,13 @@ use std::rc::Rc;
 
 use swiftforge_dom::{Document, NodeId};
 use swiftforge_js::{Function, Object, Value};
-use tiny_skia::{BlendMode, Pixmap, Transform};
+use tiny_skia::Pixmap;
 
 mod context;
 mod gradient;
 mod image;
 mod registry;
+mod shading;
 mod state;
 mod text;
 mod webgl;
@@ -37,6 +38,7 @@ mod webgl;
 pub use context::context_2d;
 pub use image::data_url;
 pub use registry::CanvasRegistry;
+pub use shading::{DrawState, ShadedVertex};
 pub use webgl::context_webgl;
 
 /// A shared, mutable DOM document.
@@ -69,6 +71,10 @@ pub(crate) fn canvas_size(w: u32, h: u32) -> (u32, u32) {
 /// One element's backing store.
 pub struct CanvasSurface {
     pub(crate) pixmap: Pixmap,
+    /// WebGL's depth buffer, one value per pixel in `[0, 1]`. The 2D context
+    /// never reads it; a WebGL draw tests and writes it, and a draw that does
+    /// not enable `DEPTH_TEST` leaves it alone.
+    pub(crate) depth: Vec<f32>,
     /// Bumped by every drawing call. The page keys its display-list diff on it,
     /// so two frames of an unchanged canvas compare equal without reading the
     /// pixels.
@@ -83,7 +89,8 @@ impl CanvasSurface {
             // the requested size; the page shows an empty box, not a crash.
             Pixmap::new(1, 1).expect("a 1x1 pixmap allocates")
         });
-        CanvasSurface { pixmap, version: 1 }
+        let depth = vec![1.0; (w as usize) * (h as usize)];
+        CanvasSurface { pixmap, depth, version: 1 }
     }
 
     pub fn width(&self) -> u32 {
@@ -108,65 +115,6 @@ impl CanvasSurface {
 
     pub fn height(&self) -> u32 {
         self.pixmap.height()
-    }
-
-    /// Fill WebGL's triangles: one colour per triangle, from the fragment
-    /// shader. `blend` is `gl.BLEND` — off replaces the pixel, as a GPU does
-    /// with the default blend state; `mask` is `gl.colorMask`, and a channel it
-    /// disables keeps the value it had before the draw.
-    pub fn paint_triangles(
-        &mut self,
-        tris: &[[[f32; 2]; 3]],
-        colour: [f32; 4],
-        blend: bool,
-        mask: [bool; 4],
-    ) {
-        let before = if mask != [true; 4] {
-            Some(self.pixmap.data().to_vec())
-        } else {
-            None
-        };
-        let Some(c) = tiny_skia::Color::from_rgba(
-            colour[0].clamp(0.0, 1.0),
-            colour[1].clamp(0.0, 1.0),
-            colour[2].clamp(0.0, 1.0),
-            colour[3].clamp(0.0, 1.0),
-        ) else {
-            return;
-        };
-        let mut paint = tiny_skia::Paint::default();
-        paint.set_color(c);
-        paint.blend_mode = if blend {
-            BlendMode::SourceOver
-        } else {
-            BlendMode::Source
-        };
-        paint.anti_alias = true;
-        for tri in tris {
-            let mut pb = tiny_skia::PathBuilder::new();
-            pb.move_to(tri[0][0], tri[0][1]);
-            pb.line_to(tri[1][0], tri[1][1]);
-            pb.line_to(tri[2][0], tri[2][1]);
-            pb.close();
-            if let Some(path) = pb.finish() {
-                self.pixmap.fill_path(
-                    &path,
-                    &paint,
-                    tiny_skia::FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
-            }
-        }
-        if let Some(before) = before {
-            let data = self.pixmap.data_mut();
-            for (i, byte) in data.iter_mut().enumerate() {
-                if !mask[i % 4] {
-                    *byte = before[i];
-                }
-            }
-        }
-        self.version += 1;
     }
 
     /// `(width, height, version, straight RGBA)`. The display list paints

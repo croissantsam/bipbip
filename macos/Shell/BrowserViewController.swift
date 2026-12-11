@@ -138,6 +138,19 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     var lastViewportSize = CGSize.zero
     var lastScale: CGFloat = 0
     var lastScrollAt = Date.distantPast
+    /// True while one frame job runs on the engine thread. The main thread does
+    /// not wait for it (ADR 0059).
+    var frameInFlight = false
+    /// A frame asked for while one was running: it runs when that one lands.
+    var frameRequested = false
+    /// That waiting ask needs a whole copy (the view had no frame to patch).
+    var frameWhole = false
+    /// Bumped when the page on screen can change, so a frame of the last
+    /// document is dropped instead of drawn.
+    var frameGeneration = 0
+    /// Frames applied to the surface: a diagnostic, and what the test that
+    /// proves the main thread did not wait reads.
+    var framesPresented = 0
     /// True while a load runs off the main thread; the page must not be touched
     /// (or presented) during that window, so tabs cannot change either.
     var loading = false
@@ -345,7 +358,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         }
         if let point = pendingPointer {
             pendingPointer = nil
-            movePointer(to: point)
+            movePointerAfterLoad(to: point)
         }
     }
 
@@ -404,11 +417,16 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         lastViewportSize = .zero
         hoverURL = nil
         refreshAddress()
-        rebuildTabStrip()
-        renderCurrentPage()
+        // The page on screen changed: a frame still in flight is the last tab's.
+        frameGeneration += 1
+        // The tab's title is from its last frame, so the window needs no engine
+        // call to show it while the new frame is made (ADR 0059).
+        refreshTitleFromTab()
         // The tree belongs to the document the tab shows, so a switch re-reads it.
+        // It runs before the frame, so it never waits for one (ADR 0059).
         refreshAccessibility()
         updateStatus()
+        renderCurrentPage()
         if let tab = activeTab { showOverlay(for: tab) }
         revealActiveTab()
     }
@@ -417,11 +435,13 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     /// end can sit past the right edge.
     func revealActiveTab() {
         guard tabStrip.arrangedSubviews.indices.contains(activeIndex) else { return }
+        // The strip may have been rebuilt (a title arrived), so its geometry is
+        // laid out again before anything is scrolled against it.
+        layoutTabStrip()
         let button = tabStrip.arrangedSubviews[activeIndex]
-        let visible = tabScroll.contentView.bounds
-        guard !visible.contains(button.frame) else { return }
-        let x = max(0, min(button.frame.minX - 8, tabStrip.frame.width - visible.width))
-        tabScroll.contentView.scroll(to: NSPoint(x: x, y: 0))
+        // Scroll just enough to show the button, using the clip view's own
+        // geometry: a hand-computed offset drifts when the strip is relaid out.
+        tabScroll.contentView.scrollToVisible(button.frame.insetBy(dx: -8, dy: 0))
         tabScroll.reflectScrolledClipView(tabScroll.contentView)
     }
 
@@ -541,14 +561,22 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
             // entry without creating one — so the tab and the address bar follow
             // the entry shown, not the URL that was asked for.
             tab.url = tab.page.currentURL() ?? tab.url
-            self.recordHistoryVisit(url: tab.url, title: tab.page.title)
+            // The tab keeps its title whether or not it stays on screen, so a
+            // switch away right after this load does not lose it (ADR 0059).
+            tab.title = tab.page.title
+            self.recordHistoryVisit(url: tab.url, title: tab.title)
+            self.refreshTitleFromTab()
             self.refreshAddress()
             // The new document may have a new viewport requirement.
             self.lastViewportSize = .zero
-            // The load painted its first frame; this call only copies it.
-            self.renderCurrentPage(paint: false)
+            // A frame still in flight belongs to the document this one replaced.
+            self.frameGeneration += 1
+            // These read the engine, so they run before the frame is asked for:
+            // queued behind it, they would wait for it (ADR 0059).
             self.refreshAccessibility()
             self.updateStatus()
+            // The load painted its first frame; this call only copies it.
+            self.renderCurrentPage(paint: false)
             self.startAnimLoop()
             self.runPendingRequests()
             self.reportSmoke()
@@ -683,6 +711,14 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         contentView.presentAccessibility(accessibilityTree, scrollY: CGFloat(page.scrollY))
     }
 
+    /// The same, at an offset the caller already read: a scroll job reads it on
+    /// the engine thread, so the main thread does not ask again and wait behind
+    /// a frame (ADR 0059).
+    func presentAccessibilityAtCurrentScroll(scrollY: CGFloat) {
+        guard !loading else { return }
+        contentView.presentAccessibility(accessibilityTree, scrollY: scrollY)
+    }
+
     /// Record the visit a load settled on. A page with no address is not a
     /// visit; a write failure is reported on the status line and never stops the
     /// page from showing.
@@ -751,8 +787,11 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     /// scheme painted. The page keeps its state: only its styles change.
     func applyColorScheme() {
         guard !loading, let page = activeTab?.page else { return }
-        page.setColorScheme(dark: Self.prefersDark)
-        presentCurrentFrame()
+        // A scheme change restyles and repaints the page: the engine does it, and
+        // the frame it produced is presented when it lands (ADR 0059).
+        page.setColorSchemeAsync(dark: Self.prefersDark) { [weak self] in
+            self?.presentCurrentFrame(paint: false)
+        }
     }
 
     /// The filesystem path behind a `file:` URL; nil for any other URL.
@@ -780,9 +819,16 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         // The page owns the keyboard: a click on a text control focuses it, and
         // the engine edits the control and repaints. What the page does not take,
         // the shell does nothing with — no second, page-specific input path.
-        if let key = ShellInput.engineKey(keyCode: event.keyCode, characters: event.characters),
-           page.key(key) {
-            presentCurrentFrame()
+        guard let key = ShellInput.engineKey(
+            keyCode: event.keyCode,
+            characters: event.characters,
+            shift: event.modifierFlags.contains(.shift)
+        ) else { return }
+        // A key handler can start a long job, so the engine runs it off this
+        // thread (ADR 0059).
+        page.keyAsync(key) { [weak self] taken in
+            guard let self, taken else { return }
+            self.presentCurrentFrame()
         }
     }
 
@@ -812,7 +858,8 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
             let visible = !self.isOffScreen
             if self.pageWasVisible != visible {
                 self.pageWasVisible = visible
-                page.setVisible(visible)
+                // Off the main thread: a tick must not wait behind a frame.
+                page.setVisibleAsync(visible)
             }
             // A scroll draws its own frames: a display tick during one would
             // queue a second render behind the user's finger.
@@ -872,92 +919,6 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
             tab.page.pollIdle()
         }
         if active.page.pollIdle() { updateStatus() }
-    }
-
-    /// Push engine pixels to the surface view, sized to the current viewport.
-    func renderCurrentPage(paint: Bool = true) {
-        guard let page, !loading else { return }
-        let size = contentView.bounds.size
-        let w = max(1, UInt32(size.width))
-        let h = max(1, UInt32(size.height))
-        // Style + layout dominate a render (~35 ms on a real page), so only
-        // re-run them when the viewport actually changed.
-        // The viewport is in points (CSS pixels); the scale tells the engine to
-        // rasterize the frame at the display's resolution. A window dragged to
-        // another display changes the scale, so it is part of the cache key.
-        let scale = ShellGeometry.clampedScale(
-            contentView.window?.backingScaleFactor
-                ?? NSScreen.main?.backingScaleFactor
-                ?? 1
-        )
-        if size != lastViewportSize || scale != lastScale {
-            lastViewportSize = size
-            lastScale = scale
-            page.setViewport(width: w, height: h, scale: Float(scale))
-        }
-        presentCurrentFrame(paint: paint)
-        // After the frame, so the dump carries the title this frame produced.
-        if ProcessInfo.processInfo.environment["SF_DUMP"] != nil, page.displayItems >= 0 {
-            let dump = "viewport=\(w)x\(h) display_items=\(page.displayItems) nodes=\(page.nodeCount) title=\(currentTitle)\n" + (page.textRunsJSON() ?? "")
-            try? dump.write(to: URL(fileURLWithPath: "/tmp/sf_dump.txt"), atomically: true, encoding: .utf8)
-        }
-    }
-
-    /// Keep the caption — window and tab strip — on the document's title.
-    ///
-    /// A page can retitle itself at any time (a client-side router does it on
-    /// every navigation), so every presented frame re-reads it.
-    func refreshTitle() {
-        guard let tab = activeTab else { return }
-        tab.title = tab.page.title
-        let title = tab.caption
-        guard title != currentTitle else { return }
-        currentTitle = title
-        view.window?.title = title
-        rebuildTabStrip()
-    }
-
-    /// Blit the engine's current frame without re-running style or layout.
-    /// Show the page's frame, painting first when the caller has not.
-    ///
-    /// Input calls mutate and stop painting (ADR 0055 D6), so this is where the
-    /// frame comes from: one engine job paints, reads the damage and copies it,
-    /// so a keystroke runs style and layout once instead of twice. A load has
-    /// already painted its first frame, so it asks for `paint: false`.
-    func presentCurrentFrame(paint: Bool = true) {
-        guard let page, !loading else { return }
-        refreshTitle()
-        var painted = false
-        // One engine job paints, reads the damage and patches the view's buffer:
-        // the rects and the pixels are the same frame.
-        if contentView.canPatch(width: page.pixelWidth, height: page.pixelHeight) {
-            let patched = contentView.presentDamage(
-                width: page.pixelWidth,
-                height: page.pixelHeight,
-                textRunsJSON: page.textRunsJSON()
-            ) { dst, stride in
-                if paint {
-                    painted = true
-                    let damage = page.renderDamage(into: dst, stride: stride)
-                    return (damage.rects, damage.shift)
-                }
-                return page.copyDamage(into: dst, stride: stride)
-            }
-            if patched { return }
-        }
-        // A full frame, a scroll (the engine rebuilt its canvas, so every row
-        // moved), or a view with no frame at this size yet. The whole surface
-        // needs a painted frame: the patch above is where input paints.
-        if paint && !painted {
-            page.render()
-        }
-        contentView.present(
-            width: page.pixelWidth,
-            height: page.pixelHeight,
-            textRunsJSON: page.textRunsJSON()
-        ) { dst, count in
-            page.copyPixels(into: dst, capacity: count)
-        }
     }
 
     /// Simulate a click on the page's button (M2 demo of event dispatch).

@@ -16,6 +16,11 @@
 //! is an experiment behind the non-default `http3` feature: [`Http3Client`]
 //! speaks QUIC, and a request opts in with `FetchRequest::preferring_http3`.
 //! A request that does not opt in never opens a QUIC connection.
+//!
+//! WebSocket (RFC 6455) is the third framing: [`WebSocket`] opens `ws://` or
+//! `wss://`, joins fragments, answers a ping and closes in order. It is a
+//! transport: there is no `new WebSocket` binding yet, so a page cannot open
+//! one.
 
 mod cache;
 pub mod charset;
@@ -35,6 +40,8 @@ mod http2;
 #[cfg(feature = "http3")]
 mod http3;
 mod mock;
+#[cfg(feature = "websocket")]
+mod websocket;
 mod revalidate;
 mod response;
 pub mod scheduler;
@@ -56,6 +63,8 @@ pub use http2::{HopResponse, Http2Client};
 #[cfg(feature = "http3")]
 pub use http3::Http3Client;
 pub use mock::MockFetcher;
+#[cfg(feature = "websocket")]
+pub use websocket::{accept_for, Message, Options, WebSocket};
 pub use revalidate::RevalidatingFetcher;
 pub use response::{Resource, Response};
 pub use scheduler::{LoadGroup, LoadOutcome, LoadReport, ResourceScheduler};

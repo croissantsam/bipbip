@@ -194,22 +194,38 @@ impl<'a> Builder<'a> {
         if is_hidden {
             return;
         }
-        let text = node
-            .attributes()
-            .get("placeholder")
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .or_else(|| node.attributes().get("aria-label").map(|s| s.to_string()));
-        let Some(text) = text else { return };
-        if text.is_empty() {
-            return;
-        }
+        // An `<input>` shows its value; a `<textarea>`'s text is its own child
+        // text, which the tree already paints. A placeholder is muted and only
+        // shows when there is no value.
+        let value = if tag == Some("input") {
+            node.attributes()
+                .get("value")
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        } else {
+            None
+        };
+        let (text, color) = match value {
+            Some(value) => (value, layout.color),
+            None => {
+                let text = node
+                    .attributes()
+                    .get("placeholder")
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| node.attributes().get("aria-label").map(|s| s.to_string()));
+                match text {
+                    Some(text) if !text.is_empty() => (text, (0x80, 0x80, 0x80)),
+                    _ => return,
+                }
+            }
+        };
         let avail = (layout.rect.width - 12.0).max(10.0);
         let runs = [TextRunSpec {
             start: 0,
             end: text.len(),
             font: ctx.metrics.font.clone(),
-            color: (0x80, 0x80, 0x80),
+            color,
             font_size: ctx.metrics.font_size,
             letter_spacing: ctx.metrics.text.flow.letter_spacing,
             word_spacing: ctx.metrics.text.flow.word_spacing,
@@ -223,7 +239,7 @@ impl<'a> Builder<'a> {
             ctx.metrics.text.flow,
         );
         layout.text = text;
-        layout.color = (0x80, 0x80, 0x80);
+        layout.color = color;
         let line_height = ctx.metrics.font_size * 1.2;
         let off = ((layout.rect.height - line_height) / 2.0).max(0.0);
         for line in layout.lines.iter_mut() {

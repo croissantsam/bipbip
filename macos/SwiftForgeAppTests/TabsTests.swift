@@ -1065,8 +1065,10 @@ final class TabsTests: XCTestCase {
         await Waiting.until { controller.currentTitle == "Links" }
 
         XCTAssertFalse(controller.currentStatus.contains(two.absoluteString))
+        // The hover runs on the engine thread, so its answer lands on the main
+        // queue (ADR 0059); the line is checked once it has.
         controller.handleMouseMove(NSPoint(x: 20, y: 20))
-        XCTAssertEqual(controller.currentStatus, two.absoluteString)
+        await Waiting.until { controller.currentStatus == two.absoluteString }
 
         controller.pointerExited()
         XCTAssertFalse(

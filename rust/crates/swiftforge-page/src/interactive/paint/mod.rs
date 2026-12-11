@@ -80,6 +80,19 @@ impl InteractivePage {
     pub fn last_frame_is_full(&self) -> bool {
         self.frame_full
     }
+
+    /// What the last scroll frame repainted: the paint ops whose bounds
+    /// overlapped a repainted region, and those device-pixel regions.
+    ///
+    /// `None` when the last frame was not a scroll frame. A scroll frame always
+    /// reports `last_frame_is_full() == true`, because the host cannot patch a
+    /// band of a frame whose rows moved; this is the engine's own cost account,
+    /// not a region a host may patch.
+    pub fn last_scroll_paint(&self) -> Option<(usize, &[Rect])> {
+        self.scroll_paint
+            .as_ref()
+            .map(|(items, rects)| (*items, rects.as_slice()))
+    }
     /// Recompute styles, layout, display list and pixels from the current DOM.
     pub fn render(&mut self) -> &Canvas {
         let mut marks = [std::time::Instant::now(); 5];
@@ -201,6 +214,7 @@ impl InteractivePage {
         if delta == 0.0 && reusable {
             self.frame_damage.clear();
             self.frame_full = false;
+            self.scroll_paint = None;
             return self.last_canvas.as_ref().unwrap();
         }
         let mut list = match self.display_list.take() {
@@ -219,16 +233,19 @@ impl InteractivePage {
         let step = self.scroll_pending.round() as i32;
         let rows = step.unsigned_abs() as usize;
         // A sticky box moves with the viewport, not with the content, and a
-        // fixed box is anchored to it: shifting the pixels would leave them
-        // behind, so such a frame is repainted instead of copied.
+        // fixed box is anchored to it: their pixels must not move with the
+        // copy. They are layers: the content is shifted by copy, and only the
+        // anchored ranges are repainted where they sit (and wherever their old
+        // pixels landed, which is one `rows`-tall strip on one side).
         let damage = if reusable && rows == 0 {
             // Less than half a device pixel of travel: nothing to paint, the
             // frame stays as it is and the offset waits for the next event.
             self.display_list = Some(list);
             self.frame_damage.clear();
             self.frame_full = false;
+            self.scroll_paint = None;
             return self.last_canvas.as_ref().unwrap();
-        } else if reusable && rows < h && !list.has_sticky_paint() && !list.has_fixed_paint() {
+        } else if reusable && rows < h {
             self.scroll_pending -= step as f32;
             list.translate_y(-(step as f32) / scale);
             Some(rows)
@@ -254,6 +271,7 @@ impl InteractivePage {
         // what cost ~16 ms a frame at 2x on a loaded page, for content that did
         // not change. A scroll only reveals a strip, so the previous frame is
         // shifted into place and only that strip is painted.
+        let mut repainted: Vec<Rect> = Vec::new();
         if let (Some(rows), Some(previous)) = (damage, self.last_canvas.take()) {
             // `step` is how far the content rises (positive when the page
             // scrolls down); the copy takes the opposite sign. The copy and the
@@ -262,14 +280,66 @@ impl InteractivePage {
             // is at the bottom when the content rises, at the top when it falls.
             canvas.copy_scrolled(&previous, -step);
             let band_y = if step > 0 { (h - rows) as f32 } else { 0.0 };
-            canvas.set_damage(&[Rect {
+            repainted.push(Rect {
                 x: 0.0,
                 y: band_y,
                 width: w as f32,
                 height: rows as f32,
-            }]);
+            });
+            // An anchored layer did not move, so the copy left its pixels one
+            // `rows`-tall strip away from where they belong: repaint the layer
+            // and the strip its old pixels landed in. Everything under the
+            // layer is in that region too, so the op covering it runs in the
+            // same pass.
+            for layer in list.anchored_layers() {
+                let x0 = (layer.rect.x * scale).floor().max(0.0);
+                let x1 = ((layer.rect.x + layer.rect.width) * scale)
+                    .ceil()
+                    .min(w as f32);
+                let top = (layer.rect.y * scale).floor();
+                let bottom = ((layer.rect.y + layer.rect.height) * scale).ceil();
+                let (y0, y1) = if step > 0 {
+                    (top - rows as f32, bottom)
+                } else {
+                    (top, bottom + rows as f32)
+                };
+                let y0 = y0.max(0.0);
+                let y1 = y1.min(h as f32);
+                if x1 > x0 && y1 > y0 {
+                    repainted.push(Rect {
+                        x: x0,
+                        y: y0,
+                        width: x1 - x0,
+                        height: y1 - y0,
+                    });
+                }
+            }
+            for rect in &repainted {
+                canvas.clear_rect(*rect);
+            }
+            canvas.set_damage(&repainted);
         }
         let _workers = paint_tiles(&mut canvas, &list);
+        // What this frame actually painted, for a test or a report: the ops
+        // whose bounds overlap a repainted region. A copied scroll frame with
+        // no anchored box paints none of the content.
+        let painted_items = match damage {
+            Some(_) => list
+                .items
+                .iter()
+                .filter(|item| {
+                    let b = swiftforge_display::item_rect(item);
+                    repainted.iter().any(|r| {
+                        b.x < r.x + r.width
+                            && b.x + b.width > r.x
+                            && b.y < r.y + r.height
+                            && b.y + b.height > r.y
+                    })
+                })
+                .count(),
+            None => list.items.len(),
+        };
+        self.scroll_paint = damage.map(|_| (painted_items, repainted.clone()));
         self.display_list = Some(list);
         self.last_canvas = Some(canvas);
         // A scroll built a new canvas from the previous one: a host holding the

@@ -44,9 +44,56 @@ impl DOMHandle {
                 true
             }
             "value" => {
-                d.node_mut(node)
-                    .attributes_mut()
-                    .set("value".into(), value.to_string());
+                crate::editing::set_control_value(&mut d, node, &value.to_string());
+                if crate::editing::is_text_control(&d, node) {
+                    let len = crate::editing::utf16_len(&crate::editing::control_value(&d, node));
+                    crate::editing::value_replaced(doc_key, node, len);
+                }
+                true
+            }
+            // A text control's own selection: two UTF-16 offsets into its value.
+            "selectionStart" | "selectionEnd" => {
+                if !crate::editing::is_text_control(&d, node) {
+                    return false;
+                }
+                let text = crate::editing::control_value(&d, node);
+                let len = crate::editing::utf16_len(&text);
+                let (mut start, mut end, direction) =
+                    crate::editing::control_selection(doc_key, node, len);
+                let Some(asked) = offset_number(&value) else {
+                    return true;
+                };
+                if key == "selectionStart" {
+                    start = asked.min(len);
+                    if end < start {
+                        end = start;
+                    }
+                } else {
+                    end = asked.min(len);
+                    if start > end {
+                        start = end;
+                    }
+                }
+                crate::editing::set_control_selection(
+                    doc_key, node, start, end, direction, len,
+                );
+                true
+            }
+            "selectionDirection" => {
+                if !crate::editing::is_text_control(&d, node) {
+                    return false;
+                }
+                let text = crate::editing::control_value(&d, node);
+                let len = crate::editing::utf16_len(&text);
+                let (start, end, _) = crate::editing::control_selection(doc_key, node, len);
+                crate::editing::set_control_selection(
+                    doc_key,
+                    node,
+                    start,
+                    end,
+                    &value.to_string(),
+                    len,
+                );
                 true
             }
             "checked" => {
@@ -104,5 +151,14 @@ impl DOMHandle {
             }
             _ => false,
         }
+    }
+}
+
+/// A non-negative whole number, the only kind an offset write accepts; a write
+/// with anything else changes no selection.
+fn offset_number(value: &Value) -> Option<usize> {
+    match value {
+        Value::Number(n) if n.is_finite() && *n >= 0.0 => Some(*n as usize),
+        _ => None,
     }
 }

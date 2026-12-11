@@ -47,10 +47,16 @@ JSON, node handles included), plus a Swift wrapper that builds the
 written: a test of a Swift model fed by a hand-written JSON string would pass
 without proving that the engine reaches VoiceOver.
 
-Keyboard focus is still the element the last click focused
-(`swiftforge-page/tests/focus_rules.rs`, `keyboard.rs`). Tab and Shift-Tab do not
-move focus, `aria-activedescendant` is not followed, and the engine paints no
-focus ring.
+Keyboard focus is the element the last click focused, or the one Tab / Shift-Tab
+reached (`swiftforge-page/tests/focus_rules.rs`, `keyboard.rs`). Tab walks the
+document's focusable elements in order, skips a disabled or `tabindex="-1"` one
+and wraps at the ends; Shift-Tab walks back, and the engine paints its ring around
+the element a Tab reached (`swiftforge-page/tests/focus_order.rs::tab_moves_focus_to_the_next_focusable_element`).
+The ring is the engine's own, not a UA `:focus-visible` rule, and it is painted
+only for a keyboard move. A box that already paints an authored `outline` (a
+`:focus` rule, for example) keeps that ring and gets no second one
+(`swiftforge-page/tests/focus_order.rs::the_engine_ring_does_not_double_an_authored_outline`).
+`aria-activedescendant` is still not followed.
 
 ## Also not built in this stream
 

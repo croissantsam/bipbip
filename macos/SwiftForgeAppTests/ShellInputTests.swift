@@ -18,8 +18,15 @@ final class ShellInputTests: XCTestCase {
         XCTAssertEqual(ShellInput.engineKey(keyCode: 0, characters: " "), " ")
     }
 
+    func testTabAndShiftTabAreNamedKeys() {
+        XCTAssertEqual(ShellInput.engineKey(keyCode: 48, characters: "\t"), "Tab")
+        XCTAssertEqual(
+            ShellInput.engineKey(keyCode: 48, characters: "\t", shift: true),
+            "Shift+Tab"
+        )
+    }
+
     func testControlCharactersAreNotTyped() {
-        XCTAssertNil(ShellInput.engineKey(keyCode: 48, characters: "\t"))
         XCTAssertNil(ShellInput.engineKey(keyCode: 0, characters: "\u{7f}"))
         XCTAssertNil(ShellInput.engineKey(keyCode: 0, characters: nil))
         XCTAssertNil(ShellInput.engineKey(keyCode: 0, characters: ""))

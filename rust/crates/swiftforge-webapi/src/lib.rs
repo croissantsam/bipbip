@@ -14,6 +14,7 @@ mod indexed_db_host;
 mod media_host;
 mod notifications;
 mod observers;
+pub mod editing;
 pub mod permissions;
 mod selection_host;
 mod service_worker;
@@ -30,6 +31,14 @@ pub use event::{dispatch_dom_event_with, fire_document_ready};
 pub use eventloop::{default_pump_budget, EventLoop, PUMP_BUDGET, PUMP_MS};
 pub use observers::{LayoutBoxRect, LayoutSnapshot};
 pub use timers::TimerQueue;
+
+/// Move `document.activeElement` in `doc_key` to `node`, or clear it.
+///
+/// The shell's Tab handling calls this, so the element a key moves to is the
+/// one a script reads back, not a second focus of the page's own.
+pub fn set_active_element(doc_key: usize, node: Option<swiftforge_dom::NodeId>) {
+    crate::dom::focus::set_focused(doc_key, node);
+}
 
 /// A nested document frame (iframe). Each frame gets its own `Document` and
 /// `WebContext`-like window. NOTE: full per-frame `DOMNode` identity and

@@ -65,6 +65,7 @@ impl InteractivePage {
         // No damage means the pixels did not move: the canvas is the previous
         // one, not a full repaint.
         self.frame_full = false;
+        self.scroll_paint = None;
         if !self.frame_damage.is_empty() {
             for rect in &self.frame_damage {
                 canvas.clear_rect(*rect);
@@ -98,6 +99,7 @@ impl InteractivePage {
         // so the next frame must not be built by shifting the previous one.
         self.frame_damage.clear();
         self.frame_full = true;
+        self.scroll_paint = None;
         self.display_list = Some(list);
         self.display_keys = keys;
         self.last_canvas = None;

@@ -9,8 +9,9 @@ import Foundation
 enum ShellInput {
     /// The engine's name for a key event: the literal characters for printable
     /// input, a named key for the ones a text control treats specially.
-    static func engineKey(keyCode: UInt16, characters: String?) -> String? {
+    static func engineKey(keyCode: UInt16, characters: String?, shift: Bool = false) -> String? {
         switch keyCode {
+        case 48: return shift ? "Shift+Tab" : "Tab"
         case 51: return "Backspace"
         case 36, 76: return "Enter"
         case 53: return "Escape"
