@@ -26,7 +26,7 @@ struct Cached {
 }
 
 impl FetchInterceptor for Cached {
-    fn start_fetch_event(&self, _origin: &Origin, url: &str) -> std::sync::mpsc::Receiver<FetchAnswer> {
+    fn start_fetch_event(&self, _id: u64, _origin: &Origin, url: &str) -> std::sync::mpsc::Receiver<FetchAnswer> {
         self.seen.borrow_mut().push(url.to_string());
         let (tx, rx) = channel();
         let _ = tx.send(FetchAnswer::Response {
@@ -55,7 +55,7 @@ impl Silent {
 }
 
 impl FetchInterceptor for Silent {
-    fn start_fetch_event(&self, _origin: &Origin, url: &str) -> std::sync::mpsc::Receiver<FetchAnswer> {
+    fn start_fetch_event(&self, _id: u64, _origin: &Origin, url: &str) -> std::sync::mpsc::Receiver<FetchAnswer> {
         self.seen.borrow_mut().push(url.to_string());
         let (tx, rx) = channel();
         *self.keep.borrow_mut() = Some(tx);
@@ -104,13 +104,20 @@ fn controlled_store() -> std::sync::Arc<ServiceWorkerStore> {
     store
 }
 
-fn network_recorder() -> (Rc<RefCell<Vec<String>>>, Box<dyn FnMut(&swiftforge_browser::ResourceRequest) -> Result<ResourceReply, String>>) {
-    let seen = Rc::new(RefCell::new(Vec::new()));
+fn network_recorder() -> (
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    Box<
+        dyn Fn(&swiftforge_browser::ResourceRequest) -> Result<ResourceReply, String>
+            + Send
+            + Sync,
+    >,
+) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded = seen.clone();
     (
         seen,
         Box::new(move |request| {
-            recorded.borrow_mut().push(request.url.clone());
+            recorded.lock().unwrap().push(request.url.clone());
             Ok(ResourceReply::new(
                 "text/plain",
                 b"from the network".to_vec(),
@@ -150,9 +157,9 @@ fn a_controlled_request_is_answered_by_its_worker() {
         "the broker must offer the controlled request to its worker"
     );
     assert!(
-        !network.borrow().iter().any(|url| url.ends_with("/data.txt")),
+        !network.lock().unwrap().iter().any(|url| url.ends_with("/data.txt")),
         "a request the worker answered must never reach the network: {:?}",
-        network.borrow()
+        network.lock().unwrap()
     );
 }
 
@@ -187,7 +194,11 @@ fn a_request_outside_the_scope_reaches_the_network() {
         "a request outside the scope must not reach the worker: {:?}",
         seen.borrow()
     );
-    assert!(network.borrow().iter().any(|url| url.ends_with("/outside/data.txt")));
+    assert!(network
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|url| url.ends_with("/outside/data.txt")));
 }
 
 /// A worker that never answers loses the request at the deadline: the network
@@ -220,9 +231,9 @@ fn a_worker_that_never_answers_gives_the_request_back_to_the_network() {
         "the worker was asked first"
     );
     assert!(
-        network.borrow().iter().any(|url| url.ends_with("/app/data.txt")),
+        network.lock().unwrap().iter().any(|url| url.ends_with("/app/data.txt")),
         "the network must answer after the deadline: {:?}",
-        network.borrow()
+        network.lock().unwrap()
     );
     assert!(
         session
@@ -283,8 +294,8 @@ fn the_browser_does_not_wait_for_a_worker_that_never_answers() {
         "the worker was asked"
     );
     assert!(
-        network.borrow().is_empty(),
+        network.lock().unwrap().is_empty(),
         "the request is still the worker's, well before its deadline: {:?}",
-        network.borrow()
+        network.lock().unwrap()
     );
 }

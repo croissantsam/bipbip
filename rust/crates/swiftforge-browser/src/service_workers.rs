@@ -13,7 +13,8 @@
 //! network, and a console line says which request and why. The wait is the
 //! worker's, never the loop's.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
@@ -54,12 +55,63 @@ pub enum FetchAnswer {
 /// none installed never intercepts, so a registration that cannot answer
 /// changes nothing about the network.
 pub trait FetchInterceptor {
-    /// Start a `fetch` event for `url` in the worker that controls it.
+    /// Start a `fetch` event named `id` for `url` in the worker that controls
+    /// it.
     ///
     /// This must return at once: the answer travels on the channel, possibly
     /// from another thread. A host that blocks here would defeat the deadline,
     /// because the browser cannot interrupt a call it is inside.
-    fn start_fetch_event(&self, origin: &Origin, url: &str) -> Receiver<FetchAnswer>;
+    fn start_fetch_event(&self, id: u64, origin: &Origin, url: &str) -> Receiver<FetchAnswer>;
+
+    /// Take an answer the browser received for `id`. A host that answers on its
+    /// own channel needs nothing here; one whose worker lives in a renderer
+    /// process finds its waiting sender with this.
+    fn deliver(&self, _id: u64, _answer: FetchAnswer) {}
+}
+
+/// The worker host when the worker runs in the renderer process (the shell's
+/// shape before the worker gets a process of its own, ADR 0058, D2): the
+/// browser sends one `ServiceWorkerFetch` and the renderer answers from the
+/// realm already running there.
+pub(crate) struct RendererWorkerHost {
+    send: Rc<dyn Fn(Message) -> Result<(), crate::SessionError>>,
+    /// Events the renderer has yet to answer, by id.
+    pending: RefCell<HashMap<u64, std::sync::mpsc::Sender<FetchAnswer>>>,
+}
+
+impl RendererWorkerHost {
+    pub(crate) fn new(
+        send: Rc<dyn Fn(Message) -> Result<(), crate::SessionError>>,
+    ) -> RendererWorkerHost {
+        RendererWorkerHost {
+            send,
+            pending: RefCell::new(HashMap::new()),
+        }
+    }
+}
+
+impl FetchInterceptor for RendererWorkerHost {
+    fn start_fetch_event(&self, id: u64, _origin: &Origin, url: &str) -> Receiver<FetchAnswer> {
+        let (sender, answers) = std::sync::mpsc::channel();
+        self.pending.borrow_mut().insert(id, sender);
+        let event = Message::ServiceWorkerFetch {
+            id,
+            url: url.to_string(),
+            method: "GET".to_string(),
+        };
+        if (self.send)(event).is_err() {
+            // The renderer is gone: a dropped sender reads as a dead worker,
+            // so the network answers at once instead of at the deadline.
+            self.pending.borrow_mut().remove(&id);
+        }
+        answers
+    }
+
+    fn deliver(&self, id: u64, answer: FetchAnswer) {
+        if let Some(sender) = self.pending.borrow_mut().remove(&id) {
+            let _ = sender.send(answer);
+        }
+    }
 }
 
 /// A controlled request that is waiting for its worker.
@@ -82,6 +134,9 @@ pub(crate) struct ServiceWorkers {
     deadline: Duration,
     /// Requests a worker is answering, or ignoring, right now.
     pending: RefCell<Vec<PendingFetch>>,
+    /// The next `fetch` event's id: one per event, so the answer that comes
+    /// back names the request it settles and no other.
+    next_event: Cell<u64>,
 }
 
 impl Default for ServiceWorkers {
@@ -91,6 +146,7 @@ impl Default for ServiceWorkers {
             interceptor: None,
             deadline: FETCH_DEADLINE,
             pending: RefCell::new(Vec::new()),
+            next_event: Cell::new(1),
         }
     }
 }
@@ -110,6 +166,15 @@ impl ServiceWorkers {
     /// Install the worker host that answers a controlled request.
     pub fn set_interceptor(&mut self, interceptor: Rc<dyn FetchInterceptor>) {
         self.interceptor = Some(interceptor);
+    }
+
+    /// Answer a controlled request from the worker the renderer process runs:
+    /// `send` puts one message on that process's pipe.
+    pub(crate) fn set_renderer_host(
+        &mut self,
+        send: Rc<dyn Fn(Message) -> Result<(), crate::SessionError>>,
+    ) {
+        self.interceptor = Some(Rc::new(RendererWorkerHost::new(send)));
     }
 
     /// Set how long a worker has to answer a `fetch` event.
@@ -164,6 +229,12 @@ impl ServiceWorkers {
                     request_id: *request_id,
                     registration: registration.as_ref().map(wire),
                 })
+            }
+            Message::ServiceWorkerFetchAnswer { id, outcome } => {
+                if let Some(interceptor) = self.interceptor.as_ref() {
+                    interceptor.deliver(*id, into_answer(outcome.clone()));
+                }
+                None
             }
             Message::UnregisterWorker { request_id, origin } => {
                 let origin = Origin::from_page_url(origin);
@@ -225,13 +296,21 @@ impl ServiceWorkers {
         request_id: RequestId,
         request: ResourceRequest,
     ) -> bool {
-        if self.controller(origin, url).is_none() {
+        let Some(registration) = self.controller(origin, url) else {
+            return false;
+        };
+        // A worker's own script is fetched by the browser and never offered to
+        // the worker (the update has `service-workers mode: none`); offering it
+        // would loop the script load through the worker that is loading.
+        if registration.script_url == url {
             return false;
         }
         let Some(interceptor) = self.interceptor.as_ref() else {
             return false;
         };
-        let answers = interceptor.start_fetch_event(origin, url);
+        let id = self.next_event.get();
+        self.next_event.set(id + 1);
+        let answers = interceptor.start_fetch_event(id, origin, url);
         self.pending.borrow_mut().push(PendingFetch {
             request_id,
             request,
@@ -275,6 +354,24 @@ impl ServiceWorkers {
     /// How many requests are still waiting for a worker (diagnostics and tests).
     pub(crate) fn waiting(&self) -> usize {
         self.pending.borrow().len()
+    }
+}
+
+/// A worker's answer as the browser holds it, from the wire form the renderer
+/// sent.
+fn into_answer(outcome: swiftforge_ipc::FetchOutcome) -> FetchAnswer {
+    match outcome {
+        swiftforge_ipc::FetchOutcome::Response {
+            status,
+            content_type,
+            body,
+        } => FetchAnswer::Response {
+            status,
+            content_type,
+            body,
+        },
+        swiftforge_ipc::FetchOutcome::Fallback => FetchAnswer::Fallback,
+        swiftforge_ipc::FetchOutcome::Failed(reason) => FetchAnswer::Failed(reason),
     }
 }
 
@@ -355,7 +452,7 @@ mod tests {
     struct Silent(RefCell<Option<std::sync::mpsc::Sender<FetchAnswer>>>);
 
     impl FetchInterceptor for Silent {
-        fn start_fetch_event(&self, _origin: &Origin, _url: &str) -> Receiver<FetchAnswer> {
+        fn start_fetch_event(&self, _id: u64, _origin: &Origin, _url: &str) -> Receiver<FetchAnswer> {
             let (tx, rx) = channel();
             // Keep the sender: a dropped one would read as a dead worker, not
             // as a slow one.
@@ -472,7 +569,7 @@ mod tests {
     fn a_dead_worker_gives_the_request_back_at_once() {
         struct Dead;
         impl FetchInterceptor for Dead {
-            fn start_fetch_event(&self, _origin: &Origin, _url: &str) -> Receiver<FetchAnswer> {
+            fn start_fetch_event(&self, _id: u64, _origin: &Origin, _url: &str) -> Receiver<FetchAnswer> {
                 let (_tx, rx) = channel();
                 rx
             }

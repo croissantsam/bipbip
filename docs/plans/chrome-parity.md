@@ -267,13 +267,43 @@ distance au bord en rampe (`soft_coverage`, `corners_distance` dans
 `swiftforge-render/src/software/geom.rs`). Tests :
 `swiftforge-page/tests/filters.rs::a_blur_softens_the_edge_of_a_box`,
 `a_blur_softens_the_border_too`, `a_blur_softens_the_gradient_too`.
-Limites : les enfants et le texte ne sont pas floutés, ni une ombre `inset` ;
-`brightness()`, `grayscale()` et `opacity()` sont lus puis ignorés ; pas de
-`backdrop-filter`.
+Limites : les enfants et le texte ne sont pas floutés, ni une ombre `inset`.
+
+**Les fonctions de couleur de `filter` (2026-12-11).** `brightness()`,
+`grayscale()` et `opacity()` sont lues par `metrics.rs` et portées par
+`LayoutBox::filter` (un `Filter` : `blur`, `brightness`, `grayscale`,
+`opacity`). Le peintre remappe chaque couleur que la boîte peint elle-même :
+le fond, les arrêts du dégradé, la bordure, l'`outline`, les ombres et le
+texte. Ce sont des fonctions par pixel, donc remapper les formes une à une
+donnera les mêmes pixels que filtrer le sous-arbre aplati, sauf pour un
+frère qui recouvrirait la boîte. Tests :
+`swiftforge-page/tests/filters.rs::brightness_scales_every_colour_the_box_paints`,
+`grayscale_mixes_the_hue_out_of_the_box`,
+`filter_opacity_fades_the_box_but_leaves_the_page_under_it`.
+Limites : un descendant et une image ne sont pas filtrés, `contrast()`,
+`saturate()` et `hue-rotate()` ne sont pas lus, et l'ordre de la liste est
+fixé (brightness puis grayscale).
+
+**Polices web en `http(s)` (2026-12-11).** Le job de chargement a une étape
+`Fonts` entre les feuilles et la construction de la page : il lit les
+`@font-face` des feuilles récupérées **et** des `<style>` du document, récupère
+chaque `url()` par le broker (identité, cache, contenu mixte), puis
+l'enregistre auprès de CoreText avant la première cascade — sinon la cascade
+retire la famille déclarée. Test :
+`swiftforge-page/tests/webfonts.rs::a_face_fetched_over_http_is_used_for_its_family`
+(le rapport compte `fonts = 1`, et le run mesuré avec la police est plus large
+que le même texte en Helvetica). Limites : pas de `font-src` en CSP, une seule
+face par famille, pas de `unicode-range`.
+
+**Scroll snap (2026-12-11).** `scroll-snap-type` sur un conteneur et
+`scroll-snap-align` sur ses enfants directs : l'offset du conteneur s'arrête
+sur le point le plus proche (`start`/`center`/`end`), toujours en `mandatory`,
+seulement à moins d'un tiers de sa propre taille en `proximity`. Tests :
+`swiftforge-page/tests/scroll_snap.rs` (3). Limites : le document lui-même
+n'a pas de snap, et seuls les enfants directs sont des points.
 
 **Reste ouvert dans cette étape** : `backdrop-filter` et le reste de `filter`,
-`::placeholder`/`::marker`/`::selection` peints, polices web par `http(s)`,
-transitions, `float`. La fusion des marges, nommée par
+`::placeholder`/`::marker`/`::selection` peints, transitions, `float`. La fusion des marges, nommée par
 l'étape, était déjà en place et testée
 (`swiftforge-layout/tests/margin_collapsing.rs`).
 

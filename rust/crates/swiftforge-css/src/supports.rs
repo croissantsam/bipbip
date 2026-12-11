@@ -52,6 +52,7 @@ const SUPPORTED_PROPERTIES: &[&str] = &[
     "column-gap",
     "content",
     "display",
+    "filter",
     "flex",
     "flex-basis",
     "flex-direction",
@@ -94,6 +95,8 @@ const SUPPORTED_PROPERTIES: &[&str] = &[
     "position",
     "right",
     "row-gap",
+    "scroll-snap-align",
+    "scroll-snap-type",
     "text-align",
     "text-decoration",
     "text-decoration-line",
@@ -111,10 +114,15 @@ const SUPPORTED_PROPERTIES: &[&str] = &[
 ];
 
 /// Functions a value may use. A value naming any other function is unsupported:
-/// that is how `(backdrop-filter: blur(4px))` and `(filter: blur(4px))` say no.
+/// that is how `(backdrop-filter: blur(4px))` says no — `filter` itself takes
+/// `blur()`, `brightness()` and `grayscale()`, but a backdrop filter has no
+/// paint path.
 const SUPPORTED_FUNCTIONS: &[&str] = &[
+    "blur",
+    "brightness",
     "calc",
     "clamp",
+    "grayscale",
     "var",
     "rgb",
     "rgba",

@@ -34,6 +34,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(feature = "ureq")]
+use crate::doh::DohResolver;
 use crate::fetcher::{FetchError, Method};
 
 /// One hop's answer, with the body already read out of its data frames.
@@ -57,6 +59,10 @@ pub struct Http2Client {
     runtime: tokio::runtime::Runtime,
     plain: Mutex<HashSet<String>>,
     pool: Mutex<HashMap<String, h2::client::SendRequest<bytes::Bytes>>>,
+    /// The name resolver, when a DoH endpoint is configured. The socket goes to
+    /// the address it answers; the TLS name stays the origin's (ADR 0063).
+    #[cfg(feature = "ureq")]
+    doh: Option<DohResolver>,
 }
 
 impl Http2Client {
@@ -84,7 +90,20 @@ impl Http2Client {
             runtime,
             plain: Mutex::new(HashSet::new()),
             pool: Mutex::new(HashMap::new()),
+            #[cfg(feature = "ureq")]
+            doh: None,
         })
+    }
+
+    /// The same client, with a name resolver in front of its dials.
+    #[cfg(feature = "ureq")]
+    pub(crate) fn with_parts(
+        extra_root: Option<Vec<u8>>,
+        doh: Option<DohResolver>,
+    ) -> Result<Self, FetchError> {
+        let mut client = Self::build(extra_root)?;
+        client.doh = doh;
+        Ok(client)
     }
 
     /// Send one request over HTTP/2.
@@ -157,10 +176,25 @@ impl Http2Client {
             }
         }
 
+        // A configured resolver decides the address; without one the dial
+        // keeps the socket API's own lookup, which tries every address.
+        #[cfg(feature = "ureq")]
+        let address = match &self.doh {
+            Some(resolver) => Some(
+                *resolver
+                    .lookup(&host, port)?
+                    .first()
+                    .ok_or_else(|| FetchError::Transport(format!("{host} has no address")))?,
+            ),
+            None => None,
+        };
+        #[cfg(not(feature = "ureq"))]
+        let address = None;
+
         let config = Arc::clone(&self.config);
         let connected = self
             .drive(
-                connect_and_ask(config, &host, port, &uri, method, headers, body),
+                connect_and_ask(config, &host, port, address, &uri, method, headers, body),
                 timeout,
             )
             .and_then(|connected| connected)?;
@@ -268,14 +302,22 @@ async fn connect_and_ask(
     config: Arc<rustls::ClientConfig>,
     host: &str,
     port: u16,
+    address: Option<std::net::SocketAddr>,
     uri: &str,
     method: &str,
     headers: &[(String, String)],
     body: &[u8],
 ) -> Result<Option<(h2::client::SendRequest<bytes::Bytes>, HopResponse)>, FetchError> {
-    let tcp = tokio::net::TcpStream::connect((host, port))
-        .await
-        .map_err(|e| FetchError::Transport(format!("connect {host}:{port}: {e}")))?;
+    // The TLS name is `host` in both cases: a resolved address decides where
+    // the socket goes, never what the certificate must name.
+    let tcp = match address {
+        Some(address) => tokio::net::TcpStream::connect(address)
+            .await
+            .map_err(|e| FetchError::Transport(format!("connect {address}: {e}")))?,
+        None => tokio::net::TcpStream::connect((host, port))
+            .await
+            .map_err(|e| FetchError::Transport(format!("connect {host}:{port}: {e}")))?,
+    };
     let _ = tcp.set_nodelay(true);
     let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| FetchError::BadUrl(format!("{host} is not a server name")))?;

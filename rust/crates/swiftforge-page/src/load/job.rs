@@ -2,12 +2,12 @@
 //!
 //! The pipeline used to be one straight function: the caller was inside it from
 //! the first byte to the last, and nothing could interrupt it. Here the same
-//! work is a state machine. Each step does one unit — fetch the document, one
-//! stylesheet, one script, one preload, the image batch, the render — and
-//! returns to its caller, which can spend its budget elsewhere or stop the
-//! load. The order, the policies and the observable result are the ones the
-//! straight function produced: this file is that function, cut at its stage
-//! boundaries.
+//! work is a state machine. Each step does one unit — fetch the document, the
+//! stylesheet batch, the script batch, one preload, the image batch, the
+//! render — and returns to its caller, which can spend its budget elsewhere or
+//! stop the load. The order, the policies and the observable result are the
+//! ones the straight function produced: this file is that function, cut at its
+//! stage boundaries.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -56,9 +56,10 @@ pub enum LoadStep {
 /// index into the list it walks.
 enum Stage {
     Fetch,
-    Stylesheets(usize),
+    Stylesheets,
+    Fonts,
     Build,
-    Scripts(usize),
+    Scripts,
     Inline,
     Modules,
     Preloads(usize),
@@ -148,30 +149,24 @@ impl<F: Fetcher + Clone + Sync + 'static> LoadJob<F> {
             let t0 = Instant::now();
             match self.stage {
                 Stage::Fetch => match self.fetch_document() {
-                    Ok(()) => self.stage = Stage::Stylesheets(0),
+                    Ok(()) => self.stage = Stage::Stylesheets,
                     Err(e) => return LoadStep::Failed(e),
                 },
-                Stage::Stylesheets(i) => {
-                    if i < self.styles.len() {
-                        let src = self.styles[i].clone();
-                        self.stylesheet(&src);
-                        self.stage = Stage::Stylesheets(i + 1);
-                    } else {
-                        self.stage = Stage::Build;
-                    }
+                Stage::Stylesheets => {
+                    self.stylesheets();
+                    self.stage = Stage::Fonts;
+                }
+                Stage::Fonts => {
+                    self.fonts();
+                    self.stage = Stage::Build;
                 }
                 Stage::Build => match self.build() {
-                    Ok(()) => self.stage = Stage::Scripts(0),
+                    Ok(()) => self.stage = Stage::Scripts,
                     Err(e) => return LoadStep::Failed(e),
                 },
-                Stage::Scripts(i) => {
-                    if i < self.scripts.len() {
-                        let (sid, src) = self.scripts[i].clone();
-                        self.script(sid, &src);
-                        self.stage = Stage::Scripts(i + 1);
-                    } else {
-                        self.stage = Stage::Inline;
-                    }
+                Stage::Scripts => {
+                    self.scripts();
+                    self.stage = Stage::Inline;
                 }
                 Stage::Inline => {
                     self.inline();
@@ -215,9 +210,10 @@ impl<F: Fetcher + Clone + Sync + 'static> LoadJob<F> {
     fn stage_name(&self) -> &'static str {
         match self.stage {
             Stage::Fetch => "fetch",
-            Stage::Stylesheets(_) => "stylesheet",
+            Stage::Stylesheets => "stylesheets",
+            Stage::Fonts => "fonts",
             Stage::Build => "build",
-            Stage::Scripts(_) => "script",
+            Stage::Scripts => "scripts",
             Stage::Inline => "inline",
             Stage::Modules => "modules",
             Stage::Preloads(_) => "preload",
@@ -323,22 +319,113 @@ impl<F: Fetcher + Clone + Sync + 'static> LoadJob<F> {
         }
     }
 
-    /// One stylesheet, in document order.
-    fn stylesheet(&mut self, src: &str) {
-        if !self.seen.insert(src.to_string()) {
-            return;
+    /// Every stylesheet, fetched together and appended in document order.
+    ///
+    /// The scheduler answers one outcome per request in the order asked, so
+    /// the cascade still sees `link` 1 before `link` 2 however the answers
+    /// arrive (ADR 0056, D4). The broker is the dispatch, so each request keeps
+    /// the document's identity and the cache under it.
+    fn stylesheets(&mut self) {
+        let mut sources: Vec<String> = Vec::new();
+        for src in self.styles.iter() {
+            if self.seen.insert(src.clone()) {
+                sources.push(src.clone());
+            }
         }
-        let broker = self.broker.as_ref().expect("the broker exists with the document");
-        match broker.fetch(src, RedirectPolicy::default()) {
-            Ok(r) => {
-                let res = r.into_resource();
-                if res.is_css() {
-                    self.css.push_str(&res.text());
-                    self.css.push('\n');
-                    self.report.stylesheets += 1;
+        let requests: Vec<ResourceRequest> = sources
+            .iter()
+            .map(|src| ResourceRequest::get(src.clone(), ResourceKind::Style))
+            .collect();
+        let outcomes = {
+            let broker = self.broker.as_ref().expect("the broker exists with the document");
+            let dispatch = |req: &ResourceRequest| broker.fetch_resource(req);
+            ResourceScheduler::default().load(&dispatch, requests, &self.options.group)
+        };
+        for (src, outcome) in sources.into_iter().zip(outcomes) {
+            match outcome {
+                LoadOutcome::Fetched(r) => {
+                    let res = r.into_resource();
+                    if res.is_css() {
+                        self.css.push_str(&res.text());
+                        self.css.push('\n');
+                        self.report.stylesheets += 1;
+                    }
+                }
+                LoadOutcome::Cancelled => self.report.cancelled += 1,
+                LoadOutcome::Failed(e) => self.report.failed.push(format!("{src}: {e}")),
+            }
+        }
+    }
+
+    /// The `@font-face` files the fetched stylesheets name, fetched and bound to
+    /// their families before the page exists.
+    ///
+    /// The cascade decides whether a declared family is real, so the face has to
+    /// be registered before the first cascade (`swiftforge-css/src/fonts.rs`).
+    /// A `data:` source is not fetched here: the page decodes it itself when it
+    /// paints, and a face this stage cannot register stays unloaded, so the next
+    /// family takes over as before.
+    fn fonts(&mut self) {
+        // External sheets and the document's own `<style>` elements: a page can
+        // declare a face in either.
+        let mut css = self.css.clone();
+        if let Some(doc) = self.doc.as_ref() {
+            for id in doc.descendants(doc.root()) {
+                if doc.node(id).tag() == Some("style") {
+                    css.push_str(&doc.text_content(id));
+                    css.push('\n');
                 }
             }
-            Err(e) => self.report.failed.push(format!("{src}: {e}")),
+        }
+        if css.trim().is_empty() {
+            return;
+        }
+        let sheet = swiftforge_css::parse_stylesheet(&css);
+        if sheet.fonts.is_empty() {
+            return;
+        }
+        let base = self.base.clone();
+        let mut sources: Vec<(String, String)> = Vec::new();
+        for face in sheet.fonts.values() {
+            let Some(src) = crate::interactive::face_source(&face.src) else {
+                continue;
+            };
+            if src.starts_with("data:") {
+                continue; // the page binds these as it paints
+            }
+            let abs = resolve(&base, &src);
+            // Mixed content first: no policy can re-enable it.
+            if swiftforge_origin::is_mixed_content(&base, &abs) {
+                continue;
+            }
+            if !self.seen.insert(abs.clone()) {
+                continue;
+            }
+            sources.push((face.family.clone(), abs));
+        }
+        if sources.is_empty() {
+            return;
+        }
+        let requests: Vec<ResourceRequest> = sources
+            .iter()
+            .map(|(_, url)| ResourceRequest::get(url.clone(), ResourceKind::Font))
+            .collect();
+        let outcomes = {
+            let broker = self.broker.as_ref().expect("the broker exists with the document");
+            let dispatch = |req: &ResourceRequest| broker.fetch_resource(req);
+            ResourceScheduler::default().load(&dispatch, requests, &self.options.group)
+        };
+        for ((family, url), outcome) in sources.iter().zip(outcomes) {
+            match outcome {
+                LoadOutcome::Fetched(r) => {
+                    let res = r.into_resource();
+                    if swiftforge_text::bind_face(family, &res.body) {
+                        self.report.fonts += 1;
+                    }
+                }
+                LoadOutcome::Cancelled => self.report.cancelled += 1,
+                LoadOutcome::Failed(e) => self.report.failed.push(format!("{url}: {e}")),
+            }
         }
     }
 
@@ -413,23 +500,41 @@ impl<F: Fetcher + Clone + Sync + 'static> LoadJob<F> {
         Ok(())
     }
 
-    /// Fetch and run one classic script, in document order.
-    fn script(&mut self, sid: NodeId, src: &str) {
-        if !self.seen.insert(src.to_string()) {
-            return;
-        }
-        let broker = self.broker.as_ref().expect("the broker exists with the document");
-        match broker.fetch(src, RedirectPolicy::default()) {
-            Ok(r) => {
-                let res = r.into_resource();
-                let page = self.page.as_mut().expect("the page exists before a script");
-                if let Err(e) = page.run_script_as(&res.text(), sid) {
-                    self.report.failed.push(format!("{src}: script error: {e}"));
-                } else {
-                    self.report.scripts += 1;
-                }
+    /// Every classic script, fetched together and run in document order.
+    ///
+    /// A script's source may arrive before an earlier one's, but it runs only
+    /// after it, so a page's own order is what it reads from the DOM (ADR 0056,
+    /// D4). A failed fetch is reported and the next script still runs (D8).
+    fn scripts(&mut self) {
+        let mut pending: Vec<(NodeId, String)> = Vec::new();
+        for (sid, src) in self.scripts.iter() {
+            if self.seen.insert(src.clone()) {
+                pending.push((*sid, src.clone()));
             }
-            Err(e) => self.report.failed.push(format!("{src}: {e}")),
+        }
+        let requests: Vec<ResourceRequest> = pending
+            .iter()
+            .map(|(_, src)| ResourceRequest::get(src.clone(), ResourceKind::Script))
+            .collect();
+        let outcomes = {
+            let broker = self.broker.as_ref().expect("the broker exists with the document");
+            let dispatch = |req: &ResourceRequest| broker.fetch_resource(req);
+            ResourceScheduler::default().load(&dispatch, requests, &self.options.group)
+        };
+        for ((sid, src), outcome) in pending.into_iter().zip(outcomes) {
+            match outcome {
+                LoadOutcome::Fetched(r) => {
+                    let res = r.into_resource();
+                    let page = self.page.as_mut().expect("the page exists before a script");
+                    if let Err(e) = page.run_script_as(&res.text(), sid) {
+                        self.report.failed.push(format!("{src}: script error: {e}"));
+                    } else {
+                        self.report.scripts += 1;
+                    }
+                }
+                LoadOutcome::Cancelled => self.report.cancelled += 1,
+                LoadOutcome::Failed(e) => self.report.failed.push(format!("{src}: {e}")),
+            }
         }
     }
 

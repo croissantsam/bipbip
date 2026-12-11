@@ -81,6 +81,29 @@ impl Fetcher for BrokeredFetch {
                 }
                 msg = *inner;
             }
+            // The browser offered this process's worker a request it controls.
+            // Answering here, inside the wait, is what keeps the two from
+            // waiting on each other: this call is already reading the pipe
+            // (ADR 0058, D6).
+            if let Message::ServiceWorkerFetch { id, url, method } = &msg {
+                let outcome = crate::service_worker::fetch_outcome(url, method);
+                let answer = Message::ServiceWorkerFetchAnswer {
+                    id: *id,
+                    outcome,
+                };
+                let scoped = if self.target == 0 {
+                    answer
+                } else {
+                    Message::ToTarget {
+                        target: self.target,
+                        inner: Box::new(answer),
+                    }
+                };
+                self.link
+                    .send(&scoped)
+                    .map_err(|e| FetchError::Transport(e.to_string()))?;
+                continue;
+            }
             match msg {
                 Message::ResourceReady {
                     request_id: id,

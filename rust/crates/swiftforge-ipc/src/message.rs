@@ -141,6 +141,10 @@ pub enum QueryKind {
     /// Every match of a query in the painted text, as JSON (the shape
     /// `swiftforge-page`'s `Find::to_json` writes), answered as `Text`.
     FindJson(String),
+    /// The document a service worker controls, for a navigation (ADR 0058,
+    /// D6). The renderer answers with the worker's bytes when the worker it
+    /// hosts has them, or an error: the browser then loads from the network.
+    ServiceWorkerDocument(String),
 }
 
 /// The answer to a [`QueryKind`].
@@ -154,6 +158,8 @@ pub enum QueryValue {
     Click(LinkInfo),
     /// What a pointer move changed and what it landed on.
     Pointer { changed: bool, link: Option<LinkInfo> },
+    /// A document a service worker answered: its bytes and content type.
+    Document { content_type: String, body: Vec<u8> },
 }
 
 /// A link's destination and the policy and target it named.
@@ -214,6 +220,21 @@ pub enum ConsoleLevel {
     Log,
     Warn,
     Error,
+}
+
+/// What a worker answers a `fetch` event with, as it travels over the pipe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FetchOutcome {
+    /// `respondWith` answered: this status, content type and body.
+    Response {
+        status: u16,
+        content_type: String,
+        body: Vec<u8>,
+    },
+    /// The worker did not answer: the network takes the request.
+    Fallback,
+    /// `respondWith` threw: the request fails.
+    Failed(String),
 }
 
 /// A browser ↔ renderer message.
@@ -311,6 +332,16 @@ pub enum Message {
     },
     /// The answer to `UnregisterWorker`.
     WorkerRemoved { request_id: RequestId, removed: bool },
+    /// The browser asks the worker that controls `url` for its answer before
+    /// the network (ADR 0058, D6). The worker runs in this renderer, so the
+    /// event travels here and the browser carries on: the answer comes back in
+    /// `ServiceWorkerFetchAnswer`, or the deadline gives the request to the
+    /// network. `id` names this event and nothing else.
+    ServiceWorkerFetch {
+        id: u64,
+        url: String,
+        method: String,
+    },
     /// Address the rest of this message to one document inside a renderer
     /// process that hosts several (process-per-site). This lets one process
     /// serve two tabs of the same site without teaching every message a target
@@ -332,6 +363,9 @@ pub enum Message {
         credentials: Credentials,
         referrer: Option<String>,
     },
+    /// The answer to `ServiceWorkerFetch`: what the worker said about a request
+    /// the browser offered it before the network.
+    ServiceWorkerFetchAnswer { id: u64, outcome: FetchOutcome },
     /// `document.cookie` write, or another origin-scoped change the browser
     /// must arbitrate.
     SetCookie { url: String, header: String },
@@ -477,10 +511,12 @@ impl Message {
             | Message::WorkerRegistered { .. }
             | Message::WorkerRefused { .. }
             | Message::WorkerRemoved { .. }
+            | Message::ServiceWorkerFetch { .. }
             | Message::Stop
             | Message::Shutdown => Direction::BrowserToRenderer,
 
             Message::RequestResource { .. }
+            | Message::ServiceWorkerFetchAnswer { .. }
             | Message::SetCookie { .. }
             | Message::NeedPermission { .. }
             | Message::RegisterWorker { .. }
@@ -540,6 +576,8 @@ impl Message {
             Message::WorkerRegistered { .. } => "WorkerRegistered",
             Message::WorkerRefused { .. } => "WorkerRefused",
             Message::WorkerRemoved { .. } => "WorkerRemoved",
+            Message::ServiceWorkerFetch { .. } => "ServiceWorkerFetch",
+            Message::ServiceWorkerFetchAnswer { .. } => "ServiceWorkerFetchAnswer",
             Message::RegisterWorker { .. } => "RegisterWorker",
             Message::GetRegistration { .. } => "GetRegistration",
             Message::ControllerFor { .. } => "ControllerFor",
@@ -796,6 +834,19 @@ pub fn sample_messages() -> Vec<Message> {
             request_id: 34,
             removed: true,
         },
+        Message::ServiceWorkerFetch {
+            id: 35,
+            url: "https://a.example/app.js".into(),
+            method: "GET".into(),
+        },
+        Message::ServiceWorkerFetchAnswer {
+            id: 35,
+            outcome: FetchOutcome::Response {
+                status: 200,
+                content_type: "text/javascript".into(),
+                body: b"globalThis.x = 1;".to_vec(),
+            },
+        },
     ]
 }
 
@@ -810,6 +861,7 @@ mod tests {
                 "LoadDocument" | "Navigate" | "Commit" | "Resize" | "Input" | "ResourceReady"
                 | "ResourceFailed" | "Attach" | "Query" | "SetFrameIsolation"
                 | "SetColorScheme" | "PermissionAnswer" | "Stop" | "Shutdown" | "ToTarget"
+                | "ServiceWorkerFetch"
                 | "CloseTarget" | "WorkerRegistered" | "WorkerRefused" | "WorkerRemoved" => {
                     Direction::BrowserToRenderer
                 }

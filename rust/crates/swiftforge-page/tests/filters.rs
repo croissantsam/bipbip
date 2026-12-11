@@ -142,6 +142,40 @@ fn a_blur_softens_the_border_too() {
 }
 
 #[test]
+fn brightness_scales_every_colour_the_box_paints() {
+    let page = box_with("filter: brightness(50%)");
+    assert_eq!(
+        page.rgb(150, 150),
+        (128, 0, 0),
+        "red at half brightness: each channel is multiplied, not replaced"
+    );
+}
+
+#[test]
+fn grayscale_mixes_the_hue_out_of_the_box() {
+    let page = box_with("filter: grayscale(100%)");
+    let (r, g, b) = page.rgb(150, 150);
+    assert_eq!(r, g, "every channel holds the same value");
+    assert_eq!(g, b);
+    assert_eq!(
+        r, 54,
+        "red's luminance under the Rec. 709 weights: 0.2126 × 255 ≈ 54"
+    );
+}
+
+#[test]
+fn filter_opacity_fades_the_box_but_leaves_the_page_under_it() {
+    let page = box_with("filter: opacity(50%)");
+    let (r, g, b) = page.rgb(150, 150);
+    assert_eq!(r, 255, "the red channel is the page's white behind it");
+    assert!(
+        (120..=136).contains(&g) && g == b,
+        "half the red shows through the white: {:?}",
+        (r, g, b)
+    );
+}
+
+#[test]
 fn a_blur_softens_the_gradient_too() {
     // A gradient whose stops are both red: the shape is the same as a fill, so
     // the red-coverage measure reads it, and only the gradient path can paint it.

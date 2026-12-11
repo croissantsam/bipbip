@@ -85,6 +85,7 @@ are the evidence for the row.
 | `overflow: hidden` | ✅ | `layout/tests/overflow_hidden.rs::overflow_hidden_is_recorded`, `overflow_clip_also_clips`; `page/tests/overflow_hidden.rs::a_hidden_box_cuts_the_overflow`; `page/tests/rounded_clip.rs::a_rounded_hidden_box_crops_the_corners` |
 | `overflow: visible` | ✅ | The default (`overflow_visible_is_the_default` in `overflow_hidden.rs`) |
 | `overflow: auto` / `scroll` | ✅ | A scroll container holds its authored height, reports its extent and scrolls its own content (`layout.md`: `tests/scroll_containers.rs`; `page/tests/scroll_containers.rs::a_short_box_scrolls_only_its_own_overflow`) |
+| `scroll-snap-type`, `scroll-snap-align` | ⚠️ | A container whose `scroll-snap-type` names an axis stops its scroll offset on its direct children's points (`page/tests/scroll_snap.rs::a_mandatory_container_stops_on_the_nearest_slide`, `a_proximity_container_only_snaps_when_the_offset_is_close`, `a_container_without_a_snap_type_scrolls_exactly_as_before`). `x`/`y`/`both`, `mandatory`/`proximity`, `start`/`center`/`end`; a proximity container snaps within a third of its own size. Only scroll containers snap, not the document, and only direct children are points |
 | `visibility` | ✅ | `style_flags.rs::visibility_hidden_hides_the_box_and_its_text`, `visibility_visible_is_the_default`. `hidden` suppresses the box and its whole subtree (`tree/builder.rs`, `tree/inline.rs`, honoured in `swiftforge-display/src/builder.rs`); a descendant cannot turn it back on |
 | `opacity` | ⚠️ | The background fill carries the box `opacity` (`swiftforge-display/tests/box_opacity.rs::a_box_background_is_drawn_at_its_own_opacity`, `an_opaque_box_paints_its_background_at_full_opacity`), and `shadow_opacity.rs` multiplies a shadow's alpha by it. A text run has no opacity of its own, so text is not drawn translucent |
 
@@ -98,7 +99,7 @@ are the evidence for the row.
 | Repeating gradients | ✅ | `matrix_gaps.rs::a_repeating_gradient_repeats_after_its_last_stop` (two tiles agree at the same offset), `a_plain_gradient_ends_on_its_last_stop`. `Gradient::repeating` tiles the stop range along the line |
 | `border`, `border-width`, `border-style`, `border-color` | ✅ | `layout.rs::border_shorthand_resolves_width_and_color`/`border_precedence.rs`, `page/tests/border_colors.rs`/`border_side_styles.rs`/`dashed_border.rs`; `solid`, `dashed`, `dotted`, per-side colour and style |
 | `border-radius` | ✅ | Painted and clipped (`page/tests/rounded_background.rs`, `rounded_border.rs`, `rounded_clip.rs`); one to four values, an optional `/` for the vertical radii, `px`/`em`/`%`, and the four longhands. A percentage resolves against the box's own size and CSS's side-scaling rule shrinks the arcs when two on a side overrun it (`swiftforge-layout/src/geometry.rs`). Background and border paint per corner, circular or elliptical (`page/tests/border_radii.rs::a_mixed_radius_rounds_only_the_corners_it_names`, `an_elliptical_radius_rounds_both_axes`, `a_mixed_radius_border_rings_only_its_rounded_corner`). `rem` and `calc()` lengths are not read; a background gradient, a shadow and a dashed border still take the largest corner radius. An `overflow` clip follows the four corners and their ellipses, and so does the clip that an `object-fit` image gets (`page/tests/border_radii.rs::an_overflow_clip_cuts_the_same_ellipse_as_the_box`); the shell's text overlay still clips to the largest radius |
-| `filter` | ⚠️ | `blur(<length>)` fades the edge of the box's own background colour, background gradient and border (`page/tests/filters.rs::a_blur_softens_the_edge_of_a_box`, `a_blur_softens_the_border_too`, `a_blur_softens_the_gradient_too`): each shape's edge is a linear ramp over the blur distance. Descendants and text keep sharp edges; `brightness()`, `grayscale()` and `opacity()` are parsed but ignored. No `backdrop-filter`, and an inset shadow is not blurred |
+| `filter` | ⚠️ | `blur(<length>)` fades the edge of the box's own background colour, background gradient and border (`page/tests/filters.rs::a_blur_softens_the_edge_of_a_box`, `a_blur_softens_the_border_too`, `a_blur_softens_the_gradient_too`): each shape's edge is a linear ramp over the blur distance. `brightness()`, `grayscale()` and `opacity()` remap every colour the box itself paints — fill, gradient stops, border, outline, shadows and text (`brightness_scales_every_colour_the_box_paints`, `grayscale_mixes_the_hue_out_of_the_box`, `filter_opacity_fades_the_box_but_leaves_the_page_under_it`). The filter is applied per painted shape, never to a descendant's box, and an image inside it is not filtered. `contrast()`, `saturate()`, `hue-rotate()` and the rest are not read. No `backdrop-filter`, and an inset shadow is not blurred |
 | `box-shadow` | ✅ | `layout/tests/box_shadow.rs::offsets_blur_spread_and_color_are_parsed`, `inset_layers_are_flagged_not_dropped`; `page/tests/box_shadow.rs::the_offsets_move_the_shadow`, `an_inset_spread_paints_a_ring_inside_the_box`; outer and `inset`, multiple layers |
 | `outline` (+ `outline-offset`, `outline-style/width/color`) | ✅ | `page/tests/outline.rs`; painted as a ring outside the border box |
 | `clip-path` | ⚠️ | Only `inset(50%)` (the `.sr-only` pattern) is recognised (`builder.rs`, `inline.rs`); `style_flags.rs::clip_path_inset_fifty_percent_hides_the_box`. No general shapes |
@@ -177,11 +178,12 @@ are the evidence for the row.
 
 ## Not supported
 
-`float`, transitions,
-`filter`/`backdrop-filter`, blend modes, masks,
-`grid-template-areas`, bidi and writing modes. An `@font-face` with a `data:`
-source loads; an `http(s)` font source is not fetched. The `::first-line`/`::first-letter`/`::selection`
-boxes are styled but not painted (see the selector table). A `@container` query
+`float`, transitions, `backdrop-filter`, blend modes, masks,
+subgrid, bidi and writing modes. An `@font-face` with a `data:` source loads as
+the page paints, and an `http(s)` source is fetched by a navigation before the
+first cascade (`page/tests/webfonts.rs::a_face_fetched_over_http_is_used_for_its_family`).
+The `::first-line`/`::first-letter`/`::selection`/`::marker` boxes are styled but
+not painted (see the selector table). A `@container` query
 still needs the layout stage to report container sizes (see the at-rules table).
 
 ## Reproducing

@@ -14,7 +14,7 @@ impl Session {
         let target = host
             .borrow_mut()
             .attach_target(command.width, command.height)?;
-        Ok(Session {
+        let mut session = Session {
             command,
             host,
             target,
@@ -45,12 +45,24 @@ impl Session {
             committed: None,
             referrer_policy: None,
             resource_handler: None,
+            resource_limiter: Some(std::sync::Arc::new(crate::resources::HostLimiter::new())),
+            resources: None,
             frame_loader: None,
             color_scheme: None,
             frame_depth: 0,
             ancestors: Vec::new(),
             service_workers: crate::service_workers::ServiceWorkers::default(),
-        })
+        };
+        // A controlled request is answered by the worker this renderer runs, so
+        // the browser sends it a fetch event and keeps pumping (ADR 0058, D6).
+        // Without a store nothing is intercepted, so a session with no worker
+        // costs nothing.
+        let host = session.host.clone();
+        let target = session.target;
+        session
+            .service_workers
+            .set_renderer_host(Rc::new(move |msg| host.borrow_mut().send(target, msg)));
+        Ok(session)
     }
 
     /// Load frame documents for cross-site `<iframe>`s through this callback,
@@ -322,6 +334,7 @@ impl Session {
             return;
         }
         self.drop_children();
+        self.cancel_resources();
         self.release_target();
     }
 

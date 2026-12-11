@@ -200,8 +200,7 @@ fn a_frame_header_policy_blocks_its_scripts() {
 /// refused stylesheet or image is never requested from the browser.
 #[test]
 fn a_frame_policy_blocks_its_subresource_requests() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
     use swiftforge_browser::ResourceReply;
 
     const FRAME_DOC: &str = "<html><head><link rel='stylesheet' href='/s.css'></head>\
@@ -211,10 +210,10 @@ fn a_frame_policy_blocks_its_subresource_requests() {
 
     let run = |refuse: bool| {
         let mut session = Session::spawn(command()).expect("spawn renderer");
-        let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let recorder = seen.clone();
         session.set_resource_handler(Box::new(move |req| {
-            recorder.borrow_mut().push(req.url.clone());
+            recorder.lock().unwrap().push(req.url.clone());
             Ok(ResourceReply::new("text/css", ""))
         }));
         session.set_frame_loader(Box::new(move |req: &swiftforge_browser::FrameRequest| {
@@ -254,7 +253,7 @@ fn a_frame_policy_blocks_its_subresource_requests() {
             .map(|(_, text)| text.clone())
             .collect::<Vec<_>>()
             .join("\n");
-        let requests = seen.borrow().clone();
+        let requests = seen.lock().unwrap().clone();
         (pixel, requests, console)
     };
 

@@ -258,6 +258,13 @@ impl Documents {
                     let console = renderer.fail_resource(request_id, &reason);
                     self.send(target, console)?;
                 }
+                // The browser offered this process's worker a request it
+                // controls. The wait for a subresource is already reading the
+                // pipe, so the event is answered here (ADR 0058, D6).
+                Some(Message::ServiceWorkerFetch { id, url, method }) => {
+                    let outcome = crate::service_worker::fetch_outcome(&url, &method);
+                    self.send(target, Message::ServiceWorkerFetchAnswer { id, outcome })?;
+                }
                 Some(Message::Shutdown) => {
                     self.link.defer(Message::Shutdown);
                     return Ok(());
@@ -273,6 +280,10 @@ impl Documents {
                     Message::Shutdown => {
                         self.link.defer(Message::Shutdown);
                         return Ok(());
+                    }
+                    Message::ServiceWorkerFetch { id, url, method } => {
+                        let outcome = crate::service_worker::fetch_outcome(&url, &method);
+                        self.send(target, Message::ServiceWorkerFetchAnswer { id, outcome })?;
                     }
                     other => self.link.defer(Message::ToTarget {
                         target: t,

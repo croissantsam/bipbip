@@ -265,9 +265,17 @@ pub struct LayoutBox {
     pub rotate_origin: (Origin, Origin),
     /// opacity (0..1), 1 = opaque.
     pub opacity: f32,
-    /// `filter: blur(<n>px)` on the box's own background, in px; 0 = sharp.
-    /// Descendants, the border and the text are not blurred yet.
-    pub filter_blur: f32,
+    /// `filter`: the blur and the colour functions the box's own paint takes.
+    pub filter: Filter,
+    /// `scroll-snap-type`: 0 = none, 1 = x, 2 = y, 3 = both. A non-zero axis
+    /// makes this scroll container stop on its children's snap points.
+    pub snap_axis: u8,
+    /// `scroll-snap-type` strictness: true = `mandatory` (always snap), false =
+    /// `proximity` (snap only when the offset is near a point).
+    pub snap_mandatory: bool,
+    /// `scroll-snap-align` of this box inside its scroll container: 0 = none,
+    /// 1 = start, 2 = center, 3 = end.
+    pub snap_align: u8,
     /// `overflow`: 0 = visible, 1 = hidden (paint is clipped to the padding box).
     pub overflow: u8,
     /// `column-count` this box asked for, or the count `column-width` implies;
@@ -367,8 +375,88 @@ impl LayoutBox {
             rotate: 0.0,
             rotate_origin: (Origin::Fraction(0.5), Origin::Fraction(0.5)),
             opacity: 1.0,
-            filter_blur: 0.0,
+            filter: Filter::NONE,
+            snap_axis: 0,
+            snap_mandatory: false,
+            snap_align: 0,
         }
+    }
+}
+
+/// The colour functions of one box's `filter`, applied to the paint the box
+/// itself emits: its background, gradient stops, shadows, border, outline and
+/// text. The functions are per-pixel colour maps, so remapping each painted
+/// colour gives the same pixels as filtering the box's flattened subtree would
+/// for `brightness()`, `grayscale()` and `opacity()`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Filter {
+    /// `blur(<n>px)`: each edge of the box's own shapes ramps over this
+    /// distance instead of stepping; 0 = sharp.
+    pub blur: f32,
+    /// `brightness(<n>)`: every colour channel is multiplied by this; 1 keeps
+    /// the authored colour.
+    pub brightness: f32,
+    /// `grayscale(<n>)`: 0 = the authored colour, 1 = fully grey.
+    pub grayscale: f32,
+    /// `opacity(<n>)`: the box's own paint is drawn at this alpha; 1 = opaque.
+    pub opacity: f32,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Filter::NONE
+    }
+}
+
+impl Filter {
+    /// No filter at all: the value every box starts with.
+    pub const NONE: Filter = Filter {
+        blur: 0.0,
+        brightness: 1.0,
+        grayscale: 0.0,
+        opacity: 1.0,
+    };
+
+    /// Whether the filter leaves every painted pixel as authored.
+    pub fn is_none(&self) -> bool {
+        self.blur <= 0.0 && !self.recolours() && self.opacity >= 1.0
+    }
+
+    /// Whether some function remaps a colour, so a painter may skip the work.
+    pub fn recolours(&self) -> bool {
+        self.brightness != 1.0 || self.grayscale > 0.0
+    }
+
+    /// The colour one painted shape takes: `brightness()` scales each channel,
+    /// then `grayscale()` mixes it towards its luminance.
+    pub fn colour(&self, (r, g, b): (u8, u8, u8)) -> (u8, u8, u8) {
+        let [r, g, b] = self.colour_f([r as f32, g as f32, b as f32]);
+        (
+            r.round().clamp(0.0, 255.0) as u8,
+            g.round().clamp(0.0, 255.0) as u8,
+            b.round().clamp(0.0, 255.0) as u8,
+        )
+    }
+
+    /// The same remap on a floating-point colour (a gradient stop).
+    pub fn colour_f(&self, c: [f32; 3]) -> [f32; 3] {
+        if !self.recolours() {
+            return c;
+        }
+        let scale = |v: f32| (v * self.brightness).clamp(0.0, 255.0);
+        let (r, g, b) = (scale(c[0]), scale(c[1]), scale(c[2]));
+        if self.grayscale <= 0.0 {
+            return [r, g, b];
+        }
+        // Rec. 709 luminance, the weights CSS's `grayscale()` filter uses.
+        let grey = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let mix = |v: f32| v + (grey - v) * self.grayscale;
+        [mix(r), mix(g), mix(b)]
+    }
+
+    /// The alpha one painted shape is drawn at.
+    pub fn alpha(&self, alpha: f32) -> f32 {
+        (alpha * self.opacity).clamp(0.0, 1.0)
     }
 }
 

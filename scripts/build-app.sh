@@ -5,6 +5,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# The Xcode target links rust/target/swiftforge/libswiftforge_ffi.a, and no
+# build phase rebuilds it. Without this call the app silently linked the last
+# engine someone built by hand, which is how a change could compile and never
+# reach the app. cargo is incremental, so an unchanged engine costs a check.
+echo "==> Building the engine first"
+"$ROOT/scripts/build-engine.sh"
+
 xcodebuild \
   -project macos/SwiftForge.xcodeproj \
   -scheme SwiftForge \

@@ -6,9 +6,14 @@
 //! wider than Helvetica, so a page measured with the wrong face gives a width
 //! that is clearly too small — the assertion is a ratio, not a round number.
 
+use std::collections::BTreeMap;
 use std::fs;
+use std::sync::Arc;
+use std::time::Duration;
 
-use swiftforge_page::{InteractivePage, Viewport};
+use swiftforge_net::{FetchError, FetchRequest, Fetcher, RedirectPolicy, Response};
+use swiftforge_page::load::{LoadJob, LoadStep};
+use swiftforge_page::{InteractivePage, NavigateOptions, Viewport};
 
 /// A TrueType face that ships with macOS and has noticeably wide glyphs.
 const FACE: &str = "/System/Library/Fonts/Supplemental/Arial Black.ttf";
@@ -89,6 +94,75 @@ fn a_face_from_a_data_url_is_used_for_its_family() {
     assert!(
         web_width > sys_width * 1.05,
         "the declared face is wide, so its run must be wider than Helvetica: {web_width} / {sys_width}"
+    );
+}
+
+/// A fetcher that answers from a table: the document, and the face it asks for.
+#[derive(Clone)]
+struct Routes(Arc<BTreeMap<String, Response>>);
+
+impl Fetcher for Routes {
+    fn fetch(&self, url: &str, policy: RedirectPolicy) -> Result<Response, FetchError> {
+        self.fetch_request(&FetchRequest::get(url).with_policy(policy))
+    }
+
+    fn fetch_request(&self, req: &FetchRequest) -> Result<Response, FetchError> {
+        self.0
+            .get(&req.url)
+            .cloned()
+            .ok_or_else(|| FetchError::Transport(format!("no route for {}", req.url)))
+    }
+}
+
+#[test]
+fn a_face_fetched_over_http_is_used_for_its_family() {
+    let bytes = fs::read(FACE).expect("a system TrueType face to serve over HTTP");
+    let html = "<html><head><style>\
+         @font-face { font-family: 'WebNet'; src: url(/face.ttf) format('truetype'); }\
+         .web { font-family: 'WebNet'; }\
+         .sys { font-family: Helvetica; }\
+         </style></head><body style='margin:0'>\
+         <div style='font-size:32px;white-space:nowrap'>\
+         <span class='web'>mmmmmmmmmm</span><span>|</span>\
+         <span class='sys'>mmmmmmmmmm</span><span>|</span>\
+         </div></body></html>";
+    let mut routes = BTreeMap::new();
+    routes.insert(
+        "http://site.test/".to_string(),
+        Response {
+            status: 200,
+            url: "http://site.test/".to_string(),
+            headers: vec![("content-type".to_string(), "text/html".to_string())],
+            body: html.as_bytes().to_vec(),
+        },
+    );
+    routes.insert(
+        "http://site.test/face.ttf".to_string(),
+        Response {
+            status: 200,
+            url: "http://site.test/face.ttf".to_string(),
+            headers: vec![("content-type".to_string(), "font/ttf".to_string())],
+            body: bytes,
+        },
+    );
+    let fetcher = Routes(Arc::new(routes));
+    let mut job = LoadJob::new(
+        &fetcher,
+        "http://site.test/",
+        Viewport {
+            width: 600.0,
+            height: 200.0,
+        },
+        NavigateOptions::default(),
+    );
+    let LoadStep::Done(page, report) = job.step(Duration::ZERO) else {
+        panic!("the load must finish in one step")
+    };
+    assert_eq!(report.fonts, 1, "the face file was fetched and bound");
+    let (web_width, _, _, sys_width) = run_positions(&page);
+    assert!(
+        web_width > sys_width * 1.05,
+        "the fetched face is the one the page is measured with: {web_width} / {sys_width}"
     );
 }
 

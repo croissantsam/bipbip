@@ -111,15 +111,23 @@ impl InteractivePage {
             let Some(node) = deepest_scroll_container(root, x, point_y) else {
                 return false;
             };
-            let Some(extent) = find_node(root, node).map(|b| b.scroll_extent()) else {
+            let Some(b) = find_node(root, node) else {
                 return false;
             };
-            (node, extent)
+            (node, b.scroll_extent(), snap_points(b))
         };
-        let (node, extent) = target;
+        let (node, extent, snap) = target;
         let (sx, sy) = self.scroll_offset(node);
-        let next_x = (sx + dx).clamp(0.0, extent.0);
-        let next_y = (sy + dy).clamp(0.0, extent.1);
+        let mut next_x = (sx + dx).clamp(0.0, extent.0);
+        let mut next_y = (sy + dy).clamp(0.0, extent.1);
+        // `scroll-snap-type`: an axis that snaps stops on the nearest snap
+        // point instead of wherever the wheel left it.
+        if snap.axis & 1 != 0 && !snap.x.is_empty() {
+            next_x = snap_to(next_x, &snap.x, extent.0, snap.mandatory, snap.range.0);
+        }
+        if snap.axis & 2 != 0 && !snap.y.is_empty() {
+            next_y = snap_to(next_y, &snap.y, extent.1, snap.mandatory, snap.range.1);
+        }
         if next_x == sx && next_y == sy {
             return false;
         }
@@ -214,6 +222,77 @@ fn deepest_scroll_container(b: &LayoutBox, x: f32, y: f32) -> Option<u32> {
     let pb = b.padding_rect();
     let inside = x >= pb.x && x <= pb.x + pb.width && y >= pb.y && y <= pb.y + pb.height;
     inside.then_some(b.node.0)
+}
+
+/// The snap points of one `scroll-snap-type` container, on each axis.
+struct SnapPoints {
+    /// 0 = none, 1 = x, 2 = y, 3 = both: the axes the container snaps on.
+    axis: u8,
+    /// `mandatory` (true) or `proximity` (false).
+    mandatory: bool,
+    /// How far a proximity snap may pull the offset, per axis, in px.
+    range: (f32, f32),
+    /// The offset each child's `scroll-snap-align` asks for, per axis.
+    x: Vec<f32>,
+    y: Vec<f32>,
+}
+
+/// The offsets a container's children stop it at, measured from the container's
+/// padding box: `start` puts the child's start edge on the container's, `end`
+/// its end edge, and `center` the two centres together. Only direct children
+/// count, which is what a row of cards or slides needs.
+fn snap_points(container: &LayoutBox) -> SnapPoints {
+    let pb = container.padding_rect();
+    let mut points = SnapPoints {
+        axis: container.snap_axis,
+        mandatory: container.snap_mandatory,
+        range: (pb.width / 3.0, pb.height / 3.0),
+        x: Vec::new(),
+        y: Vec::new(),
+    };
+    if points.axis == 0 {
+        return points;
+    }
+    for child in &container.children {
+        if child.hidden || child.snap_align == 0 {
+            continue;
+        }
+        let r = child.border_rect();
+        let align = |start: f32, size: f32, snapport: f32| -> f32 {
+            match child.snap_align {
+                1 => start,
+                2 => start - (snapport - size) / 2.0,
+                _ => start - (snapport - size),
+            }
+            .max(0.0)
+        };
+        if points.axis & 1 != 0 {
+            points.x.push(align(r.x - pb.x, r.width, pb.width));
+        }
+        if points.axis & 2 != 0 {
+            points.y.push(align(r.y - pb.y, r.height, pb.height));
+        }
+    }
+    points
+}
+
+/// The nearest snap point to `offset`, clamped to what the container can
+/// scroll to. A proximity container only snaps when `offset` is already within
+/// `range` of the point; a mandatory one always snaps.
+fn snap_to(offset: f32, points: &[f32], extent: f32, mandatory: bool, range: f32) -> f32 {
+    let nearest = points.iter().copied().min_by(|a, b| {
+        (a - offset)
+            .abs()
+            .partial_cmp(&(b - offset).abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let Some(nearest) = nearest else {
+        return offset;
+    };
+    if !mandatory && (nearest - offset).abs() > range {
+        return offset;
+    }
+    nearest.clamp(0.0, extent)
 }
 
 /// The box for a DOM node id, anywhere in the tree.

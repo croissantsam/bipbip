@@ -15,8 +15,10 @@ pub(crate) struct Metrics {
     pub color: (u8, u8, u8),
     pub background: Option<(u8, u8, u8, f32)>,
     pub background_gradients: Vec<swiftforge_css::Gradient>,
-    /// `filter: blur(<n>px)` on the box's own background; 0 = sharp.
-    pub filter_blur: f32,
+    /// `filter`: the blur and the colour functions the box's own paint takes.
+    pub filter: crate::Filter,
+    /// `scroll-snap-type` and `scroll-snap-align` of one box.
+    pub snap: Snap,
     pub edges: Edges,
     pub sizing: Sizing,
     pub item: Item,
@@ -117,6 +119,17 @@ pub(crate) struct Grid {
     pub row_gap: f32,
 }
 
+/// The snap properties of one box: whether it makes its scroll offsets stop on
+/// points, and whether it is itself one of those points.
+pub(crate) struct Snap {
+    /// `scroll-snap-type`: 0 = none, 1 = x, 2 = y, 3 = both.
+    pub axis: u8,
+    /// `mandatory` (true) or `proximity` (false).
+    pub mandatory: bool,
+    /// `scroll-snap-align`: 0 = none, 1 = start, 2 = center, 3 = end.
+    pub align: u8,
+}
+
 impl<'a> Builder<'a> {
     /// Resolve every scalar the style answers for `id`, at `avail_width`.
     pub(super) fn metrics(&self, id: NodeId, style: &ComputedStyle, avail_width: f32) -> Metrics {
@@ -135,7 +148,8 @@ impl<'a> Builder<'a> {
             color,
             background: self.background(id, style),
             background_gradients: resolve_gradients(style),
-            filter_blur: filter_blur(style, font_size),
+            filter: filter(style, font_size),
+            snap: snap(style),
             sizing: sizing(style, font_size, avail_width, &edges),
             item: item(style, font_size, avail_width),
             placement: placement(style, font_size, avail_width),
@@ -519,27 +533,90 @@ fn axis_position(token: &str, font_size: f32) -> crate::Origin {
     }
 }
 
-/// `filter: blur(<length>)`, the only filter function painted so far. A list is
-/// read for its largest blur; `brightness()`, `grayscale()` and the rest are
-/// ignored, so a box that asks for them paints as if it had only the blur.
-fn filter_blur(style: &ComputedStyle, font_size: f32) -> f32 {
+/// `filter: <function list>`: the blur, and the colour functions that remap
+/// every colour the box's own paint uses.
+///
+/// The list applies left to right in CSS; the paint stores one value per
+/// function family, so `brightness()` always runs before `grayscale()`. A
+/// function beyond this set (`contrast()`, `hue-rotate()`, …) is left out, so a
+/// box that asks for it paints as if it had not written it.
+fn filter(style: &ComputedStyle, font_size: f32) -> crate::Filter {
     let Some(text) = style_text(style, "filter") else {
-        return 0.0;
+        return crate::Filter::NONE;
     };
     let lower = text.to_ascii_lowercase();
-    let mut largest: f32 = 0.0;
+    let mut out = crate::Filter::NONE;
     let mut rest = lower.as_str();
-    while let Some(at) = rest.find("blur(") {
-        let after = &rest[at + 5..];
-        let Some(end) = after.find(')') else {
+    while let Some(open) = rest.find('(') {
+        let name = rest[..open]
+            .rsplit(|c: char| c.is_whitespace() || c == ',')
+            .next()
+            .unwrap_or("");
+        let Some(close) = rest[open..].find(')') else {
             break;
         };
-        if let Some(RadiusLength::Px(px)) = radius_length(after[..end].trim(), font_size) {
-            largest = largest.max(px);
+        let arg = rest[open + 1..open + close].trim();
+        match name {
+            "blur" => {
+                if let Some(RadiusLength::Px(px)) = radius_length(arg, font_size) {
+                    out.blur = out.blur.max(px);
+                }
+            }
+            // Repeated functions compose, as they do in CSS.
+            "brightness" => out.brightness *= filter_factor(arg),
+            "opacity" => out.opacity *= filter_factor(arg),
+            // Two `grayscale()` values cannot make a pixel more grey than either
+            // alone, so the largest wins.
+            "grayscale" => out.grayscale = out.grayscale.max(filter_factor(arg).clamp(0.0, 1.0)),
+            _ => {}
         }
-        rest = &after[end + 1..];
+        rest = &rest[open + close + 1..];
     }
-    largest.max(0.0)
+    out.blur = out.blur.max(0.0);
+    out
+}
+
+/// A `brightness()`/`opacity()`/`grayscale()` argument: a number, or a
+/// percentage where 100% is 1.
+fn filter_factor(arg: &str) -> f32 {
+    if let Some(percent) = arg.strip_suffix('%') {
+        return percent.trim().parse::<f32>().map(|n| n / 100.0).unwrap_or(1.0);
+    }
+    arg.parse::<f32>().unwrap_or(1.0)
+}
+
+/// `scroll-snap-type` on a container and `scroll-snap-align` on an item.
+fn snap(style: &ComputedStyle) -> Snap {
+    let mut snap = Snap {
+        axis: 0,
+        mandatory: false,
+        align: 0,
+    };
+    if let Some(text) = style_text(style, "scroll-snap-type") {
+        for token in text.split_whitespace() {
+            match token.to_ascii_lowercase().as_str() {
+                "x" | "inline" => snap.axis |= 1,
+                "y" | "block" => snap.axis |= 2,
+                "both" => snap.axis |= 3,
+                "mandatory" => snap.mandatory = true,
+                // `proximity`, and `none` which leaves the axis at 0.
+                _ => {}
+            }
+        }
+    }
+    if let Some(text) = style_text(style, "scroll-snap-align") {
+        // The first token names the block/inline axis rule; both axes take it.
+        let first = text.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+        snap.align = match first.as_str() {
+            "start" => 1,
+            "center" => 2,
+            "end" => 3,
+            other if other.ends_with("start") => 1,
+            other if other.ends_with("end") => 3,
+            _ => 0,
+        };
+    }
+    snap
 }
 
 /// The four corner radii an author asks for, before the box's size is known.

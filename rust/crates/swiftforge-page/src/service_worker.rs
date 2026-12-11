@@ -14,6 +14,20 @@ pub use swiftforge_webapi::service_worker::{
     ServiceWorkerHost, ServiceWorkerStore, WorkerRecord,
 };
 
+/// The document a service worker in this process answers for `url`, when one is
+/// running and controls it. The renderer answers a navigation's document query
+/// with this, so a reload can come from the worker (ADR 0058, D6).
+pub fn controlled_document(url: &str) -> Option<(String, Vec<u8>)> {
+    swiftforge_webapi::service_worker::controlled_document(url)
+}
+
+/// The answer a running worker gives a controlled request, for the browser that
+/// offered it before the network (ADR 0058, D6). `None` means the network
+/// answers.
+pub fn controlled_fetch(url: &str, method: &str) -> Option<Result<(u16, String, Vec<u8>), String>> {
+    swiftforge_webapi::service_worker::controlled_fetch(url, method)
+}
+
 /// Attach the host that owns this page's registrations.
 pub fn set_host(page: &InteractivePage, host: Rc<dyn ServiceWorkerHost>) {
     swiftforge_webapi::service_worker::set_host(&page.ctx.state, host);

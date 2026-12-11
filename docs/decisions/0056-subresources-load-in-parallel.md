@@ -1,6 +1,8 @@
 # 0056 — Subresources load in parallel, and the browser owns the pool
 
-Status: proposed (2026-12-11).
+Status: accepted (2026-12-11). Steps 1 and 3 of the "Order" section have
+landed (see "What landed" at the end); step 2, the browser-wide per-host
+ceiling and wire-level abort are still open.
 
 ## Context
 
@@ -259,3 +261,21 @@ Measured with `wc -l` on 2026-12-11:
   needs no IPC change; step 2 (renderer `fetch` off the interpreter) needs the
   pending map; step 3 (browser pool and the `Send` handler) is the one that
   changes the shell.
+
+## What landed (2026-12-11)
+
+- **Step 1, in process.** `swiftforge-page`'s load job fetches all of a
+  document's stylesheets as one batch and all of its classic scripts as one
+  batch, through `ResourceScheduler`, and applies them in document order. Tests:
+  `swiftforge-page/tests/subresources.rs::stylesheets_fetch_at_the_same_time_and_cascade_in_document_order`,
+  `a_later_classic_script_waits_for_an_earlier_one_that_arrived_last`.
+- **Step 3, the browser pool (partly).** `swiftforge-browser/src/resources.rs`
+  takes a `RequestResource` into a queue and answers it from four workers, so
+  the pump never runs the handler. The handler is now `Arc<dyn Fn + Send + Sync>`
+  rather than `Rc<RefCell<Box<dyn FnMut>>>`: a mutex around the closure would
+  serialise the workers, which is the thing this ADR removes. Test:
+  `swiftforge-renderer/tests/parallel_resources.rs::a_slow_subresource_does_not_hold_the_pump`.
+- **Not done.** Step 2 (a script `fetch` still blocks the interpreter), the
+  browser-wide six-per-host ceiling of D3 (each document's pool is independent),
+  and wire-level abort (D7). Each is named where it is missing in
+  `docs/standards/networking.md`.

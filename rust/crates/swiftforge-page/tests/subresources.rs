@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use swiftforge_net::{FetchError, FetchRequest, Fetcher, LoadGroup, RedirectPolicy, Response};
-use swiftforge_page::{navigate_with_options, NavigateOptions, Viewport};
+use swiftforge_page::{navigate, navigate_with_options, NavigateOptions, Viewport};
 
 fn viewport() -> Viewport {
     Viewport {
@@ -216,6 +216,169 @@ fn a_navigation_cancels_the_pending_loads() {
         fetcher.started() <= 4,
         "the scheduler issued no request beyond the four workers already on the wire, saw {}",
         fetcher.started()
+    );
+}
+
+/// A fetcher that holds stylesheet and script answers open, so a test can see
+/// whether they overlap, and answers from a table with a per-URL delay.
+#[derive(Clone)]
+struct Parallel {
+    routes: Arc<BTreeMap<String, Response>>,
+    delays: Arc<BTreeMap<String, Duration>>,
+    css_in_flight: Arc<AtomicUsize>,
+    css_peak: Arc<AtomicUsize>,
+    js_in_flight: Arc<AtomicUsize>,
+    js_peak: Arc<AtomicUsize>,
+}
+
+impl Parallel {
+    fn new() -> Self {
+        Parallel {
+            routes: Arc::default(),
+            delays: Arc::default(),
+            css_in_flight: Arc::default(),
+            css_peak: Arc::default(),
+            js_in_flight: Arc::default(),
+            js_peak: Arc::default(),
+        }
+    }
+
+    fn route(mut self, url: &str, content_type: &str, body: &str) -> Self {
+        let mut routes = (*self.routes).clone();
+        routes.insert(
+            url.to_string(),
+            Response {
+                status: 200,
+                url: url.to_string(),
+                headers: vec![("content-type".to_string(), content_type.to_string())],
+                body: body.as_bytes().to_vec(),
+            },
+        );
+        self.routes = Arc::new(routes);
+        self
+    }
+
+    fn delay(mut self, url: &str, ms: u64) -> Self {
+        let mut delays = (*self.delays).clone();
+        delays.insert(url.to_string(), Duration::from_millis(ms));
+        self.delays = Arc::new(delays);
+        self
+    }
+
+    fn css_peak(&self) -> usize {
+        self.css_peak.load(Ordering::SeqCst)
+    }
+
+    fn js_peak(&self) -> usize {
+        self.js_peak.load(Ordering::SeqCst)
+    }
+}
+
+impl Fetcher for Parallel {
+    fn fetch(&self, url: &str, policy: RedirectPolicy) -> Result<Response, FetchError> {
+        self.fetch_request(&FetchRequest::get(url).with_policy(policy))
+    }
+
+    fn fetch_request(&self, req: &FetchRequest) -> Result<Response, FetchError> {
+        let Some(response) = self.routes.get(&req.url).cloned() else {
+            return Err(FetchError::Transport(format!("no route for {}", req.url)));
+        };
+        let content_type = response.header("content-type").unwrap_or("").to_string();
+        let counter = if content_type.starts_with("text/css") {
+            Some((&self.css_in_flight, &self.css_peak))
+        } else if content_type.contains("javascript") {
+            Some((&self.js_in_flight, &self.js_peak))
+        } else {
+            None
+        };
+        if let Some((in_flight, peak)) = counter {
+            let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            let wait = self.delays.get(&req.url).copied().unwrap_or_default();
+            std::thread::sleep(wait);
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+        }
+        Ok(response)
+    }
+}
+
+fn pixel(pixels: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
+    let i = (y * width + x) * 4;
+    [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+}
+
+#[test]
+fn stylesheets_fetch_at_the_same_time_and_cascade_in_document_order() {
+    // The last stylesheet answers first and the first answers last: only a
+    // cascade applied in document order can end on the last sheet's colour.
+    let html = "<html><head>\
+        <link rel='stylesheet' href='http://a.test/1.css'>\
+        <link rel='stylesheet' href='http://b.test/2.css'>\
+        <link rel='stylesheet' href='http://c.test/3.css'>\
+        <link rel='stylesheet' href='http://d.test/4.css'>\
+        </head><body style='margin:0'></body></html>";
+    let fetcher = Parallel::new()
+        .route("http://site.test/", "text/html", html)
+        .route("http://a.test/1.css", "text/css", "body { background-color: #ff0000 }")
+        .route("http://b.test/2.css", "text/css", "body { background-color: #00ff00 }")
+        .route("http://c.test/3.css", "text/css", "body { background-color: #0000ff }")
+        .route("http://d.test/4.css", "text/css", "body { background-color: #00ffff }")
+        // Every answer is held open long enough for the four workers to be on
+        // the wire together; the last sheet still answers first.
+        .delay("http://a.test/1.css", 350)
+        .delay("http://b.test/2.css", 300)
+        .delay("http://c.test/3.css", 250)
+        .delay("http://d.test/4.css", 100);
+
+    let (page, report) = navigate(&fetcher, "http://site.test/", viewport()).expect("navigation");
+
+    assert_eq!(report.stylesheets, 4, "all four stylesheets loaded");
+    assert!(report.failed.is_empty(), "no failures: {:?}", report.failed);
+    assert_eq!(
+        fetcher.css_peak(),
+        4,
+        "four stylesheets to four hosts were on the wire at the same time"
+    );
+    let canvas = page.canvas().expect("canvas");
+    assert_eq!(
+        pixel(&canvas.pixels, canvas.width, 100, 100),
+        [0, 255, 255, 255],
+        "the last stylesheet in the document wins, not the last one to arrive"
+    );
+}
+
+#[test]
+fn a_later_classic_script_waits_for_an_earlier_one_that_arrived_last() {
+    let html = "<html><body style='margin:0'>\
+        <script src='http://a.test/first.js'></script>\
+        <script src='http://b.test/second.js'></script>\
+        </body></html>";
+    let fetcher = Parallel::new()
+        .route("http://site.test/", "text/html", html)
+        .route("http://a.test/first.js", "text/javascript", "window.order = ['first'];")
+        .route(
+            "http://b.test/second.js",
+            "text/javascript",
+            "window.order.push('second'); window.orderText = window.order.join(',');",
+        )
+        .delay("http://a.test/first.js", 200)
+        // Both answers are held open, so the two requests really are on the
+        // wire together; the first still lands last and still runs first.
+        .delay("http://b.test/second.js", 150);
+
+    let (mut page, report) = navigate(&fetcher, "http://site.test/", viewport()).expect("navigation");
+
+    assert_eq!(report.scripts, 2, "both scripts ran");
+    assert!(report.failed.is_empty(), "no failures: {:?}", report.failed);
+    assert_eq!(
+        fetcher.js_peak(),
+        2,
+        "the two scripts were on the wire at the same time"
+    );
+    assert_eq!(
+        page.eval_for_test("window.orderText"),
+        "first,second",
+        "the second script saw the first one's side effect"
     );
 }
 

@@ -35,7 +35,7 @@ mod download;
 pub use download::*;
 
 mod remote;
-use remote::RemotePage;
+pub use remote::RemotePage;
 
 /// Opaque engine handle.
 pub struct SFEngine {

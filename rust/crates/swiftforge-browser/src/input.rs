@@ -226,6 +226,22 @@ impl Session {
 
     /// Close every child renderer: its document is gone with this one.
 
+    /// The document a service worker in this tab's renderer answers for `url`,
+    /// when one does: a navigation served with no network (ADR 0058, D6).
+    ///
+    /// `None` means the worker has no answer — no running worker, a declined
+    /// event, or a renderer that did not reply — and the browser loads from the
+    /// network as usual.
+    pub fn service_worker_document(&mut self, url: &str) -> Option<(String, Vec<u8>)> {
+        match self.query(
+            QueryKind::ServiceWorkerDocument(url.to_string()),
+            Duration::from_secs(5),
+        ) {
+            Ok(QueryValue::Document { content_type, body }) => Some((content_type, body)),
+            _ => None,
+        }
+    }
+
     /// Ask the renderer a question and block until it answers. Frames that
     /// arrive meanwhile are kept, so a repaint-triggering query leaves the
     /// session with a fresh [`Self::frame`].

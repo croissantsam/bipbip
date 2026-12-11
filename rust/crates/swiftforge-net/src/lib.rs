@@ -13,9 +13,21 @@
 //!
 //! A `Content-Encoding: zstd` body is decoded by the engine (see
 //! [`encoding`]): ureq decodes gzip and brotli, and has no zstd feature. HTTP/3
-//! is an experiment behind the non-default `http3` feature: [`Http3Client`]
-//! speaks QUIC, and a request opts in with `FetchRequest::preferring_http3`.
-//! A request that does not opt in never opens a QUIC connection.
+//! is the default build's third transport (`http3`): [`Http3Client`] speaks
+//! QUIC. A request opts in with `FetchRequest::preferring_http3`, and an
+//! `Alt-Svc: h3` answer makes the next request to that authority try QUIC on
+//! its own (ADR 0064). A request for an authority that did neither never opens
+//! a QUIC connection.
+//!
+//! A proxy comes from the standard environment variables (`ALL_PROXY`,
+//! `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`) or from `UreqFetcher::with_proxy`.
+//! A proxied fetcher keeps every hop on HTTP/1.1, because the HTTP/2 and HTTP/3
+//! transports would dial the origin themselves (ADR 0062).
+//!
+//! Names are resolved by the platform lookup, or by [`DohResolver`] when a
+//! DoH endpoint is set (`UreqFetcher::with_doh`). The resolver sits in front of
+//! all three transports: the socket goes to the address it gives, and the
+//! `Host` header and the TLS name stay the origin's (ADR 0063).
 //!
 //! WebSocket (RFC 6455) is the third framing: [`WebSocket`] opens `ws://` or
 //! `wss://`, joins fragments, answers a ping and closes in order. It is a
@@ -27,6 +39,8 @@ pub mod charset;
 pub mod csp;
 mod cookies;
 mod broker;
+#[cfg(feature = "ureq")]
+pub mod doh;
 pub mod disk_cache;
 pub mod download;
 mod encoding;
@@ -70,5 +84,7 @@ pub use response::{Resource, Response};
 pub use scheduler::{LoadGroup, LoadOutcome, LoadReport, ResourceScheduler};
 pub use stream::{Event, EventStream};
 
+#[cfg(feature = "ureq")]
+pub use doh::DohResolver;
 #[cfg(feature = "ureq")]
 pub use fetcher_ureq::{StreamResponse, UreqFetcher};

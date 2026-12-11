@@ -10,7 +10,7 @@ mod layout_box;
 mod tree;
 
 pub use geometry::{Corner, Corners, RadiusLength, RadiusSpec, Rect};
-pub use layout_box::{BoxKind, LayoutBox, Origin, Shadow, TextPiece, TextRunSpec};
+pub use layout_box::{BoxKind, Filter, LayoutBox, Origin, Shadow, TextPiece, TextRunSpec};
 pub use tree::{background_color, layout_document, layout_document_in_viewport};
 
 /// The advance of `text` in one face, tracking included: the number layout

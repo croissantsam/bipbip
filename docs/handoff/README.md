@@ -629,3 +629,31 @@ dossier.
 Toujours absent, et écrit dans `parity.md` 3.6 : la piste audio d'un MP4 (pas de
 AAC/Opus, pas de sortie audio), le WebM, MSE, EME/DRM, `requestVideoFrameCallback`,
 et le décodage vidéo sur une cible autre que macOS (la crate refuse en le disant).
+
+## CSS visible : fonctions de `filter`, scroll snap, polices web `http(s)` (2026-12-11)
+
+Trois trous de la liste « CSS visible » sont fermés. Les quatre autres
+(`backdrop-filter`, transitions, `float`, sous-grille) restent ouverts et sont
+écrits dans `docs/standards/css.md`.
+
+- **`filter`** : `brightness()`, `grayscale()` et `opacity()` sont lus par
+  `metrics.rs` et portés par `LayoutBox::filter`, un `Filter` qui remplace
+  `filter_blur` (`blur`, `brightness`, `grayscale`, `opacity`). Le peintre
+  remappe chaque couleur que la boîte peint elle-même : fond, arrêts du
+  dégradé, bordure, `outline`, ombres, texte. Un descendant et une image ne
+  sont pas filtrés, `contrast()`/`saturate()`/`hue-rotate()` ne sont pas lus.
+- **Scroll snap** : `scroll-snap-type` sur un conteneur, `scroll-snap-align`
+  sur ses enfants directs ; l'offset s'arrête sur le point le plus proche
+  (`page/src/scroll.rs`). `mandatory` toujours, `proximity` à moins d'un tiers
+  de la taille du conteneur.
+- **Polices web `http(s)`** : une étape `Fonts` du job de chargement lit les
+  `@font-face` des feuilles et des `<style>`, récupère les `url()` par le
+  broker, et enregistre la police avant la première cascade. Le rapport de
+  navigation compte `fonts`.
+
+Tests : `swiftforge-page/tests/filters.rs` (6), `tests/scroll_snap.rs` (3),
+`tests/webfonts.rs` (3, dont la police récupérée en HTTP).
+
+Vérifié : `cargo test -p swiftforge-page --test filters --test scroll_snap
+--test webfonts` → 12 verts ; `cargo test -p swiftforge-css -p
+swiftforge-layout -p swiftforge-display` → vert.

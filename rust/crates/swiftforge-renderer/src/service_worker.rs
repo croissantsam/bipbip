@@ -7,12 +7,30 @@
 
 use std::cell::Cell;
 
-use swiftforge_ipc::{Message, RequestId, WorkerRegistration};
+use swiftforge_ipc::{FetchOutcome, Message, RequestId, WorkerRegistration};
 use swiftforge_origin::service_worker::WorkerState;
 use swiftforge_origin::Origin;
 use swiftforge_page::service_worker::{ServiceWorkerHost, WorkerRecord};
 
 use crate::link::Link;
+
+/// The answer this process's worker gives a request the browser offered it
+/// before the network (ADR 0058, D6).
+///
+/// Only a realm already running here can answer: a worker that never started
+/// answers `Fallback`, and the browser uses the network. `controlled_fetch`
+/// carries the engine's own view of whether a registration covers the URL.
+pub(crate) fn fetch_outcome(url: &str, method: &str) -> FetchOutcome {
+    match swiftforge_page::service_worker::controlled_fetch(url, method) {
+        Some(Ok((status, content_type, body))) => FetchOutcome::Response {
+            status,
+            content_type,
+            body,
+        },
+        Some(Err(reason)) => FetchOutcome::Failed(reason),
+        None => FetchOutcome::Fallback,
+    }
+}
 
 /// A request this page makes of the browser's registry.
 enum Ask {

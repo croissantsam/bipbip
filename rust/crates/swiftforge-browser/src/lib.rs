@@ -19,6 +19,7 @@ use std::io;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use swiftforge_ipc::{
@@ -149,8 +150,12 @@ const MAX_ISOLATED_DEPTH: usize = 3;
 
 /// The broker that answers a renderer's subresource requests, shared with the
 /// child renderers of its frames.
-type SharedResourceHandler =
-    Rc<RefCell<Box<dyn FnMut(&ResourceRequest) -> Result<ResourceReply, String>>>>;
+///
+/// `Send + Sync` because the pool calls it from its worker threads, several at
+/// once (ADR 0056, D2). A `Mutex` around it would serialize every request and
+/// buy no parallelism.
+pub(crate) type SharedResourceHandler =
+    Arc<dyn Fn(&ResourceRequest) -> Result<ResourceReply, String> + Send + Sync>;
 
 /// The browser's own document loader for frame documents: given the frame URL,
 /// return the final URL and the bytes. Frames have no tab to load them; without
@@ -561,6 +566,12 @@ pub struct Session {
     /// Answers `RequestResource`. Without one, requests fail and the page
     /// renders without its external resources.
     resource_handler: Option<SharedResourceHandler>,
+    /// The six-per-host ceiling this document shares with its frames and its
+    /// tab (ADR 0056, D3). Created with the session; a frame adopts the
+    /// parent's.
+    resource_limiter: Option<std::sync::Arc<resources::HostLimiter>>,
+    /// This document's workers and their finished answers (ADR 0056).
+    resources: Option<resources::ResourcePool>,
     /// Loads frame documents for isolated frames. Its presence is what makes
     /// the renderer isolate cross-site frames at all.
     frame_loader: Option<SharedFrameLoader>,
@@ -596,6 +607,7 @@ mod lifecycle;
 mod limits;
 mod load;
 mod pump;
+mod resources;
 
 
 impl Drop for Session {

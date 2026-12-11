@@ -91,6 +91,8 @@ The shell reads these at launch; without them nothing changes.
 | `SF_RENDERER=in-process` | Debug/test builds only: render in the shell process instead of spawning a renderer. A Release binary ignores it, and loads fail when no renderer starts. |
 | `SF_RENDERER_BIN=/path/to/swiftforge-renderer` | Where the renderer binary is found, before the bundle and the executable's directory. |
 | `SF_HOME=<url>` | The document a new tab opens instead of the built-in home page. |
+| `SF_DOH=https://dns.example/dns-query` | Resolve every name through this DNS over HTTPS endpoint. Off unless set; a value that is not a usable endpoint is logged and ignored. |
+| `SF_DOH_ROOT=<path>` | Trust this DER certificate for the DoH endpoint (a private resolver). |
 | `SF_DUMP=1` | After each frame, write `viewport`, `display_items`, `nodes`, `title` and the text runs to `/tmp/sf_dump.txt`. |
 | `SF_SMOKE=<path>` | Write what the surface shows after the first load (`overlay`, `nodes`, `message`) to that path, then quit. Used by `scripts/smoke-release.sh`. |
 

@@ -38,6 +38,9 @@ use crate::http2::HopResponse;
 pub struct Http3Client {
     endpoint: quinn::Endpoint,
     runtime: tokio::runtime::Runtime,
+    /// The name resolver, when a DoH endpoint is configured (ADR 0063).
+    #[cfg(feature = "ureq")]
+    doh: Option<crate::doh::DohResolver>,
 }
 
 impl Http3Client {
@@ -80,7 +83,23 @@ impl Http3Client {
             endpoint.set_default_client_config(client_config);
             endpoint
         };
-        Ok(Self { endpoint, runtime })
+        Ok(Self {
+            endpoint,
+            runtime,
+            #[cfg(feature = "ureq")]
+            doh: None,
+        })
+    }
+
+    /// The same client, with a name resolver in front of its dials.
+    #[cfg(feature = "ureq")]
+    pub(crate) fn with_parts(
+        extra_root: Option<Vec<u8>>,
+        doh: Option<crate::doh::DohResolver>,
+    ) -> Result<Self, FetchError> {
+        let mut client = Self::build(extra_root)?;
+        client.doh = doh;
+        Ok(client)
     }
 
     /// Send one request over HTTP/3.
@@ -109,6 +128,15 @@ impl Http3Client {
             None => parsed.path().to_string(),
         };
         let uri = format!("https://{host}:{port}{target}");
+        #[cfg(feature = "ureq")]
+        let addr = match &self.doh {
+            Some(resolver) => *resolver
+                .lookup(&host, port)?
+                .first()
+                .ok_or_else(|| FetchError::Transport(format!("{host} has no address")))?,
+            None => resolve(&host, port)?,
+        };
+        #[cfg(not(feature = "ureq"))]
         let addr = resolve(&host, port)?;
         let method = method.as_str();
         let endpoint = self.endpoint.clone();

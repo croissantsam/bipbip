@@ -18,6 +18,7 @@
 //! Identity headers (`Origin`, `Referer`) come from [`FetchRequest`]; the page
 //! can never set them.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -84,6 +85,23 @@ pub struct UreqFetcher {
     /// HTTP/3, used only by a request that asked for it (`prefer_http3`).
     #[cfg(feature = "http3")]
     http3: std::sync::Arc<crate::http3::Http3Client>,
+    /// The proxy every hop takes, if any. Kept so a setter can rebuild the
+    /// agent without losing the choice.
+    proxy: Option<ureq::Proxy>,
+    /// An extra root the caller trusts, kept for the same reason.
+    root_der: Option<Vec<u8>>,
+    /// The DoH resolver in front of every transport, when one is configured.
+    doh: Option<crate::doh::DohResolver>,
+    /// Authorities that announced HTTP/3 with `Alt-Svc`, and when that
+    /// announcement expires. Shared by clones, like the HSTS store: one
+    /// transport is the browser's session, so a discovery made on one page
+    /// holds for the next (ADR 0064).
+    alt_svc: std::sync::Arc<std::sync::Mutex<HashMap<String, Instant>>>,
+    /// Whether every hop leaves through a proxy (the standard proxy variables
+    /// or `with_proxy`). The HTTP/2 and HTTP/3 transports dial the origin
+    /// themselves, so a proxied fetcher keeps every hop on HTTP/1.1: a
+    /// connection the proxy never saw would leave the network unproxied.
+    proxied: bool,
 }
 
 /// One hop's answer when the transport read it whole.
@@ -98,8 +116,41 @@ struct WholeAnswer {
 
 impl UreqFetcher {
     /// Build a fetcher whose chains get 30 seconds in total.
+    ///
+    /// `SF_DOH` names a DoH endpoint (`https://…`) and makes every name go
+    /// through it. `SF_DOH_ROOT` names a DER certificate to trust for that
+    /// endpoint (a private resolver). A value that is not a usable endpoint is
+    /// logged and the fetcher keeps the platform lookup: a typo in the
+    /// environment must not leave the browser unable to open a page.
     pub fn new() -> Self {
-        Self::with_chain_timeout(CHAIN_TIMEOUT)
+        let fetcher = Self::with_chain_timeout(CHAIN_TIMEOUT);
+        let endpoint = match std::env::var("SF_DOH") {
+            Ok(value) if !value.trim().is_empty() => value.trim().to_string(),
+            _ => return fetcher,
+        };
+        let root = match std::env::var("SF_DOH_ROOT") {
+            Ok(path) if !path.trim().is_empty() => match std::fs::read(path.trim()) {
+                Ok(der) => Some(der),
+                Err(error) => {
+                    tracing::warn!(%error, "SF_DOH_ROOT unreadable; the platform roots are used");
+                    None
+                }
+            },
+            _ => None,
+        };
+        let configured = match root {
+            Some(der) => fetcher
+                .clone()
+                .with_doh_trusting_endpoint_root(&endpoint, der),
+            None => fetcher.clone().with_doh(&endpoint),
+        };
+        match configured {
+            Ok(configured) => configured,
+            Err(error) => {
+                tracing::warn!(%error, endpoint, "SF_DOH ignored");
+                fetcher
+            }
+        }
     }
 
     /// Build a fetcher whose whole chain gets `timeout`.
@@ -113,26 +164,113 @@ impl UreqFetcher {
     /// `Duration::MAX` asks for that, and taking the engine down is no answer
     /// to it.
     pub fn with_chain_timeout(timeout: Duration) -> Self {
-        let config = ureq::Agent::config_builder()
-            // Status codes are answers: keeping them out of the error path is
-            // what lets an error page (or a 401 carrying a form) be rendered
-            // instead of being replaced by an empty body.
-            .http_status_as_error(false)
-            // Redirects are followed here, not inside the client: this loop is
-            // the one that enforces the engine's policy, knows each hop's URL
-            // (the final one resolves relative URLs, and is where a cookie is
-            // stored) and can report the cookies the hops set.
-            .max_redirects(0)
-            .build();
-        UreqFetcher {
-            agent: config.new_agent(),
+        Self::build(timeout, None, None, None)
+            .expect("the default TLS roots build a client")
+    }
+
+    /// Build from the pieces a setter may change, so a setter rebuilds the
+    /// agent and the transports together and none keeps a stale choice.
+    fn build(
+        timeout: Duration,
+        proxy: Option<ureq::Proxy>,
+        root_der: Option<Vec<u8>>,
+        doh: Option<crate::doh::DohResolver>,
+    ) -> Result<Self, FetchError> {
+        let config = config_for(proxy.clone());
+        let proxied = config.proxy().is_some();
+        // With DoH, the HTTP/1.1 agent resolves through it: ureq hands the
+        // socket the resolver's address and keeps the URI's name for `Host`
+        // and TLS (ADR 0063).
+        let agent = match &doh {
+            Some(resolver) => ureq::Agent::with_parts(
+                config,
+                ureq::unversioned::transport::DefaultConnector::new(),
+                resolver.clone(),
+            ),
+            None => config.new_agent(),
+        };
+        Ok(UreqFetcher {
+            agent,
             chain_timeout: timeout,
+            proxy,
+            root_der: root_der.clone(),
+            doh: doh.clone(),
+            proxied,
+            alt_svc: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
             hsts: std::sync::Arc::new(std::sync::Mutex::new(crate::hsts::HstsStore::new())),
             #[cfg(feature = "http2")]
-            http2: std::sync::Arc::new(crate::http2::Http2Client::new()),
+            http2: std::sync::Arc::new(crate::http2::Http2Client::with_parts(
+                root_der.clone(),
+                doh.clone(),
+            )?),
             #[cfg(feature = "http3")]
-            http3: std::sync::Arc::new(crate::http3::Http3Client::new()),
-        }
+            http3: std::sync::Arc::new(crate::http3::Http3Client::with_parts(root_der, doh)?),
+        })
+    }
+
+    /// Rebuild from the current choices.
+    fn rebuilt(&self) -> Result<Self, FetchError> {
+        Self::build(
+            self.chain_timeout,
+            self.proxy.clone(),
+            self.root_der.clone(),
+            self.doh.clone(),
+        )
+    }
+
+    /// Send every hop through `proxy` (for example `http://127.0.0.1:8080`).
+    ///
+    /// Without this call the transport still reads the standard variables
+    /// (`ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY` for the hosts
+    /// that stay direct), so a shell that sets one gets the same behaviour.
+    /// This entry point is for a host or a test that owns the choice, and it
+    /// does not depend on process-wide environment state.
+    ///
+    /// A proxied fetcher keeps every hop on HTTP/1.1: the HTTP/2 and HTTP/3
+    /// transports open their own connection to the origin, which a proxy would
+    /// not carry.
+    pub fn with_proxy(mut self, url: &str) -> Result<Self, FetchError> {
+        let proxy = ureq::Proxy::new(url)
+            .map_err(|e| FetchError::Transport(format!("proxy {url}: {e}")))?;
+        self.proxy = Some(proxy);
+        self.rebuilt()
+    }
+
+    /// Whether every hop leaves through a proxy.
+    pub fn uses_proxy(&self) -> bool {
+        self.proxied
+    }
+
+    /// Resolve every name through the DoH endpoint `endpoint` (an `https://`
+    /// URL), in front of all three transports.
+    ///
+    /// The socket goes to the address the endpoint answers; the `Host` header
+    /// and the TLS name stay the origin's. A request to a name the endpoint
+    /// does not know fails instead of falling back to the platform lookup: a
+    /// silent fallback would put the name on the wire the caller asked to keep
+    /// off it.
+    pub fn with_doh(mut self, endpoint: &str) -> Result<Self, FetchError> {
+        self.doh = Some(crate::doh::DohResolver::new(endpoint)?);
+        self.rebuilt()
+    }
+
+    /// The same, also trusting `der` for the connection to the endpoint.
+    ///
+    /// Trust is replaced, not added: this is for a DoH endpoint the caller owns
+    /// (a private server, or a loopback test). The default path trusts the
+    /// platform roots.
+    pub fn with_doh_trusting_endpoint_root(
+        mut self,
+        endpoint: &str,
+        der: Vec<u8>,
+    ) -> Result<Self, FetchError> {
+        self.doh = Some(crate::doh::DohResolver::with_extra_root(endpoint, der)?);
+        self.rebuilt()
+    }
+
+    /// Whether names are resolved through a DoH endpoint.
+    pub fn uses_doh(&self) -> bool {
+        self.doh.is_some()
     }
 
     /// Open `url` and hand back its head with the body still arriving.
@@ -278,13 +416,21 @@ impl UreqFetcher {
             // A request with a body stays on the transports that can send one:
             // this HTTP/3 path asks a question, and dropping a body to answer it
             // over QUIC would be worse than a slower hop.
+            //
+            // A request that did not ask for HTTP/3 still tries it on an
+            // authority whose answer announced it with `Alt-Svc`: that is the
+            // standard way a site tells a browser QUIC is worth a try.
+            let announced_h3 = self.alt_svc_h3(&current);
             #[cfg(feature = "http3")]
-            if prefer_http3 && body.is_none() {
+            if !self.proxied && (prefer_http3 || announced_h3) && body.is_none() {
                 whole = self.http3_hop(&current, method, &hop_headers, remaining)?;
             }
             #[cfg(not(feature = "http3"))]
-            let _ = prefer_http3;
-            let whole = if whole.is_some() {
+            let _ = (prefer_http3, announced_h3);
+            // A proxied fetcher never takes the HTTP/2 path: that transport
+            // dials the origin itself, and the hop would leave the proxy's
+            // back. HTTP/1.1 is the one form every proxy carries.
+            let whole = if whole.is_some() || self.proxied {
                 whole
             } else {
                 self.whole_hop(&current, method, &hop_headers, body, remaining)?
@@ -366,6 +512,9 @@ impl UreqFetcher {
             // Any hop that answered over HTTPS with the header pins its host:
             // a redirect's answer counts as much as the document's.
             self.note_hsts(&current, &headers);
+            // The same for `Alt-Svc`: an HTTPS answer that names `h3` makes the
+            // next request to this authority try QUIC first.
+            self.note_alt_svc(&current, &headers);
 
             // A cookie belongs to the URL that answered, and any hop may answer
             // with one: read them here, before a redirect moves `current` on.
@@ -469,14 +618,8 @@ impl UreqFetcher {
     /// Trust is added, never relaxed: an unknown certificate still fails, and
     /// the ALPN list keeps offering `h2` before `http/1.1`.
     pub fn with_extra_root_der(mut self, der: Vec<u8>) -> Result<Self, FetchError> {
-        self.http2 = std::sync::Arc::new(crate::http2::Http2Client::with_extra_root_der(
-            der.clone(),
-        )?);
-        #[cfg(feature = "http3")]
-        {
-            self.http3 = std::sync::Arc::new(crate::http3::Http3Client::with_extra_root_der(der)?);
-        }
-        Ok(self)
+        self.root_der = Some(der);
+        self.rebuilt()
     }
 }
 
@@ -578,6 +721,81 @@ impl UreqFetcher {
         }
     }
 
+    /// Whether `url`'s authority announced HTTP/3 and the announcement is
+    /// still current.
+    fn alt_svc_h3(&self, url: &str) -> bool {
+        let Some(origin) = authority_of(url) else {
+            return false;
+        };
+        let deadline = self
+            .alt_svc
+            .lock()
+            .ok()
+            .and_then(|store| store.get(&origin).copied());
+        deadline.is_some_and(|at| Instant::now() < at)
+    }
+
+    /// Read a hop's `Alt-Svc` into the store.
+    ///
+    /// Only `h3` is understood, and only for the authority's own port: an
+    /// announcement that names another port (a QUIC-only front end) needs a
+    /// connection whose `:authority` differs from its address, which this
+    /// transport does not build yet. It is skipped, not guessed at.
+    fn note_alt_svc(&self, url: &str, headers: &[(String, String)]) {
+        if !url.to_ascii_lowercase().starts_with("https://") {
+            return;
+        }
+        let Ok(parsed) = url::Url::parse(url) else {
+            return;
+        };
+        let (Some(host), Some(port)) = (parsed.host_str(), parsed.port_or_known_default()) else {
+            return;
+        };
+        let Some(origin) = authority_of(url) else {
+            return;
+        };
+        for value in headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("alt-svc"))
+            .map(|(_, value)| value)
+        {
+            for entry in value.split(',') {
+                let Some((protocol, rest)) = entry.trim().split_once('=') else {
+                    continue;
+                };
+                if !protocol.trim().eq_ignore_ascii_case("h3") {
+                    continue;
+                }
+                let (authority, parameters) = match rest.split_once(';') {
+                    Some((authority, parameters)) => (authority, parameters),
+                    None => (rest, ""),
+                };
+                let Some((advertised_host, advertised_port)) =
+                    split_authority(authority.trim().trim_matches('"'))
+                else {
+                    continue;
+                };
+                let same_host = advertised_host
+                    .map(|advertised| advertised.eq_ignore_ascii_case(host))
+                    .unwrap_or(true);
+                if !same_host || advertised_port != port {
+                    continue;
+                }
+                let lifetime = parameters
+                    .split(';')
+                    .find_map(|parameter| parameter.trim().strip_prefix("ma="))
+                    .and_then(|seconds| seconds.trim().parse::<u64>().ok())
+                    .unwrap_or(86_400);
+                if lifetime == 0 {
+                    continue;
+                }
+                if let Ok(mut store) = self.alt_svc.lock() {
+                    store.insert(origin.clone(), Instant::now() + Duration::from_secs(lifetime));
+                }
+            }
+        }
+    }
+
     /// Whether `host` is pinned right now.
     pub fn hsts_pinned(&self, host: &str) -> bool {
         self.hsts
@@ -591,6 +809,49 @@ impl Default for UreqFetcher {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// `host:port` of `url`, lowercased, with the scheme's default port filled in.
+fn authority_of(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let port = parsed.port_or_known_default()?;
+    Some(format!("{host}:{port}"))
+}
+
+/// An `Alt-Svc` authority: `":443"` names the origin's host, `"host:443"`
+/// names both. Only a numeric port is understood.
+fn split_authority(value: &str) -> Option<(Option<&str>, u16)> {
+    let (host, port) = value.rsplit_once(':')?;
+    let port = port.parse::<u16>().ok()?;
+    let host = if host.is_empty() || host.starts_with('[') {
+        None
+    } else {
+        Some(host)
+    };
+    Some((host, port))
+}
+
+/// Build the ureq configuration for this fetcher.
+///
+/// `None` keeps whatever the environment chose: ureq reads `ALL_PROXY`,
+/// `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` when the configuration is
+/// default. An explicit proxy replaces that choice.
+fn config_for(proxy: Option<ureq::Proxy>) -> ureq::config::Config {
+    let mut builder = ureq::Agent::config_builder()
+        // Status codes are answers: keeping them out of the error path is what
+        // lets an error page (or a 401 carrying a form) be rendered instead of
+        // being replaced by an empty body.
+        .http_status_as_error(false)
+        // Redirects are followed here, not inside the client: this loop is the
+        // one that enforces the engine's policy, knows each hop's URL (the
+        // final one resolves relative URLs, and is where a cookie is stored)
+        // and can report the cookies the hops set.
+        .max_redirects(0);
+    if proxy.is_some() {
+        builder = builder.proxy(proxy);
+    }
+    builder.build()
 }
 
 impl Fetcher for UreqFetcher {

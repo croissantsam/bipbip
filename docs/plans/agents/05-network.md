@@ -19,7 +19,11 @@ the shell.
 | One kept connection per authority; a second request reuses it, and only `GET`/`HEAD`/`OPTIONS` are retried on a fresh connection | `http2.rs::two_requests_to_one_authority_share_a_connection` |
 | Downloads, range, SSE, HSTS | `tests/download.rs::a_download_writes_its_bytes_and_reports_progress`, `range.rs::a_range_request_answers_only_the_asked_bytes`, `sse.rs::an_event_stream_delivers_three_events_in_order`, `hsts.rs::a_plain_http_url_is_upgraded_after_the_header` |
 | `swiftforge-browser/src/lib.rs` split (2238 → 962 + six modules) | `cargo test -p swiftforge-browser` unchanged and green |
-| HTTP/3 over QUIC, off by default (`http3`) | `tests/http3.rs::a_request_over_http_3_is_answered_on_quic`, `a_request_that_asks_for_http_3_goes_over_quic` |
+| HTTP/3 over QUIC, in the default build (`http3`) | `tests/http3.rs::a_request_over_http_3_is_answered_on_quic`, `a_request_that_asks_for_http_3_goes_over_quic` |
+| A proxy from the environment or `with_proxy`; every hop stays on HTTP/1.1 when proxied | `tests/proxy.rs::a_request_goes_through_the_configured_proxy`, `a_proxy_url_that_is_not_a_proxy_is_refused` |
+| DNS over HTTPS in front of HTTP/1.1, HTTP/2 and HTTP/3, with `SF_DOH`/`SF_DOH_ROOT` | `tests/doh.rs::a_name_is_resolved_by_the_doh_endpoint_and_its_address_is_used`, `the_endpoint_comes_from_the_environment` |
+| A slow resource answered off the browser's pump loop (ADR 0056 step 3) | `swiftforge-renderer/tests/parallel_resources.rs::a_slow_subresource_does_not_hold_the_pump` |
+| `Alt-Svc: h3` makes the next request to that authority try QUIC (ADR 0064) | `tests/http3_altsvc.rs::an_alt_svc_answer_makes_the_next_request_use_http_3` |
 | WebSocket RFC 6455 over `ws`/`wss`, on by default (`websocket`) | `tests/websocket.rs::a_sent_message_comes_back_through_the_socket`, `a_ping_is_answered_with_a_pong`, `a_fragmented_message_is_joined`, `a_handshake_with_the_wrong_accept_key_is_refused`, `an_answer_that_is_not_101_is_refused`, `a_secure_socket_handshakes_over_tls` |
 
 The HTTP/2 dependencies are behind the `http2` default feature, licences written
@@ -37,7 +41,9 @@ beside them.
    pipeline, so agree the hand-off first.
    Test: `swiftforge-page/tests/subresources.rs::four_images_are_in_flight_at_once`.
 4. **`zstd`, TLS session resumption, ECH.** One test each, local server.
-5. **OCSP, client certificates, proxy, DoH** — each needs a decision record.
+5. **OCSP, client certificates** — each needs a decision record. Proxy is done
+   (`with_proxy`, standard variables) and DoH is done (ADR 0063), both in front
+   of every transport.
 6. **HTTP/3 (QUIC)** — done as a new transport, not a flag: `src/http3.rs`,
    off by default (`http3`), one request per connection with the body read
    whole.

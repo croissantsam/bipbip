@@ -60,8 +60,34 @@ worker global inside the fetch path.
    the broker (ADR 0058 D1/D2, the new `swiftforge-workers` crate); a worker host
    process    per origin that implements `FetchInterceptor` over the pipe (D6). The
    deadline is done: a silent worker loses the request at 5 s and the network
-   answers, without the browser ever waiting on it
-   Test: `service_worker.rs::a_cached_response_answers_the_fetch_with_the_network_off`.
+   answers, without the browser ever waiting on it.
+   **The page-side half is done (2026-12-11)**, inside `swiftforge-webapi`
+   (`src/service_worker/runtime.rs` and `event.rs`) instead of the planned
+   `swiftforge-workers` crate, because the realm is the same family as
+   `navigator.serviceWorker` and no second crate was needed for one realm: the
+   script runs on its own thread with the worker globals, `install` and
+   `activate` dispatch, and a page `fetch()` in the scope is answered by
+   `respondWith`, or goes to the network when the worker declines
+   (`tests/service_worker_script.rs::a_worker_script_runs_and_answers_the_fetch_with_respond_with`,
+   `a_cached_response_answers_the_fetch_with_the_network_off`,
+   `a_worker_that_does_not_answer_leaves_the_request_to_the_network`). Still to
+   Done too (2026-12-11): the worker outlives its document (one registration
+   per origin in the process; it starts on the first request it must answer, or
+   at activation when the page has a fetcher) and the renderer answers a
+   navigation's document query from the running worker
+   (`swiftforge-renderer/tests/service_worker_script.rs` drives the whole path
+   with the browser's network refusing every URL). The shell's load path asks the worker
+   before the network (`RemotePage::load_url`/`begin_load` →
+   `Session::service_worker_document`), so a reload works with no network
+   (`swiftforge-renderer/tests/service_worker_reload.rs::a_reload_is_answered_by_the_worker_with_the_network_off`).
+   The broker also decides for pipeline subresources: it offers every
+   `RequestResource` to the worker (`ServiceWorkerFetch`/`ServiceWorkerFetchAnswer`)
+   and the renderer answers from the running realm, so a script or an image
+   comes from the worker with the network off
+   (`swiftforge-renderer/tests/service_worker_subresource.rs`). Still to do:
+   move the worker to its own host process per origin (then the page's own
+   `fetch()` can go through the broker too), and share one Cache Storage
+   between the page and its worker.
 2. **Storage eviction policy**, and the persistent-storage permission (the
    permission path is stream 07's and now works for a renderer page).
 3. **`IndexedDB`** — the largest remaining store; a schema and a version model

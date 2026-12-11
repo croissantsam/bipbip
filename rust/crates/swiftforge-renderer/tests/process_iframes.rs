@@ -6,15 +6,14 @@ use process_support::*;
 
 #[test]
 fn an_iframe_document_is_fetched_through_the_browser_and_painted() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
     use swiftforge_browser::ResourceReply;
 
     let mut session = Session::spawn(command()).expect("spawn renderer");
-    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     let recorded = seen.clone();
     session.set_resource_handler(Box::new(move |request| {
-        recorded.borrow_mut().push(request.url.clone());
+        recorded.lock().unwrap().push(request.url.clone());
         if request.url.ends_with("/frame.html") {
             Ok(ResourceReply::new(
                 "text/html",
@@ -40,7 +39,7 @@ fn an_iframe_document_is_fetched_through_the_browser_and_painted() {
 
     // The frame document came from the browser: the renderer has no network of
     // its own, so this is the only way it could have been loaded.
-    let seen = seen.borrow().clone();
+    let seen = seen.lock().unwrap().clone();
     assert!(
         seen.iter().any(|url| url == "https://site.test/frame.html"),
         "the frame document was never requested from the browser: {seen:?}"

@@ -39,6 +39,9 @@ mod svg;
 
 use images::decode_canvas_source;
 
+/// The `url(…)` of an `@font-face` `src`; the load job fetches those files.
+pub(crate) use fonts::face_source;
+
 /// A classic `<script>` element in document order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageScript {

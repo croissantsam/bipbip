@@ -7,13 +7,16 @@
 //! over its pipe — so a registration outlives the document that made it. A page
 //! with no host is refused, because nothing could answer for the scope.
 //!
-//! Two limits are real and are not hidden:
+//! The script runs. When a registration activates, this process starts the
+//! worker's own realm on a thread (`service_worker/runtime.rs`): the script is
+//! fetched and run, `install` and `activate` dispatch, and a request the worker
+//! controls is offered to its `fetch` event before the network, so a
+//! `respondWith` answers it. The limits are named there: the worker is per
+//! document in this step, and `postMessage`, push and Background Sync are
+//! absent rather than no-ops.
 //!
-//! - No worker script is fetched or run yet. `register()` advances the
-//!   registration the way a browser does when its install has nothing to do —
-//!   Installing, then Activated as the next task — but there is no worker global
-//!   scope, so nothing can `respondWith` a fetch. `postMessage` is absent rather
-//!   than a no-op.
+//! One limit is about this module itself:
+//!
 //! - `controller` is computed when it is read (the document URL is not known
 //!   when the globals are installed), so two reads build two wrapper objects.
 //!   The state behind them is the host's, one per origin.
@@ -25,7 +28,9 @@ use swiftforge_origin::Origin;
 
 use crate::context::{resolve_against, WebState};
 
+mod event;
 mod host;
+pub(crate) mod runtime;
 pub use host::{
     clear_host, set_host, ServiceWorkerHost, ServiceWorkerStore, WorkerRecord,
 };
@@ -110,12 +115,44 @@ fn make_registration(
             // A host that cannot answer is not a removal that failed: the page
             // must see the failure, not `false`.
             match host.unregister(&origin) {
-                Ok(removed) => resolve(it, Value::Bool(removed)),
+                Ok(removed) => {
+                    // The realm goes with the registration: a later request
+                    // must not be answered by a worker that no longer exists.
+                    runtime::note_unregistered(&origin);
+                    resolve(it, Value::Bool(removed))
+                }
                 Err(why) => reject(it, why),
             }
         })))),
     );
     registration
+}
+
+/// The document a running worker answers for `url`, when one controls it.
+///
+/// The renderer asks this when the browser wants a navigation's bytes: a worker
+/// that cached its own document serves the reload with no network (ADR 0058,
+/// D6). A navigation never starts a worker, so `None` means the browser loads
+/// from the network as usual.
+pub fn controlled_document(url: &str) -> Option<(String, Vec<u8>)> {
+    runtime::document_for(url).map(|caught| (caught.content_type, caught.body))
+}
+
+/// The answer a running worker gives a controlled request, for a browser that
+/// offered it before the network (ADR 0058, D6).
+///
+/// `Some(Ok)` is `respondWith`'s response; `Some(Err)` is a handler that threw,
+/// and the request fails; `None` means no worker answered (no registration
+/// covers the URL, no realm runs, or the handler declined), and the browser
+/// uses the network as usual.
+pub fn controlled_fetch(url: &str, method: &str) -> Option<Result<(u16, String, Vec<u8>), String>> {
+    match runtime::fetch_for(url, method)? {
+        runtime::Answer::Responded(caught) => {
+            Some(Ok((caught.status, caught.content_type, caught.body)))
+        }
+        runtime::Answer::Failed(reason) => Some(Err(reason)),
+        runtime::Answer::Fallback | runtime::Answer::Timeout => None,
+    }
 }
 
 /// The registration this origin already has, for `getRegistration()`.
@@ -193,6 +230,24 @@ pub fn install(interp: &mut Interpreter, state: &Rc<WebState>, navigator: &Value
                             "ServiceWorker: the registration was not activated ({why})"
                         ));
                         return Ok(Value::Undefined);
+                    }
+                    // The registration is recorded in this process, so the
+                    // worker's realm can start on the first request it must
+                    // answer and outlive this document (ADR 0058, D1/D2/D6).
+                    runtime::note_registration(&script_for_task, &scope_for_task);
+                    // A page that has a fetcher (a renderer asks the browser)
+                    // runs the worker now, so its install can cache a document
+                    // before the reload that needs it. An in-process page with
+                    // no fetcher starts it on the first request it controls.
+                    if let Some(fetcher) = state_for_task.fetcher.borrow().clone() {
+                        let policy = crate::worker_fetch::FetchPolicy {
+                            origin: state_for_task.document_origin.borrow().clone(),
+                            connect: state_for_task.connect_policy.borrow().clone(),
+                            document_url: state_for_task.page_url.borrow().clone(),
+                            referrer: state_for_task.referrer_policy.borrow().unwrap_or_default(),
+                            file_root: state_for_task.mirror_root.borrow().clone(),
+                        };
+                        runtime::start_registered(&script_for_task, policy, fetcher);
                     }
                     let worker = worker_object(&script_for_task, &scope_for_task);
                     {

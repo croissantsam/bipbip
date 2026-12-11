@@ -11,11 +11,22 @@ use super::*;
 impl Session {
     /// Install the broker that answers subresource requests. Until then the
     /// renderer gets `ResourceFailed` and renders without them.
+    ///
+    /// The handler is called from this document's resource workers, several at
+    /// once (ADR 0056, D2), so it must be `Send + Sync`. The pump never calls
+    /// it: a slow answer holds a worker, never the tab.
     pub fn set_resource_handler(
         &mut self,
-        handler: Box<dyn FnMut(&ResourceRequest) -> Result<ResourceReply, String>>,
+        handler: Box<dyn Fn(&ResourceRequest) -> Result<ResourceReply, String> + Send + Sync>,
     ) {
-        self.resource_handler = Some(Rc::new(RefCell::new(handler)));
+        let handler: SharedResourceHandler = Arc::from(handler);
+        self.resource_handler = Some(handler.clone());
+        // The session keeps the limiter it was spawned with: a document that
+        // installs a handler here does not get a private six-per-host budget.
+        self.resources = Some(crate::resources::ResourcePool::new(
+            handler,
+            self.resource_limiter.clone(),
+        ));
     }
 
     /// Kill the renderer when a limit the browser owns has been crossed;

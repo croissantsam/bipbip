@@ -38,7 +38,10 @@ impl InteractivePage {
 }
 
 /// The first `url(…)` of a `src` descriptor, without its quotes.
-fn face_source(src: &str) -> Option<String> {
+///
+/// The load job reads the same descriptor to fetch an `http(s)` file, so this
+/// one rule serves both paths.
+pub(crate) fn face_source(src: &str) -> Option<String> {
     let start = src.to_ascii_lowercase().find("url(")? + 4;
     let rest = &src[start..];
     let end = rest.find(')')?;

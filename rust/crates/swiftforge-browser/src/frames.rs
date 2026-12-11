@@ -147,7 +147,7 @@ impl Session {
                 return None;
             }
         };
-        session.resource_handler = self.resource_handler.clone();
+        session.adopt_resource_handler(&self.resource_handler, self.resource_limiter.clone());
         session.frame_loader = self.frame_loader.clone();
         session.color_scheme = self.color_scheme;
         session.frame_depth = self.frame_depth + 1;

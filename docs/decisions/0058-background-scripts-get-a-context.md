@@ -54,7 +54,55 @@ because a message needs a process to carry it. `swiftforge-browser/src/lib.rs` g
 renderer process) and its service worker state to `service_workers.rs` on the
 same day.
 
-D1 to D4 and the rest of D6 to D7 stay as written and are not started.
+D1 to D4 and the rest of D6 to D7 stay as written and are not started, except
+for the page-side half of D1/D2/D6 below.
+
+**D1/D2/D6, page side (2026-12-11).** The worker global scope exists and its
+script runs (`swiftforge-webapi/src/service_worker/runtime.rs`): when a
+registration activates, the page starts a realm on a thread of its own, which
+fetches the script with the document's own policy (`worker_fetch.rs`), runs it
+with `self`, `addEventListener`, `skipWaiting`, `clients`, `fetch`, `caches`,
+`console` and `location` — and no `document` or `window` — dispatches `install`
+and `activate`, and answers one `fetch` event at a time
+(`service_worker/event.rs`). A page `fetch()` inside the scope is offered to the
+worker before the network; `respondWith` answers it, and an unanswered event
+leaves the request to the network. Tests:
+`swiftforge-webapi/tests/service_worker_script.rs::a_worker_script_runs_and_answers_the_fetch_with_respond_with`,
+`a_cached_response_answers_the_fetch_with_the_network_off`,
+`a_worker_that_does_not_answer_leaves_the_request_to_the_network`.
+**The worker outlives its document (2026-12-11).** The registration is recorded
+per origin in the process (`runtime::note_registration`), and the realm starts
+on the first request it must answer — or at activation when the page has a
+fetcher, so `install` can cache what a reload needs. A later document of the same
+origin finds the same worker: `swiftforge-webapi/tests/service_worker_script.rs::a_worker_outlives_the_document_that_registered_it`,
+and in a real renderer process
+`swiftforge-renderer/tests/service_worker_script.rs::a_renderer_page_registers_a_worker_and_its_fetch_is_answered_with_the_network_off`
+(reload, the browser's network refusing every URL, the worker's answer reaching
+the page). **A navigation can ask the worker for its own document**:
+`QueryKind::ServiceWorkerDocument` / `QueryValue::Document`,
+`Session::service_worker_document`, and the renderer answers it from the worker
+already running in that process (`runtime::document_for`). The shell's load path
+asks it before the network: `RemotePage::load_url` and `begin_load` check the
+browser's registry (`store.controller_for`) and then ask
+`Session::service_worker_document`, so a reload is served with no network at all
+(`swiftforge-renderer/tests/service_worker_reload.rs::a_reload_is_answered_by_the_worker_with_the_network_off`,
+the loopback server stopped before the reload).
+
+**The broker decides for every request it sees (2026-12-11).** D6's seam was
+wired to the renderer: `ServiceWorkers::begin_fetch` asks the process that runs
+the realm with `ServiceWorkerFetch`, and the renderer answers from that realm
+(`ServiceWorkerFetchAnswer`). A subresource the load pipeline requests is
+therefore offered to its worker before the network, and only a worker that
+declines, stalls or dies lets the request through; a worker's own script is
+fetched by the browser and never offered to the worker (`service-workers mode:
+none`). The page's own `fetch()` keeps its in-process interception, which is
+the one path the broker never sees. Test:
+`swiftforge-renderer/tests/service_worker_subresource.rs::a_subresource_is_answered_by_the_worker_with_the_network_off`.
+
+What this does not do: the worker lives in the document's process rather than in
+a host process of its own (D2); the page's own `fetch()` is still decided in the
+page's process rather than by the broker; the worker's Cache Storage is its
+thread's store; and `postMessage`, push and Background Sync are absent.
 
 ## Context
 

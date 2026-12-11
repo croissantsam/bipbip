@@ -125,15 +125,14 @@ fn text_runs_reach_the_browser() {
 
 #[test]
 fn subresources_come_from_the_browser() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
     use swiftforge_browser::ResourceReply;
 
     let mut session = Session::spawn(command()).expect("spawn renderer");
-    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     let recorded = seen.clone();
     session.set_resource_handler(Box::new(move |request| {
-        recorded.borrow_mut().push(request.url.clone());
+        recorded.lock().unwrap().push(request.url.clone());
         if request.url.ends_with("/style.css") {
             Ok(ResourceReply::new(
                 "text/css",
@@ -168,7 +167,7 @@ fn subresources_come_from_the_browser() {
         "the browser's stylesheet should paint the page green, got {green} px"
     );
 
-    let seen = seen.borrow();
+    let seen = seen.lock().unwrap();
     assert!(
         seen.iter().any(|u| u == "https://site.test/style.css"),
         "the renderer never asked for the stylesheet: {seen:?}"

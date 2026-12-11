@@ -78,8 +78,8 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
                 dy: shadow.dy,
                 blur: shadow.blur,
                 spread: shadow.spread,
-                color: (shadow.color.0, shadow.color.1, shadow.color.2),
-                opacity: b.opacity * shadow.color.3,
+                color: b.filter.colour((shadow.color.0, shadow.color.1, shadow.color.2)),
+                opacity: b.filter.alpha(b.opacity * shadow.color.3),
                 inset: false,
             });
         }
@@ -93,10 +93,10 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
         };
         self.push(Paint::FillRect {
             rect: to_rect(b.border_rect()),
-            color: (r, g, bl),
+            color: b.filter.colour((r, g, bl)),
             corners: b.border_corners,
-            blur: b.filter_blur,
-            opacity: b.opacity * alpha,
+            blur: b.filter.blur,
+            opacity: b.filter.alpha(b.opacity * alpha),
         });
     }
 
@@ -108,11 +108,28 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
             return;
         }
         for gradient in b.background_gradients.iter().rev() {
+            let mut gradient = gradient.clone();
+            // `filter` remaps the stop colours, not the ramp between them: the
+            // functions are per-pixel, so remapped stops interpolate to the same
+            // pixels as filtering the finished gradient.
+            if b.filter.recolours() {
+                for stop in &mut gradient.stops {
+                    let c = b.filter.colour_f([stop.color[0], stop.color[1], stop.color[2]]);
+                    stop.color[0] = c[0];
+                    stop.color[1] = c[1];
+                    stop.color[2] = c[2];
+                }
+            }
+            if b.filter.opacity < 1.0 {
+                for stop in &mut gradient.stops {
+                    stop.color[3] *= b.filter.opacity;
+                }
+            }
             self.push(Paint::Gradient {
                 rect: to_rect(b.border_rect()),
-                gradient: gradient.clone(),
+                gradient,
                 corners: b.border_corners,
-                blur: b.filter_blur,
+                blur: b.filter.blur,
                 opacity: b.opacity,
             });
         }
@@ -134,8 +151,8 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
                 dy: shadow.dy,
                 blur: shadow.blur,
                 spread: shadow.spread,
-                color: (shadow.color.0, shadow.color.1, shadow.color.2),
-                opacity: b.opacity * shadow.color.3,
+                color: b.filter.colour((shadow.color.0, shadow.color.1, shadow.color.2)),
+                opacity: b.filter.alpha(b.opacity * shadow.color.3),
                 inset: true,
             });
         }
@@ -154,12 +171,18 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
         }
         // A side that does not paint carries no color; a transparent one is the
         // harmless stand-in for it.
-        let colors = b.border_colors.map(|color| color.unwrap_or((0, 0, 0, 0.0)));
+        let colors = b.border_colors.map(|color| match color {
+            Some((r, g, bl, alpha)) => {
+                let (r, g, bl) = b.filter.colour((r, g, bl));
+                (r, g, bl, b.filter.alpha(alpha))
+            }
+            None => (0, 0, 0, 0.0),
+        });
         self.push(Paint::BorderRect {
             rect: to_rect(b.border_rect()),
             colors,
             corners: b.border_corners,
-            blur: b.filter_blur,
+            blur: b.filter.blur,
             top: bw.top,
             right: bw.right,
             bottom: bw.bottom,
@@ -189,6 +212,8 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
         // the band's inner edge exactly `offset` px outside it: the offset is
         // the gap between the border and the ring. A negative offset moves the
         // gap inside the border box, which is where the ring paints then.
+        let (r, g, bl) = b.filter.colour((r, g, bl));
+        let alpha = b.filter.alpha(alpha);
         let d = b.outline_offset + w;
         // A large negative offset could shrink the rect past zero and invert
         // it; clamping per axis stops at zero width/height instead, so the
@@ -212,7 +237,7 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
                 width: br.width + grow_x * 2.0,
                 height: br.height + grow_y * 2.0,
             },
-            colors: [(r, g, bl, alpha); 4],
+            colors: [(r, g, bl, b.filter.alpha(alpha)); 4],
             corners: ring_corners,
             blur: 0.0,
             top: w,
@@ -274,7 +299,7 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
             baseline_y: baseline,
             font_size: b.font_size,
             font: b.font.clone(),
-            color: b.color,
+            color: b.filter.colour(b.color),
             text: text.to_string(),
             letter_spacing: b.letter_spacing,
             word_spacing: b.word_spacing,
@@ -294,7 +319,7 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
                 baseline_y: baseline,
                 font_size: piece.font_size,
                 font: piece.font.clone(),
-                color: piece.color,
+                color: b.filter.colour(piece.color),
                 text: text.to_string(),
                 letter_spacing: piece.letter_spacing,
                 word_spacing: piece.word_spacing,
@@ -315,7 +340,7 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
             baseline_y: baseline,
             font_size,
             font,
-            color,
+            color: b.filter.colour(color),
             text: "…".to_string(),
             letter_spacing: 0.0,
             word_spacing: 0.0,
@@ -334,10 +359,10 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
                 width: uw,
                 height: 1.0,
             },
-            color: b.color,
+            color: b.filter.colour(b.color),
             corners: Corners::default(),
             blur: 0.0,
-            opacity: b.opacity,
+            opacity: b.filter.alpha(b.opacity),
         });
     }
 

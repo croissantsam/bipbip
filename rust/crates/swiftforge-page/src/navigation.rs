@@ -28,6 +28,8 @@ pub struct NavigationReport {
     pub stylesheets: usize,
     pub scripts: usize,
     pub images: usize,
+    /// `@font-face` files fetched over `http(s)` and bound to their family.
+    pub fonts: usize,
     /// Requests the navigation's group cancelled. A cancellation is not a
     /// failure: nothing went wrong, the navigation stopped wanting them.
     pub cancelled: usize,

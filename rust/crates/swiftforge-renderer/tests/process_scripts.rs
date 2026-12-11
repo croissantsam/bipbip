@@ -6,15 +6,14 @@ use process_support::*;
 
 #[test]
 fn scripts_run_in_the_renderer() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
     use swiftforge_browser::{ResourceReply, SessionQuery, SessionValue};
 
     let mut session = Session::spawn(command()).expect("spawn renderer");
-    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     let recorded = seen.clone();
     session.set_resource_handler(Box::new(move |request| {
-        recorded.borrow_mut().push(request.url.clone());
+        recorded.lock().unwrap().push(request.url.clone());
         if request.url.ends_with("/app.js") {
             Ok(ResourceReply::new(
                 "text/javascript",
@@ -37,9 +36,9 @@ fn scripts_run_in_the_renderer() {
 
     let frame = wait_for_frame(&mut session);
     assert!(
-        seen.borrow().iter().any(|u| u == "https://site.test/app.js"),
+        seen.lock().unwrap().iter().any(|u| u == "https://site.test/app.js"),
         "the renderer never asked for the external script: {:?}",
-        seen.borrow()
+        seen.lock().unwrap()
     );
     assert_eq!(
         session
@@ -61,16 +60,16 @@ fn scripts_run_in_the_renderer() {
 
 #[test]
 fn script_fetch_goes_through_the_browser() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
     use swiftforge_browser::{ResourceReply, SessionQuery, SessionValue};
 
     let mut session = Session::spawn(command()).expect("spawn renderer");
-    let seen: Rc<RefCell<Vec<(String, String)>>> = Rc::default();
+    let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
     let recorded = seen.clone();
     session.set_resource_handler(Box::new(move |request| {
         recorded
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .push((request.url.clone(), format!("{:?}", request.kind)));
         if request.url.ends_with("/data.txt") {
             Ok(ResourceReply::new(
@@ -94,7 +93,7 @@ fn script_fetch_goes_through_the_browser() {
         .expect("load");
     wait_for_frame(&mut session);
 
-    let seen = seen.borrow();
+    let seen = seen.lock().unwrap();
     assert!(
         seen.iter().any(|(url, kind)| url == "https://site.test/data.txt" && kind != "Document"),
         "the renderer never asked the browser for /data.txt: {seen:?}"
@@ -119,15 +118,14 @@ fn script_fetch_goes_through_the_browser() {
 
 #[test]
 fn module_scripts_load_through_the_browser() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
     use swiftforge_browser::{ResourceReply, SessionQuery, SessionValue};
 
     let mut session = Session::spawn(command()).expect("spawn renderer");
-    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     let recorded = seen.clone();
     session.set_resource_handler(Box::new(move |request| {
-        recorded.borrow_mut().push(request.url.clone());
+        recorded.lock().unwrap().push(request.url.clone());
         if request.url.ends_with("/app.mjs") {
             Ok(ResourceReply::new(
                 "text/javascript",
@@ -152,7 +150,7 @@ fn module_scripts_load_through_the_browser() {
         .expect("load");
     wait_for_frame(&mut session);
 
-    let seen = seen.borrow().clone();
+    let seen = seen.lock().unwrap().clone();
     assert!(
         seen.iter().any(|u| u == "https://site.test/app.mjs"),
         "the entry module was never requested: {seen:?}"

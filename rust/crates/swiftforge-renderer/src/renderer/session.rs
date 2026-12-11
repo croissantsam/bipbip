@@ -149,6 +149,13 @@ impl Renderer {
                 }
                 Vec::new()
             }
+            // A request the browser offered the worker this process runs, before
+            // the network (ADR 0058, D6). The answer is what the page would have
+            // received from `respondWith`.
+            Message::ServiceWorkerFetch { id, url, method } => vec![Message::ServiceWorkerFetchAnswer {
+                id: *id,
+                outcome: crate::service_worker::fetch_outcome(url, method),
+            }],
             Message::PermissionAnswer {
                 request_id,
                 granted,
@@ -261,6 +268,19 @@ impl Renderer {
             return (Err("no document loaded".into()), false);
         };
         match kind {
+            // A navigation's document, answered by the worker this process
+            // already runs: the browser asks while this target still holds the
+            // previous document, and a worker with no answer means the browser
+            // loads from the network.
+            QueryKind::ServiceWorkerDocument(url) => {
+                match swiftforge_page::service_worker::controlled_document(url) {
+                    Some((content_type, body)) => (
+                        Ok(QueryValue::Document { content_type, body }),
+                        false,
+                    ),
+                    None => (Err("no service worker answer".to_string()), false),
+                }
+            }
             QueryKind::Eval(src) => match page.run_script(src) {
                 Ok(_) => (Ok(QueryValue::Null), true),
                 Err(e) => (Err(e), false),

@@ -8,13 +8,14 @@ use process_support::*;
 fn a_cross_site_frame_runs_in_its_own_process_and_is_composited() {
     use std::cell::RefCell;
     use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
     use swiftforge_browser::ResourceReply;
 
     let mut session = Session::spawn(command()).expect("spawn renderer");
-    let parent_requests: Rc<RefCell<Vec<String>>> = Rc::default();
+    let parent_requests: Arc<Mutex<Vec<String>>> = Arc::default();
     let seen = parent_requests.clone();
     session.set_resource_handler(Box::new(move |request| {
-        seen.borrow_mut().push(request.url.clone());
+        seen.lock().unwrap().push(request.url.clone());
         Err(format!("no route for {}", request.url))
     }));
     let frame_loads: Rc<RefCell<Vec<String>>> = Rc::default();
@@ -39,11 +40,12 @@ fn a_cross_site_frame_runs_in_its_own_process_and_is_composited() {
     // the document's process at all.
     assert!(
         !parent_requests
-            .borrow()
+            .lock()
+            .unwrap()
             .iter()
             .any(|url| url.contains("frame.test")),
         "the parent renderer fetched the isolated frame: {:?}",
-        parent_requests.borrow()
+        parent_requests.lock().unwrap()
     );
     assert_eq!(
         frame_loads.borrow().as_slice(),

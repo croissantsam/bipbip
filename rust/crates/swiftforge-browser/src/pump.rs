@@ -25,6 +25,9 @@ impl Session {
             // A worker's answer, or its deadline, is a message on its way to
             // the renderer: never a reason to wait (ADR 0058, D6).
             self.pump_service_worker_fetches()?;
+            // Finished subresources go out here, on the pump's thread: a
+            // worker never writes on the renderer's pipe (ADR 0056, D2).
+            self.pump_resources()?;
             // A child frame can change the composited result without the parent
             // renderer sending anything.
             self.pump_children();
@@ -36,6 +39,8 @@ impl Session {
             match self.next_message() {
                 Ok(Some(msg)) => {
                     self.handle(msg)?;
+                    // A request handled above may already have an answer.
+                    self.pump_resources()?;
                     self.pump_children();
                     // Only pixels count: a freshly handled `FrameState` must not
                     // hand back the frame the caller already has.
@@ -194,24 +199,23 @@ impl Session {
     /// Answer a request from the network, through the resource handler.
     ///
     /// Used when no worker controls the request, when the worker declined, and
-    /// when it missed its deadline (ADR 0058, D6).
+    /// when it missed its deadline (ADR 0058, D6). The request goes to a worker
+    /// and this returns at once; [`Self::pump_resources`] sends the answer
+    /// (ADR 0056, D2).
     pub(crate) fn answer_from_network(
         &mut self,
         request_id: u64,
         request: &ResourceRequest,
     ) -> Result<(), SessionError> {
-        let answer = match &self.resource_handler {
-            Some(handler) => (handler.borrow_mut())(request),
-            None => Err("no resource handler".to_string()),
-        };
-        match answer {
-            Ok(reply) => self.send(Message::ResourceReady {
+        match self.resources.as_mut() {
+            Some(pool) => {
+                pool.enqueue(request_id, request.clone());
+                Ok(())
+            }
+            None => self.send(Message::ResourceFailed {
                 request_id,
-                status: 200,
-                content_type: reply.content_type,
-                body: reply.body,
+                reason: "no resource handler".to_string(),
             }),
-            Err(reason) => self.send(Message::ResourceFailed { request_id, reason }),
         }
     }
 

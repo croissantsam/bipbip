@@ -972,6 +972,9 @@ pub(crate) fn make_text_box(
         rotate: 0.0,
         rotate_origin: (Origin::Fraction(0.5), Origin::Fraction(0.5)),
         opacity: 1.0,
-        filter_blur: 0.0,
+        filter: Default::default(),
+        snap_axis: 0,
+        snap_mandatory: false,
+        snap_align: 0,
     }
 }

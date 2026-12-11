@@ -25,6 +25,11 @@ Do not touch: `swiftforge-css`, `swiftforge-layout`, `swiftforge-js`,
 | WebGL 1 varyings, interpolated across the triangle | `swiftforge-webapi/tests/webgl_shading.rs::a_varying_is_interpolated_between_the_vertices` |
 | WebGL 1 RGBA textures: `texImage2D` from a typed array or a source, nearest and linear filtering, repeat and clamp | `webgl_shading.rs::a_texture_reaches_the_fragment_shader`, `a_texture_source_is_read_from_an_image_data` |
 | WebGL 1 depth: `DEPTH_TEST`, `depthFunc`, `depthMask`, `clear(DEPTH_BUFFER_BIT)` | `webgl_shading.rs::a_nearer_triangle_wins_the_depth_test`, `clearing_the_depth_buffer_lets_the_far_triangle_paint_again` |
+| WebGL 1 mipmaps: `texImage2D` at a level above zero, `generateMipmap`, the four `*_MIPMAP_*` min filters, and the level one pixel's footprint picks | `swiftforge-webapi/tests/webgl_raster.rs::a_mipmap_chain_averages_the_texels_so_a_minified_texture_is_smooth`, `a_level_above_zero_is_stored_and_sampled`, `a_level_the_chain_does_not_give_it_refuses_and_a_full_chain_is_accepted` |
+| WebGL 1 stencil: `STENCIL_TEST`, `stencilFunc`, `stencilOp`, `stencilMask`, `clearStencil`, `clear(STENCIL_BUFFER_BIT)` | `webgl_raster.rs::a_stencil_mask_keeps_a_later_draw_inside_the_shape`, `the_stencil_operations_that_reject_and_invert_do_what_they_name` |
+| WebGL 1 anti-aliasing: an edge keeps the covered fraction of the pixel, the `antialias` option turns it off, `getContextAttributes` reports it, and one draw call's coverage composites once so a shared edge does not blend twice | `webgl_raster.rs::the_edge_is_antialiased_by_default_and_stepped_when_the_page_says_so`, `antialias_false_paints_a_hard_edge` |
+| WebGL 2: GLSL ES 3.00 (`#version 300 es`, `in`/`out`, `texture()`, an `out` colour the shader declares), vertex array objects, `drawArraysInstanced`/`drawElementsInstanced`, `vertexAttribDivisor`, framebuffer objects with `texStorage2D` and the colour copied back into the texture on unbind, and uniform blocks of `vec4` members read from a buffer | `swiftforge-webapi/tests/webgl2.rs::a_webgl2_context_reports_two_and_a_canvas_refuses_the_other_kind`, `a_version_300_shader_with_in_out_and_texture_paints`, `a_version_300_shader_that_writes_gl_fragcolor_is_refused`, `a_vertex_array_object_keeps_its_attribute_state`, `draw_arrays_instanced_paints_one_copy_per_instance`, `a_webgl1_context_does_not_expose_the_webgl2_api`, `draw_elements_instanced_paints_one_copy_per_instance`, `a_draw_into_a_framebuffer_lands_in_its_texture`, `a_framebuffer_without_an_attachment_is_incomplete_and_takes_no_draw`, `tex_storage_fixes_every_level_and_refuses_a_later_upload`, `a_uniform_block_member_comes_from_its_buffer`, `a_uniform_block_with_a_matrix_is_refused_with_a_reason` |
+| SVG filters and masks, through the same decoder the page's inline `<svg>` uses | `swiftforge-render/tests/svg_filters.rs::a_gaussian_filter_blurs_the_edge_instead_of_leaving_it_stepped`, `a_mask_keeps_the_pixels_inside_it_and_hides_the_rest`, `a_document_with_a_filter_and_a_mask_paints_both` |
 | `createPattern` from a canvas, an `<img>` or an `ImageData` | `swiftforge-webapi/tests/canvas_context.rs::a_pattern_repeats_its_source_across_the_fill`, `a_no_repeat_pattern_paints_only_its_own_tile`, `a_pattern_reads_another_canvas_as_its_source`; the tile pixels live in `CanvasRegistry`, not in the JS object, proven by `pattern::tests::a_large_tile_lives_in_rust_and_the_object_carries_only_an_id` and `canvas_context.rs::a_large_pattern_source_keeps_its_pixels_out_of_the_js_object` |
 
 The AVIF crates are pinned (`avif-decode =1.0.1`, `aom-decode =0.2.13`) to keep
@@ -32,16 +37,20 @@ Rust 1.80, and `cmake` is a documented build requirement.
 
 ## Work, in this order
 
-1. **`<video>`/`<audio>`.** Blocked on one decision: a platform codec
-   (VideoToolbox, an OS service under rule 1) or a bundled decoder. Nothing was
-   written, because the choice must be documented in the same change.
-   Tests when it is made: `swiftforge-page/tests/media.rs::a_video_paints_a_decoded_frame_inside_its_box`,
-   `swiftforge-webapi/tests/media.rs::play_advances_current_time_and_pause_stops_it`.
-2. **WebGL 2.** `getContext("webgl2")` answers `null` today. A WebGL 2 context
-   needs GLSL ES 3.00 (`#version 300 es`, `in`/`out`, `texture()`), vertex array
-   objects and instanced draws on the same software rasterizer; do not return a
-   context that cannot run a WebGL 2 shader, because that trades an honest
-   `null` for a false one.
+1. **`<video>`/`<audio>` — decided and half built (2026-12-11).** The decision is
+   ADR 0061: the platform codec, never a bundled decoder. What is done: MP4
+   demuxing (`swiftforge-media-codec/src/mp4.rs`), H.264/HEVC/VP9/AV1 decode
+   through VideoToolbox (`swiftforge-video-decode`), the element's metadata,
+   transport and picture (`swiftforge-media`), and the paint path inside the
+   box (`swiftforge-page/src/interactive/media.rs`). Tests:
+   `swiftforge-page/tests/media.rs::a_video_paints_a_decoded_frame_inside_its_box`,
+   `swiftforge-webapi/tests/media.rs::the_playhead_decodes_to_the_picture_on_screen`,
+   `swiftforge-video-decode/tests/decode.rs` (one per codec). What is left: the
+   MP4 audio track (AAC/Opus) and an output device in the shell, WebM/Matroska,
+   MSE and EME.
+2. **WebGPU.** WebGL 2 is done (see the status table): the same rasterizer runs
+   a GLSL ES 3.00 shader, a vertex array object and an instanced draw. WebGPU is
+   a different API and needs its own crate and design, so it is not started.
 3. **A radial gradient's inner radius**, glyph outlines (text paints one block
    per advance), `repeat-x`/`repeat-y` tiling in one direction only, and
    `OffscreenCanvas`, `Path2D` and `ImageBitmap`.

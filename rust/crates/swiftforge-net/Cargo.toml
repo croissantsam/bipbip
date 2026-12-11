@@ -18,7 +18,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 ruzstd = "0.7"
 
 [features]
-default = ["ureq", "http2", "websocket"]
+default = ["ureq", "http2", "http3", "websocket"]
 # Real HTTP/HTTPS transport backed by ureq + rustls. Disable for offline,
 # reproducible builds/tests that use the MockFetcher instead.
 ureq = ["dep:ureq"]
@@ -34,8 +34,10 @@ http2 = [
     "dep:rustls-pki-types",
     "dep:webpki-roots",
 ]
-# HTTP/3 over QUIC. Off by default: it is an experiment, it builds a second
-# transport, and it shares the async stack `http2` already brings.
+# HTTP/3 over QUIC. On by default, like the other transports: a build that
+# can speak it must not need a flag to offer it. A request still opts in
+# (`FetchRequest::preferring_http3`), because QUIC is a UDP attempt and no
+# page asks for it on its own yet.
 # Licences: quinn MIT OR Apache-2.0; h3 MIT; h3-quinn MIT.
 http3 = ["http2", "dep:quinn", "dep:h3", "dep:h3-quinn"]
 # WebSocket (RFC 6455) over `ws://` and `wss://`. On by default: it is a

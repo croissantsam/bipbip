@@ -55,6 +55,8 @@ impl Session {
         self.stopped = false;
         self.last_document = Some((url.to_string(), body.to_vec(), headers.clone()));
         self.drop_children();
+        // Nothing the last document asked for may answer for this one.
+        self.cancel_resources();
         self.focused_child = None;
         // The pixels, the address and the referrer policy of the document on
         // screen stay until the new document paints (ADR 0054): a load that is
@@ -99,6 +101,8 @@ impl Session {
     pub fn stop(&mut self) -> Result<(), SessionError> {
         self.stopped = true;
         self.state = SessionState::Cancelled;
+        // The stopped document wants no more subresources (ADR 0056, D7).
+        self.cancel_resources();
         self.send(Message::Stop)?;
         // Every frame the stopped document already sent is behind this
         // barrier: the renderer answers only after it read `Stop`, and
@@ -170,6 +174,7 @@ impl Session {
     /// Forget everything that belonged to the last document.
     pub(crate) fn reset_document_state(&mut self) {
         self.drop_children();
+        self.cancel_resources();
         self.focused_child = None;
         self.base = None;
         self.frame = None;
@@ -218,6 +223,8 @@ impl Session {
     /// be started the session stays `Crashed`, so the failure is visible rather
     /// than hidden behind an empty frame.
     pub(crate) fn renderer_died(&mut self, reason: String) {
+        // The process that asked for them is gone: their answers are useless.
+        self.cancel_resources();
         let url = self.last_document.as_ref().map(|(url, _, _)| url.clone());
         self.crash_reason = Some(reason.clone());
         self.state = SessionState::Crashed(reason);

@@ -23,5 +23,5 @@ swiftforge-product = { path = "../swiftforge-product" }
 swiftforge-browser = { path = "../swiftforge-browser" }
 swiftforge-ipc = { path = "../swiftforge-ipc" }
 swiftforge-net = { path = "../swiftforge-net" }
-[dev-dependencies]
+# The origin a navigation's worker check is keyed by (ADR 0058, D6).
 swiftforge-origin = { path = "../swiftforge-origin" }

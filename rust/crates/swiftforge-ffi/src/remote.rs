@@ -11,9 +11,8 @@
 //! into the in-process engine with `SF_RENDERER=in-process`, but only when
 //! their engine configuration allows it; production refuses that escape.
 
-use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use swiftforge_browser::{RendererCommand, ResourceReply, Session, SessionState};
@@ -41,7 +40,12 @@ pub struct RemotePage {
     session: Session,
     width: u32,
     height: u32,
-    broker: Rc<RefCell<FetcherBroker<UreqFetcher>>>,
+    /// Shared with the session's resource workers, so a subresource is fetched
+    /// off the pump loop (ADR 0056).
+    broker: Arc<Mutex<FetcherBroker<UreqFetcher>>>,
+    /// The browser's registry, so a navigation can ask the tab's worker first
+    /// (ADR 0058, D6).
+    service_workers: Arc<swiftforge_browser::ServiceWorkerStore>,
 }
 
 impl RemotePage {
@@ -69,8 +73,8 @@ impl RemotePage {
         })?;
         let mut session = Session::spawn(RendererCommand::new(program).with_viewport(width, height))
             .map_err(|e| e.to_string())?;
-        session.set_service_worker_store(service_workers);
-        let broker = Rc::new(RefCell::new(FetcherBroker::new(UreqFetcher::new())));
+        session.set_service_worker_store(service_workers.clone());
+        let broker = Arc::new(Mutex::new(FetcherBroker::new(UreqFetcher::new())));
         let handler_broker = broker.clone();
         session.set_resource_handler(Box::new(move |request| {
             let net_request = swiftforge_net::ResourceRequest::get(
@@ -85,7 +89,8 @@ impl RemotePage {
                 .as_deref()
                 .and_then(swiftforge_net::ReferrerPolicy::parse);
             match handler_broker
-                .borrow()
+                .lock()
+                .unwrap()
                 .fetch_resource_with_policy(&net_request, policy)
             {
                 Ok(response) => {
@@ -100,6 +105,7 @@ impl RemotePage {
             width,
             height,
             broker,
+            service_workers,
         })
     }
 
@@ -128,7 +134,8 @@ impl RemotePage {
                 ),
             };
             let response = broker
-                .borrow()
+                .lock()
+                .unwrap()
                 .fetch_resource(&request)
                 .map_err(|e| format!("{url}: {e}"))?;
             // A redirect changes the frame's URL: hand the final one back so the
@@ -183,10 +190,20 @@ impl RemotePage {
         url: &str,
         referrer_policy: Option<swiftforge_net::ReferrerPolicy>,
     ) -> Result<(), String> {
+        // A worker that controls this document answers the reload with no
+        // network (ADR 0058, D6). No answer means the network loads it.
+        if let Some((content_type, body)) = self.offline_document(url) {
+            return self.load_with_headers(
+                url,
+                &body,
+                vec![("content-type".to_string(), content_type)],
+            );
+        }
         let request = swiftforge_net::ResourceRequest::get(url, ResourceKind::Document);
         let response = self
             .broker
-            .borrow()
+            .lock()
+            .unwrap()
             .fetch_resource_with_policy(&request, referrer_policy)
             .map_err(|e| format!("{url}: {e}"))?;
         let headers = response.headers.clone();
@@ -205,17 +222,28 @@ impl RemotePage {
         url: &str,
         referrer_policy: Option<ReferrerPolicy>,
     ) -> Result<(), String> {
+        if let Some((content_type, body)) = self.offline_document(url) {
+            return self.load_with_headers(
+                url,
+                &body,
+                vec![("content-type".to_string(), content_type)],
+            );
+        }
         let request = swiftforge_net::ResourceRequest::get(url, ResourceKind::Document);
         let response = self
             .broker
-            .borrow()
+            .lock()
+            .unwrap()
             .fetch_resource_with_policy(&request, referrer_policy)
             .map_err(|e| format!("{url}: {e}"))?;
         let headers = response.headers.clone();
         let body = response.into_resource().body;
         // The response headers carry the document's `Referrer-Policy`, which its
         // subresource requests must obey.
-        self.broker.borrow().set_document_with_headers(url, &headers);
+        self.broker
+            .lock()
+            .unwrap()
+            .set_document_with_headers(url, &headers);
         self.session
             .load_with_headers(url, &body, headers)
             .map_err(|e| e.to_string())
@@ -269,7 +297,10 @@ impl RemotePage {
     ) -> Result<(), String> {
         // The response headers carry the document's `Referrer-Policy`, which
         // its subresource requests must obey.
-        self.broker.borrow().set_document_with_headers(url, &headers);
+        self.broker
+            .lock()
+            .unwrap()
+            .set_document_with_headers(url, &headers);
         self.session
             .load_with_headers(url, body, headers)
             .map_err(|e| e.to_string())?;
@@ -538,6 +569,17 @@ impl RemotePage {
         }
         out.push(']');
         Some(out)
+    }
+
+    /// The document this tab's worker answers for `url`, when the browser's
+    /// registry says one controls it (ADR 0058, D6). A worker that has no
+    /// answer returns `None`, and the load uses the network as usual.
+    fn offline_document(&mut self, url: &str) -> Option<(String, Vec<u8>)> {
+        let origin = swiftforge_origin::Origin::from_page_url(url);
+        if self.service_workers.controller_for(&origin, url).is_none() {
+            return None;
+        }
+        self.session.service_worker_document(url)
     }
 
     fn ask(&mut self, kind: QueryKind) -> Result<QueryValue, String> {
