@@ -26,7 +26,7 @@ on `e94b7ed` + this work, release profile, Apple Silicon.
 | Generational / incremental marking, write barriers, p99 pause target (step 4) | ❌ | — | a pass is one stop-the-world window: bounded, but not preemptible |
 | Bytecode VM (step 2) | ⚠️ | `runtime/bytecode/`: an AST → instruction compiler and a stack VM, all-or-nothing per program, with the tree walker as the oracle | `tests/bytecode.rs::the_bytecode_vm_agrees_with_the_tree_walker_on_the_corpus`, `an_error_in_bytecode_carries_the_same_position_as_in_the_tree_walker`; `run` takes the VM for any program the compiler accepts (`tests/bytecode.rs::run_takes_the_vm_for_a_program_in_the_subset`), and its slot frame is not a root set |
 | JIT (step 6) | ❌ | — | needs the bytecode tier to cover calls and member access first |
-| test262 harness (step 7) | ✅ | `scripts/run-test262.sh` + `examples/test262_run.rs`: every file of a checkout, one process each, the real harness includes, `$DONE`, module URLs, both strict modes, a dated score with its gaps | **12 701/53 998 (23.5 %)**, 2026-12-11, checkout `a0d14da6`, 32 `raw` counted apart, every file with a verdict; `js.md` has the failure split |
+| test262 harness (step 7) | ✅ | `scripts/run-test262.sh` + `examples/test262_run.rs`: every file of a checkout, one process each, the real harness includes, `$DONE`, module URLs, both strict modes, a dated score with its gaps | **12 706/53 998 (23.5 %)**, 2026-12-11, checkout `a0d14da6`, CI run on Linux, 32 `raw` counted apart, every file with a verdict; `js.md` has the failure split |
 | WPT subset harness | ❌ | — | no suite is wired |
 
 ## How a pass works
@@ -636,5 +636,5 @@ or passes the renderer's 1 GiB cap.
 | 4 | Generational + incremental, write barriers, p99 < 5 ms | not started (the window keeps a pass at ~1 ms, bounded but not preemptible) |
 | 5 | `WeakRef`, `FinalizationRegistry`, real `WeakMap`/`WeakSet`, host finalizers | not started |
 | 6 | Baseline JIT, then an optimizing tier with deoptimization | not started |
-| 7 | test262 and a WPT subset, score published | **partial** — test262 published: **12 701/53 998 (23.5 %)**, 2026-12-11, every file counted; no WPT harness |
+| 7 | test262 and a WPT subset, score published | **partial** — test262 published: **12 706/53 998 (23.5 %)**, 2026-12-11, every file counted; no WPT harness |
 | 8 | Stress + poisoning + fuzzing, 0 use-after-free | stress mode only |

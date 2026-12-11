@@ -19,8 +19,9 @@ their old paths, so a file this page names without a directory (`lexer.rs`,
 
 ## Conformance
 
-test262, full suite, **2026-12-11**, checkout `a0d14da6`: **12 701 of 53 998
-files pass (23.5 %)**. 41 265 fail and 32 are `flags: [raw]`, which need the
+test262, full suite, **2026-12-11**, checkout `a0d14da6`, run by the CI job
+`test262 conformance run` on Linux: **12 706 of 53 998
+files pass (23.5 %)**. 41 260 fail and 32 are `flags: [raw]`, which need the
 `$262` host object (a second realm, `detachArrayBuffer`, concurrent agents) and
 are counted apart, never as a pass. Every file has a verdict: 53 998 counted,
 none skipped.
@@ -34,7 +35,7 @@ and resolves `./name_FIXTURE.js` to the file next to the test.
 
 | How the failures ended | Files |
 |---|---|
-| error text names no constructor (`assert` says what failed) | 18 940 |
+| error text names no constructor (`assert` says what failed) | 18 934 |
 | did not parse (`SyntaxError`) | 8 347 |
 | `ReferenceError` | 5 284 |
 | `TypeError` | 4 534 |

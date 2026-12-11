@@ -260,7 +260,18 @@ plus grand : un dégradé de fond, une ombre, le motif d'une bordure pointillée
 et le texte que la coquille peint par-dessus l'image de page ; `rem` et
 `calc()` ne sont pas lus.
 
-**Reste ouvert dans cette étape** : `filter` et `backdrop-filter`,
+**`filter: blur()` (2026-12-11, partiel).** Le fond, le dégradé de fond et la
+bordure d'une boîte dont le `filter` demande un `blur(<n>px)` sont peints avec
+un bord doux : les opérations portent `blur` et le rasteriseur transforme la
+distance au bord en rampe (`soft_coverage`, `corners_distance` dans
+`swiftforge-render/src/software/geom.rs`). Tests :
+`swiftforge-page/tests/filters.rs::a_blur_softens_the_edge_of_a_box`,
+`a_blur_softens_the_border_too`, `a_blur_softens_the_gradient_too`.
+Limites : les enfants et le texte ne sont pas floutés, ni une ombre `inset` ;
+`brightness()`, `grayscale()` et `opacity()` sont lus puis ignorés ; pas de
+`backdrop-filter`.
+
+**Reste ouvert dans cette étape** : `backdrop-filter` et le reste de `filter`,
 `::placeholder`/`::marker`/`::selection` peints, polices web par `http(s)`,
 transitions, `float`. La fusion des marges, nommée par
 l'étape, était déjà en place et testée
@@ -382,20 +393,27 @@ et la composition GPU.
   `importScripts` exécute un script importé dans le même realm
   (`a_worker_can_import_another_script`) et `setTimeout`/`setInterval`
   fonctionnent sur l'horloge du worker (`a_timer_inside_a_worker_fires`).
+  `importScripts` et les `import` d'un worker module suivent la même politique
+  que `fetch` : contenu mixte, `connect-src`, puis CORS pour lire le corps. Un
+  script d'une autre origine sans `Access-Control-Allow-Origin` est refusé
+  (`a_cross_origin_import_script_without_cors_is_refused`,
+  `a_module_import_from_another_origin_without_cors_is_refused`).
   `fetch` se résout dans le worker, sous la politique de la page : contenu mixte
   refusé, `connect-src` refuse la destination avant tout départ, préflight et
   `Access-Control-Allow-Origin` pour une autre origine (`a_worker_fetches_a_url`,
   `a_worker_fetch_follows_the_same_cors_policy_as_the_page`,
   `a_worker_fetch_obeys_the_page_connect_src`). Un worker ne contourne donc ni
-  CORS ni la CSP.
+  CORS ni la CSP. La requête porte `Origin` et le `Referer` que la
+  `Referrer-Policy` du document demande
+  (`a_worker_fetch_carries_the_document_origin_and_referer`).
   `new Worker(url, { type: 'module' })` exécute un module et résout son `import`
   (`a_module_worker_imports_another_module`). Une erreur dans un gestionnaire
   remonte en `error` et le worker continue (`a_message_handler_that_throws_does_not_stop_the_worker`).
   Un document isolé partage un seul `SharedArrayBuffer` avec son worker : le
   message transporte l'allocation, pas une copie, donc 1000 `Atomics.add` du
   worker se lisent dans la page (`a_shared_buffer_is_shared_between_the_page_and_its_worker`).
-  Limites : le script et ses imports passent par le transport du moteur, pas par
-  le fetcher injecté par la page ; ni worker partagé ou imbriqué, ni worklet, ni
+  Limites : le script du worker et ses imports passent par le transport du
+  moteur, pas par le fetcher injecté par la page ; ni worker partagé ou imbriqué, ni worklet, ni
   vue typée sur un buffer partagé dans un message ; le `fetch` du worker n'a ni
   `AbortController`, ni flux, et il applique `connect-src` plutôt que toute la
   CSP du document ; pas de processus séparé (une faute native emporte la page).
@@ -586,10 +604,13 @@ ne passe pas n'est pas finie, même si le code est écrit.
 **Fait le 2026-12-11 (score test262).** `scripts/run-test262.sh` charge
 maintenant le vrai harnais (`assert.js`, `sta.js`, `doneprintHandle.js` pour
 `$DONE`, puis les `includes` de chaque fichier), résout les modules par URL et
-lance les deux modes stricts. Score complet, sans sous-ensemble : **12 701 /
+lance les deux modes stricts. Score complet, sans sous-ensemble : **12 706 /
 53 998 (23,5 %)**, 32 fichiers `raw` comptés à part, chaque fichier avec un
-verdict. Détail et écarts dans `docs/standards/js.md` et `gc.md`. Restent le JIT
-et les écarts de langue que le score nomme.
+verdict. Le lancement se fait dans la CI (tâche `test262 conformance run`,
+Linux, à la demande ou une fois par semaine) : sur un portable, un processus
+par fichier rend la machine inutilisable. Détail et écarts dans
+`docs/standards/js.md` et `gc.md`. Restent le JIT et les écarts de langue que le
+score nomme.
 
 - `swiftforge-wasm/tests/wasm.rs::an_exported_add_returns_the_sum_of_its_two_arguments`.
 - `swiftforge-wasm/tests/wasm.rs::memory_grown_by_the_module_is_visible_to_its_js_import`.

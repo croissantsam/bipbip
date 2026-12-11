@@ -37,9 +37,13 @@ test, and settles microtasks and timers until `$DONE` prints its verdict. A
 provide, so it is reported `UNSUPPORTED` and never as a pass. A watchdog ends
 one file after 10 s with `RESULT FAIL timeout`.
 
-The run of **2026-12-11** on checkout `a0d14da6` is **12 701/53 998 (23.5 %)**,
-32 `raw` counted apart, every file with a verdict. `js.md` carries the score
-and its failure split.
+The run of **2026-12-11** on checkout `a0d14da6` is **12 706/53 998 (23.5 %)**,
+32 `raw` counted apart, every file with a verdict. It ran in CI on Linux; an
+earlier run of the same suite on macOS, with the same engine, gave 12 701. Five
+files differ, and each one is about the platform: `Math.max`/`Math.min` of
+signed zeros lose, and `Array.prototype.map`, `encodeURI`,
+`encodeURIComponent` gain. So the gap is platform behaviour, not code.
+`js.md` carries the score and its failure split.
 
 The runner's own behaviour is checked on a synthetic tree (`test/language/`
 with the harness copied in: a positive file, a throwing file, an unparsable
