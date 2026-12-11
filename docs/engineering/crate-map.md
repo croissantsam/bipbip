@@ -5,11 +5,13 @@ crate holds one family; the row for a crate names it in one line.
 
 | Path | What lives there |
 | --- | --- |
-| `swiftforge-js` | Tree-walking interpreter, value model, builtins, modules, cycle collector, profiler and the bytecode tier. No front end (that is `swiftforge-js-syntax`) and no WebAssembly (that is `swiftforge-wasm`, installed by the host, ADR 0047). The pure formatting behind the built-ins (Intl, Date arithmetic, zones, codecs) is `swiftforge-js-intl` (ADR 0072). Start at `rust/crates/swiftforge-js/src/runtime.rs`. |
+| `swiftforge-js` | Tree-walking interpreter, value model, builtins, modules, the collector's edge list and root set, profiler and the bytecode tier. No front end (that is `swiftforge-js-syntax`) and no WebAssembly (that is `swiftforge-wasm`, installed by the host, ADR 0047). The pure formatting behind the built-ins (Intl, Date arithmetic, zones, codecs) is `swiftforge-js-intl` (ADR 0072) and the collector is `swiftforge-js-gc` (ADR 0074). Start at `rust/crates/swiftforge-js/src/runtime.rs`. |
 | `swiftforge-js-syntax` | The JavaScript front end: lexer, AST and recursive-descent parser. Reads source, answers a `Program`, holds no value and no host; `swiftforge-js` depends on it (ADR 0053). |
 | `swiftforge-js-regex` | The JavaScript RegExp engine: pattern compile, backtracking match, captures and lookaround. A leaf with no dependency; `swiftforge-js` depends on it (ADR 0053). |
 | `swiftforge-js-bigint` | Arbitrary-precision integers: limbs, addition, Knuth division, powers, two's-complement bit operations, `asIntN`/`asUintN` and radix text. A leaf with no dependency; `swiftforge-js` owns the `Value` variant and the operator rules and depends on it (ADR 0067). |
-| `swiftforge-js-intl` | The pure formatting behind the JavaScript built-ins: the civil calendar, the IANA zone table, percent and base64 codecs, collation, and number and date formatting. A leaf with no dependency; `swiftforge-js` owns the `Value` plumbing and depends on it (ADR 0072). |
+| `swiftforge-js-intl` | The pure formatting behind the JavaScript built-ins: the civil calendar, the IANA zone table, percent and base64 codecs, collation, and number and date formatting. A leaf with no dependency; `swiftforge-js` owns the `Value` plumbing and depends on it (ADR 0072). Its modules are private and its surface is one list at the crate root. |
+| `swiftforge-js-gc` | The cycle collector: the registry, the bounded trial-deletion pass, the prune, the knobs and the allocation accounting, behind a `GcNode`/`GcCell` contract that names no `Value` and no interpreter. A leaf with no dependency; `swiftforge-js` implements the contract and keeps the root set (ADR 0074). |
+| `swiftforge-js-text` | UTF-16 text semantics and radix text: `length` in code units, the unit at an index, slices by units and the ASCII cache, plus `Number.prototype.toString(radix)`. A leaf with no dependency; `swiftforge-js` keeps the `Value` half of its string helpers and depends on it (ADR 0075). |
 | `swiftforge-wasm` | WebAssembly decoder, instantiator and interpreter. A host module of the engine, not a second runtime: `swiftforge-wasm/src/lib.rs` installs the global into an `Interpreter`. |
 | `swiftforge-webapi` | The page host: it turns the names a page uses into calls on the crates below, and owns no web API of its own. The `window` and `document` globals, the DOM bindings, events, timers, the event loop, frames and forms. Start at `rust/crates/swiftforge-webapi/src/context.rs` and `rust/crates/swiftforge-webapi/src/dom/`. It still carries six families that the row does not name — the worker, the service worker, the WebSocket object, the device APIs, the WebGPU binding and the observers — They put it over the crate cap; ADR 0075 moved its binding tests out and ADR 0071 is the ordered queue that moves the families out. |
 | `swiftforge-host-tests` | The page host's binding tests: each file installs one family through `WebContext` and reads back what a page sees. A test that needs the host cannot live in the crate of the family it covers, so it lives here; the crate has no code of its own (ADR 0075). |
@@ -69,9 +71,10 @@ and `swiftforge-renderer/tests/{process,ffi_remote}.rs` became
 The shared JS test host lives in `swiftforge-js/tests/support/mod.rs`.
 
 **Known debt, named here rather than hidden.** `swiftforge-js` is still over
-the crate cap after the front-end and formatting moves: ADR 0053 records the
-residual and the moves that pay it, and ADR 0072 moved the formatting family
-out, so no other crate takes on lines to work around it.
+the crate cap after the front-end, formatting, collector and text moves:
+ADR 0053 records the residual and the moves that pay it, and ADR 0072,
+ADR 0074 and ADR 0075 moved three more families out, so no other crate takes on
+lines to work around it.
 `swiftforge-webapi` was over the crate cap as well: its row above names the one
 family it keeps and the six it still holds. It is inside the cap again since
 ADR 0075 moved its binding tests to `swiftforge-host-tests`, and ADR 0071

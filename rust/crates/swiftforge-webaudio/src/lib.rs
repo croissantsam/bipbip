@@ -66,7 +66,7 @@ const MAX_DECIBELS: f64 = -30.0;
 pub fn install(global: &Rc<RefCell<swiftforge_js::runtime::Scope>>, host: &Rc<dyn Host>) {
     let ctor_state = host.clone();
     let constructor = Value::Function(Rc::new(Function::Native(Box::new(
-        move |_i: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+        move |_i: &mut dyn swiftforge_js::runtime::native::NativeHost, _this: Value, _args: Vec<Value>| {
             Ok(bind::build_context(&ctor_state))
         },
     ))));
@@ -81,7 +81,7 @@ pub fn install(global: &Rc<RefCell<swiftforge_js::runtime::Scope>>, host: &Rc<dy
 /// A `Function` value from a Rust closure, for modules that build many.
 fn native<F>(f: F) -> Value
 where
-    F: Fn(&mut Interpreter, Value, Vec<Value>) -> swiftforge_js::Result<Value> + 'static,
+    F: Fn(&mut dyn swiftforge_js::runtime::native::NativeHost, Value, Vec<Value>) -> swiftforge_js::Result<Value> + 'static,
 {
     Value::Function(Rc::new(Function::Native(Box::new(f))))
 }

@@ -229,7 +229,7 @@ impl<'a> Interpreter<'a> {
             let obj = atomics.as_object().clone();
             let mut o = obj.borrow_mut();
             o.class = "Atomics".to_string();
-            let native = |f: fn(&mut Interpreter, Value, Vec<Value>) -> Result<Value>| {
+            let native = |f: fn(&mut dyn crate::runtime::native::NativeHost, Value, Vec<Value>) -> Result<Value>| {
                 Value::Function(crate::runtime::gc::function(Function::Native(Box::new(f))))
             };
             // The closure parameters are annotated: a closure coerced to the
@@ -238,7 +238,7 @@ impl<'a> Interpreter<'a> {
             type Args = Vec<Value>;
             o.set(
                 "load",
-                native(|_i: &mut Interpreter, _t: Value, a: Args| {
+                native(|_i: &mut dyn crate::runtime::native::NativeHost, _t: Value, a: Args| {
                     let (ta, index) = atomics_target(&a)?;
                     let Value::Object(view) = &ta else {
                         unreachable!("atomics_target returned an object")
@@ -251,7 +251,7 @@ impl<'a> Interpreter<'a> {
             );
             o.set(
                 "store",
-                native(|_i: &mut Interpreter, _t: Value, a: Args| {
+                native(|_i: &mut dyn crate::runtime::native::NativeHost, _t: Value, a: Args| {
                     let (ta, index) = atomics_target(&a)?;
                     let value = a.get(2).map(|v| v.to_number()).unwrap_or(0.0);
                     let Value::Object(view) = &ta else {
@@ -265,13 +265,13 @@ impl<'a> Interpreter<'a> {
             );
             o.set(
                 "exchange",
-                native(|_i: &mut Interpreter, _t: Value, a: Args| {
+                native(|_i: &mut dyn crate::runtime::native::NativeHost, _t: Value, a: Args| {
                     modify(&a, |_old, value| Some(value))
                 }),
             );
             o.set(
                 "compareExchange",
-                native(|_i: &mut Interpreter, _t: Value, a: Args| {
+                native(|_i: &mut dyn crate::runtime::native::NativeHost, _t: Value, a: Args| {
                     let expected = a.get(2).map(|v| v.to_number()).unwrap_or(0.0);
                     let replacement = a.get(3).map(|v| v.to_number()).unwrap_or(0.0);
                     modify(&a, move |old, _arg| {
@@ -288,31 +288,31 @@ impl<'a> Interpreter<'a> {
             );
             o.set(
                 "add",
-                native(|_i: &mut Interpreter, _t: Value, a: Args| {
+                native(|_i: &mut dyn crate::runtime::native::NativeHost, _t: Value, a: Args| {
                     modify(&a, |old, arg| Some(old + arg))
                 }),
             );
             o.set(
                 "sub",
-                native(|_i: &mut Interpreter, _t: Value, a: Args| {
+                native(|_i: &mut dyn crate::runtime::native::NativeHost, _t: Value, a: Args| {
                     modify(&a, |old, arg| Some(old - arg))
                 }),
             );
             o.set(
                 "and",
-                native(|_i: &mut Interpreter, _t: Value, a: Args| bit_op(&a, |x, y| x & y)),
+                native(|_i: &mut dyn crate::runtime::native::NativeHost, _t: Value, a: Args| bit_op(&a, |x, y| x & y)),
             );
             o.set(
                 "or",
-                native(|_i: &mut Interpreter, _t: Value, a: Args| bit_op(&a, |x, y| x | y)),
+                native(|_i: &mut dyn crate::runtime::native::NativeHost, _t: Value, a: Args| bit_op(&a, |x, y| x | y)),
             );
             o.set(
                 "xor",
-                native(|_i: &mut Interpreter, _t: Value, a: Args| bit_op(&a, |x, y| x ^ y)),
+                native(|_i: &mut dyn crate::runtime::native::NativeHost, _t: Value, a: Args| bit_op(&a, |x, y| x ^ y)),
             );
             o.set(
                 "isLockFree",
-                native(|_i: &mut Interpreter, _t: Value, a: Args| {
+                native(|_i: &mut dyn crate::runtime::native::NativeHost, _t: Value, a: Args| {
                     let n = a.first().map(|v| v.to_number()).unwrap_or(0.0);
                     Ok(Value::Bool(matches!(n as u64, 1 | 2 | 4 | 8) && n.fract() == 0.0))
                 }),

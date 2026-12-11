@@ -225,16 +225,16 @@ impl<'a> Interpreter<'a> {
                 // One lookup per distinct key: for an absolute specifier
                 // `resolved` is `spec`, and a failed fetch is not cached, so a
                 // second lookup would be a second request on the wire.
-                let mut source = it.ctx.get_module_source(&resolved);
+                let mut source = it.ctx().get_module_source(&resolved);
                 if source.is_none() && resolved != spec {
-                    source = it.ctx.get_module_source(&spec);
+                    source = it.ctx().get_module_source(&spec);
                 }
                 if crate::debug_flag!("SF_DEBUG_IMPORT") {
-                    eprintln!("IMPORT spec={:?} resolved={:?} curmod={:?} found={}", spec, resolved, it.current_module, source.is_some());
+                    eprintln!("IMPORT spec={:?} resolved={:?} curmod={:?} found={}", spec, resolved, it.current_module(), source.is_some());
                 }
                 match source {
                     Some(src) => {
-                        let prev = it.current_module.replace(resolved.clone());
+                        let prev = it.set_current_module(Some(resolved.clone()));
                         let r = it.eval_module_cached(&src, &resolved);
                         it.set_module_url(prev);
                         match r {
@@ -261,7 +261,7 @@ impl<'a> Interpreter<'a> {
                     let meta = Value::object();
                     meta.as_object().borrow_mut().set(
                         "url",
-                        Value::string(it.current_module.clone().unwrap_or_default()),
+                        Value::string(it.current_module().map(str::to_string).unwrap_or_default()),
                     );
                     Ok(meta)
                 },

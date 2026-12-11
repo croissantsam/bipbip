@@ -12,14 +12,13 @@
 //! `swiftforge-js-intl`. Without a `timeZone` a date is formatted in UTC, which
 //! is also this engine's local time.
 //!
-//! The formatting itself is pure and lives in `swiftforge-js-intl` (ADR 0071).
+//! The formatting itself is pure and lives in `swiftforge-js-intl` (ADR 0072).
 //! This file keeps the `Value` plumbing: option bags, the constructor objects
 //! and the native closures.
 use super::*;
-use swiftforge_js_intl::collate::collate;
-use swiftforge_js_intl::date_format::{format_parts, DateSpec, Lang};
-use swiftforge_js_intl::number::{format_number, NumberSpec};
-use swiftforge_js_intl::timezone::offset_minutes;
+use swiftforge_js_intl::{
+    collate, format_number, format_parts, offset_minutes, DateSpec, Lang, NumberSpec,
+};
 
 impl<'a> Interpreter<'a> {
     pub(crate) fn install_intl(&mut self) {

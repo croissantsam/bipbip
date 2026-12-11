@@ -370,6 +370,12 @@ impl InteractivePage {
     /// Fire the page's `DOMContentLoaded` (at the document, bubbling) then the
     /// window's `load` handlers, moving `document.readyState` along with them.
     pub fn fire_load_events(&mut self) {
+        // Resource selection first: a `<video>` with a `src` starts loading the
+        // way the document does, before `load` reaches a handler that reads
+        // `readyState`. Without this the element loads only when something
+        // reads a property, and a page that never does never hears
+        // `loadedmetadata` and never shows a picture.
+        self.ctx.start_media_loads();
         let handlers: Vec<(String, swiftforge_js::Value)> =
             self.ctx.state.window_handlers.borrow().clone();
         let doc = self

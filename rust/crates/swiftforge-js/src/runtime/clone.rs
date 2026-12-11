@@ -18,7 +18,10 @@ pub(crate) fn flat_helper(items: &[Value], depth: usize, out: &mut Vec<Value>) {
 
 /// Deep-clone a value for structuredClone (handles plain objects, arrays,
 /// primitives, and promises by returning the same promise).
-pub(crate) fn structured_clone_value(_it: &mut crate::runtime::Interpreter, v: &Value) -> Value {
+pub(crate) fn structured_clone_value(
+    _it: &mut dyn crate::runtime::native::NativeHost,
+    v: &Value,
+) -> Value {
     match v {
         // A BigInt is immutable, so a clone shares it.
         Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::BigInt(_) | Value::String(_) | Value::Symbol(_, _) => v.clone(),

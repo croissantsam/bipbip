@@ -61,8 +61,8 @@ mod play_types;
 mod source;
 
 pub use element::{
-    element_property, frame_at, is_media_key, method_fn, set_property, set_src_object, transport,
-    VideoFrame,
+    element_property, frame_at, is_media_key, method_fn, set_property, set_src_object, start_load,
+    transport, VideoFrame,
 };
 pub use source::StreamSource;
 

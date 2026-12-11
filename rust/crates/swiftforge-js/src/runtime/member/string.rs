@@ -101,7 +101,7 @@ fn expand_replacement(text: &str, m: &crate::regex::Match, rep: &str) -> String 
 /// `(match, p1…, offset, string, groups)` — `groups` only when the pattern names
 /// captures — and its result stringified.
 fn call_replacement(
-    it: &mut Interpreter<'_>,
+    it: &mut dyn crate::runtime::native::NativeHost,
     to: &Value,
     text: &str,
     m: &crate::regex::Match,
@@ -124,7 +124,7 @@ fn call_replacement(
 /// The same call for a plain-substring occurrence, which has no captures:
 /// `(match, offset, string)`.
 fn call_plain_replacement(
-    it: &mut Interpreter<'_>,
+    it: &mut dyn crate::runtime::native::NativeHost,
     to: &Value,
     text: &str,
     (start, end): (usize, usize),
@@ -142,7 +142,7 @@ fn call_plain_replacement(
 /// stringified once (before the scan) and expanded per match (`$&`, `$1`,
 /// `$<name>`, `$$`). A throw propagates instead of replacing the match with "".
 fn regex_replace_with(
-    it: &mut Interpreter<'_>,
+    it: &mut dyn crate::runtime::native::NativeHost,
     re: &Rc<RefCell<Object>>,
     src: &str,
     flags: &str,
@@ -179,7 +179,7 @@ fn regex_replace_with(
 /// groups — and any other value is stringified once and inserted verbatim
 /// (`$` is not expanded), which is also how an empty pattern inserts.
 fn replace_substring(
-    it: &mut Interpreter<'_>,
+    it: &mut dyn crate::runtime::native::NativeHost,
     text: &str,
     from: &str,
     to: &Value,

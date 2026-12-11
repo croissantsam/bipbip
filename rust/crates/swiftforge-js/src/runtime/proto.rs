@@ -200,9 +200,9 @@ pub(crate) fn fn_getter(f: &Rc<Function>, key: &str) -> Option<Value> {
 /// `out` is a caller buffer and is not cleared here: a collection pass reuses one
 /// `Vec` across every candidate, so enumerating a heap of functions costs no
 /// allocation at all.
-pub(crate) fn push_fn_entry_values(f: &Rc<Function>, out: &mut Vec<Value>) {
+pub(crate) fn push_fn_entry_values(f: *const Function, out: &mut Vec<Value>) {
     drain_pending();
-    let ptr = Rc::as_ptr(f) as usize;
+    let ptr = f as usize;
     TABLES.with(|t| {
         let Ok(t) = t.try_borrow() else { return };
         let Some((owner, entry)) = t.get(&ptr) else { return };

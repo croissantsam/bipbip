@@ -306,7 +306,7 @@ impl<'a> Interpreter<'a> {
     /// apart from a binding that shadows the name.
     fn install_eval(&mut self) {
         let eval_fn = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
-            let env = it.global.clone();
+            let env = it.global().clone();
             it.eval_source_value(a.first().cloned(), &env)
         }))));
         self.builtin_eval = Some(eval_fn.clone());
@@ -489,7 +489,7 @@ impl<'a> Interpreter<'a> {
             // thread and node ids collide across documents, so delivery and the
             // drain both compare it: an observer whose document is gone can
             // never match a later document's node.
-            let page = it.ctx.page_identity();
+            let page = it.ctx().page_identity();
             inst.as_object()
                 .borrow_mut()
                 .set("_page", Value::Number(page as f64));
@@ -602,7 +602,7 @@ impl<'a> Interpreter<'a> {
                 name: None,
                 params,
                 body,
-                closure: it.global.clone(),
+                closure: it.global().clone(),
                 this: None,
                 async_: false,
                 generator: false,

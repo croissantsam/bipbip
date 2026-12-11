@@ -46,7 +46,7 @@ thread_local! {
 /// Install `VideoDecoder`, `EncodedVideoChunk` and `VideoFrame` as globals.
 pub fn install(global: &swiftforge_js::runtime::Env) {
     let decoder_ctor = Value::Function(Rc::new(Function::Native(Box::new(
-        |_it: &mut Interpreter, _this: Value, args: Vec<Value>| {
+        |_it: &mut dyn swiftforge_js::runtime::native::NativeHost, _this: Value, args: Vec<Value>| {
             Ok(build_decoder(args.first()))
         },
     ))));
@@ -55,7 +55,7 @@ pub fn install(global: &swiftforge_js::runtime::Env) {
         .define("VideoDecoder".to_string(), decoder_ctor);
 
     let chunk_ctor = Value::Function(Rc::new(Function::Native(Box::new(
-        |_it: &mut Interpreter, _this: Value, args: Vec<Value>| args
+        |_it: &mut dyn swiftforge_js::runtime::native::NativeHost, _this: Value, args: Vec<Value>| args
             .first()
             .ok_or_else(|| Error::new("TypeError: EncodedVideoChunk needs an init object"))
             .and_then(build_chunk),
@@ -169,7 +169,7 @@ fn build_decoder(init: Option<&Value>) -> Value {
 
     let for_configure = decoder.clone();
     let configure = Value::Function(Rc::new(Function::Native(Box::new(
-        move |_it: &mut Interpreter, _this: Value, args: Vec<Value>| {
+        move |_it: &mut dyn swiftforge_js::runtime::native::NativeHost, _this: Value, args: Vec<Value>| {
             let config = args
                 .first()
                 .ok_or_else(|| Error::new("TypeError: configure needs a config object"))?;
@@ -187,7 +187,7 @@ fn build_decoder(init: Option<&Value>) -> Value {
 
     let for_decode = decoder.clone();
     let decode = Value::Function(Rc::new(Function::Native(Box::new(
-        move |it: &mut Interpreter, _this: Value, args: Vec<Value>| {
+        move |it: &mut dyn swiftforge_js::runtime::native::NativeHost, _this: Value, args: Vec<Value>| {
             let chunk = args
                 .first()
                 .ok_or_else(|| Error::new("TypeError: decode needs an EncodedVideoChunk"))?;
@@ -237,7 +237,7 @@ fn build_decoder(init: Option<&Value>) -> Value {
 
     let for_flush = decoder.clone();
     let flush = Value::Function(Rc::new(Function::Native(Box::new(
-        move |it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+        move |it: &mut dyn swiftforge_js::runtime::native::NativeHost, _this: Value, _args: Vec<Value>| {
             let promise = it.new_promise();
             it.resolve_promise(promise.clone(), Value::Undefined)?;
             Ok(Value::Promise(promise))
@@ -247,7 +247,7 @@ fn build_decoder(init: Option<&Value>) -> Value {
 
     let for_close = decoder.clone();
     let close = Value::Function(Rc::new(Function::Native(Box::new(
-        move |_it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+        move |_it: &mut dyn swiftforge_js::runtime::native::NativeHost, _this: Value, _args: Vec<Value>| {
             DECODERS.with(|d| d.borrow_mut().remove(&id));
             for_close
                 .as_object()
@@ -307,7 +307,7 @@ fn decoder_config(config: &Value) -> swiftforge_js::Result<VideoTrack> {
 /// Tell the page the decoder failed: close it and call its `error` handler, the
 /// way a browser does, instead of throwing from `decode`.
 fn refuse(
-    it: &mut Interpreter,
+    it: &mut dyn swiftforge_js::runtime::native::NativeHost,
     decoder: &Value,
     why: &str,
 ) -> swiftforge_js::Result<Value> {
@@ -347,14 +347,14 @@ pub fn video_frame_value(frame: &Frame, timestamp_us: f64) -> Value {
 
     let size = (frame.width as usize * frame.height as usize * 4) as f64;
     let allocation = Value::Function(Rc::new(Function::Native(Box::new(
-        move |_it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+        move |_it: &mut dyn swiftforge_js::runtime::native::NativeHost, _this: Value, _args: Vec<Value>| {
             Ok(Value::Number(size))
         },
     ))));
     value.as_object().borrow_mut().set("allocationSize", allocation);
 
     let copy = Value::Function(Rc::new(Function::Native(Box::new(
-        move |it: &mut Interpreter, _this: Value, args: Vec<Value>| {
+        move |it: &mut dyn swiftforge_js::runtime::native::NativeHost, _this: Value, args: Vec<Value>| {
             let promise = it.new_promise();
             let Some(mut target) = args.first().and_then(|v| match v {
                 Value::Object(o) => Some(o.clone()),
@@ -395,7 +395,7 @@ pub fn video_frame_value(frame: &Frame, timestamp_us: f64) -> Value {
     value.as_object().borrow_mut().set("copyTo", copy);
 
     let close = Value::Function(Rc::new(Function::Native(Box::new(
-        move |_it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+        move |_it: &mut dyn swiftforge_js::runtime::native::NativeHost, _this: Value, _args: Vec<Value>| {
             FRAMES.with(|f| f.borrow_mut().remove(&id));
             Ok(Value::Undefined)
         },

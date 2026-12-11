@@ -13,6 +13,7 @@ use crate::value::{
 };
 
 mod promise; mod modules; mod exec; mod eval; mod member; mod calls; mod proxy; mod generator; mod dispatch;
+pub mod native;
 /// The `BigInt` operator rules and its global (ADR 0067).
 pub(crate) mod bigint;
 pub(crate) mod timezone;
@@ -292,7 +293,7 @@ enum Completion {
 pub(crate) mod stack;
 
 /// A microtask: a thunk to run after the current script, before rendering.
-pub type Microtask = Box<dyn FnOnce(&mut Interpreter) -> Result<()>>;
+pub type Microtask = Box<dyn FnOnce(&mut dyn native::NativeHost) -> Result<()>>;
 
 /// The interpreter.
 pub struct Interpreter<'a> {
@@ -507,6 +508,8 @@ impl<'a> Interpreter<'a> {
             thrown_values: Vec::new(),
             roots: gc::RootSet::new(),
         };
+        #[cfg(feature = "count-alloc")]
+        gc::install_alloc_probe();
         interp.install_builtins();
         interp
     }

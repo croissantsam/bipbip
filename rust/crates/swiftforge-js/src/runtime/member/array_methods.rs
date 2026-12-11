@@ -18,7 +18,7 @@ use super::*;
 /// One array method, applied to `arr`. `None` when `name` is not an array
 /// method this engine implements.
 pub(crate) fn apply(
-    it: &mut Interpreter,
+    it: &mut dyn crate::runtime::native::NativeHost,
     arr: &Rc<RefCell<Object>>,
     name: &str,
     args: &[Value],
@@ -114,7 +114,7 @@ fn unshift(arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     Ok(Value::Number(a.elements.len() as f64))
 }
 
-fn join(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn join(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let sep = args.first().cloned().unwrap_or(Value::string(","));
     it.array_join(arr, &sep)
 }
@@ -159,7 +159,7 @@ fn last_index_of(arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     Ok(Value::Number(idx.map(|i| i as f64).unwrap_or(-1.0)))
 }
 
-fn for_each(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn for_each(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let cb = callback(args);
     for (i, v) in elements(arr).into_iter().enumerate() {
         it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64), receiver(arr)])?;
@@ -167,7 +167,7 @@ fn for_each(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> 
     Ok(Value::Undefined)
 }
 
-fn map(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn map(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let cb = callback(args);
     let mut out = Vec::new();
     for (i, v) in elements(arr).into_iter().enumerate() {
@@ -176,7 +176,7 @@ fn map(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Resul
     Ok(Value::array(out))
 }
 
-fn filter(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn filter(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let cb = callback(args);
     let mut out = Vec::new();
     for (i, v) in elements(arr).into_iter().enumerate() {
@@ -225,7 +225,7 @@ fn reverse(arr: &Rc<RefCell<Object>>) -> Result<Value> {
 /// The default comparator is `ToString` on both elements, as in JS; a
 /// comparator function is called with `(a, b)` and a positive result means
 /// `a` sorts after `b`.
-fn sort_items(it: &mut Interpreter, items: &mut [Value], cmp: &Value) -> Result<()> {
+fn sort_items(it: &mut dyn crate::runtime::native::NativeHost, items: &mut [Value], cmp: &Value) -> Result<()> {
     // A native stable sort. The comparator is a JS call, so an error cannot
     // leave the slice half-sorted through `sort_by`: it is recorded and the
     // comparison answers `Equal` from then on, then the error is returned.
@@ -268,7 +268,7 @@ fn sort_items(it: &mut Interpreter, items: &mut [Value], cmp: &Value) -> Result<
     }
 }
 
-fn sort(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn sort(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let cmp = args.first().cloned().unwrap_or(Value::Undefined);
     let mut items = elements(arr);
     sort_items(it, &mut items, &cmp)?;
@@ -276,7 +276,7 @@ fn sort(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Resu
     Ok(receiver(arr))
 }
 
-fn to_sorted(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn to_sorted(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let cmp = args.first().cloned().unwrap_or(Value::Undefined);
     let mut items = elements(arr);
     sort_items(it, &mut items, &cmp)?;
@@ -322,7 +322,7 @@ fn flat(arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     Ok(Value::array(out))
 }
 
-fn flat_map(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn flat_map(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let cb = callback(args);
     let mut out = Vec::new();
     for (i, v) in elements(arr).into_iter().enumerate() {
@@ -338,7 +338,7 @@ fn flat_map(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> 
     Ok(Value::array(out))
 }
 
-fn find(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn find(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let cb = callback(args);
     for (i, v) in elements(arr).into_iter().enumerate() {
         if it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64), receiver(arr)])?.is_truthy() {
@@ -348,7 +348,7 @@ fn find(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Resu
     Ok(Value::Undefined)
 }
 
-fn find_index(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn find_index(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let cb = callback(args);
     for (i, v) in elements(arr).into_iter().enumerate() {
         if it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64), receiver(arr)])?.is_truthy() {
@@ -358,7 +358,7 @@ fn find_index(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -
     Ok(Value::Number(-1.0))
 }
 
-fn find_last(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn find_last(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let cb = callback(args);
     for (i, v) in elements(arr).into_iter().enumerate().rev() {
         if it.invoke(Value::Undefined, cb.clone(), vec![v.clone(), Value::Number(i as f64), receiver(arr)])?.is_truthy() {
@@ -368,7 +368,7 @@ fn find_last(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) ->
     Ok(Value::Undefined)
 }
 
-fn find_last_index(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn find_last_index(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let cb = callback(args);
     for (i, v) in elements(arr).into_iter().enumerate().rev() {
         if it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64), receiver(arr)])?.is_truthy() {
@@ -389,7 +389,7 @@ fn at(arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     Ok(items[i as usize].clone())
 }
 
-fn some(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn some(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let cb = callback(args);
     for (i, v) in elements(arr).into_iter().enumerate() {
         if it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64), receiver(arr)])?.is_truthy() {
@@ -399,7 +399,7 @@ fn some(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Resu
     Ok(Value::Bool(false))
 }
 
-fn every(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn every(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let cb = callback(args);
     for (i, v) in elements(arr).into_iter().enumerate() {
         if !it.invoke(Value::Undefined, cb.clone(), vec![v, Value::Number(i as f64), receiver(arr)])?.is_truthy() {
@@ -409,7 +409,7 @@ fn every(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Res
     Ok(Value::Bool(true))
 }
 
-fn reduce(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn reduce(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let cb = callback(args);
     let items = elements(arr);
     let mut acc = args.get(1).cloned().unwrap_or(Value::Undefined);
@@ -424,7 +424,7 @@ fn reduce(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Re
     Ok(acc)
 }
 
-fn reduce_right(it: &mut Interpreter, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
+fn reduce_right(it: &mut dyn crate::runtime::native::NativeHost, arr: &Rc<RefCell<Object>>, args: &[Value]) -> Result<Value> {
     let cb = callback(args);
     let items = elements(arr);
     let mut acc;

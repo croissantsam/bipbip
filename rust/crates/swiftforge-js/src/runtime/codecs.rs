@@ -1,9 +1,9 @@
 //! The call-stack helpers. The percent and base64 codecs they shared this file
-//! with live in `swiftforge-js-intl` (ADR 0071).
+//! with live in `swiftforge-js-intl` (ADR 0072).
 
 use super::*;
 
-pub(crate) use swiftforge_js_intl::codecs::*;
+pub(crate) use swiftforge_js_intl::{b64_decode, b64_encode, uri_decode, uri_encode};
 
 impl<'a> Interpreter<'a> {
     /// Call frames, innermost first, formatted for diagnostics.

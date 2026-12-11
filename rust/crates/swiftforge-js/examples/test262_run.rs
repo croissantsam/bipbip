@@ -235,7 +235,12 @@ impl Context for Host {
 }
 
 fn native(
-    f: impl Fn(&mut Interpreter, Value, Vec<Value>) -> swiftforge_js::Result<Value> + 'static,
+    f: impl Fn(
+            &mut dyn swiftforge_js::runtime::native::NativeHost,
+            Value,
+            Vec<Value>,
+        ) -> swiftforge_js::Result<Value>
+        + 'static,
 ) -> Value {
     Value::Function(swiftforge_js::gc_function(Function::Native(Box::new(f))))
 }

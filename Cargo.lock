@@ -2163,14 +2163,20 @@ dependencies = [
  "swiftforge-dom",
  "swiftforge-html",
  "swiftforge-js-bigint",
+ "swiftforge-js-gc",
  "swiftforge-js-intl",
  "swiftforge-js-regex",
  "swiftforge-js-syntax",
+ "swiftforge-js-text",
  "tracing",
 ]
 
 [[package]]
 name = "swiftforge-js-bigint"
+version = "0.1.0"
+
+[[package]]
+name = "swiftforge-js-gc"
 version = "0.1.0"
 
 [[package]]
@@ -2183,6 +2189,10 @@ version = "0.1.0"
 
 [[package]]
 name = "swiftforge-js-syntax"
+version = "0.1.0"
+
+[[package]]
+name = "swiftforge-js-text"
 version = "0.1.0"
 
 [[package]]

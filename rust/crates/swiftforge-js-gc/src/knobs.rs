@@ -12,25 +12,9 @@ use super::{
 thread_local! {
     /// The sweep's ceiling for this thread. `usize::MAX` means "not read yet".
     static SWEEP_CAP: Cell<usize> = const { Cell::new(usize::MAX) };
-    /// `SF_GC_ROOTS=1` prints the root count at every safepoint; 0 is unread.
-    static ROOTS_PROBE: Cell<u8> = const { Cell::new(0) };
 }
 
-/// Whether a safepoint should print the roots it pushed. Off by default: the
-/// probe exists to show that the root set is filled, and printing on every
-/// safepoint would drown a real run.
-pub fn roots_probe() -> bool {
-    match ROOTS_PROBE.with(|c| c.get()) {
-        0 => {
-            let on = std::env::var("SF_GC_ROOTS").map(|v| v == "1").unwrap_or(false);
-            ROOTS_PROBE.with(|c| c.set(if on { 2 } else { 1 }));
-            on
-        }
-        n => n == 2,
-    }
-}
-
-pub(crate) fn sweep_cap() -> usize {
+pub(super) fn sweep_cap() -> usize {
     let cached = SWEEP_CAP.with(|c| c.get());
     if cached != usize::MAX {
         return cached;
@@ -50,9 +34,10 @@ pub(crate) fn sweep_cap() -> usize {
 /// 10 000 allocations when a page keeps a million containers alive would cost far
 /// more than the allocations it amortises. After each pass the budget becomes the
 /// live container count, clamped to [`MIN_THRESHOLD`] (so a small heap does not
-/// thrash the pass) and [`MAX_THRESHOLD`] (so a garbage cluster cannot grow the
-/// heap without bound between passes). An explicit `SF_GC_THRESHOLD` pins it.
-pub(crate) fn threshold() -> usize {
+/// thrash the pass) and [`super::MAX_THRESHOLD`] (so a garbage cluster cannot
+/// grow the heap without bound between passes). An explicit `SF_GC_THRESHOLD`
+/// pins it.
+pub(super) fn threshold() -> usize {
     let cached = THRESHOLD.with(|t| t.get());
     if cached != usize::MAX {
         return cached;
@@ -69,10 +54,12 @@ pub(crate) fn threshold() -> usize {
     value
 }
 
-pub(crate) fn stress_enabled() -> bool {
+pub(super) fn stress_enabled() -> bool {
     match STRESS.with(|s| s.get()) {
         0 => {
-            let on = std::env::var("SF_GC_STRESS").map(|v| v == "1").unwrap_or(false);
+            let on = std::env::var("SF_GC_STRESS")
+                .map(|v| v == "1")
+                .unwrap_or(false);
             STRESS.with(|s| s.set(if on { 2 } else { 1 }));
             on
         }
@@ -81,10 +68,12 @@ pub(crate) fn stress_enabled() -> bool {
     }
 }
 
-pub(crate) fn report_enabled() -> bool {
+pub(super) fn report_enabled() -> bool {
     match REPORT.with(|s| s.get()) {
         0 => {
-            let on = std::env::var("SF_GC_STATS").map(|v| v == "1").unwrap_or(false);
+            let on = std::env::var("SF_GC_STATS")
+                .map(|v| v == "1")
+                .unwrap_or(false);
             REPORT.with(|s| s.set(if on { 2 } else { 1 }));
             on
         }
@@ -97,7 +86,7 @@ pub(crate) fn report_enabled() -> bool {
 /// 5 ms of work or 0.2 ms of work on a thread the OS did not run, and only the
 /// CPU clock tells them apart. macOS only; elsewhere the log reports wall time.
 #[cfg(target_os = "macos")]
-pub(crate) mod cpuclock {
+pub(super) mod cpuclock {
     #[repr(C)]
     struct Timespec {
         tv_sec: i64,
@@ -126,7 +115,7 @@ thread_local! {
     static PASS_LOG: Cell<u64> = const { Cell::new(u64::MAX) };
 }
 
-pub(crate) fn pass_log_nanos() -> Option<u64> {
+pub(super) fn pass_log_nanos() -> Option<u64> {
     let cached = PASS_LOG.with(|c| c.get());
     let value = if cached == u64::MAX {
         let nanos = std::env::var("SF_GC_PASS_LOG")
@@ -144,7 +133,7 @@ pub(crate) fn pass_log_nanos() -> Option<u64> {
 }
 
 /// The bounded-pass budget.
-pub(crate) fn slice_budget() -> usize {
+pub(super) fn slice_budget() -> usize {
     let cached = SLICE.with(|s| s.get());
     if cached != usize::MAX {
         return cached;
@@ -166,7 +155,10 @@ pub fn set_slice(n: usize) {
 
 /// Pin the allocation threshold for this thread (tests, probes).
 pub fn set_threshold(n: usize) {
-    assert!(n > 0, "a collection threshold must be at least one allocation");
+    assert!(
+        n > 0,
+        "a collection threshold must be at least one allocation"
+    );
     THRESHOLD.with(|t| t.set(n));
     FIXED.with(|f| f.set(2));
 }

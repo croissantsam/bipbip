@@ -298,6 +298,21 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
     queue_event(dom, node, "loadedmetadata", 0.0);
 }
 
+/// Start the element's source load now, as a browser's resource selection does
+/// when the document is ready.
+///
+/// The load otherwise starts on the first property read (a script's
+/// `videoWidth`, the shell's snapshot), and a page that never reads one keeps
+/// its element unloaded: no `loadedmetadata`, and the shell's own player has no
+/// URL to play. Answers `false` when the node is not a media element.
+pub fn start_load(dom: &SharedDom, node: NodeId) -> bool {
+    if media_tag(dom.borrow().node(node).tag()).is_none() {
+        return false;
+    }
+    ensure_loaded(dom, node);
+    true
+}
+
 /// Schedule one media event on `node`, `delay_ms` of virtual time from now.
 fn queue_event(dom: &SharedDom, node: NodeId, kind: &'static str, delay_ms: f64) {
     let Some(host) = host() else {

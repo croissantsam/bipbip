@@ -1,6 +1,6 @@
 # 0072 — The formatting library leaves the interpreter
 
-Status: accepted (2026-12-11).
+Status: accepted (2026-12-11). Implemented: `swiftforge-js-intl` is 1 291 lines with private modules and one root surface. The collector followed in ADR 0074.
 
 ## Context
 
@@ -22,7 +22,7 @@ and numbers. `runtime/dates.rs` (257) and `runtime/timezone.rs` (161) had no
 
 | Crate | Lines | What it owns in one line | Its dependencies |
 | --- | --- | --- | --- |
-| `swiftforge-js-intl` | 1 272 | The pure formatting behind the built-ins: the civil calendar, the IANA zone table, percent and base64 codecs, collation, and number and date formatting | none |
+| `swiftforge-js-intl` | 1 291 | The pure formatting behind the built-ins: the civil calendar, the IANA zone table, percent and base64 codecs, collation, and number and date formatting | none |
 
 `swiftforge-js` → `swiftforge-js-intl`. The new crate names no workspace crate,
 so a formatting change cannot reach the interpreter and the interpreter remains
@@ -51,11 +51,12 @@ old `Error` carried. Every test assertion is unchanged.
 
 ## Consequences
 
-- `swiftforge-js` is **27 450** lines, down from 28 373; the residual against
-  rule 8 is **7 450** and is named here rather than hidden. The remaining
-  moves from ADR 0053 each need a trait, because the value model, the
-  collector, the generators and the builtins reach the interpreter.
-- `swiftforge-js-intl` is 1 272 lines over 7 files; the largest is
+- `swiftforge-js` is **26 077** lines after the moves that followed this one
+  (ADR 0074 moved the collector, ADR 0075 the text helpers), down from 28 373;
+  the residual against rule 8 is **6 077** and is named here rather than hidden. The remaining moves from
+  ADR 0053 each need a trait, because the generators and the builtins reach the
+  interpreter.
+- `swiftforge-js-intl` is 1 291 lines over 7 files; the largest is
   `date_format.rs` at 351, so rule 6 holds.
 - Tests: `cargo test -p swiftforge-js-intl` runs 9 unit tests, all pass;
   `cargo test -p swiftforge-js` passes; `cargo check --workspace` passes. No
@@ -68,7 +69,7 @@ old `Error` carried. Every test assertion is unchanged.
 
 - **Two crates, `swiftforge-js-dates` and `swiftforge-js-intl`.** One family,
   one edge: the date formatter reads the calendar and the zone table, and
-  splitting 1 272 lines twice would add a dependency for no separate owner.
+  splitting 1 291 lines twice would add a dependency for no separate owner.
 - **Move all of `intl.rs`.** It is `impl Interpreter` and builds `Value`
   objects, so it would have to depend on `swiftforge-js` while
   `swiftforge-js` installs it — a cycle.

@@ -45,19 +45,17 @@ pub(super) fn drive_coroutine(
     let g_ok = gen.clone();
     let p_ok = promise.clone();
     let on_ok = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
-        move |it: &mut Interpreter, _t, a| {
+        move |it, _t, a| {
             let v = a.first().cloned().unwrap_or(Value::Undefined);
-            let step = generator_method(it, &g_ok, Method::Next, vec![v]);
-            drive_coroutine(it, g_ok.clone(), p_ok.clone(), step)
+            it.drive_generator(g_ok.clone(), p_ok.clone(), "next", v)
         },
     ))));
     let g_err = gen.clone();
     let p_err = promise.clone();
     let on_err = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(
-        move |it: &mut Interpreter, _t, a| {
+        move |it, _t, a| {
             let v = a.first().cloned().unwrap_or(Value::Undefined);
-            let step = generator_method(it, &g_err, Method::Throw, vec![v]);
-            drive_coroutine(it, g_err.clone(), p_err.clone(), step)
+            it.drive_generator(g_err.clone(), p_err.clone(), "throw", v)
         },
     ))));
     let chained = interp.new_promise();
@@ -133,7 +131,8 @@ pub(super) fn drive_coroutine(
 }
 
 pub(super) fn native(
-    f: impl Fn(&mut Interpreter, Value, Vec<Value>) -> Result<Value> + 'static,
+    f: impl Fn(&mut dyn crate::runtime::native::NativeHost, Value, Vec<Value>) -> Result<Value>
+        + 'static,
 ) -> Value {
     Value::Function(crate::runtime::gc::function(Function::Native(Box::new(f))))
 }
@@ -146,9 +145,9 @@ pub(super) fn generator_prototype() -> Value {
     let proto = Value::object();
     {
         let mut o = proto.as_object().borrow_mut();
-        o.set("next", native(|i, this, args| generator_method(i, &this, Method::Next, args)));
-        o.set("return", native(|i, this, args| generator_method(i, &this, Method::Return, args)));
-        o.set("throw", native(|i, this, args| generator_method(i, &this, Method::Throw, args)));
+        o.set("next", native(|i, this, args| i.resume_generator(&this, "next", args)));
+        o.set("return", native(|i, this, args| i.resume_generator(&this, "return", args)));
+        o.set("throw", native(|i, this, args| i.resume_generator(&this, "throw", args)));
         // `g[Symbol.iterator]()` is the generator itself, so a generator is
         // iterable even though `for..of` only walks arrays and strings today.
         let sym = well_known_symbol("Symbol.iterator");
@@ -175,6 +174,42 @@ pub(super) fn iter_result(value: Value, done: bool) -> Value {
         o.set("done", Value::Bool(done));
     }
     o
+}
+
+impl<'a> Interpreter<'a> {
+    /// Resume a generator for a native callback: the two calls the `native()`
+    /// closures here made before the host contract (ADR 0076). The generator
+    /// itself stays in this crate; only the entry point moves to the contract.
+    pub(crate) fn drive_generator(
+        &mut self,
+        gen: Value,
+        promise: Rc<RefCell<Promise>>,
+        method: &str,
+        arg: Value,
+    ) -> Result<Value> {
+        let which = match method {
+            "throw" => Method::Throw,
+            "return" => Method::Return,
+            _ => Method::Next,
+        };
+        let step = generator_method(self, &gen, which, vec![arg]);
+        drive_coroutine(self, gen, promise, step)
+    }
+
+    /// `next`/`return`/`throw` on a generator object, through the contract.
+    pub(crate) fn resume_generator(
+        &mut self,
+        this: &Value,
+        method: &str,
+        args: Vec<Value>,
+    ) -> Result<Value> {
+        let which = match method {
+            "throw" => Method::Throw,
+            "return" => Method::Return,
+            _ => Method::Next,
+        };
+        generator_method(self, this, which, args)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

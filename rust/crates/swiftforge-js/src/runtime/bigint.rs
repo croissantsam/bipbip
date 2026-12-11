@@ -42,14 +42,14 @@ pub(crate) fn literal(text: &str) -> Value {
 /// `Object.prototype.toString` reports `BigInt` from the object's class. The
 /// box's prototype is `BigInt.prototype`, so `getPrototypeOf` and `instanceof`
 /// answer the same object a page could name.
-pub(crate) fn boxed(it: &Interpreter<'_>, big: &Rc<BigInt>) -> Value {
+pub(crate) fn boxed(it: &dyn crate::runtime::native::NativeHost, big: &Rc<BigInt>) -> Value {
     let obj = Value::object();
     {
         let mut o = obj.as_object().borrow_mut();
         o.class = "BigInt".to_string();
         o.boxed = Some(Value::BigInt(big.clone()));
     }
-    if let Some(Value::Function(ctor)) = it.global.borrow().get("BigInt") {
+    if let Some(Value::Function(ctor)) = it.global().borrow().get("BigInt") {
         let proto = fn_proto_get_or_create(&ctor);
         obj.as_object().borrow_mut().proto = Some(proto);
     }
@@ -328,7 +328,7 @@ impl<'a> Interpreter<'a> {
         let ctor = Value::Function(gc::function(Function::Native(Box::new(|i, _t, args| {
             // `BigInt` has no `[[Construct]]`: `new BigInt(1)` is a TypeError
             // even though a plain call converts.
-            if i.native_construct {
+            if i.native_construct() {
                 return Err(type_error("BigInt is not a constructor"));
             }
             let v = args.first().cloned().unwrap_or(Value::Undefined);

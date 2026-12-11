@@ -39,9 +39,7 @@ pub mod knobs;
 mod pass;
 mod prune;
 
-pub use self::knobs::{
-    roots_probe, set_slice, set_stress, set_threshold, tick_ceiling,
-};
+pub use self::knobs::{set_slice, set_stress, set_threshold, tick_ceiling};
 pub use self::prune::{allocated, prune_stats, reset_prune_stats, tracked, PruneStats};
 
 /// Which kind of container a candidate is.
@@ -335,7 +333,10 @@ pub fn collection_due() -> bool {
 }
 
 fn register<T: GcNode + 'static>(rc: &Rc<T>, kind: NodeKind, shell: usize) {
-    let handle: Weak<dyn GcNode> = Rc::downgrade(rc);
+    let handle: Weak<dyn GcNode> = {
+        let node: Rc<dyn GcNode> = rc.clone();
+        Rc::downgrade(&node)
+    };
     let since = SINCE.with(|s| {
         let n = s.get() + 1;
         s.set(n);

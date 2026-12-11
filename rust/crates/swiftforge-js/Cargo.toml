@@ -26,11 +26,17 @@ swiftforge-js-syntax = { path = "../swiftforge-js-syntax" }
 # value and no host (ADR 0053).
 swiftforge-js-regex = { path = "../swiftforge-js-regex" }
 # The text, number and date formatting behind the built-ins: pure functions
-# over strings and numbers, with no interpreter and no Value (ADR 0071).
+# over strings and numbers, with no interpreter and no Value (ADR 0072).
 swiftforge-js-intl = { path = "../swiftforge-js-intl" }
 # BigInt's arithmetic: arbitrary-precision integers with no dependency of their
 # own, so the edge points one way (ADR 0067).
 swiftforge-js-bigint = { path = "../swiftforge-js-bigint" }
+# The cycle collector: registry, trial-deletion pass and prune behind a
+# `GcNode`/`GcCell` contract, with no `Value` and no interpreter (ADR 0074).
+swiftforge-js-gc = { path = "../swiftforge-js-gc" }
+# UTF-16 text semantics and radix formatting behind the string built-ins, with
+# no `Value` and no interpreter (ADR 0075).
+swiftforge-js-text = { path = "../swiftforge-js-text" }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 mimalloc = { version = "0.1", optional = true }
 

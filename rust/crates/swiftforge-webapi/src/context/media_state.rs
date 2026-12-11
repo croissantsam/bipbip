@@ -84,6 +84,20 @@ impl WebContext {
             .collect()
     }
 
+    /// Start every media element's source load, as a browser's resource
+    /// selection does when its document is ready.
+    ///
+    /// The element otherwise loads on the first property read. A page that
+    /// never reads one (`videoWidth`, the shell's snapshot) leaves it unloaded:
+    /// no `loadedmetadata`, and a shell player with no URL to play.
+    pub fn start_media_loads(&self) {
+        let dom = self.state.dom.clone();
+        let nodes = media_nodes(&dom.borrow());
+        for node in nodes {
+            swiftforge_media::start_load(&dom, node);
+        }
+    }
+
     /// Run one transport command on the element at `node`: `play`, `pause`, or
     /// `seek` to `value` seconds. `false` when the node is not a media element
     /// or the command is not one of the three.

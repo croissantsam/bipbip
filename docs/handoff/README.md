@@ -1150,3 +1150,108 @@ audio, `captureStream` absent sur `<audio>`, et pas de `MediaRecorder` ni
 
 Docs : ADR 0073, `docs/standards/parity.md` 3.6, `compat.md`,
 `engineering/crate-map.md`, `plans/agents/04-graphics-media.md`.
+
+## Le collecteur quitte l'interpréteur (2026-12-11)
+
+La famille `runtime/gc` sort derrière un contrat, comme ADR 0053 le demandait.
+
+- `swiftforge-js-gc` (1 253 lignes) porte le registre, la passe de trial
+  deletion bornée, le prune, les réglages et les statistiques. Crate feuille :
+  aucun `Value`, aucun `Env`, aucune crate du workspace.
+- Contrat : `GcNode { edges, clear }`, objet-safe, et `GcCell` pour un conteneur
+  cellé, avec l'impl générique sur `RefCell<T>`. `NodeId`/`NodeKind` restent
+  l'identité d'une passe.
+- `swiftforge-js` garde les bords (`runtime/gc/nodes.rs`), le `RootSet` et le
+  probe `SF_GC_ROOTS`. Les chemins `crate::runtime::gc::…` restent ;
+  `count-alloc` repasse par `set_alloc_counter`.
+- `proto::push_fn_entry_values` prend `*const Function` : un `GcNode` voit
+  `&Function`, pas le `Rc`.
+- Même passage : l'API de `swiftforge-js-intl` est serrée. Modules privés,
+  surface unique à la racine (1 291 lignes), shims qui énumèrent leurs
+  réexports.
+
+Mesures : `swiftforge-js` 26 290 lignes (`src/` 19 682 + `tests/` 6 608),
+résidu 6 290 au-dessus du plafond. Tests : `cargo test -p swiftforge-js` vert
+avant le formatage final, `--test gc` 13/13 après, `-p swiftforge-js-intl` 9/9,
+`cargo check -p swiftforge-js --examples` vert. `cargo check --workspace` échoue
+sur `swiftforge-capture`, modifié par un autre flux.
+
+Docs : ADR 0074, ADR 0072 (chiffres), `engineering/crate-map.md`,
+`standards/gc.md`.
+
+## Les aides UTF-16 quittent l'interpréteur (2026-12-11)
+
+`runtime/strings.rs` mêlait deux responsabilités. La moitié texte sort.
+
+- `swiftforge-js-text` (255 lignes) porte la longueur en unités UTF-16, l'unité
+  à un index, la tranche par unités, l'index de caractère et le cache ASCII,
+  plus `fmt_number_pub`/`format_radix`. Crate feuille, sans dépendance ; surface
+  unique à la racine, modules privés.
+- `runtime/strings.rs` (208 lignes) garde la moitié `Value` : `lastIndex`, les
+  tableaux de `match`, les groupes nommés, `percent_decode`. Il réexporte les
+  noms déplacés, donc les chemins `crate::runtime::…` restent.
+- `utf16_unit_at`, sans appelant, disparaît avec la moitié texte.
+
+Mesures : `swiftforge-js` 26 077 lignes (`src/` 19 469 + `tests/` 6 608),
+résidu 6 077. Tests : `--test strings_and_encoding` 7/7, `--test gc` 13/13,
+sans assertion modifiée.
+
+Docs : ADR 0075, `engineering/crate-map.md`.
+
+## Un contrat d'hôte pour les fonctions natives (2026-12-11)
+
+Premier pas du changement de `NativeFn`. Le type prend encore `&mut Interpreter` ;
+le contrat qu'il prendra est en place et testé.
+
+- `runtime/native.rs` (159 lignes) déclare `NativeHost` avec les opérations que
+  les built-ins, les méthodes et le générateur appellent déjà : appels et
+  construction, lecture/écriture de membre, clés, conversions, promesses, `eval`,
+  valeur d'erreur, pile de diagnostic — 36 méthodes et 3 accesseurs.
+- `Interpreter` l'implémente par délégation. La liste est écrite une fois ; une
+  macro génère le trait et l'implémentation.
+- Un test (`runtime::native::tests::the_host_contract_forwards_to_the_interpreter`)
+  lit un membre et crée une promesse à travers le contrat.
+
+Passage au crible des trois déplacements du tour :
+
+- `swiftforge-js-gc` : `remove_dead` remplace le bloc dupliqué de `prune_window`
+  et de `prune_tail`.
+- `runtime/gc/nodes.rs` : un seul `id(kind, rc)` remplace les quatre
+  constructeurs de `NodeId`.
+- `runtime/gc.rs` : un réexport inutilisé de `id_of_value` disparaît.
+- `swiftforge-js-intl` et `swiftforge-js-text` : rien à retirer ; leurs surfaces
+  sont déjà minimales.
+
+Mesures : `swiftforge-js` 26 241 lignes (`src/` 19 633 + `tests/` 6 608), soit
+6 241 au-dessus du plafond. Le contrat ajoute 164 lignes ; c'est une exception
+nommée dans l'ADR 0076, que le basculement paiera. Tests : `--lib runtime::native`
+1/1, `--test gc` 13/13.
+
+Docs : ADR 0076.
+
+## `NativeFn` passe au contrat d'hôte (2026-12-11)
+
+Le basculement est fait : une fonction native ne nomme plus `Interpreter`.
+
+- `NativeFn = Box<dyn Fn(&mut dyn NativeHost, Value, Vec<Value>) -> Result<Value>>`.
+  `NativeHost` gagne les opérations que les appelants demandaient :
+  `run_reaction`, `promise_then_chain`, `set_current_module`,
+  `native_construct`, `enqueue`, `resume_generator` et `drive_generator`.
+- `Microtask` prend aussi `&mut dyn NativeHost` : la file de microtâches ne
+  nomme plus l'interpréteur.
+- Le générateur reste dans la crate ; deux points d'entrée du contrat le
+  laissent piloter `next`/`throw`/`return` sans exposer `Interpreter`.
+- Appelants adaptés : `member/string.rs`, `member/array_methods.rs`,
+  `builtins/object.rs`, `builtins/collections.rs`, `clone.rs`, `bigint::boxed`,
+  `builtins/shared_memory.rs`, `objects.rs`, `generator/drive.rs`. Les crates
+  dépendantes annotent `&mut dyn swiftforge_js::runtime::native::NativeHost` :
+  `webaudio`, `webcodecs`, `canvas`, `cache-storage`, exemple `test262_run`.
+
+Mesures : `swiftforge-js` 26 344 lignes (`src/` 19 736 + `tests/` 6 608),
+6 344 au-dessus du plafond. Tests : suite `swiftforge-js` verte, exemples et
+`--tests` des quatre crates dépendantes compilent.
+
+Reste : `Env`/`Scope` puis `Chunk` hors de `value.rs`, ensuite la crate de
+valeurs et les deux familles.
+
+Docs : ADR 0076.

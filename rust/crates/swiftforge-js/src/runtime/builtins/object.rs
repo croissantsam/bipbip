@@ -13,7 +13,7 @@ fn reflect_args(arg: Option<&Value>) -> Vec<Value> {
 /// `Object('abc')`: a String wrapper with `length`, its characters and the
 /// string prototype, so protocol code can walk it. core-js's `Array.from`
 /// wraps its input this way and then reads both.
-fn boxed_string_object(it: &mut Interpreter<'_>, s: &str) -> Value {
+fn boxed_string_object(it: &mut dyn crate::runtime::native::NativeHost, s: &str) -> Value {
     let o = Value::object();
     if let Value::Object(ob) = &o {
         let mut b = ob.borrow_mut();
@@ -26,7 +26,7 @@ fn boxed_string_object(it: &mut Interpreter<'_>, s: &str) -> Value {
             "length",
             Value::Number(crate::runtime::strings::utf16_len(s) as f64),
         );
-        if let Some(Value::Function(sf)) = it.global.borrow().get("String") {
+        if let Some(Value::Function(sf)) = it.global().borrow().get("String") {
             b.proto = crate::runtime::proto::fn_proto_get(&Value::Function(sf));
         }
     }
@@ -42,7 +42,7 @@ fn boxed_string_object(it: &mut Interpreter<'_>, s: &str) -> Value {
 /// installs whole interfaces with `defineProperties` (the URL polyfill's
 /// `pathname`/`search`/`hash` getters among them), so a gap here silently
 /// removes every accessor the bundle installs that way.
-fn define_one(it: &mut Interpreter<'_>, obj: &Value, key: &str, desc: &Value) {
+fn define_one(it: &mut dyn crate::runtime::native::NativeHost, obj: &Value, key: &str, desc: &Value) {
     if let Value::Object(o) = obj {
         let mut window_value: Option<Value> = None;
         {
@@ -73,7 +73,7 @@ fn define_one(it: &mut Interpreter<'_>, obj: &Value, key: &str, desc: &Value) {
             }
         }
         if let Some(v) = window_value {
-            it.global.borrow_mut().define(key.to_string(), v);
+            it.global().borrow_mut().define(key.to_string(), v);
         }
     } else if let Value::Function(f) = obj {
         // Function targets (`static get x(){}` on a class) keep their data

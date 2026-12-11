@@ -413,8 +413,12 @@ pub enum Function {
     },
 }
 
-/// A native function pointer.
-pub type NativeFn = Box<dyn Fn(&mut crate::runtime::Interpreter, Value, Vec<Value>) -> Result<Value>>;
+/// A native function: a closure over the engine contract, not over
+/// `Interpreter` (ADR 0076). A family that builds one names no interpreter type,
+/// so it can live in its own crate.
+pub type NativeFn = Box<
+    dyn Fn(&mut dyn crate::runtime::native::NativeHost, Value, Vec<Value>) -> Result<Value>,
+>;
 
 impl Drop for Function {
     /// A function owns its entries in the prototype, static and accessor tables.

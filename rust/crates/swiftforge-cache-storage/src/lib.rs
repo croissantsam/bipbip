@@ -200,7 +200,7 @@ fn request_key(state: &HostRef, arg: Option<&Value>) -> CacheKey {
 /// is read here rather than stored on a private property the page could see.
 /// A plain `{ body: '…' }` object is accepted too, which is what a test or a
 /// worker writes by hand.
-fn body_bytes(it: &mut Interpreter, response: &Value) -> Result<Vec<u8>, String> {
+fn body_bytes(it: &mut dyn swiftforge_js::runtime::native::NativeHost, response: &Value) -> Result<Vec<u8>, String> {
     let Value::Object(o) = response else {
         return Err("TypeError: the response is not an object".to_string());
     };
@@ -274,13 +274,13 @@ fn make_response(url: &str, stored: &StoredResponse) -> Value {
 }
 
 /// A rejected promise, the way a blocked `fetch` answers.
-fn reject(it: &mut Interpreter, why: String) -> swiftforge_js::Result<Value> {
+fn reject(it: &mut dyn swiftforge_js::runtime::native::NativeHost, why: String) -> swiftforge_js::Result<Value> {
     let promise = it.new_promise();
     it.reject_promise(promise.clone(), Value::string(why))?;
     Ok(Value::Promise(promise))
 }
 
-fn resolve(it: &mut Interpreter, value: Value) -> swiftforge_js::Result<Value> {
+fn resolve(it: &mut dyn swiftforge_js::runtime::native::NativeHost, value: Value) -> swiftforge_js::Result<Value> {
     let promise = it.new_promise();
     it.resolve_promise(promise.clone(), value)?;
     Ok(Value::Promise(promise))
