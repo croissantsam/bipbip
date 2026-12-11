@@ -375,28 +375,34 @@ impl<'a> Parser<'a> {
                 ));
             }
             if self.peek() == Some(b'(') {
-                self.pos += 1;
-                let mut args = Vec::new();
-                if self.peek() != Some(b')') {
-                    loop {
-                        args.push(self.parse_sum()?);
-                        match self.peek() {
-                            Some(b',') => {
-                                self.pos += 1;
-                            }
-                            _ => break,
-                        }
-                    }
-                }
-                if self.peek() != Some(b')') {
-                    return Err(format!("`{name}(` is not closed"));
-                }
-                self.pos += 1;
+                let args = self.parse_args(&name)?;
                 return Ok(Expr::Call(name, args));
             }
             return Ok(Expr::Var(name));
         }
         Err(format!("`{}` is not part of this subset", c as char))
+    }
+
+    /// The argument list of a `name(...)` call, past its opening `(`.
+    fn parse_args(&mut self, name: &str) -> Result<Vec<Expr>, String> {
+        self.pos += 1;
+        let mut args = Vec::new();
+        if self.peek() != Some(b')') {
+            loop {
+                args.push(self.parse_sum()?);
+                match self.peek() {
+                    Some(b',') => {
+                        self.pos += 1;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        if self.peek() != Some(b')') {
+            return Err(format!("`{name}(` is not closed"));
+        }
+        self.pos += 1;
+        Ok(args)
     }
 }
 

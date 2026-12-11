@@ -1,23 +1,31 @@
 //! Painting: style, layout, display list and pixels, the damage rectangle a
 //! mutation costs, and the accelerated scroll path.
+//!
+//! [`render`](InteractivePage::render) is an orchestrator: one child module per
+//! stage it runs — `frame` (the frame boundary and its animation frame),
+//! `style` (the stylesheet and the cascade), `layout` (geometry and the
+//! scroll-container copy), `display` (the display list) and `patch` (the
+//! damaged repaint and the stage counters it reports).
 
-use swiftforge_css::parse_stylesheet;
-use swiftforge_display::build_display_list_with;
 use swiftforge_display::DisplayList;
 use swiftforge_display::Rect;
-use swiftforge_dom::NodeId;
-use swiftforge_layout::layout_document_in_viewport;
 use swiftforge_layout::LayoutBox;
-use swiftforge_render::collect_text_runs_in_viewport;
 use swiftforge_render::paint_tiles;
 use swiftforge_render::Canvas;
 use swiftforge_render::TextRun;
+
 use super::*;
-use super::damage::{changed_rects, image_key};
-use super::images::add_canvas_paints;
-use super::images::add_image_paints;
-use super::images::canvas_background_color;
-use super::svg::refresh_inline_svgs;
+
+mod display;
+mod frame;
+mod layout;
+mod patch;
+mod style;
+
+use frame::FrameMemory;
+use patch::FrameClock;
+use patch::FrameSize;
+use patch::Patch;
 
 /// Milliseconds since `started`, for the per-stage counters the frame reports.
 fn ms_since(started: std::time::Instant) -> f64 {
@@ -62,36 +70,6 @@ impl InteractivePage {
         self.frame_damage_error.as_deref()
     }
 
-    /// Repaint the same display list whole and name what the patch got wrong.
-    ///
-    /// A short damage rect is a stale rectangle nobody sees until a scroll, so
-    /// the check has to run where a wrong rect is cheap to fix: a debug build,
-    /// on request, per frame.
-    fn verify_damage(
-        &mut self,
-        patched: &Canvas,
-        list: &DisplayList,
-        pw: usize,
-        ph: usize,
-        scale: f32,
-    ) {
-        self.frame_damage_error = None;
-        if !swiftforge_render::verify_requested() {
-            return;
-        }
-        let mut full = match self.canvas_background {
-            Some(bg) => Canvas::new_scaled_with_background(pw, ph, scale, bg),
-            None => Canvas::new_scaled(pw, ph, scale),
-        };
-        let _ = paint_tiles(&mut full, list);
-        if let Some(rect) = swiftforge_render::first_mismatch(patched, &full) {
-            self.frame_damage_error = Some(format!(
-                "damage verifier: a {}x{} rect at ({}, {}) differs from a full repaint",
-                rect.width as usize, rect.height as usize, rect.x as i32, rect.y as i32
-            ));
-        }
-    }
-
     /// Whether the last frame repainted the whole canvas.
     ///
     /// A host that patches the previous frame must read this before it trusts
@@ -104,214 +82,21 @@ impl InteractivePage {
     /// Recompute styles, layout, display list and pixels from the current DOM.
     pub fn render(&mut self) -> &Canvas {
         let mut marks = [std::time::Instant::now(); 5];
-        // The frame this one replaces: a change that stays local is repainted
-        // over its pixels instead of starting from an empty canvas.
-        let previous_canvas = self.last_canvas.take();
-        let previous_list = self.display_list.take();
-        let previous_keys = std::mem::take(&mut self.display_keys);
-        // A frame ends the load's pumping: hand the document a fresh timer
-        // allowance, so a page that stays up keeps its animations and handlers
-        // instead of running dry once the load has spent its thousand fires.
-        self.ctx.renew_pump_allowance();
-        // A frame boundary: run the `requestAnimationFrame` callbacks queued for
-        // it before the cascade, so what they changed is what gets painted.
-        self.run_animation_frame();
-        swiftforge_css::set_anim_time(self.created.elapsed().as_secs_f64() as f32 * 1000.0);
-        // `:hover` is a property of the document being cascaded, so the chain is
-        // rebuilt from this page's DOM on every render rather than left behind
-        // by whichever page rendered last.
-        swiftforge_css::set_hover_chain(self.hover_chain());
-        // Focus is a document property too, and the click that moved it may have
-        // changed which `:focus` / `:focus-within` rules apply.
-        swiftforge_css::set_focus_chain(self.focus_chain());
-        // `style-src` without `'unsafe-inline'` suppresses `style` attributes;
-        // `<style>` elements are skipped by `collect_css`.
-        swiftforge_css::set_inline_styles(self.inline_styles_allowed());
-        // Collecting the `<style>` text rebuilds the whole document's CSS on
-        // every frame. It sits inside the cascade stage, so it is measured
-        // separately: two clock reads a frame, and the question is whether this
-        // is where the stage's unexplained time goes.
-        let css_started = std::time::Instant::now();
-        let css = self.collect_css();
-        let cascade_css = css_started.elapsed().as_secs_f64() * 1000.0;
-        let sheet = match self.sheet_cache.take() {
-            Some((text, sheet)) if text == css => sheet,
-            _ => {
-                let sheet = parse_stylesheet(&css);
-                self.sheet_revision += 1;
-                // A `:has()` rule reads descendants, which the style cache's
-                // fingerprints do not cover, so such a sheet keeps the full
-                // cascade. The scan is conservative: a `:has(` in a comment or
-                // a string only costs the reuse, never a wrong pixel.
-                self.styles_reusable = !css.contains(":has(");
-                sheet
-            }
-        };
-        let mut media =
-            swiftforge_css::MediaContext::screen(self.viewport.width, self.viewport.height);
-        media.prefers_dark = self.prefers_dark;
-        // Styles are kept across frames and reused for every subtree whose
-        // inputs did not move (see `swiftforge_css::StyleCache`). The cache is
-        // taken out of `self` so `&mut self` work can run while it is read.
-        let anim_ms = self.created.elapsed().as_secs_f64() as f32 * 1000.0;
-        let mut style_cache = std::mem::take(&mut self.style_cache);
-        let context = swiftforge_css::context_hash(
-            &media,
-            self.hover_chain().as_deref(),
-            self.focus_chain().as_deref(),
-            self.inline_styles_allowed(),
-            self.sheet_revision,
-            if sheet.keyframes.is_empty() { 0.0 } else { anim_ms },
-        );
-        // The document's own revision costs one load: attribute writes and
-        // structural changes bump it, text does not, so a text-only frame is a
-        // hit with no hashing anywhere. The borrow ends with the block: the
-        // rest of the frame takes `&mut self`.
-        {
-            let doc = self.dom.borrow();
-            let revision = doc.style_revision();
-            style_cache.refresh(
-                &doc,
-                &sheet,
-                &media,
-                &std::collections::HashMap::new(),
-                context,
-                revision,
-                self.styles_reusable,
-            );
-        }
-        let styles = style_cache.styles();
-        // Where the cascade just paid: setup, matching, or writing.
-        let split = swiftforge_css::last_cascade_split_ms();
-        let (cascade_candidates, cascade_selector_tests) = swiftforge_css::last_match_counts();
-        let (cascade_match, cascade_apply) = (split.matching, split.applying);
-        let (cascade_tag, cascade_inherit, cascade_custom) =
-            (split.tag_defaults, split.inheritance, split.custom_properties);
-        // The canvas takes the root element's background, or the body's when the
-        // root has none. A browser paints it over the whole viewport, so a body
-        // shorter than the window does not leave white under its content.
-        self.canvas_background = canvas_background_color(&self.dom.borrow(), &styles);
-        // Hosts re-run this (expensive) pipeline on a timer only while
-        // something actually animates.
-        self.has_animations = styles.values().any(|s| s.get("animation-name").is_some());
+        let memory = self.begin_frame();
+        let styled = self.cascade_frame();
         marks[1] = std::time::Instant::now();
-        // Give <img> elements their intrinsic decoded size when the author did
-        // not specify width/height, so a small icon is not stretched to the
-        // container width (which produced a large black square).
-        let layout_images_started = std::time::Instant::now();
-        {
-            let cache = swiftforge_render::image_cache();
-            let cache = cache.lock().unwrap();
-            let mut d = self.dom.borrow_mut();
-            let ids: Vec<_> = d.descendants(d.root());
-            for id in ids {
-                if d.node(id).tag() != Some("img") {
-                    continue;
-                }
-                let (src, has_w, has_h) = {
-                    let n = d.node(id);
-                    let a = n.attributes();
-                    (
-                        a.get("src").map(|s| s.to_string()),
-                        a.contains("width"),
-                        a.contains("height"),
-                    )
-                };
-                let src = match src {
-                    Some(s) => s,
-                    None => continue,
-                };
-                if has_w && has_h {
-                    continue;
-                }
-                if let Some((w, h, _)) = cache.get(&src) {
-                    let n = d.node_mut(id);
-                    if !has_w {
-                        n.attributes_mut().set("width".to_string(), w.to_string());
-                    }
-                    if !has_h {
-                        n.attributes_mut().set("height".to_string(), h.to_string());
-                    }
-                }
-            }
-        }
-        let layout_images = ms_since(layout_images_started);
-        let layout_tree_started = std::time::Instant::now();
-        let mut root = {
-            let d = self.dom.borrow();
-            layout_document_in_viewport(&d, &styles, self.viewport.width, self.viewport.height)
-        };
-        let layout_tree = ms_since(layout_tree_started);
+        let laid = self.layout_frame(&styled.cache);
         // The frame has the styles it needs; hand the cache back to the page so
         // the next frame can reuse them.
-        self.style_cache = style_cache;
-        let layout_svg_started = std::time::Instant::now();
-        refresh_inline_svgs(&self.dom.borrow(), &mut root);
-        let layout_svg = ms_since(layout_svg_started);
-        let layout_copy_started = std::time::Instant::now();
-        self.layout = Some(root.clone());
-        // A scroll container paints its content at its own offset and clips the
-        // rest, which the document-scroll translation cannot express: the frame
-        // paints a copy of the tree with those offsets applied. `layout` keeps
-        // the unscrolled geometry the extent is measured from. The copy is a
-        // local until the frame is built, so painting borrows no field.
-        let scrolled_layout = if self.scroll_offsets.is_empty() {
-            None
-        } else {
-            let mut scrolled = root.clone();
-            crate::scroll::apply_scroll_offsets(&mut scrolled, &self.scroll_offsets);
-            Some(scrolled)
-        };
-        let painted = scrolled_layout.as_ref().unwrap_or(&root);
-        let layout_copy = ms_since(layout_copy_started);
+        self.style_cache = styled.cache;
         marks[2] = std::time::Instant::now();
-        // Observers take their geometry from this frame and no other: publish
-        // its boxes here, instead of letting the web API lay the document out a
-        // second time (which would miss this cascade's CSP `style-src` policy,
-        // external sheets and `matchMedia` decisions, and report rectangles no
-        // one painted).
-        self.layout_revision += 1;
-        self.publish_layout_snapshot(self.layout_revision);
-        // Nested documents first: they are laid out at their box size, and the
-        // display list composites their pixels in tree order below.
-        self.sync_frames(&root);
-        let mut list = build_display_list_with(painted, &self.frame_paints());
-        let mut keys = vec![0u64; list.items.len()];
-        // Emit images from <img> elements backed by cached decoded RGBA.
-        add_image_paints(painted, &mut list, &mut keys);
-        // Canvas pixels come from the document's own contexts, so each op is
-        // keyed by the version of the drawing state it was painted from.
-        let canvases = self.ctx.canvas_snapshots();
-        add_canvas_paints(painted, &mut list, &mut keys, &canvases);
+        let painted = laid.painted();
+        // Observers take their geometry from this frame and no other, and the
+        // nested documents are laid out before the list composites them.
+        let (list, keys) = self.display_frame(&laid.root, painted);
         // The frame is built: keep the tree it painted so a hit test reads what
         // is on screen (`hit_root`), not the unscrolled geometry.
-        self.painted_layout = scrolled_layout;
-        // A frame's pixels are an image op like any other, and the diff compares
-        // image ops by key. Without one, a repaint inside a frame would compare
-        // equal to the previous frame and the page would keep the old pixels.
-        for (i, item) in list.items.iter().enumerate() {
-            if let swiftforge_display::Paint::Image {
-                img_width,
-                img_height,
-                pixels,
-                ..
-            } = &item.paint
-            {
-                if let Some(frame) = self.frames.get(&NodeId(item.node)) {
-                    keys[i] = image_key(
-                        &format!("__frame_{}:{}", item.node, frame.version),
-                        *img_width,
-                        *img_height,
-                        pixels.len(),
-                    );
-                }
-            }
-        }
-        debug_assert_eq!(
-            keys.len(),
-            list.items.len(),
-            "every op needs its key: the diff reads them by index"
-        );
+        self.painted_layout = laid.scrolled;
         self.display_items = list.items.len();
         // Full content height drives the host scroll range; never smaller than
         // the viewport (so there is nothing to scroll when content fits).
@@ -321,108 +106,52 @@ impl InteractivePage {
         // or re-laying out (where nearly all of a real page's render time goes).
         self.list_viewport = (self.viewport.width as usize, self.viewport.height as usize);
         self.list_scroll = 0.0;
-        self.sheet_cache = Some((css, sheet));
+        self.sheet_cache = Some((styled.css, styled.sheet));
         self.scroll_pending = 0.0;
-        let scale = self.device_scale;
-        let (pw, ph) = (
-            (self.viewport.width * scale).round() as usize,
-            (self.viewport.height * scale).round() as usize,
-        );
-        let ms = |a: std::time::Instant, b: std::time::Instant| {
-            b.duration_since(a).as_secs_f64() * 1000.0
+        let size = FrameSize::for_page(self);
+        let clock = FrameClock {
+            marks,
+            cascade: styled.split,
+            layout: laid.split,
         };
-        // A frame that is the previous one plus a local change repaints only
-        // that change onto the previous pixels. Anything else — a first frame,
-        // a resize, a zoom, a scrolled document — keeps the full repaint below.
-        let mut damaged = None;
-        if self.scroll_y == 0.0 && self.last_canvas_scroll == 0.0 {
-            if let (Some(canvas), Some(old)) = (previous_canvas, previous_list) {
-                if canvas.width == pw && canvas.height == ph && canvas.scale == scale {
-                    damaged = Some((canvas, old));
-                }
-            }
-        }
-        if let Some((mut canvas, old)) = damaged {
-            marks[3] = std::time::Instant::now();
-            self.frame_damage =
-                changed_rects(&old, &previous_keys, &list, &keys, scale, pw, ph);
-            // No damage means the pixels did not move: the canvas is the
-            // previous one, not a full repaint.
-            self.frame_full = false;
-            if !self.frame_damage.is_empty() {
-                for rect in &self.frame_damage {
-                    canvas.clear_rect(*rect);
-                }
-                canvas.set_damage(&self.frame_damage);
-                self.refresh_text_runs(&list);
-                // `paint_tiles` keeps the serial pixels: it only splits the work
-                // above 8 192 device pixels of damage, and returns 0 when it did
-                // not. A 42x22 damage band stays serial.
-                let _ = paint_tiles(&mut canvas, &list);
-                self.verify_damage(&canvas, &list, pw, ph, scale);
-            }
-            self.display_list = Some(list);
-            self.display_keys = keys;
-            self.last_canvas = Some(canvas);
-            self.last_canvas_scroll = 0.0;
-            self.frame_stages = FrameStages {
-                cascade: ms(marks[0], marks[1]),
-                cascade_candidates,
-                cascade_selector_tests,
-                cascade_match,
-                cascade_apply,
-                cascade_tag,
-                cascade_inherit,
-                cascade_custom,
-                cascade_css,
-                layout: ms(marks[1], marks[2]),
-                layout_images,
-                layout_tree,
-                layout_svg,
-                layout_copy,
-                display: ms(marks[2], marks[3]),
-                raster: ms(marks[3], std::time::Instant::now()),
+        if let Some((canvas, old_keys, old)) = self.previous_pixels(memory, size) {
+            let patch = Patch {
+                canvas,
+                old,
+                old_keys,
+                list,
+                keys,
+                size,
             };
-            let stages = self.frame_stages;
-            self.add_frame_stages(stages);
-            return self.last_canvas.as_ref().unwrap();
+            return self.patch_frame(clock, patch);
         }
-        // A full render is not a scroll: the content may have changed anywhere,
-        // so the next frame must not be built by shifting the previous one.
-        self.frame_damage.clear();
-        self.frame_full = true;
-        self.display_list = Some(list);
-        self.display_keys = keys;
-        self.last_canvas = None;
-        marks[3] = std::time::Instant::now();
-        // `redraw` paints and leaves its own raster time in `frame_stages`; the
-        // reference it returns would keep `self` borrowed for the assignment.
-        self.redraw();
-        let raster = self.frame_stages.raster;
-        self.frame_stages = FrameStages {
-            cascade: ms(marks[0], marks[1]),
-            cascade_candidates,
-            cascade_selector_tests,
-            cascade_match,
-            cascade_apply,
-            cascade_tag,
-            cascade_inherit,
-            cascade_custom,
-            cascade_css,
-            layout: ms(marks[1], marks[2]),
-            layout_images,
-            layout_tree,
-            layout_svg,
-            layout_copy,
-            display: ms(marks[2], marks[3]),
-            raster,
-        };
-        let stages = self.frame_stages;
-        self.add_frame_stages(stages);
-        self.last_canvas.as_ref().unwrap()
+        self.full_frame(clock, list, keys)
     }
+
+    /// The previous pixels and the list they were rasterized from, when this
+    /// frame is that one plus a local change.
+    ///
+    /// Anything else — a first frame, a resize, a zoom, a scrolled document —
+    /// keeps the full repaint, so its answer is `None`. The canvas can only be
+    /// patched at the size and scale it was painted for.
+    fn previous_pixels(
+        &self,
+        memory: FrameMemory,
+        size: FrameSize,
+    ) -> Option<(Canvas, Vec<u64>, DisplayList)> {
+        if self.scroll_y != 0.0 || self.last_canvas_scroll != 0.0 {
+            return None;
+        }
+        let canvas = memory.canvas?;
+        let old = memory.list?;
+        if canvas.width != size.width || canvas.height != size.height || canvas.scale != size.scale {
+            return None;
+        }
+        Some((canvas, memory.keys, old))
+    }
+
     /// The text runs the host shapes for `list`, in device pixels.
-    fn refresh_text_runs(&mut self, list: &DisplayList) {
+    pub(super) fn refresh_text_runs(&mut self, list: &DisplayList) {
         let scale = self.device_scale;
         self.text_runs =
             collect_text_runs_in_viewport(list, self.viewport.width, self.viewport.height);
@@ -567,7 +296,7 @@ impl InteractivePage {
     }
     /// Hand the last layout's border boxes to the web API, which is the only
     /// place observers read geometry from.
-    fn publish_layout_snapshot(&self, revision: u64) {
+    pub(super) fn publish_layout_snapshot(&self, revision: u64) {
         fn walk(
             root: &LayoutBox,
             document: usize,
@@ -614,101 +343,6 @@ impl InteractivePage {
         }
         drop(timers);
         self.frames.values().any(|frame| frame.page.has_animations())
-    }
-    /// Run the callbacks queued for this frame's `requestAnimationFrame`, then
-    /// every timer that is due, then the microtasks they queued. The virtual
-    /// clock moves one frame only when an animation frame was waiting.
-    ///
-    /// The shell only pumps a page it is drawing, so a page that waits on a
-    /// timer between frames sleeps forever without this (Speedometer's runner
-    /// awaits a timer between tests and stopped at the second one).
-    fn run_animation_frame(&mut self) {
-        // Callbacks that resume async work must hand control back to the host
-        // rather than pump the loop to settlement: the work then continues in
-        // the following frames, and the page stays responsive while it runs.
-        let previous_pump = self.interp.pump_host_on_await;
-        let previous_deadline = self.interp.microtask_deadline;
-        self.interp.pump_host_on_await = false;
-        self.interp.microtask_deadline =
-            Some(std::time::Instant::now() + std::time::Duration::from_millis(8));
-        // The clock moves by the real time since the last frame, so a timer due
-        // in 50 ms fires in about 50 ms of wall time, as in a browser.
-        let elapsed = self.last_frame_at.elapsed().as_secs_f64() * 1000.0;
-        self.last_frame_at = std::time::Instant::now();
-        self.ctx
-            .state
-            .timers
-            .borrow_mut()
-            .advance_by(elapsed.min(250.0));
-        if self.ctx.state.timers.borrow().has_raf() {
-            let callbacks = self.ctx.state.timers.borrow_mut().take_raf();
-            for cb in callbacks {
-                if let Err(e) = self
-                    .interp
-                    .invoke(swiftforge_js::Value::Undefined, cb, Vec::new())
-                {
-                    self.ctx
-                        .state
-                        .console
-                        .borrow_mut()
-                        .push(format!("requestAnimationFrame: {e}"));
-                }
-            }
-            let _ = self.interp.drain_microtasks();
-        }
-        // Timers, including those the frame's own document queued. Bounded by a
-        // real-time slice: a page whose timer re-arms itself at 0 ms is due
-        // again immediately, and a frame must still end.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
-        let mut fired = 0u32;
-        loop {
-            if fired >= 5_000 || std::time::Instant::now() >= deadline {
-                break;
-            }
-            let Some(cb) = self.ctx.pump_due_timer() else {
-                break;
-            };
-            fired += 1;
-            if let Err(e) = self
-                .interp
-                .invoke(swiftforge_js::Value::Undefined, cb, Vec::new())
-            {
-                self.ctx
-                    .state
-                    .console
-                    .borrow_mut()
-                    .push(format!("timer: {e}"));
-            }
-            let _ = self.interp.drain_microtasks();
-        }
-        self.interp.pump_host_on_await = previous_pump;
-        self.interp.microtask_deadline = previous_deadline;
-    }
-    fn collect_css(&self) -> String {
-        let allowed = self.inline_styles_allowed();
-        let d = self.dom.borrow();
-        let mut css = String::new();
-        for id in d.descendants(d.root()) {
-            if !allowed {
-                if d.node(id).tag() == Some("style") && !self.inline_style_refusal.get() {
-                    self.inline_style_refusal.set(true);
-                    let directive = self
-                        .style_policy
-                        .as_ref()
-                        .map(|policy| policy.directive())
-                        .unwrap_or("style-src");
-                    self.ctx.state.console.borrow_mut().push(format!(
-                        "CSP: style element blocked by {directive} (missing 'unsafe-inline')"
-                    ));
-                }
-                continue;
-            }
-            if d.node(id).tag() == Some("style") {
-                css.push_str(&d.text_content(id));
-                css.push('\n');
-            }
-        }
-        css
     }
     /// The display list the canvas was rasterized from (screen coordinates,
     /// scroll already applied). Identical lists paint identical pixels, so a

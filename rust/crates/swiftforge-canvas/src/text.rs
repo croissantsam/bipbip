@@ -12,7 +12,7 @@ use std::rc::Rc;
 use swiftforge_js::Value;
 use swiftforge_text::{FontSpec, PlatformShaper, ShapedText, Shaper};
 use tiny_skia::{
-    Color, FillRule, Mask, Paint, PathBuilder, Pixmap, Shader, Stroke, Transform,
+    Color, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Shader, Stroke, Transform,
 };
 
 /// A parsed `font` property: the pixel size and the face it names.
@@ -117,84 +117,14 @@ pub(crate) fn draw(
     at: (f32, f32),
     stroke: bool,
 ) -> bool {
-    let (x, y) = at;
-    let TextRun {
-        text,
-        font,
-        align,
-        baseline,
-    } = *run;
-    if text.is_empty() {
+    let Some(path) = ink_path(run, at) else {
         return false;
-    }
-    let shaped = shape(text, font);
-    let advances = advances(&shaped);
-    let width = shaped.width;
-    // The ink body sits on the baseline (the ascent above it), the way the
-    // software rasterizer paints page text; the descent is leading, not ink.
-    let height = shaped.ascent.max(1.0);
-    let start_x = match align {
-        "center" => x - width / 2.0,
-        "right" | "end" => x - width,
-        _ => x,
     };
-    let top = match baseline {
-        "top" | "hanging" => y,
-        "middle" => y - height / 2.0,
-        "bottom" | "ideographic" => y - height,
-        _ => y - height,
-    };
-    if !(start_x.is_finite() && top.is_finite() && height.is_finite()) {
-        return false;
-    }
-
-    let mut builder = PathBuilder::new();
-    let mut cx = start_x;
-    let mut inked = false;
-    for (ch, advance) in text.chars().zip(advances) {
-        if !ch.is_whitespace() && advance > 0.0 {
-            // The same 80%-of-advance block the software rasterizer paints,
-            // capped so a wide advance does not smear two glyphs together.
-            let glyph_w = (advance * 0.8).min(font.size * 0.6).max(0.5);
-            let rect = tiny_skia::Rect::from_xywh(cx, top, glyph_w, height.max(1.0));
-            if let Some(rect) = rect {
-                builder.push_rect(rect);
-                inked = true;
-            }
-        }
-        cx += advance;
-    }
-    if !inked {
-        return false;
-    }
-    let Some(path) = builder.finish() else {
+    let Some(brush) = brush(paint) else {
         return false;
     };
     let m = paint.transform;
     let transform = Transform::from_row(m[0], m[1], m[2], m[3], m[4], m[5]);
-    let alpha = (paint.colour[3] * paint.alpha).clamp(0.0, 1.0);
-    let Some(colour) = Color::from_rgba(
-        (paint.colour[0] / 255.0).clamp(0.0, 1.0),
-        (paint.colour[1] / 255.0).clamp(0.0, 1.0),
-        (paint.colour[2] / 255.0).clamp(0.0, 1.0),
-        alpha,
-    ) else {
-        return false;
-    };
-    // A gradient replaces the colour; one with no usable stop paints no ink.
-    let shader = match paint.gradient.as_ref() {
-        Some(gradient) => match crate::gradient::shader(gradient, alpha) {
-            Some(shader) => shader,
-            None => return false,
-        },
-        None => Shader::SolidColor(colour),
-    };
-    let brush = Paint {
-        shader,
-        anti_alias: true,
-        force_hq_pipeline: false,
-        blend_mode: tiny_skia::BlendMode::SourceOver,
-    };
     let mask = paint.clip.as_ref().map(|m| m.as_ref());
     if stroke {
         let stroke = Stroke {
@@ -206,6 +136,78 @@ pub(crate) fn draw(
         pixmap.fill_path(&path, &brush, FillRule::Winding, transform, mask);
     }
     true
+}
+
+/// The ink of `run`: one block per shaped advance, placed by the run's anchors.
+/// `None` when there is no ink to lay down, so the caller paints nothing.
+fn ink_path(run: &TextRun<'_>, at: (f32, f32)) -> Option<Path> {
+    let (x, y) = at;
+    if run.text.is_empty() {
+        return None;
+    }
+    let shaped = shape(run.text, run.font);
+    let advances = advances(&shaped);
+    let width = shaped.width;
+    // The ink body sits on the baseline (the ascent above it), the way the
+    // software rasterizer paints page text; the descent is leading, not ink.
+    let height = shaped.ascent.max(1.0);
+    let start_x = match run.align {
+        "center" => x - width / 2.0,
+        "right" | "end" => x - width,
+        _ => x,
+    };
+    let top = match run.baseline {
+        "top" | "hanging" => y,
+        "middle" => y - height / 2.0,
+        "bottom" | "ideographic" => y - height,
+        _ => y - height,
+    };
+    if !(start_x.is_finite() && top.is_finite() && height.is_finite()) {
+        return None;
+    }
+
+    let mut builder = PathBuilder::new();
+    let mut cx = start_x;
+    let mut inked = false;
+    for (ch, advance) in run.text.chars().zip(advances) {
+        if !ch.is_whitespace() && advance > 0.0 {
+            // The same 80%-of-advance block the software rasterizer paints,
+            // capped so a wide advance does not smear two glyphs together.
+            let glyph_w = (advance * 0.8).min(run.font.size * 0.6).max(0.5);
+            let rect = tiny_skia::Rect::from_xywh(cx, top, glyph_w, height.max(1.0));
+            if let Some(rect) = rect {
+                builder.push_rect(rect);
+                inked = true;
+            }
+        }
+        cx += advance;
+    }
+    if !inked {
+        return None;
+    }
+    builder.finish()
+}
+
+/// The brush a text call paints with. A gradient replaces the solid colour, and
+/// one with no usable stop paints no ink, which is why this can be `None`.
+fn brush(paint: &TextPaint) -> Option<Paint<'_>> {
+    let alpha = (paint.colour[3] * paint.alpha).clamp(0.0, 1.0);
+    let colour = Color::from_rgba(
+        (paint.colour[0] / 255.0).clamp(0.0, 1.0),
+        (paint.colour[1] / 255.0).clamp(0.0, 1.0),
+        (paint.colour[2] / 255.0).clamp(0.0, 1.0),
+        alpha,
+    )?;
+    let shader = match paint.gradient.as_ref() {
+        Some(gradient) => crate::gradient::shader(gradient, alpha)?,
+        None => Shader::SolidColor(colour),
+    };
+    Some(Paint {
+        shader,
+        anti_alias: true,
+        force_hq_pipeline: false,
+        blend_mode: tiny_skia::BlendMode::SourceOver,
+    })
 }
 
 /// One advance per character. A platform shaper may leave the list empty for a

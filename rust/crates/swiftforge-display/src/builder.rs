@@ -1,8 +1,12 @@
 //! Build a flat display list by walking the layout tree in paint order.
 
+mod self_paint;
+
 use std::collections::HashMap;
 
-use swiftforge_layout::{BoxKind, LayoutBox};
+use swiftforge_layout::LayoutBox;
+
+use self_paint::emit_self;
 
 /// A rectangle in device-independent pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -330,7 +334,7 @@ pub fn build_display_list_with(root: &LayoutBox, frames: &HashMap<u32, FramePain
         rotations: Vec::new(),
     };
     let mut items = Vec::new();
-    painter.paint_context(root, &mut items, None, false, false, false);
+    painter.paint_context(root, &mut items, None, Ctx::default());
     let fixed_paint = !painter.fixed_ranges.is_empty();
     let mut list = DisplayList {
         items,
@@ -402,6 +406,15 @@ struct CtxOrder<'a> {
     positive: Vec<Pending<'a>>,
 }
 
+/// Where a stacking context sits inside its ancestors: anchored to the viewport,
+/// inside a sticky box, or inside a turned box.
+#[derive(Clone, Copy, Default)]
+struct Ctx {
+    fixed: bool,
+    sticky: bool,
+    rotated: bool,
+}
+
 /// Walks the layout tree in CSS paint order, one stacking context at a time.
 struct Painter<'a> {
     frames: &'a HashMap<u32, FramePaint>,
@@ -447,21 +460,26 @@ impl<'a> Painter<'a> {
     /// `z-index: auto`/`0` participants in source order, and positive ones by
     /// ascending `z-index` (source order at equal values). A participant is
     /// painted whole, so nothing inside it can escape the context.
-    #[allow(clippy::too_many_arguments)]
     fn paint_context(
         &mut self,
         b: &'a LayoutBox,
         out: &mut Vec<DisplayItem>,
         clip: Option<Clip>,
-        in_fixed: bool,
-        inside_sticky: bool,
-        in_rotation: bool,
+        outer: Ctx,
     ) {
-        let fixed = in_fixed || b.fixed;
+        let fixed = outer.fixed || b.fixed;
         // A turn covers the box and everything it paints. A box inside an
         // already turned one is not turned again: nested transforms are not
         // composed yet (see docs/standards/css.md).
-        let turned = !in_rotation && b.rotate != 0.0;
+        let turned = !outer.rotated && b.rotate != 0.0;
+        // What a participant of this box inherits: it is inside a sticky box and
+        // inside a turn this box may have started, and its own `fixed` flag is
+        // folded in at the call site.
+        let inner = Ctx {
+            fixed,
+            sticky: true,
+            rotated: outer.rotated || turned,
+        };
         let start = out.len();
         emit_self(b, out, self.frames, clip, &mut self.sticky_paint);
         // `overflow: hidden` clips this box's descendants to its padding box. The
@@ -473,20 +491,25 @@ impl<'a> Painter<'a> {
             clip
         };
         let mut order = CtxOrder::default();
-        self.gather_children(b, child_clip, fixed, inside_sticky, &mut order);
+        let for_children = Ctx {
+            fixed,
+            sticky: outer.sticky,
+            rotated: outer.rotated,
+        };
+        self.gather_children(b, child_clip, for_children, &mut order);
         order.negative.sort_by_key(|p| p.z);
         for p in order.negative {
-            self.paint_context(p.b, out, p.clip, p.fixed, true, in_rotation || turned);
+            self.paint_context(p.b, out, p.clip, Ctx { fixed: p.fixed, ..inner });
         }
         for (child, child_clip) in order.flow {
             emit_self(child, out, self.frames, child_clip, &mut self.sticky_paint);
         }
         for p in order.zero {
-            self.paint_context(p.b, out, p.clip, p.fixed, true, in_rotation || turned);
+            self.paint_context(p.b, out, p.clip, Ctx { fixed: p.fixed, ..inner });
         }
         order.positive.sort_by_key(|p| p.z);
         for p in order.positive {
-            self.paint_context(p.b, out, p.clip, p.fixed, true, in_rotation || turned);
+            self.paint_context(p.b, out, p.clip, Ctx { fixed: p.fixed, ..inner });
         }
         if fixed && out.len() > start {
             self.fixed_ranges.push((start, out.len()));
@@ -504,12 +527,11 @@ impl<'a> Painter<'a> {
         &mut self,
         parent: &'a LayoutBox,
         child_clip: Option<Clip>,
-        in_fixed: bool,
-        inside_sticky: bool,
+        outer: Ctx,
         order: &mut CtxOrder<'a>,
     ) {
         for child in &parent.children {
-            if !inside_sticky && sticky_box(child) {
+            if !outer.sticky && sticky_box(child) {
                 let mut own = Vec::new();
                 let mut sub = Painter {
                     frames: self.frames,
@@ -518,7 +540,12 @@ impl<'a> Painter<'a> {
                     fixed_ranges: Vec::new(),
                     rotations: Vec::new(),
                 };
-                sub.paint_context(child, &mut own, child_clip, in_fixed, true, false);
+                let sticky_ctx = Ctx {
+                    fixed: outer.fixed,
+                    sticky: true,
+                    rotated: false,
+                };
+                sub.paint_context(child, &mut own, child_clip, sticky_ctx);
                 self.sticky_paint |= sub.sticky_paint;
                 self.deferred.push(DeferredSticky {
                     items: own,
@@ -530,11 +557,11 @@ impl<'a> Painter<'a> {
                     // containing block's bottom, then it goes with the content.
                     limit: (parent.rect.y + parent.rect.height - child.rect.height - child.rect.y)
                         .max(0.0),
-                    fixed: in_fixed || !sub.fixed_ranges.is_empty(),
+                    fixed: outer.fixed || !sub.fixed_ranges.is_empty(),
                 });
                 continue;
             }
-            let fixed = in_fixed || child.fixed;
+            let fixed = outer.fixed || child.fixed;
             match participant_z(child) {
                 Some(z) => {
                     let pending = Pending {
@@ -564,7 +591,7 @@ impl<'a> Painter<'a> {
                     } else {
                         child_clip
                     };
-                    self.gather_children(child, grandchild_clip, fixed, inside_sticky, order);
+                    self.gather_children(child, grandchild_clip, Ctx { fixed, ..outer }, order);
                 }
             }
         }
@@ -604,334 +631,4 @@ fn clipped(clip: Option<Clip>, inner: Rect, radius: f32) -> Clip {
         rect,
         radius: if radius > 0.0 { radius } else { inherited },
     }
-}
-
-/// The paint ops of `b` itself: background, gradients, border, text, a frame's
-/// pixels. Children are the caller's business.
-fn emit_self(
-    b: &LayoutBox,
-    out: &mut Vec<DisplayItem>,
-    frames: &HashMap<u32, FramePaint>,
-    clip: Option<Clip>,
-    sticky_paint: &mut bool,
-) {
-    // A sticky box is placed by the scroll offset rather than shifted by it, so
-    // a frame that contains one cannot be recycled by a pixel copy.
-    if b.position == 4 {
-        *sticky_paint = true;
-    }
-    // Outer `box-shadow` layers paint beneath the box, before its background.
-    // The first layer listed is on top, so paint them back to front.
-    if !b.hidden {
-        for shadow in b.shadows.iter().rev().filter(|s| !s.inset) {
-            let br = b.border_rect();
-            out.push(DisplayItem {
-                node: b.node.0,
-                clip,
-                paint: Paint::BoxShadow {
-                    rect: Rect {
-                        x: br.x,
-                        y: br.y,
-                        width: br.width,
-                        height: br.height,
-                    },
-                    border_radius: b.border_radius,
-                    dx: shadow.dx,
-                    dy: shadow.dy,
-                    blur: shadow.blur,
-                    spread: shadow.spread,
-                    color: (shadow.color.0, shadow.color.1, shadow.color.2),
-                    opacity: b.opacity * shadow.color.3,
-                    inset: false,
-                },
-            });
-        }
-    }
-
-    // Background first (if any).
-    if let Some((r, g, bl, alpha)) = b.background.filter(|_| !b.hidden) {
-        let bg = (r, g, bl);
-        let br = b.border_rect();
-        out.push(DisplayItem {
-            node: b.node.0,
-            clip,
-            paint: Paint::FillRect {
-                rect: Rect {
-                    x: br.x,
-                    y: br.y,
-                    width: br.width,
-                    height: br.height,
-                },
-                color: bg,
-                border_radius: b.border_radius,
-                opacity: b.opacity * alpha,
-            },
-        });
-    }
-
-    // `background-image` layers paint over the background color; the first
-    // layer in the list is on top, so paint them back to front.
-    if !b.hidden {
-        for gradient in b.background_gradients.iter().rev() {
-            let br = b.border_rect();
-            out.push(DisplayItem {
-                node: b.node.0,
-                clip,
-                paint: Paint::Gradient {
-                    rect: Rect {
-                        x: br.x,
-                        y: br.y,
-                        width: br.width,
-                        height: br.height,
-                    },
-                    gradient: gradient.clone(),
-                    border_radius: b.border_radius,
-                    opacity: b.opacity,
-                },
-            });
-        }
-    }
-
-    // Inset `box-shadow` layers paint over the background and under the border,
-    // inside the padding box — the same box `overflow: hidden` clips to.
-    if !b.hidden {
-        let bw = b.border;
-        let inner_radius =
-            (b.border_radius - bw.top.max(bw.right).max(bw.bottom).max(bw.left)).max(0.0);
-        for shadow in b.shadows.iter().rev().filter(|s| s.inset) {
-            let pb = b.padding_rect();
-            out.push(DisplayItem {
-                node: b.node.0,
-                clip,
-                paint: Paint::BoxShadow {
-                    rect: Rect {
-                        x: pb.x,
-                        y: pb.y,
-                        width: pb.width,
-                        height: pb.height,
-                    },
-                    border_radius: inner_radius,
-                    dx: shadow.dx,
-                    dy: shadow.dy,
-                    blur: shadow.blur,
-                    spread: shadow.spread,
-                    color: (shadow.color.0, shadow.color.1, shadow.color.2),
-                    opacity: b.opacity * shadow.color.3,
-                    inset: true,
-                },
-            });
-        }
-    }
-
-    // Border ring, above the background and below the content.
-    if !b.hidden {
-        let bw = b.border;
-        if bw.top > 0.0 || bw.right > 0.0 || bw.bottom > 0.0 || bw.left > 0.0 {
-            // A side that does not paint carries no color; a transparent one is
-            // the harmless stand-in for it.
-            let colors = b.border_colors.map(|color| color.unwrap_or((0, 0, 0, 0.0)));
-            let br = b.border_rect();
-            out.push(DisplayItem {
-                node: b.node.0,
-                clip,
-                paint: Paint::BorderRect {
-                    rect: Rect {
-                        x: br.x,
-                        y: br.y,
-                        width: br.width,
-                        height: br.height,
-                    },
-                    colors,
-                    border_radius: b.border_radius,
-                    top: bw.top,
-                    right: bw.right,
-                    bottom: bw.bottom,
-                    left: bw.left,
-                    opacity: b.opacity,
-                    styles: b.border_styles,
-                },
-            });
-        }
-    }
-
-    // Outline: a ring *outside* the border box, so it is drawn above the border
-    // and outside the box's own `overflow` clip — but inside the clip of an
-    // ancestor, which is what `clip` already is here. It is the border ring of a
-    // rect inflated by `outline-offset + width`, rounded like the box's border,
-    // and no part of layout.
-    if !b.hidden && b.outline_width > 0.0 {
-        if let Some((r, g, bl, alpha)) = b.outline_color {
-            let br = b.border_rect();
-            let w = b.outline_width;
-            // The band lies between the ring's rect and the same rect inset by
-            // `w`, so laying that rect `offset + w` outside the border box puts
-            // the band's inner edge exactly `offset` px outside it: the offset is
-            // the gap between the border and the ring. A negative offset moves the
-            // gap inside the border box, which is where the ring paints then.
-            let d = b.outline_offset + w;
-            // A large negative offset could shrink the rect past zero and invert
-            // it; clamping per axis stops at zero width/height instead, so the
-            // ring never paints as a mirrored band.
-            let grow_x = d.max(-br.width / 2.0);
-            let grow_y = d.max(-br.height / 2.0);
-            // The ring follows the box's rounded corners: its outer radius is the
-            // box's radius grown by the same `offset + width` its rect grows by, so
-            // the band's inner edge keeps the border box's radius and the ring stays
-            // concentric with the border. A square box stays square — a positive
-            // offset must not round a radius-0 box, whatever it does to its edges.
-            let ring_radius = if b.border_radius > 0.0 {
-                (b.border_radius + b.outline_offset + w).max(0.0)
-            } else {
-                0.0
-            };
-            out.push(DisplayItem {
-                node: b.node.0,
-                clip,
-                paint: Paint::BorderRect {
-                    rect: Rect {
-                        x: br.x - grow_x,
-                        y: br.y - grow_y,
-                        width: br.width + grow_x * 2.0,
-                        height: br.height + grow_y * 2.0,
-                    },
-                    colors: [(r, g, bl, alpha); 4],
-                    border_radius: ring_radius,
-                    top: w,
-                    right: w,
-                    bottom: w,
-                    left: w,
-                    opacity: b.opacity,
-                    styles: [b.outline_style; 4],
-                },
-            });
-        }
-    }
-
-    // Text lines.
-    if (b.kind == BoxKind::Text || !b.lines.is_empty()) && !b.hidden {
-        for line in &b.lines {
-            // The font's own ascent, measured by the shaper; the old fixed
-            // 0.8 em put the baseline in the wrong place for most fonts.
-            // The line carries its own baseline offset (half-leading, then the
-            // ascent); generated content and older boxes fall back to the ascent.
-            let baseline = b.rect.y
-                + line.y
-                + if line.baseline > 0.0 {
-                    line.baseline
-                } else if line.ascent > 0.0 {
-                    line.ascent
-                } else {
-                    b.font_size * 0.8
-                };
-            let line_x = match b.text_align {
-                1 => b.rect.x + (b.rect.width - line.width).max(0.0) / 2.0,
-                2 => b.rect.x + (b.rect.width - line.width).max(0.0),
-                _ => b.rect.x,
-            };
-            if line.pieces.is_empty() {
-                // One face for the whole line: the box's own (generated content
-                // and any line that was never split into runs).
-                let text = match b.text.get(line.start..line.end) {
-                    Some(t) if !t.trim().is_empty() => t,
-                    _ => continue,
-                };
-                out.push(DisplayItem {
-                    node: b.node.0,
-                    clip,
-                    paint: Paint::TextRun {
-                        x: line_x,
-                        baseline_y: baseline,
-                        font_size: b.font_size,
-                        font: b.font.clone(),
-                        color: b.color,
-                        text: text.to_string(),
-                        letter_spacing: b.letter_spacing,
-                        word_spacing: b.word_spacing,
-                    },
-                });
-            } else {
-                // Each stretch in its own face and colour: this is what keeps a
-                // bold span inside a paragraph bold, and a link red.
-                for piece in &line.pieces {
-                    let text = match b.text.get(piece.start..piece.end) {
-                        Some(t) if !t.trim().is_empty() => t,
-                        _ => continue,
-                    };
-                    out.push(DisplayItem {
-                        node: b.node.0,
-                        clip,
-                        paint: Paint::TextRun {
-                            x: line_x + piece.x,
-                            baseline_y: baseline,
-                            font_size: piece.font_size,
-                            font: piece.font.clone(),
-                            color: piece.color,
-                            text: text.to_string(),
-                            letter_spacing: piece.letter_spacing,
-                            word_spacing: piece.word_spacing,
-                        },
-                    });
-                }
-            }
-            // `text-overflow: ellipsis` kept a prefix of the line: the `…`
-            // paints where the source text stopped fitting.
-            if line.ellipsis {
-                let (font, font_size, color) = match line.pieces.last() {
-                    Some(piece) => (piece.font.clone(), piece.font_size, piece.color),
-                    None => (b.font.clone(), b.font_size, b.color),
-                };
-                out.push(DisplayItem {
-                    node: b.node.0,
-                    clip,
-                    paint: Paint::TextRun {
-                        x: line_x + line.ellipsis_x,
-                        baseline_y: baseline,
-                        font_size,
-                        font,
-                        color,
-                        text: "…".to_string(),
-                        letter_spacing: 0.0,
-                        word_spacing: 0.0,
-                    },
-                });
-            }
-            if b.text_decoration {
-                let uw = line.width.max(b.font_size * 0.5);
-                out.push(DisplayItem {
-                    node: b.node.0,
-                    clip,
-                    paint: Paint::FillRect {
-                        rect: Rect { x: line_x, y: baseline + 1.0, width: uw, height: 1.0 },
-                        color: b.color,
-                        border_radius: 0.0,
-                        opacity: b.opacity,
-                    },
-                });
-            }
-        }
-    }
-
-    // Nested document of an <iframe>, painted inside the frame's content box.
-    // Its canvas was laid out at exactly this size, so it is neither scaled
-    // nor allowed to paint outside the box.
-    if b.kind == BoxKind::Frame && !b.hidden {
-        if let Some(frame) = frames.get(&b.node.0) {
-            out.push(DisplayItem {
-                node: b.node.0,
-                clip,
-                paint: Paint::Image {
-                    rect: Rect {
-                        x: b.rect.x,
-                        y: b.rect.y,
-                        width: b.rect.width,
-                        height: b.rect.height,
-                    },
-                    pixels: frame.pixels.clone(),
-                    img_width: frame.width,
-                    img_height: frame.height,
-                },
-            });
-        }
-    }
-
 }

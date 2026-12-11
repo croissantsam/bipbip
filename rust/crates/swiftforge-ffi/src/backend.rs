@@ -19,21 +19,9 @@ use swiftforge_net::ReferrerPolicy;
 use swiftforge_page::load::LoadStep;
 use swiftforge_page::{InteractivePage, Viewport};
 
-use crate::load::StagedLoad;
+use crate::load::{LoadPump, LoadWork, StagedLoad};
 use crate::remote::{PointerResult, RemotePage};
 use crate::set_error;
-
-/// How one step of a load ended.
-pub(crate) enum LoadPump {
-    /// Work remains. Pump again.
-    Running,
-    /// The document committed: the page replaced the old one.
-    Committed,
-    /// The flag was set. The old page is untouched.
-    Cancelled,
-    /// The load cannot finish, with the message the blocking call returned.
-    Failed(String),
-}
 
 /// What a page's document runs in.
 pub(crate) enum Backend {
@@ -477,11 +465,10 @@ impl Backend {
         }
     }
 
-    /// Start a staged load: the first [`Self::pump_load`] fetches the document.
-    ///
-    /// A renderer process steps its own load, and that arm arrives with ADR
-    /// 0054 step 3; until then a remote page answers at once, so no caller rests
-    /// on a step that never comes.
+    /// Start a staged load. On this side the document is fetched and handed
+    /// over in this call, and the pump only reads the pipe; the browser has no
+    /// parse to step (ADR 0054 D2). In this process nothing is fetched until the
+    /// first pump.
     pub(crate) fn begin_load(
         &mut self,
         id: u64,
@@ -490,9 +477,15 @@ impl Backend {
         prefers_dark: bool,
     ) -> Result<StagedLoad, String> {
         match self {
-            Backend::Remote(_) => Err(
-                "a load in a renderer process cannot be stepped yet (ADR 0054 step 3)".to_string(),
-            ),
+            Backend::Remote(page) => {
+                page.begin_load(url, referrer_policy)?;
+                Ok(StagedLoad {
+                    id,
+                    url: url.to_string(),
+                    stop: swiftforge_page::load::stop_flag(),
+                    work: LoadWork::Remote,
+                })
+            }
             Backend::Local(page) => {
                 let viewport = page.viewport();
                 // In process the document is fetched by a transport with no
@@ -515,21 +508,29 @@ impl Backend {
                     id,
                     url: url.to_string(),
                     stop,
-                    job,
-                    prefers_dark,
+                    work: LoadWork::Local { job, prefers_dark },
                 })
             }
         }
     }
 
-    /// One step of the load: the document, one subresource, or the render.
+    /// One step of the load: the document, one subresource, the render — or, on
+    /// the remote side, whatever the renderer has answered inside the budget.
     pub(crate) fn pump_load(&mut self, load: &mut StagedLoad, budget: Duration) -> LoadPump {
+        let LoadWork::Local { job, prefers_dark } = &mut load.work else {
+            return match self {
+                Backend::Remote(page) => page.pump_load(budget),
+                Backend::Local(_) => LoadPump::Failed(
+                    "the load and the page disagree about where the document runs".to_string(),
+                ),
+            };
+        };
+        let prefers_dark = *prefers_dark;
         match self {
             Backend::Remote(_) => LoadPump::Failed(
-                "a load in a renderer process cannot be stepped yet (ADR 0054 step 3)"
-                    .to_string(),
+                "the load and the page disagree about where the document runs".to_string(),
             ),
-            Backend::Local(page) => match load.job.step(budget) {
+            Backend::Local(page) => match job.step(budget) {
                 LoadStep::Running => LoadPump::Running,
                 LoadStep::Cancelled => LoadPump::Cancelled,
                 LoadStep::Failed(message) => LoadPump::Failed(message),
@@ -541,7 +542,7 @@ impl Backend {
                     if let Some(first) = report.failed.into_iter().next() {
                         set_error(&format!("subresource error: {first}"));
                     }
-                    next.set_prefers_dark(load.prefers_dark);
+                    next.set_prefers_dark(prefers_dark);
                     next.set_device_scale(scale);
                     **page = next;
                     LoadPump::Committed
@@ -550,15 +551,16 @@ impl Backend {
         }
     }
 
-    /// Set the load's stop flag. A remote page needs the wire verb first, so it
-    /// answers `false` and the caller reports that instead of pretending.
+    /// Stop the load: the flag stops the stage machine here, and the wire verb
+    /// makes the renderer let its document go there (ADR 0054 D3).
     pub(crate) fn cancel_load(&mut self, load: &StagedLoad) -> bool {
-        match self {
-            Backend::Remote(_) => false,
-            Backend::Local(_) => {
+        match (&load.work, self) {
+            (LoadWork::Local { .. }, _) => {
                 load.stop.store(true, Ordering::Relaxed);
                 true
             }
+            (LoadWork::Remote, Backend::Remote(page)) => page.cancel_load().is_ok(),
+            (LoadWork::Remote, Backend::Local(_)) => false,
         }
     }
 

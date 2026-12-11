@@ -103,6 +103,17 @@ impl Renderer {
                 self.token = Some(token.clone());
                 Vec::new()
             }
+            Message::Stop => {
+                // The browser stopped this load (ADR 0054, D3): let the document
+                // go, so nothing of it stays alive here. This target keeps its
+                // place in the process for the next document, and the browser
+                // drops any frame that was already on the pipe.
+                self.page = None;
+                // An evaluated document is not a stopped one: the browser
+                // evaluates and then pumps, and that frame is the tab's.
+                self.painted = None;
+                Vec::new()
+            }
             Message::SetFrameIsolation { enabled } => {
                 self.isolate_frames = *enabled;
                 if let Some(page) = self.page.as_mut() {

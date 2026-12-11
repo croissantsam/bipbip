@@ -27,6 +27,7 @@ impl Session {
             children: HashMap::new(),
             focused_child: None,
             state: SessionState::Idle,
+            stopped: false,
             console: Vec::new(),
             info: None,
             #[cfg(unix)]

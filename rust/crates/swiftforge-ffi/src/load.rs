@@ -14,7 +14,7 @@ use std::time::Duration;
 use swiftforge_net::{ReferrerPolicy, UreqFetcher};
 use swiftforge_page::load::{LoadJob, StopFlag};
 
-use crate::backend::{Backend, LoadPump};
+use crate::backend::Backend;
 use crate::{err, ok, on_owner_thread, set_error, SFEngine, SFPage, SFStatus};
 use crate::{SF_ERR_CANCELLED, SF_ERR_INVALID_ARG, SF_ERR_INVALID_HANDLE, SF_ERR_IO,
     SF_ERR_UNIMPLEMENTED, SF_ERR_WRONG_THREAD};
@@ -22,14 +22,38 @@ use crate::{SF_ERR_CANCELLED, SF_ERR_INVALID_ARG, SF_ERR_INVALID_HANDLE, SF_ERR_
 /// Ids start at 1: 0 is "no load", which the shell reads as "nothing to stop".
 static NEXT_LOAD: AtomicU64 = AtomicU64::new(1);
 
+/// How one step of a load ended.
+pub(crate) enum LoadPump {
+    /// Work remains. Pump again.
+    Running,
+    /// The document committed: the page replaced the old one.
+    Committed,
+    /// The flag was set. The old page is untouched.
+    Cancelled,
+    /// The load cannot finish, with the message the blocking call returned.
+    Failed(String),
+}
+
 /// One load in flight, with the flag its owner can set.
 pub(crate) struct StagedLoad {
     pub(crate) id: u64,
     /// The URL the load commits, for the address bar and session history.
     pub(crate) url: String,
     pub(crate) stop: StopFlag,
-    pub(crate) job: LoadJob<UreqFetcher>,
-    pub(crate) prefers_dark: bool,
+    pub(crate) work: LoadWork,
+}
+
+/// Where the work happens, which is the only thing the two sides differ in
+/// (ADR 0054 D2).
+pub(crate) enum LoadWork {
+    /// This process: the stage machine holds the document and its subresources.
+    Local {
+        job: LoadJob<UreqFetcher>,
+        prefers_dark: bool,
+    },
+    /// A renderer process: the document is on its way, and the pump reads the
+    /// pipe instead of blocking in one call.
+    Remote,
 }
 
 /// Start a load and return its id. Nothing is fetched yet: the first

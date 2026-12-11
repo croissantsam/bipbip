@@ -406,6 +406,10 @@ pub enum SessionState {
     Idle,
     /// The renderer is gone. The message says why, for the crash page.
     Crashed(String),
+    /// The load was stopped (ADR 0054). The document handed to the renderer was
+    /// dropped, so no frame will arrive for it, and the tab keeps the pixels and
+    /// the address it already had. A new load leaves this state at once.
+    Cancelled,
 }
 
 /// What can go wrong talking to a renderer.
@@ -696,6 +700,10 @@ pub struct Session {
     /// shown once and is still answerable after it has been.
     permissions_shown: usize,
     state: SessionState,
+    /// Set by [`Session::stop`]: this document was stopped, so whatever it was
+    /// building must not reach the tab. A frame that was already on the pipe
+    /// when the stop was sent is dropped here, not shown (ADR 0054).
+    stopped: bool,
     console: Vec<(String, String)>,
     /// Latest per-frame state, so polling it costs no round-trip.
     info: Option<FrameInfo>,

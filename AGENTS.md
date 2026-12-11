@@ -40,7 +40,9 @@ embedded or linked. Speedometer 3.1 is a target, not a source of shortcuts.
    review thresholds are in `docs/engineering/rust-guidelines.md`, the only place
    they are written. Do not grow a file that is already over the limit; shrink
    it over time by moving one responsibility into its own module, instead of
-   appending to it. A split never changes behaviour: the tests must pass
+   appending to it. That module stays in the crate that already owns the
+   family: a file split never moves a family, and a second family gets its own
+   crate (rule 7). A split never changes behaviour: the tests must pass
    unchanged.
 7. **A crate owns one family.** The per-file limit does not keep a crate small.
    A crate holds the one family its map row names in one line (see
@@ -69,6 +71,18 @@ Read that page before you create, split, merge or restructure a crate. Do not
 copy its numbers here or into another doc; to change a number, change that page.
 These guidelines bind every AI agent on this project.
 
+## Parallel work on one repository
+
+Several agents and people can work on this repository at the same time. Each one
+uses its own worktree and branch, and owns a list of files that nobody else
+edits. Two agents never edit one file. Shared files and shared crates have a
+rule for who changes them.
+
+The procedure, the shared-file list, the merge step and the report format are in
+`docs/engineering/workflow.md` ("Parallel work"); the stream briefs and the file
+ownership table are in `docs/plans/agents/README.md`. Read them before you start
+or join a stream.
+
 ## Quick start
 
 | Task | Command |
@@ -92,6 +106,7 @@ Every test command, the test knobs and the "run only what changed" rules are in
 | What to run after a change, safety rules, the report | `docs/engineering/testing.md` |
 | Crate map, one family per crate | `docs/engineering/crate-map.md` |
 | Change workflow, parallel work, conventions, done | `docs/engineering/workflow.md` |
+| Parallel stream briefs, file ownership | `docs/plans/agents/README.md` |
 | File and crate limits, targets, crate separation | `docs/engineering/rust-guidelines.md` |
 | Architecture, ADRs, standards, security, performance | `docs/README.md` |
 

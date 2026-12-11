@@ -1,7 +1,7 @@
 # 0054 — A load is a job the shell steps, and the shell can stop it
 
-Status: proposed (2026-12-11). **Order steps 1 and 2 are built (2026-12-11)**;
-steps 3 to 5 are not. The load is a stage machine
+Status: proposed (2026-12-11). **Order steps 1, 2 and 3 are built
+(2026-12-11)**; steps 4 and 5 are not. The load is a stage machine
 (`rust/crates/swiftforge-page/src/load/job.rs`), `NavigateOptions::stop`
 carries the flag, and `navigate_with_options` is that machine with no budget,
 so every existing caller, test and the Speedometer harness already run the new
@@ -21,6 +21,29 @@ that are built this way on purpose:
   process, and the wire verb is D3: `sf_page_begin_load` on a remote page
   answers `SF_ERR_UNIMPLEMENTED` and says so, and `sf_page_load_url` keeps its
   blocking call for that side. Nothing pretends a step is coming.
+
+Step 3 is built as well: the renderer has its `Stop` arm, the browser has
+`SessionState::Cancelled`, and `Backend` steps a load in a renderer process over
+the wire. Three things changed with it, each because the old code broke the rule
+this ADR wants:
+
+- **Nothing is blanked when a load starts.** `Session::load_with_headers` kept
+  `frame = None`, `base = None`, `damage.clear()` and `committed = None`; that is
+  the "a load destroys the old frame before the new one exists" bullet in the
+  Context, and a stopped load would have left a blank tab. The pixels, the
+  address and the referrer policy of the document on screen now stay until the
+  new document paints.
+- **A frame that a stopped document already sent is dropped.** The renderer is
+  told to let the document go, but its frame may be on the pipe already. The
+  session drops `Frame`, `FrameShared` and `DidCommit` while stopped, so the tab
+  keeps what it shows and the address stays where the visible document put it.
+- **The address moves at commit.** `DidCommit` sets it, not the start of the
+  load, which is what the D3 list means by a stop that keeps the address.
+
+The remote arm differs from D2's sketch in one way, named here: `begin_load`
+fetches the document and hands it over, because the browser owns the network and
+the parse is in the other process, so the pump only reads the pipe. There is no
+load group to cancel on this side; the wire verb and the state are what stop it.
 
 What that buys today, and what it does not:
 
@@ -375,8 +398,19 @@ and is not re-tested.
    `current_load`, `SF_ERR_CANCELLED = 8`, header regenerated. `Backend` gains
    `begin_load/pump_load/cancel_load`; the id and the slot live on `SFPage`,
    because the id is the page's, not a backend's.
-3. `Stop` in the renderer, `SessionState::Cancelled`, frame clearing moved to
-   commit.
+3. **Done (2026-12-11).** `Stop` in the renderer
+   (`swiftforge-renderer/src/renderer/session.rs`), `SessionState::Cancelled`
+   and `Session::stop` (`swiftforge-browser/src/{lib,load}.rs`), the remote arm
+   of `Backend::begin_load/pump_load/cancel_load`
+   (`swiftforge-ffi/src/{backend,remote}.rs`), and the frame clearing moved to
+   commit. Tests:
+
+   | Test | What it pins |
+   | --- | --- |
+   | `swiftforge-renderer/tests/process.rs::a_stop_keeps_the_pixels_and_the_address_the_tab_had` | a stopped document never commits; pixels and address are the ones on screen |
+   | `process.rs::a_load_after_a_stop_still_paints` | a stop is not a broken session |
+   | `swiftforge-renderer/tests/remote_steps.rs::a_remote_load_is_stepped_and_a_stop_keeps_the_tab` | the same over the C ABI, a real renderer process and a loopback socket |
+   | `remote_steps.rs::a_remote_load_commits_when_its_frame_arrives` | a stepped remote load that finishes commits, with pixels and address |
 4. Prefix frames.
 5. The shell: a stop button, `loadId`, and the navigation reserve deleted from
    `BrowserViewController`, with the "Superseded by" line added to ADR 0041.

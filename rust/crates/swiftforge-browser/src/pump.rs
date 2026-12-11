@@ -181,6 +181,12 @@ impl Session {
     }
 
     pub(crate) fn handle(&mut self, msg: Message) -> Result<(), SessionError> {
+        // A stopped document was told to let the page go, but a frame it had
+        // already sent can still be on the pipe. It is not the tab's frame: the
+        // tab keeps what it had until a new document commits (ADR 0054).
+        if self.arrived_after_stop(&msg) {
+            return Ok(());
+        }
         match msg {
             Message::Frame {
                 width,
@@ -295,6 +301,9 @@ impl Session {
                 referrer_policy,
                 ..
             } => {
+                // The address bar moves when a document commits, not when its
+                // load starts (ADR 0054): a slow or stopped load keeps the
+                // address of the page on screen.
                 self.committed = Some(url);
                 // Every subresource request this document makes is answered
                 // under the policy it committed with.
@@ -391,6 +400,15 @@ impl Session {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Whether `msg` belongs to a document this session stopped.
+    fn arrived_after_stop(&self, msg: &Message) -> bool {
+        if !self.stopped {
+            return false;
+        }
+        matches!(msg, Message::Frame { .. } | Message::DidCommit { .. })
+            || matches!(msg, Message::FrameShared { .. })
     }
 
     /// Rebuild [`Self::frame`]: this document's own pixels, with every child

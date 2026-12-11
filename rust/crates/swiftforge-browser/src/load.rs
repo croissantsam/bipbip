@@ -48,15 +48,16 @@ impl Session {
         self.crash_page = false;
         self.crashed_url = None;
         self.crash_reason = None;
+        // A new document is not the stopped one: its frames belong to the tab.
+        self.stopped = false;
         self.last_document = Some((url.to_string(), body.to_vec(), headers.clone()));
         self.drop_children();
         self.focused_child = None;
-        self.base = None;
-        self.frame = None;
+        // The pixels, the address and the referrer policy of the document on
+        // screen stay until the new document paints (ADR 0054): a load that is
+        // stopped, or slow, must not blank the tab or lose its address. The
+        // first frame of the new document replaces them.
         self.info = None;
-        self.damage.clear();
-        self.committed = None;
-        self.referrer_policy = None;
         self.state = SessionState::Loading;
         self.host.borrow_mut().note_document();
         // A frame document belongs to another site: the renderer must not
@@ -82,6 +83,19 @@ impl Session {
 
     /// Put this document into `site`'s process, joining a live one when another
     /// tab already has it open.
+
+    /// Stop the load in flight (ADR 0054, D3).
+    ///
+    /// The state changes first, so a caller that pumps right after this call
+    /// does not wait for a frame that will never come, and every frame the
+    /// stopped document already put on the pipe is dropped when it arrives: the
+    /// tab keeps the pixels it shows. The renderer is told to let the document
+    /// go, so nothing of it stays alive in that process.
+    pub fn stop(&mut self) -> Result<(), SessionError> {
+        self.stopped = true;
+        self.state = SessionState::Cancelled;
+        self.send(Message::Stop)
+    }
 
     /// Put this document into `site`'s process, joining a live one when another
     /// tab already has it open.

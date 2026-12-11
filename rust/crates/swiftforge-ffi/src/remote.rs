@@ -17,8 +17,11 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use swiftforge_browser::{RendererCommand, ResourceReply, Session, SessionState};
+use swiftforge_net::ReferrerPolicy;
 use swiftforge_ipc::{Credentials as IpcCredentials, LinkInfo, QueryKind, QueryValue};
 use swiftforge_net::{Credentials, FetcherBroker, ResourceKind, UreqFetcher};
+
+use crate::load::LoadPump;
 
 /// How long one round-trip may take before it counts as a hang.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -172,6 +175,60 @@ impl RemotePage {
         let headers = response.headers.clone();
         let body = response.into_resource().body;
         self.load_with_headers(url, &body, headers)
+    }
+
+    /// Start a load without waiting for its frame (ADR 0054, D2).
+    ///
+    /// The document is fetched here, through the broker, and handed to the
+    /// renderer. There is nothing else to step on this side: the parse lives in
+    /// the other process, so the pump reads the pipe instead of blocking in one
+    /// call.
+    pub fn begin_load(
+        &mut self,
+        url: &str,
+        referrer_policy: Option<ReferrerPolicy>,
+    ) -> Result<(), String> {
+        let request = swiftforge_net::ResourceRequest::get(url, ResourceKind::Document);
+        let response = self
+            .broker
+            .borrow()
+            .fetch_resource_with_policy(&request, referrer_policy)
+            .map_err(|e| format!("{url}: {e}"))?;
+        let headers = response.headers.clone();
+        let body = response.into_resource().body;
+        // The response headers carry the document's `Referrer-Policy`, which its
+        // subresource requests must obey.
+        self.broker.borrow().set_document_with_headers(url, &headers);
+        self.session
+            .load_with_headers(url, &body, headers)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Advance the load by at most `budget`. A frame commits it; a stopped load
+    /// answers `Cancelled` at once, without waiting for a frame that will not
+    /// come.
+    pub fn pump_load(&mut self, budget: Duration) -> LoadPump {
+        match self.session.pump(budget) {
+            Ok(Some(_)) => {
+                self.settle_frames();
+                LoadPump::Committed
+            }
+            Ok(None) => match self.session.state() {
+                SessionState::Cancelled => LoadPump::Cancelled,
+                SessionState::Crashed(reason) => {
+                    LoadPump::Failed(format!("renderer crashed: {reason}"))
+                }
+                _ => LoadPump::Running,
+            },
+            Err(e) => LoadPump::Failed(e.to_string()),
+        }
+    }
+
+    /// Stop the load: the session goes to `Cancelled`, so no frame of the
+    /// stopped document reaches the tab, and the renderer is told to let the
+    /// document go (ADR 0054, D3).
+    pub fn cancel_load(&mut self) -> Result<(), String> {
+        self.session.stop().map_err(|e| e.to_string())
     }
 
     /// Hand a document to the renderer and wait for its first frame.

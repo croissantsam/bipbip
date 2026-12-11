@@ -10,7 +10,14 @@ use crate::ast::*;
 use crate::error::*;
 use crate::value::*;
 use crate::runtime::*;
-use crate::runtime::objects::{mark_regexp_literal, operator_operands, unboxed};
+use crate::runtime::objects::{operator_operands, unboxed};
+
+/// The literal, function, operator and call families live in their own files.
+/// The dispatch in `eval` is the whole of this file's control flow.
+mod literals;
+mod functions;
+mod operators;
+mod call;
 
 impl<'a> Interpreter<'a> {
 
@@ -26,69 +33,8 @@ impl<'a> Interpreter<'a> {
             Expr::This => Ok(self.this.clone().unwrap_or(Value::Undefined)),
             Expr::Ident(name) => self.eval_ident(name, 0, env),
             Expr::IdentAt(name, off) => self.eval_ident(name, *off, env),
-            Expr::Array(elems) => {
-                let mut out = Vec::new();
-                for e in elems {
-                    match e {
-                        Some(Expr::Spread(inner)) => {
-                            let v = self.eval(inner, env)?;
-                            out.extend(crate::runtime::objects::spread_values(&v));
-                        }
-                        Some(e) => out.push(self.eval(e, env)?),
-                        None => out.push(Value::Undefined),
-                    }
-                }
-                Ok(Value::array(out))
-            }
-            Expr::Object(props) => {
-                let obj = Value::object();
-                for (k, v) in props {
-                    let val = self.eval(v, env)?;
-                    if k == "\u{0}spread" {
-                        // Object spread: merge source properties.
-                        if let Value::Object(src) = &val {
-                            let src = src.borrow();
-                            let mut dst = obj.as_object().borrow_mut();
-                            for (sk, sv) in src.ordered() {
-                                dst.set(&sk, sv);
-                            }
-                            if src.is_array {
-                                for (i, el) in src.elements.iter().enumerate() {
-                                    dst.set(&i.to_string(), el.clone());
-                                }
-                            }
-                        }
-                    } else if k == "\u{0}computed" {
-                        if let Value::Object(pair) = &val {
-                            let elems = pair.borrow().elements.clone();
-                            if elems.len() == 2 {
-                                let key = self.property_key(&elems[0])?;
-                                obj.as_object().borrow_mut().set(&key, elems[1].clone());
-                            }
-                        }
-                    } else if k == "__proto__" {
-                        obj.as_object().borrow_mut().proto = if matches!(val, Value::Null | Value::Undefined) { None } else { Some(val) };
-                    } else if k == "\u{0}getter" || k == "\u{0}setter" {
-                        // Accessor sentinel: val is [key, fn].
-                        if let Value::Object(pair) = &val {
-                            let elems = pair.borrow().elements.clone();
-                            if elems.len() == 2 {
-                                let key = self.property_key(&elems[0])?;
-                                let mut o = obj.as_object().borrow_mut();
-                                if k == "\u{0}getter" {
-                                    o.set_accessor(&key, elems[1].clone());
-                                } else {
-                                    o.set_setter(&key, elems[1].clone());
-                                }
-                            }
-                        }
-                    } else {
-                        obj.as_object().borrow_mut().set(k, val);
-                    }
-                }
-                mark_regexp_literal(&obj);
-                Ok(obj)
-            }
+            Expr::Array(elems) => self.eval_array_literal(elems, env),
+            Expr::Object(props) => self.eval_object_literal(props, env),
             Expr::Function {
                 name,
                 is_method,

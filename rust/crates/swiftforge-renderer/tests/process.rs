@@ -2042,3 +2042,76 @@ fn a_nested_isolated_frame_must_be_allowed_by_every_ancestor() {
         "both ancestors listed: the grandchild renders"
     );
 }
+
+/// A full-page blue document, so a test can tell it from `PAGE` by its pixels.
+const BLUE_PAGE: &str = "<html><body style='margin:0;background:#0000ff'></body></html>";
+
+/// A load that is stopped before its frame is read keeps the tab as it was: the
+/// pixels of the first document and the address it committed (ADR 0054).
+#[test]
+fn a_stop_keeps_the_pixels_and_the_address_the_tab_had() {
+    let mut session = Session::spawn(command()).expect("spawn renderer");
+    session
+        .load("https://site.test/one", PAGE.as_bytes())
+        .expect("load");
+    let first = wait_for_frame(&mut session);
+    assert_eq!(session.committed_url(), Some("https://site.test/one"));
+
+    session
+        .load("https://site.test/two", BLUE_PAGE.as_bytes())
+        .expect("load");
+    session.stop().expect("stop");
+    assert_eq!(
+        session.state(),
+        &SessionState::Cancelled,
+        "a stopped load is not loading and not idle"
+    );
+
+    // Whatever the renderer had already sent is on the pipe by now. Pump long
+    // enough for it to arrive, and it must not reach the tab.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let _ = session.pump(Duration::from_millis(20));
+    }
+
+    assert_eq!(
+        session.state(),
+        &SessionState::Cancelled,
+        "the stopped document never commits"
+    );
+    assert_eq!(
+        session.committed_url(),
+        Some("https://site.test/one"),
+        "the address stays on the page that is on screen"
+    );
+    assert_eq!(
+        session.frame().expect("the tab keeps a frame").rgba,
+        first.rgba,
+        "the pixels are the ones the tab already had"
+    );
+}
+
+/// The next document after a stop loads normally: a stop is not a broken
+/// session.
+#[test]
+fn a_load_after_a_stop_still_paints() {
+    let mut session = Session::spawn(command()).expect("spawn renderer");
+    session
+        .load("https://site.test/one", PAGE.as_bytes())
+        .expect("load");
+    session.stop().expect("stop");
+    session
+        .load("https://site.test/two", BLUE_PAGE.as_bytes())
+        .expect("load");
+    let frame = wait_for_frame(&mut session);
+    let blue = frame
+        .rgba
+        .chunks_exact(4)
+        .filter(|p| p[2] > 150 && p[0] < 90 && p[1] < 90)
+        .count();
+    assert!(
+        blue > 10_000,
+        "the document after the stop painted, got {blue} blue pixels"
+    );
+    assert_eq!(session.committed_url(), Some("https://site.test/two"));
+}

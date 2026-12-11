@@ -27,13 +27,78 @@ follows them.
 
 ## Parallel work
 
+Several agents and people work on this repository at the same time. Each one
+works in its own folder, on its own branch, on files that nobody else edits.
+
+### One worktree and one branch per stream
+
+Create the folder from `main`, then work, build and test inside it:
+
+```
+git worktree add ../wt-parser -b wt-parser main
+```
+
+A worktree shares the same `.git` as the main checkout, so there is no second
+copy of the history. Do not change branches in a folder another stream is using:
+the work in progress would follow the wrong branch.
+
+### One owner per file
+
+Write the list of files the stream owns before the work starts. A file has one
+owner. Never give the same file to two streams: two agents on one file is worse
+than one agent waiting. A stream that needs a file another stream owns stops and
+says so in its report.
+
+These files belong to no stream. A stream asks the lead for a change there:
+
+- `AGENTS.md`, `README.md`, `Cargo.toml` (workspace).
+- `docs/standards/compat.md` and `docs/standards/parity.md`, which summarize
+  every stream.
+- `docs/decisions/**` and `docs/security/**`.
+- `rust/crates/swiftforge-ffi/**`: one stream owns it, and that stream is named
+  in `docs/plans/agents/README.md`.
+
+A stream that needs a dependency adds **one** line to `Cargo.toml`, checks the
+licence (`MIT OR Apache-2.0`) and names the change in its report.
+
+`swiftforge-webapi` and `swiftforge-page` are shared by design. In those two, a
+stream creates its own `src/<feature>.rs` and `tests/<feature>.rs` and does not
+edit an existing file there unless its brief names the file.
+
+### What a stream owns
+
+A stream is a whole change: its failing test, the code that makes it pass, its
+crate's tests and its matrix row. Keep linked work for the lead: one API change,
+one refactor, one broken test.
+
+Do not start an item that goes through a file over the limit. That file must be
+split first (AGENTS.md rules 6 and 8), and the split is its own change.
+
+### Who runs what
+
 - When the work splits into parts that do not touch the same file, use
   subagents. Do not run in series what can run at the same time.
 - Give each subagent one part: the files it owns, what it must not touch, and
   what to report. Never give two subagents the same file.
-- Keep linked work for yourself: one API change, one refactor, one test fix.
+- Keep linked work for yourself.
 - Read every report before you say the work is done. Run the check yourself; a
   subagent's report is not a result.
+
+### Merge
+
+Run the merge from the main checkout, never from a stream folder:
+
+```
+./scripts/merge-sessions.sh
+```
+
+It merges the session branches into the current branch, stops on a conflict and
+leaves it for manual resolution, then builds. Edit the `BRANCHES` list in the
+script when the set of streams changes. Merge in order when one stream changes
+what "pass" means for the others.
+
+The report format, the file ownership table and the ready, blocked and
+decision-first lists are in `docs/plans/agents/README.md`.
 
 ## Conventions
 

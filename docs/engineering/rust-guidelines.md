@@ -84,5 +84,5 @@ object is debt: the map row names it and an ADR says what move removes it.
 - Run the full workspace suite before a major release.
 - Never skip a relevant test merely to save time.
 
-The commands and the dependency rules are in `AGENTS.md`, "Testing: run only
-what changed". Do not restate them here.
+The commands and the dependency rules are in `docs/engineering/testing.md`, which
+covers running only what changed. Do not restate them here.
