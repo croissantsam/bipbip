@@ -95,6 +95,15 @@ impl TimerQueue {
         }
     }
 
+    /// Whether a timer is due now, or within `ms` of the virtual clock.
+    ///
+    /// A host that draws in real time asks this before a frame. A timer due in
+    /// 50 ms must not make the page draw at 60 Hz for 50 ms (ADR 0055 D1).
+    pub fn due_within(&self, ms: f64) -> bool {
+        let horizon = self.now + ms.max(0.0);
+        self.timers.values().any(|timer| timer.due <= horizon)
+    }
+
     /// Take the callbacks queued for the next animation frame without moving
     /// the clock: the host already advanced it by the real frame time.
     pub fn take_raf(&mut self) -> Vec<swiftforge_js::Value> {

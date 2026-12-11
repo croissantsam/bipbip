@@ -116,7 +116,17 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     }
     let newTabButton = NSButton(title: "+", target: nil, action: nil)
     let contentView = PageSurfaceView(frame: .zero)
-    var animTimer: Timer?
+    /// The window's display link (ADR 0055 D1). One per window, not one timer
+    /// per page: it answers the display's real period.
+    var frameClock: FrameClock?
+    /// What the page last heard about being on screen, so the shell calls
+    /// `setVisible` only when the answer changes.
+    var pageWasVisible: Bool?
+    /// Why the display link is not running, when it failed to start. A link that
+    /// dies silently leaves every animation frozen with no other symptom.
+    var clockFailure: String?
+    /// Whether the smoke report is already waiting to be written.
+    var smokeScheduled = false
     /// The idle check: a tab nobody is touching still has a renderer, and one
     /// that dies while the user reads must show up on the status line without a
     /// click or a reload. One non-blocking pass per tab, twice a second.
@@ -173,6 +183,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
 
     deinit {
         idleTimer?.cancel()
+        frameClock?.stop()
     }
 
     override func loadView() {
@@ -550,25 +561,37 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     static let smokeReportPath = ProcessInfo.processInfo.environment["SF_SMOKE"]
 
     func reportSmoke() {
-        guard let path = Self.smokeReportPath else { return }
-        let mode: String
-        var message = ""
-        switch overlay.mode {
-        case .loading: mode = "loading"
-        case .failure(let text, _): mode = "failure"; message = text
-        case nil: mode = "none"
+        guard let path = Self.smokeReportPath, !smokeScheduled else { return }
+        smokeScheduled = true
+        // A frame count only means something after the display link has run, so
+        // the report waits a second and then says what the clock really did: a
+        // link that never ticked is not a link that drew.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self else { return }
+            let mode: String
+            var message = ""
+            switch self.overlay.mode {
+            case .loading: mode = "loading"
+            case .failure(let text, _): mode = "failure"; message = text
+            case nil: mode = "none"
+            }
+            let clock = self.frameClock
+            let lines = [
+                "overlay=\(mode)",
+                "nodes=\(self.page?.nodeCount ?? -1)",
+                "clock=\(clock?.isRunning == true ? "running" : "stopped")",
+                "ticks=\(clock?.ticks ?? -1)",
+                "frames=\(clock?.framesDrawn ?? -1)",
+                "clockError=\(clock?.startError ?? "")",
+                "message=\(message.replacingOccurrences(of: "\n", with: " / "))",
+            ]
+            try? (lines.joined(separator: "\n") + "\n").write(
+                to: URL(fileURLWithPath: path),
+                atomically: true,
+                encoding: .utf8
+            )
+            NSApp.terminate(nil)
         }
-        let lines = [
-            "overlay=\(mode)",
-            "nodes=\(page?.nodeCount ?? -1)",
-            "message=\(message.replacingOccurrences(of: "\n", with: " / "))",
-        ]
-        try? (lines.joined(separator: "\n") + "\n").write(
-            to: URL(fileURLWithPath: path),
-            atomically: true,
-            encoding: .utf8
-        )
-        NSApp.terminate(nil)
     }
 
     /// ADR 0010: cross-site iframes run in their own renderer process once the
@@ -762,27 +785,52 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         }
     }
 
-    /// Advance time-based CSS animations without saturating the main thread: a
-    /// full style + layout pass costs ~35 ms on a real page, so tick
-    /// adaptively, only while something actually animates, and skip ticks while
-    /// the user is scrolling so input never queues behind a render.
-    func startAnimLoop() {
-        scheduleAnimTick(after: 1.0 / 60.0)
+    /// Whether this window gives the user nothing to look at: covered, hidden or
+    /// minimised. A page that is off screen is not drawn, and its timers keep
+    /// firing at the clock's throttled pace (ADR 0055 D1).
+    var isOffScreen: Bool {
+        guard let window = view.window else { return true }
+        return !window.isVisible || !window.occlusionState.contains(.visible)
     }
 
-    func scheduleAnimTick(after delay: TimeInterval) {
-        animTimer?.invalidate()
-        animTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            guard let self, let page = self.page, !self.loading else { return }
-            let started = CFAbsoluteTimeGetCurrent()
-            let scrolling = Date().timeIntervalSince(self.lastScrollAt) < 0.2
-            if !scrolling && page.hasAnimations {
-                page.render()
-                self.presentCurrentFrame()
+    /// Start the window's display link (ADR 0055 D1).
+    ///
+    /// The page answers whether a frame is worth its tens of milliseconds, and
+    /// the clock draws at the display's pace — never a guessed 60 Hz. A full
+    /// style + layout pass costs ~35 ms on a real page, so the clock gives the
+    /// time back after a slow frame, and skips ticks while the user is scrolling
+    /// so input never queues behind a render.
+    func startAnimLoop() {
+        let clock = frameClock ?? FrameClock()
+        frameClock = clock
+        clock.isOffScreen = { [weak self] in self?.isOffScreen ?? true }
+        clock.pageIsDue = { [weak self] now in
+            guard let self, let page = self.page, !self.loading else { return false }
+            // The page learns whether it is on screen here: one comparison per
+            // tick, and an engine call only when the answer changes.
+            let visible = !self.isOffScreen
+            if self.pageWasVisible != visible {
+                self.pageWasVisible = visible
+                page.setVisible(visible)
             }
-            let elapsed = CFAbsoluteTimeGetCurrent() - started
-            self.scheduleAnimTick(after: max(1.0 / 60.0, elapsed * 1.5))
+            // A scroll draws its own frames: a display tick during one would
+            // queue a second render behind the user's finger.
+            guard Date().timeIntervalSince(self.lastScrollAt) >= 0.2 else { return false }
+            return page.frameDue(atMilliseconds: now)
         }
+        clock.drawFrame = { [weak self] _ in
+            guard let self, let page = self.page else { return }
+            page.render()
+            self.presentCurrentFrame()
+        }
+        if !clock.start() {
+            // The page cannot animate now, and nothing else would say so: the
+            // status line keeps the reason in front of the user.
+            clockFailure = clock.startError ?? "unknown"
+            updateStatus()
+            return
+        }
+        clockFailure = nil
     }
 
     /// Wake twice a second and listen for a renderer that died while nobody was

@@ -147,6 +147,16 @@ impl Backend {
         }
     }
 
+    /// What the damage verifier found wrong in the last patched frame
+    /// (ADR 0055, D7). Only a debug build with `SF_VERIFY_DAMAGE=1` fills it
+    /// in; a renderer page runs its own process, so this side has nothing.
+    pub(crate) fn damage_error(&self) -> Option<&str> {
+        match self {
+            Backend::Remote(_) => None,
+            Backend::Local(page) => page.last_damage_error(),
+        }
+    }
+
     /// Why the renderer was killed, while its crash page shows. A local page
     /// has no renderer to lose, so it has no reason to name.
     pub(crate) fn crash_reason(&self) -> Option<&str> {
@@ -387,6 +397,26 @@ impl Backend {
         match self {
             Backend::Remote(page) => page.has_animations(),
             Backend::Local(page) => page.has_animations(),
+        }
+    }
+
+    /// Whether the host should draw this page at `now_ms` (ADR 0055 D1).
+    ///
+    /// The renderer process owns a remote page's clock and timers, so this side
+    /// can only ask whether it animates: a remote page keeps the pace it had
+    /// before the display link.
+    pub(crate) fn frame_due(&mut self, now_ms: f64) -> bool {
+        match self {
+            Backend::Remote(page) => page.has_animations(),
+            Backend::Local(page) => page.frame_due(now_ms),
+        }
+    }
+
+    /// Tell the page whether its window is on screen (ADR 0055 D1). A remote
+    /// page draws on its own process's schedule, so it is not told.
+    pub(crate) fn set_visible(&mut self, visible: bool) {
+        if let Backend::Local(page) = self {
+            page.set_visible(visible);
         }
     }
 

@@ -462,6 +462,16 @@ pub extern "C" fn sf_page_render(page: *mut SFPage) {
     if let Some(backend) = page.backend.as_mut() {
         backend.render();
     }
+    // A debug verifier that found a short damage rect reports it here: this call
+    // answers nothing, and a silent stale rectangle is what D7 exists to catch
+    // (ADR 0055). Release builds never fill the message in.
+    if let Some(message) = page
+        .backend
+        .as_ref()
+        .and_then(|backend| backend.damage_error())
+    {
+        set_error(message);
+    }
     // Rendering is also a renderer's next task: a prompt answered since the
     // last call runs the page's callback here, and a script run by that task
     // can raise a new one. A local page asks through its own host, so this

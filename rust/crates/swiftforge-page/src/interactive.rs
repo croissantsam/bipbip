@@ -24,6 +24,8 @@ use swiftforge_webapi::WebContext;
 use crate::pipeline::Viewport;
 
 mod budget;
+mod clock;
+mod damage;
 mod events;
 mod frames;
 mod images;
@@ -169,6 +171,9 @@ pub struct InteractivePage {
     frame_damage: Option<Rect>,
     /// Whether the last frame was a full repaint (first frame, resize, scroll).
     frame_full: bool,
+    /// What the damage verifier found wrong in the last patch, when
+    /// `SF_VERIFY_DAMAGE=1` and the debug build asked for it (ADR 0055, D7).
+    frame_damage_error: Option<String>,
     display_items: usize,
     /// Security: maximum DOM nodes allowed (resource limit).
     max_nodes: usize,
@@ -193,6 +198,13 @@ pub struct InteractivePage {
     /// When the last frame was drawn: the timer clock advances by the real time
     /// between frames, so `setTimeout` deadlines match wall time.
     last_frame_at: std::time::Instant,
+    /// The host clock reading of the last `frame_due` call, in milliseconds: the
+    /// gap between two ticks is what moves the timer clock towards its next
+    /// deadline (ADR 0055 D1).
+    last_tick_ms: Option<f64>,
+    /// Whether the host says the window is off screen. A hidden page is not
+    /// drawn, but its timers still fire.
+    hidden: bool,
     /// Vertical scroll offset in CSS pixels (applied to the display list).
     scroll_y: f32,
     /// Full scrollable content height in CSS pixels (from the last render).
@@ -329,6 +341,7 @@ impl InteractivePage {
             styles_reusable: true,
             frame_damage: None,
             frame_full: false,
+            frame_damage_error: None,
             display_items: 0,
             max_nodes: 100_000,
             text_runs: Vec::new(),
@@ -339,6 +352,8 @@ impl InteractivePage {
             scroll_pending: 0.0,
             has_animations: false,
             last_frame_at: std::time::Instant::now(),
+            last_tick_ms: None,
+            hidden: false,
             scroll_y: 0.0,
             content_height: 0.0,
             created: std::time::Instant::now(),

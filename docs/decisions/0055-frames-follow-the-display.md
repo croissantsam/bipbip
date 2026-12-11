@@ -1,6 +1,12 @@
 # 0055 — A frame follows the display, and a frame repaints only what changed
 
-Status: proposed (2026-12-11).
+Status: proposed (2026-12-11). **Partly built.** In the tree: D1 (the display
+link answers the display's period), D3 (the damage crosses the ABI), D5 (the
+shell patches a region), D7 (the debug verifier), and the damage read and copy
+share one job (D6). Not built: D4 (a rect set in the rasterizer), the strong
+single-call form of D6, the frame-pacing measurement, and D2's move of the diff
+into `swiftforge-display` — the diff now lives in
+`swiftforge-page/src/interactive/damage.rs`, next to its only caller.
 
 ## Context
 
@@ -45,22 +51,66 @@ display's clock.
 
 ### D1 — The display owns the clock, the engine owns the deadline
 
-One `CVDisplayLink` per **window**, not per page. It starts when the window is
-visible and not occluded, stops on `occlusionState` losing `.visible`, and stays
-stopped for a background tab. It answers the display's real period; the rate is
-never hard-coded to 60.
+**Built (2026-12-11).** The `Timer` is gone: `macos/Shell/FrameClock.swift`
+wraps one `CVDisplayLink` per window, and `BrowserViewController.startAnimLoop`
+creates it once per window and reuses it across loads. The two `frame_due.rs`
+tests and `FrameClockTests.swift` exist and pass. Where the text below and the
+code differ, the code is corrected here.
+
+One `CVDisplayLink` per **window**, not per page, created with
+`CVDisplayLinkCreateWithActiveCGDisplays`. It answers the display's real period;
+the rate is never hard-coded to 60.
+
+The link does **not** stop when the window is occluded: it throttles to one pass
+a second, so a covered page's timers still fire without costing a frame per
+refresh. A full stop would freeze a page that polls in the background.
 
 The display link callback runs on CoreVideo's high-priority thread and calls no
 `sf_*` function (ADR 0045: every call must run on the owner thread). It does one
-thing: set a `tickPending` flag and wake `EngineThread`. A second callback that
-arrives while `tickPending` is set, or while a frame is running, is **dropped,
-not queued**. Coalescing is the whole point: a frame that took 40 ms must not
-leave three ticks waiting behind it.
+thing: take a lock-guarded `tickQueued` flag and `DispatchQueue.main.async` once.
+A second callback that arrives while the flag is set, or a `tick()` that arrives
+while a frame is running, is **dropped, not queued** (`FrameClock.droppedTicks`).
+Coalescing is the whole point: a frame that took 40 ms must not leave three ticks
+waiting behind it. A frame slower than the display period also hands the time
+back (`nextTickAtMs = now + spent * 1.5`), as the old adaptive timer did.
 
 The engine keeps no timer. `sf_page_frame_due(page, now_ms)` answers whether a
-frame is worth running — an animation, a timer that is due, a `pending` damage,
-or a queued `requestAnimationFrame`. A hidden page therefore costs one boolean
-per display beat, and no layout.
+frame is worth running: a CSS animation, a queued `requestAnimationFrame`, or a
+timer due within the gap since the previous call. It does not count pending
+damage — the event that made the damage draws it. A page with nothing due costs
+one call per display beat and no style, layout or raster work.
+
+A hidden page is told once, through `sf_page_set_visible(page, visible)`, and the
+shell sends it only when the answer changes. `BrowserViewController.isOffScreen`
+reads `occlusionState` and `isVisible`.
+
+A link that does not start is not silent. `FrameClock.start` returns whether the
+link runs, keeps the reason in `startError` (the `CVReturn` code, in words), and
+`BrowserViewController.clockFailure` puts it on the status line in front of the
+page state: "Frame clock stopped: …". Nothing else on screen would move, so the
+line is the only symptom a user would get. The creation step is injected
+(`FrameClock.LinkCreator`), so a test can make it fail:
+`FrameClockTests.swift::testAFailedDisplayLinkIsReportedAndDoesNotClaimToRun`.
+
+**Evidence (2026-12-11, Apple M4, macOS 27.2.1, debug build, `SF_SMOKE` report
+waited one second after the load):**
+
+| Page | `clock` | `ticks` | `frames` |
+| --- | --- | --- | --- |
+| a `requestAnimationFrame` loop moving a box | running | 59 | 57 |
+| the same page with nothing moving | running | 60 | 0 |
+
+The link fires about 60 times a second on both, and draws only where the page
+asked for it.
+
+Not done: `CVDisplayLink` is deprecated from macOS 15 (Apple points at
+`NSView.displayLink(target:selector:)`); the swap is a follow-up, not a
+behaviour change. A renderer-process page (ADR 0050) has its clock in the other
+process, so `Backend::frame_due` answers its `has_animations` and keeps the old
+pace. `document.visibilityState` is still absent: the page knows it is hidden,
+the DOM does not say so.
+
+The measurement below is not done.
 
 Time moves by the wall clock between ticks, not by the tick count:
 `run_animation_frame` already advances the timer queue by
@@ -318,6 +368,22 @@ variable, as `SF_RENDERER=in-process` is ignored.
 (the verifier is given a deliberately short rect and must report it), plus one
 frame-stage run with the verifier on, at the same medians as with it off within
 noise.
+
+**Built (2026-12-11).** `swiftforge-render/src/damage.rs` holds `first_mismatch`
+(the bounding box of the pixels that disagree, or `None`) and
+`verify_requested` (the variable, `false` in any release build).
+`InteractivePage::verify_damage` runs it after the damaged paint: it paints the
+same list into a fresh canvas and compares. The answer lands in
+`InteractivePage::last_damage_error`, and `sf_page_render` copies it into
+`sf_engine_last_error`, because that call answers nothing and a stale rectangle
+must not be silent.
+
+Tests: `swiftforge-render/tests/damage.rs::the_verifier_names_the_rect_that_disagrees`
+(3x2 stale block, the rect comes back as 10,7 3x2) and
+`swiftforge-page/tests/damage.rs::the_verifier_finds_no_gap_in_a_real_mutation_frame`
+(the page runs it on a real diff and reports nothing). **Not done:** the
+frame-stage run with the verifier on. It costs a full repaint per frame, so it
+belongs with the frame-stage measurement, not with a unit test.
 
 ## Alternatives
 

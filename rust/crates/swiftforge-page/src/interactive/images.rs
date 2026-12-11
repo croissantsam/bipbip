@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use swiftforge_dom::Document;
 use swiftforge_dom::NodeId;
-use super::paint::image_key;
+use super::damage::image_key;
 
 /// The colour the canvas is painted with: the root element's background, or the
 /// body's when the root has none. CSS propagates either over the whole viewport,

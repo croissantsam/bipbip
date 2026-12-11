@@ -150,6 +150,53 @@ pub extern "C" fn sf_page_damage_shift(page: *mut SFPage) -> i32 {
         .map_or(0, |backend| backend.damage_shift())
 }
 
+/// Whether the host should draw this page at `now_ms` (ADR 0055 D1).
+///
+/// `now_ms` is the host's monotonic clock in milliseconds (`CACurrentMediaTime`
+/// × 1000), the same clock on every call. The page measures the gap between two
+/// ticks, so a timer due in 50 ms fires about 50 ms later whatever the display's
+/// period is. `true` means a frame is worth its tens of milliseconds; `false`
+/// means the page has no pending animation, no pending animation frame and no
+/// due timer, so the host can drop the tick and ask again at the next one.
+///
+/// A display link asks this on every refresh: it must cost one call and no
+/// style, layout or raster work.
+#[no_mangle]
+pub extern "C" fn sf_page_frame_due(page: *mut SFPage, now_ms: f64) -> bool {
+    if page.is_null() {
+        return false;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_frame_due");
+        return false;
+    }
+    let page = unsafe { &mut *page };
+    page.backend
+        .as_mut()
+        .map_or(false, |backend| backend.frame_due(now_ms))
+}
+
+/// Tell the page whether its window is on screen (ADR 0055 D1).
+///
+/// A hidden page is not drawn, but its timers still fire: the display link asks
+/// [`sf_page_frame_due`], which answers `true` for a due timer even when hidden.
+/// The host sends `false` for a covered window, a minimised one and a background
+/// tab, and `true` when the page is visible again.
+#[no_mangle]
+pub extern "C" fn sf_page_set_visible(page: *mut SFPage, visible: bool) {
+    if page.is_null() {
+        return;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_set_visible");
+        return;
+    }
+    let page = unsafe { &mut *page };
+    if let Some(backend) = page.backend.as_mut() {
+        backend.set_visible(visible);
+    }
+}
+
 /// Copy the pixels of one rectangle of the last frame into `out`, one row of
 /// `width * 4` bytes at a time, at `stride` bytes per row.
 ///

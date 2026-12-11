@@ -395,7 +395,9 @@ extension BrowserViewController {
             let state = page.state()?.rawValue ?? "unknown"
             base = "State: \(state)  ·  Nodes: \(page.nodeCount)  ·  Items: \(page.displayItems)  ·  Tabs: \(tabs.count)  ·  M10"
         }
-        setStatus(base)
+        // A display link that never started freezes animations with no other
+        // symptom, so the failure stays on the line in front of the page state.
+        setStatus(clockFailure.map { "Frame clock stopped: \($0)}  ·  \(base)" } ?? base)
         backButton.isEnabled = page.canGoBack()
         forwardButton.isEnabled = page.canGoForward()
     }

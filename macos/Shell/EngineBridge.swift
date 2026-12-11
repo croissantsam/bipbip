@@ -503,6 +503,22 @@ final class Page {
     }
 
 
+    /// Whether the page wants a frame at this host time, in milliseconds
+    /// (`CACurrentMediaTime` × 1000). True means a render is worth its tens of
+    /// milliseconds: an animation, an animation frame or a due timer. False
+    /// means the host can drop the tick and ask at the next one (ADR 0055 D1).
+    func frameDue(atMilliseconds now: Double) -> Bool {
+        guard let handle else { return false }
+        return SFEngineThread.sync { sf_page_frame_due(handle, now) }
+    }
+
+    /// Tell the page whether its window is on screen. A hidden page is not
+    /// drawn, but its timers still fire (ADR 0055 D1).
+    func setVisible(_ visible: Bool) {
+        guard let handle else { return }
+        SFEngineThread.sync { sf_page_set_visible(handle, visible) }
+    }
+
     /// Whether the page currently has a running CSS animation.
     var hasAnimations: Bool {
         guard let handle else { return false }

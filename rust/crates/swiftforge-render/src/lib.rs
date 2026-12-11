@@ -5,8 +5,11 @@
 //! production performance. Text is drawn as filled blocks per glyph advance
 //! (deterministic, no font dependency) so output is reproducible in tests.
 
+mod damage;
 mod image;
 mod software;
+
+pub use damage::{first_mismatch, verify_requested};
 
 pub use image::{decode_avif, decode_image, decode_svg, is_avif};
 pub use software::{render, render_without_text, render_without_text_scaled, paint_without_text,
