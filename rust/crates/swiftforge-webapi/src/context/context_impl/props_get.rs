@@ -1,5 +1,7 @@
 use super::super::*;
 
+use crate::dom::SharedDom;
+
 /// A property read on a DOM node wrapper.
 ///
 /// The order of the checks is the order a browser resolves them in: identity

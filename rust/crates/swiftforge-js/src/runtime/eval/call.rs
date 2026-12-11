@@ -6,7 +6,6 @@
 //! unchanged.
 
 use crate::ast::*;
-use crate::error::*;
 use crate::value::*;
 use crate::runtime::*;
 

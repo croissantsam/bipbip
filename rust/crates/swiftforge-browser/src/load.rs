@@ -8,6 +8,9 @@
 
 use super::*;
 
+/// How long `stop` waits for the renderer to prove it read `Stop`.
+const STOP_BARRIER: Duration = Duration::from_secs(2);
+
 impl Session {
     /// Hand a document to the renderer. The caller fetched it; the renderer
     /// only renders it.
@@ -90,11 +93,29 @@ impl Session {
     /// does not wait for a frame that will never come, and every frame the
     /// stopped document already put on the pipe is dropped when it arrives: the
     /// tab keeps the pixels it shows. The renderer is told to let the document
-    /// go, so nothing of it stays alive in that process.
+    /// go, so nothing of it stays alive in that process, and this call waits
+    /// for the renderer to prove it read that order: one round trip, so the
+    /// next document never inherits a frame of the one before it.
     pub fn stop(&mut self) -> Result<(), SessionError> {
         self.stopped = true;
         self.state = SessionState::Cancelled;
-        self.send(Message::Stop)
+        self.send(Message::Stop)?;
+        // Every frame the stopped document already sent is behind this
+        // barrier: the renderer answers only after it read `Stop`, and
+        // `handle` drops the frames that arrive before the answer. Without it
+        // the next document's first pump would hand back the stopped one's
+        // frame, and the tab would keep pixels that are not its own.
+        let settled = match self.query(QueryKind::ScrollY, STOP_BARRIER) {
+            Ok(_) => true,
+            // The renderer has no document left to answer about: it read
+            // `Stop`, which is exactly what the barrier proves.
+            Err(SessionError::QueryFailed(_)) => true,
+            Err(_) => false,
+        };
+        if settled {
+            self.stopped = false;
+        }
+        Ok(())
     }
 
     /// Put this document into `site`'s process, joining a live one when another

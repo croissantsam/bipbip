@@ -2,36 +2,9 @@
 //! interop helper, which copies a module's exports onto a namespace with
 //! `Object.defineProperty(o, k, { get: ... })`.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+mod support;
 
-use swiftforge_js::{Context, Interpreter, Object, Value};
-
-struct Ctx;
-impl Context for Ctx {
-    fn get_global(&self, _name: &str) -> Option<Value> {
-        None
-    }
-    fn get_prop(&self, _o: &Value, _k: &str) -> Option<Value> {
-        None
-    }
-    fn set_prop(&self, _o: &Value, _k: &str, _v: Value) -> bool {
-        false
-    }
-    fn call_method(&self, _t: &Value, _m: &str, _a: Vec<Value>) -> Option<swiftforge_js::Result<Value>> {
-        None
-    }
-    fn get_module_source(&self, _spec: &str) -> Option<String> {
-        None
-    }
-}
-
-fn eval(src: &str) -> Value {
-    let ctx = Ctx;
-    let mut interp = Interpreter::new(&ctx);
-    let prog = swiftforge_js::parse(src).expect("parse");
-    interp.run(&prog).expect("run")
-}
+use support::eval;
 
 #[test]
 fn getter_returns_value() {

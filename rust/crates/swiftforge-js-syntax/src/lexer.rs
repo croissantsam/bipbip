@@ -587,145 +587,182 @@ impl<'a> Lexer<'a> {
             }
             '?' => TokenKind::Question,
             ':' => TokenKind::Colon,
-            '+' => match self.peek() {
-                Some('+') => {
-                    self.bump();
-                    TokenKind::PlusPlus
-                }
-                Some('=') => {
-                    self.bump();
-                    TokenKind::PlusEq
-                }
-                _ => TokenKind::Plus,
-            },
-            '-' => match self.peek() {
-                Some('-') => {
-                    self.bump();
-                    TokenKind::MinusMinus
-                }
-                Some('=') => {
-                    self.bump();
-                    TokenKind::MinusEq
-                }
-                _ => TokenKind::Minus,
-            },
-            '*' => {
-                if self.peek() == Some('*') {
-                    self.bump();
-                    if self.peek() == Some('=') { self.bump(); TokenKind::StarStarEq }
-                    else { TokenKind::StarStar }
-                } else if self.peek() == Some('=') {
-                    self.bump();
-                    TokenKind::StarEq
-                } else {
-                    TokenKind::Star
-                }
-            },
-            '/' => {
-                if self.peek() == Some('=') { self.bump(); TokenKind::SlashEq }
-                else { TokenKind::Slash }
-            }
-            '%' => {
-                if self.peek() == Some('=') { self.bump(); TokenKind::PercentEq }
-                else { TokenKind::Percent }
-            }
-            '=' => match self.peek() {
-                Some('=') => {
-                    self.bump();
-                    if self.peek() == Some('=') {
-                        self.bump();
-                        TokenKind::EqEqEq
-                    } else {
-                        TokenKind::EqEq
-                    }
-                }
-                Some('>') => {
-                    self.bump();
-                    TokenKind::Arrow
-                }
-                _ => TokenKind::Assign,
-            },
+            '+' => self.lex_plus(),
+            '-' => self.lex_minus(),
+            '*' => self.lex_star(),
+            '/' => self.lex_slash(),
+            '%' => self.lex_percent(),
+            '=' => self.lex_assign(),
             '\\' if self.peek() == Some('u') => self.lex_unicode_ident()?,
             '~' => TokenKind::BitNot,
-            '!' => match self.peek() {
-                Some('=') => {
-                    self.bump();
-                    if self.peek() == Some('=') {
-                        self.bump();
-                        TokenKind::NotEqEq
-                    } else {
-                        TokenKind::NotEq
-                    }
-                }
-                _ => TokenKind::Not,
-            },
-            '<' => {
-                if self.peek() == Some('<') {
-                    self.bump();
-                    if self.peek() == Some('=') { self.bump(); TokenKind::ShlEq }
-                    else { TokenKind::LtLt }
-                } else if self.peek() == Some('=') {
-                    self.bump();
-                    TokenKind::LtEq
-                } else {
-                    TokenKind::Lt
-                }
-            },
-            '>' => {
-                if self.peek() == Some('>') {
-                    self.bump();
-                    if self.peek() == Some('>') {
-                        self.bump();
-                        if self.peek() == Some('=') { self.bump(); TokenKind::UShrEq }
-                        else { TokenKind::GtGtGt }
-                    } else if self.peek() == Some('=') { self.bump(); TokenKind::ShrEq }
-                    else {
-                        TokenKind::GtGt
-                    }
-                } else if self.peek() == Some('=') {
-                    self.bump();
-                    TokenKind::GtEq
-                } else {
-                    TokenKind::Gt
-                }
-            }
-            '&' => {
-                if self.peek() == Some('&') {
-                    self.bump();
-                    if self.peek() == Some('=') { self.bump(); TokenKind::AndEq }
-                    else { TokenKind::And }
-                } else if self.peek() == Some('=') {
-                    self.bump();
-                    TokenKind::AmpEq
-                } else {
-                    TokenKind::BitAnd
-                }
-            }
-            '|' => {
-                if self.peek() == Some('|') {
-                    self.bump();
-                    if self.peek() == Some('=') { self.bump(); TokenKind::OrEq }
-                    else { TokenKind::Or }
-                } else if self.peek() == Some('=') {
-                    self.bump();
-                    TokenKind::PipeEq
-                } else {
-                    TokenKind::BitOr
-                }
-            }
-            '^' => {
-                if self.peek() == Some('=') {
-                    self.bump();
-                    TokenKind::CaretEq
-                } else {
-                    TokenKind::BitXor
-                }
-            },
+            '!' => self.lex_bang(),
+            '<' => self.lex_lt(),
+            '>' => self.lex_gt(),
+            '&' => self.lex_amp(),
+            '|' => self.lex_bar(),
+            '^' => self.lex_xor(),
             other => {
                 let snippet: String = self.chars[self.pos..].iter().take(40).collect();
                 return Err(syntax(format!("unexpected char: {other} at line {} near {:?}", self.line, snippet)));
             }
         };
         Ok(kind)
+    }
+}
+
+/// The operator lexers below split `lex_punct` by operator family. Each reads
+/// one character at a time through `peek`/`bump` exactly as the single match
+/// arm did, so the token and the width it consumed are unchanged.
+impl<'a> Lexer<'a> {
+    fn lex_plus(&mut self) -> TokenKind {
+        match self.peek() {
+            Some('+') => {
+                self.bump();
+                TokenKind::PlusPlus
+            }
+            Some('=') => {
+                self.bump();
+                TokenKind::PlusEq
+            }
+            _ => TokenKind::Plus,
+        }
+    }
+
+    fn lex_minus(&mut self) -> TokenKind {
+        match self.peek() {
+            Some('-') => {
+                self.bump();
+                TokenKind::MinusMinus
+            }
+            Some('=') => {
+                self.bump();
+                TokenKind::MinusEq
+            }
+            _ => TokenKind::Minus,
+        }
+    }
+
+    fn lex_star(&mut self) -> TokenKind {
+        if self.peek() == Some('*') {
+            self.bump();
+            if self.peek() == Some('=') { self.bump(); TokenKind::StarStarEq }
+            else { TokenKind::StarStar }
+        } else if self.peek() == Some('=') {
+            self.bump();
+            TokenKind::StarEq
+        } else {
+            TokenKind::Star
+        }
+    }
+
+    fn lex_slash(&mut self) -> TokenKind {
+        if self.peek() == Some('=') { self.bump(); TokenKind::SlashEq }
+        else { TokenKind::Slash }
+    }
+
+    fn lex_percent(&mut self) -> TokenKind {
+        if self.peek() == Some('=') { self.bump(); TokenKind::PercentEq }
+        else { TokenKind::Percent }
+    }
+
+    fn lex_assign(&mut self) -> TokenKind {
+        match self.peek() {
+            Some('=') => {
+                self.bump();
+                if self.peek() == Some('=') {
+                    self.bump();
+                    TokenKind::EqEqEq
+                } else {
+                    TokenKind::EqEq
+                }
+            }
+            Some('>') => {
+                self.bump();
+                TokenKind::Arrow
+            }
+            _ => TokenKind::Assign,
+        }
+    }
+
+    fn lex_bang(&mut self) -> TokenKind {
+        match self.peek() {
+            Some('=') => {
+                self.bump();
+                if self.peek() == Some('=') {
+                    self.bump();
+                    TokenKind::NotEqEq
+                } else {
+                    TokenKind::NotEq
+                }
+            }
+            _ => TokenKind::Not,
+        }
+    }
+
+    fn lex_lt(&mut self) -> TokenKind {
+        if self.peek() == Some('<') {
+            self.bump();
+            if self.peek() == Some('=') { self.bump(); TokenKind::ShlEq }
+            else { TokenKind::LtLt }
+        } else if self.peek() == Some('=') {
+            self.bump();
+            TokenKind::LtEq
+        } else {
+            TokenKind::Lt
+        }
+    }
+
+    fn lex_gt(&mut self) -> TokenKind {
+        if self.peek() == Some('>') {
+            self.bump();
+            if self.peek() == Some('>') {
+                self.bump();
+                if self.peek() == Some('=') { self.bump(); TokenKind::UShrEq }
+                else { TokenKind::GtGtGt }
+            } else if self.peek() == Some('=') { self.bump(); TokenKind::ShrEq }
+            else {
+                TokenKind::GtGt
+            }
+        } else if self.peek() == Some('=') {
+            self.bump();
+            TokenKind::GtEq
+        } else {
+            TokenKind::Gt
+        }
+    }
+
+    fn lex_amp(&mut self) -> TokenKind {
+        if self.peek() == Some('&') {
+            self.bump();
+            if self.peek() == Some('=') { self.bump(); TokenKind::AndEq }
+            else { TokenKind::And }
+        } else if self.peek() == Some('=') {
+            self.bump();
+            TokenKind::AmpEq
+        } else {
+            TokenKind::BitAnd
+        }
+    }
+
+    fn lex_bar(&mut self) -> TokenKind {
+        if self.peek() == Some('|') {
+            self.bump();
+            if self.peek() == Some('=') { self.bump(); TokenKind::OrEq }
+            else { TokenKind::Or }
+        } else if self.peek() == Some('=') {
+            self.bump();
+            TokenKind::PipeEq
+        } else {
+            TokenKind::BitOr
+        }
+    }
+
+    fn lex_xor(&mut self) -> TokenKind {
+        if self.peek() == Some('=') {
+            self.bump();
+            TokenKind::CaretEq
+        } else {
+            TokenKind::BitXor
+        }
     }
 }

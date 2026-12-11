@@ -57,6 +57,7 @@ mod class;
 mod flow;
 mod expr;
 mod postfix;
+mod declarators;
 mod desugar;
 
 pub(crate) use desugar::*;

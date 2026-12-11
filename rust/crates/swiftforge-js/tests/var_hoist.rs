@@ -6,38 +6,9 @@
 //! `i = ...` assignment wrote through to a module-level function `i`, silently
 //! clobbering it to `undefined` (broke React's error-message helper).
 
-use swiftforge_js::{Context, Interpreter, Value};
+mod support;
 
-struct Ctx;
-impl Context for Ctx {
-    fn get_global(&self, _n: &str) -> Option<Value> {
-        None
-    }
-    fn get_prop(&self, _o: &Value, _k: &str) -> Option<Value> {
-        None
-    }
-    fn set_prop(&self, _o: &Value, _k: &str, _v: Value) -> bool {
-        false
-    }
-    fn call_method(
-        &self,
-        _t: &Value,
-        _m: &str,
-        _a: Vec<Value>,
-    ) -> Option<swiftforge_js::Result<Value>> {
-        None
-    }
-    fn get_module_source(&self, _s: &str) -> Option<String> {
-        None
-    }
-}
-
-fn eval(src: &str) -> Result<Value, String> {
-    let ctx = Ctx;
-    let mut interp = Interpreter::new(&ctx);
-    let prog = swiftforge_js::parse(src).map_err(|e| e.to_string())?;
-    interp.run(&prog).map_err(|e| e.to_string())
-}
+use support::eval_result;
 
 #[test]
 fn nested_var_does_not_clobber_outer_function() {
@@ -53,7 +24,7 @@ fn nested_var_does_not_clobber_outer_function() {
         var outer = i(520)
         outer + '|' + inner
     "#;
-    assert_eq!(eval(src).unwrap().to_string(), "msg520|3");
+    assert_eq!(eval_result(src).unwrap().to_string(), "msg520|3");
 }
 
 #[test]
@@ -67,7 +38,7 @@ fn nested_var_in_if_block_does_not_leak() {
         user(true) + '|' + i()
     "#;
     // Inside user, `var i` is local (number); outside, `i` is still the function.
-    assert_eq!(eval(src).unwrap().to_string(), "number|ok");
+    assert_eq!(eval_result(src).unwrap().to_string(), "number|ok");
 }
 
 #[test]
@@ -80,7 +51,7 @@ fn nested_var_in_try_block_does_not_leak() {
         }
         user() + '|' + i()
     "#;
-    assert_eq!(eval(src).unwrap().to_string(), "2|fn");
+    assert_eq!(eval_result(src).unwrap().to_string(), "2|fn");
 }
 
 #[test]
@@ -93,5 +64,5 @@ fn var_in_catch_block_is_local_to_function() {
         }
         user() + '|' + i()
     "#;
-    assert_eq!(eval(src).unwrap().to_string(), "7|fn");
+    assert_eq!(eval_result(src).unwrap().to_string(), "7|fn");
 }

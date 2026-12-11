@@ -279,9 +279,9 @@ last kind.
 | 2.2 | `Value::Object(ObjRef)`; `gc::object()` allocates in the arena; `Object` its own `SlotBody` | the 338 sites keep `borrow()`; the compiler lists the ~6 that build `Rc<RefCell<Object>>` by hand (2 outside the crate: `swiftforge-canvas`, `swiftforge-wasm`) | `tests/gc.rs::the_five_cycle_shapes_are_reclaimed`, `::the_counters_follow_the_leaking_program_liveness`; `gc_probe leak 100 000` RSS unchanged within noise |
 | 2.3 | Functions → arena (`Value::Function(ObjRef)`); `Function::Bytecode.chunk: Rc<Chunk>` stays an `Rc` (a chunk is immutable, holds `Value` constants and AST nodes, and is not a container, so it cannot close a cycle) | one `match` arm in the collector | `tests/gc.rs::class_with_a_method_is_reclaimed` (function tables are edges) |
 | 2.4 | Scopes → arena (`Env` = `ObjRef`); `Scope.parent` becomes an id | walker and VM both go through `Env`'s three methods | `tests/gc.rs::a_scope_reaching_itself_is_reclaimed` |
-| 2.5 | Promises → arena | `Promise.reactions` edges become ids | `tests/gc.rs` promise shape, `tests/js.rs` promise suite |
+| 2.5 | Promises → arena | `Promise.reactions` edges become ids | `tests/gc.rs` promise shape, `tests/m4.rs` promise suite |
 | 2.6 | Collector deletes `Registry`/`Weak`/prune; candidates are slots, `ext` replaces `strong_count` | trial deletion is the same algorithm | `SF_GC_STRESS=1` on the whole suite, `gc_probe pause 1000000` ≤ the 0.94 ms baseline in `gc.md` |
-| 2.7 | Strings: `StrId`, string table, `Value` = 16 bytes; `Symbol` = `SymId` | one enum variant at a time: `String` first, then `Symbol` | `tests/value_size.rs::a_value_is_sixteen_bytes` (new), `tests/js.rs` unchanged |
+| 2.7 | Strings: `StrId`, string table, `Value` = 16 bytes; `Symbol` = `SymId` | one enum variant at a time: `String` first, then `Symbol` | `tests/value_size.rs::a_value_is_sixteen_bytes` (new), `tests/language.rs` unchanged |
 | 2.8 | Arena moves into `Interpreter`; `ObjRef` → `ObjId(u32)`; thread-local deleted | the diff is mechanical | whole workspace suite |
 
 2.6 is the one commit that can be large. If `Registry` cannot be deleted at 2.6

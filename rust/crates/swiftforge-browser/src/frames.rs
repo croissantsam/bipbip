@@ -8,6 +8,9 @@
 
 use super::*;
 
+/// How long `pump_children` waits for a frame that is still loading.
+const CHILD_FRAME_WAIT: Duration = Duration::from_millis(50);
+
 impl Session {
     /// Give every child frame its slice of time; a child that produced a frame
     /// changes the composited result.
@@ -16,7 +19,15 @@ impl Session {
         let mut errors = Vec::new();
         let mut console = Vec::new();
         for child in self.children.values_mut() {
-            match child.session.pump(Duration::from_millis(0)) {
+            // A frame that is still loading owes the tab its first document:
+            // waiting for it here is what makes a followed click show the
+            // page it asked for, instead of the one the link left. The wait is
+            // short and only for a loading frame, so a quiet one costs nothing.
+            let wait = match child.session.state() {
+                SessionState::Loading => CHILD_FRAME_WAIT,
+                _ => Duration::ZERO,
+            };
+            match child.session.pump(wait) {
                 Ok(Some(_)) => changed = true,
                 Ok(None) => {}
                 Err(err) => errors.push((child.node, err.to_string())),

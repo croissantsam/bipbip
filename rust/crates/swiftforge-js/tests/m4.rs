@@ -1,57 +1,10 @@
 //! M4 modern-JS tests: promises, async/await, arrows, templates, modules.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+mod support;
 
-use swiftforge_js::{Context, Interpreter, Object, Value};
+use swiftforge_js::Value;
 
-struct Ctx {
-    logs: Rc<RefCell<Vec<String>>>,
-    modules: Rc<RefCell<std::collections::HashMap<String, String>>>,
-}
-
-impl Context for Ctx {
-    fn get_global(&self, name: &str) -> Option<Value> {
-        if name == "console" {
-            let logs = self.logs.clone();
-            let obj = Value::Object(Rc::new(RefCell::new(Object::new("Object"))));
-            obj.as_object().borrow_mut().set(
-                "log",
-                Value::Function(Rc::new(swiftforge_js::Function::Native(Box::new(
-                    move |_i, _t, args| {
-                        let parts: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-                        logs.borrow_mut().push(parts.join(" "));
-                        Ok(Value::Undefined)
-                    },
-                )))),
-            );
-            return Some(obj);
-        }
-        None
-    }
-    fn get_prop(&self, _o: &Value, _k: &str) -> Option<Value> {
-        None
-    }
-    fn set_prop(&self, _o: &Value, _k: &str, _v: Value) -> bool {
-        false
-    }
-    fn call_method(&self, _t: &Value, _m: &str, _a: Vec<Value>) -> Option<swiftforge_js::Result<Value>> {
-        None
-    }
-    fn get_module_source(&self, spec: &str) -> Option<String> {
-        self.modules.borrow().get(spec).cloned()
-    }
-}
-
-fn eval(src: &str) -> Value {
-    let ctx = Ctx {
-        logs: Rc::new(RefCell::new(Vec::new())),
-        modules: Rc::new(RefCell::new(std::collections::HashMap::new())),
-    };
-    let mut interp = Interpreter::new(&ctx);
-    let prog = swiftforge_js::parse(src).expect("parse");
-    interp.run(&prog).expect("run")
-}
+use support::{eval, eval_with_modules};
 
 #[test]
 fn arrow_functions() {
@@ -144,31 +97,16 @@ fn promise_catch() {
 
 #[test]
 fn es_module_import() {
-    let ctx = Ctx {
-        logs: Rc::new(RefCell::new(Vec::new())),
-        modules: Rc::new(RefCell::new(std::collections::HashMap::from([(
-            "math".to_string(),
-            "export function add(a,b){ return a+b; } export const PI = 3;".to_string(),
-        )]))),
-    };
-    let mut interp = Interpreter::new(&ctx);
-    let prog = swiftforge_js::parse("import { add, PI } from 'math'; add(2, PI)").unwrap();
-    let v = interp.run(&prog).unwrap();
+    let v = eval_with_modules(
+        "import { add, PI } from 'math'; add(2, PI)",
+        &[("math", "export function add(a,b){ return a+b; } export const PI = 3;")],
+    );
     assert_eq!(v.to_number(), 5.0);
 }
 
 #[test]
 fn default_export_import() {
-    let ctx = Ctx {
-        logs: Rc::new(RefCell::new(Vec::new())),
-        modules: Rc::new(RefCell::new(std::collections::HashMap::from([(
-            "m".to_string(),
-            "export default 99;".to_string(),
-        )]))),
-    };
-    let mut interp = Interpreter::new(&ctx);
-    let prog = swiftforge_js::parse("import m from 'm'; m").unwrap();
-    let v = interp.run(&prog).unwrap();
+    let v = eval_with_modules("import m from 'm'; m", &[("m", "export default 99;")]);
     assert_eq!(v.to_number(), 99.0);
 }
 

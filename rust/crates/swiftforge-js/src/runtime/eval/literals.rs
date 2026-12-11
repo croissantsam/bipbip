@@ -5,7 +5,6 @@
 //! them; the bodies, their order and their results are unchanged.
 
 use crate::ast::*;
-use crate::error::*;
 use crate::value::*;
 use crate::runtime::*;
 use crate::runtime::objects::mark_regexp_literal;

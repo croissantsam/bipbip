@@ -10,6 +10,7 @@
 use swiftforge_display::DisplayList;
 use swiftforge_display::Rect;
 use swiftforge_layout::LayoutBox;
+use swiftforge_render::collect_text_runs_in_viewport;
 use swiftforge_render::paint_tiles;
 use swiftforge_render::Canvas;
 use swiftforge_render::TextRun;

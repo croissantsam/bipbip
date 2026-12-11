@@ -46,7 +46,7 @@ fn max_width_paints_a_narrower_box() {
 }
 
 #[test]
-fn a_capped_flex_item_paints_up_to_its_ceiling() {
+fn a_capped_flex_item_paints_up_to_its_width_ceiling() {
     let columns = columns_of(
         "<div style='display: flex; flex-direction: column; width: 200px'>\
          <div style='height: 20px; max-width: 70px; background: #00ff00'></div></div>",

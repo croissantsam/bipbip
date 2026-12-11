@@ -51,10 +51,14 @@ and the dependency edge points one way (ADR 0051). Keep it that way. A new web
 API family gets its own crate from the start; if it needs something from the
 host state, it declares that as a trait method instead of taking the object.
 
-**Known debt, named here rather than hidden.** Three test files are over the
-one-file limit and must not grow: `swiftforge-js/tests/js.rs`,
-`swiftforge-renderer/tests/process.rs` and
-`swiftforge-renderer/tests/ffi_remote.rs`. `swiftforge-js` is also still over
+**The test files are inside the one-file limit again.** On 2026-12-11 the three
+that were over it were split by responsibility, with every test name kept:
+`swiftforge-js/tests/js.rs` became `tests/{language,object_model,regexp,builtins,documented_limits,proxy_and_reflect,classes_and_errors,strings_and_encoding}.rs`,
+and `swiftforge-renderer/tests/{process,ffi_remote}.rs` became
+`tests/process_*.rs` and `tests/ffi_remote_*.rs` with a `*_support/mod.rs` each.
+The shared JS test host lives in `swiftforge-js/tests/support/mod.rs`.
+
+**Known debt, named here rather than hidden.** `swiftforge-js` is still over
 the crate cap after the front-end move: ADR 0053 records the residual and the
 three moves that pay it, so no other crate takes on lines to work around it.
 The limits themselves are written only in

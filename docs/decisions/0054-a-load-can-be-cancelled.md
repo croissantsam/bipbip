@@ -1,7 +1,12 @@
 # 0054 — A load is a job the shell steps, and the shell can stop it
 
-Status: proposed (2026-12-11). **Order steps 1, 2 and 3 are built
-(2026-12-11)**; steps 4 and 5 are not. The load is a stage machine
+Status: proposed (2026-12-11). **Order steps 1 and 2 are built and run
+(2026-12-11).** Step 3 is written and **not run**: its tests are in the tree but
+the workspace does not compile, in crates this change does not touch
+(`swiftforge-js-syntax/src/parser/class.rs` calls `get_set_modifier`, which the
+tree defines nowhere, and that is true at HEAD as well; `swiftforge-webapi`
+refers to `SharedDom` and `Node` without importing them). Steps 4 and 5 are not
+started. The load is a stage machine
 (`rust/crates/swiftforge-page/src/load/job.rs`), `NavigateOptions::stop`
 carries the flag, and `navigate_with_options` is that machine with no budget,
 so every existing caller, test and the Speedometer harness already run the new
@@ -22,7 +27,7 @@ that are built this way on purpose:
   answers `SF_ERR_UNIMPLEMENTED` and says so, and `sf_page_load_url` keeps its
   blocking call for that side. Nothing pretends a step is coming.
 
-Step 3 is built as well: the renderer has its `Stop` arm, the browser has
+Step 3 is written, and its verification is open: the renderer has its `Stop` arm, the browser has
 `SessionState::Cancelled`, and `Backend` steps a load in a renderer process over
 the wire. Three things changed with it, each because the old code broke the rule
 this ADR wants:
@@ -398,7 +403,7 @@ and is not re-tested.
    `current_load`, `SF_ERR_CANCELLED = 8`, header regenerated. `Backend` gains
    `begin_load/pump_load/cancel_load`; the id and the slot live on `SFPage`,
    because the id is the page's, not a backend's.
-3. **Done (2026-12-11).** `Stop` in the renderer
+3. **Written (2026-12-11), not yet run.** `Stop` in the renderer
    (`swiftforge-renderer/src/renderer/session.rs`), `SessionState::Cancelled`
    and `Session::stop` (`swiftforge-browser/src/{lib,load}.rs`), the remote arm
    of `Backend::begin_load/pump_load/cancel_load`
@@ -411,6 +416,11 @@ and is not re-tested.
    | `process.rs::a_load_after_a_stop_still_paints` | a stop is not a broken session |
    | `swiftforge-renderer/tests/remote_steps.rs::a_remote_load_is_stepped_and_a_stop_keeps_the_tab` | the same over the C ABI, a real renderer process and a loopback socket |
    | `remote_steps.rs::a_remote_load_commits_when_its_frame_arrives` | a stepped remote load that finishes commits, with pixels and address |
+
+   These four have not been executed. A `/tmp` copy with a local stand-in for
+   the missing `get_set_modifier` got as far as `swiftforge-webapi`, which was
+   also mid-refactor, so nothing was run against the real tree. Record the run
+   before this step is called built.
 4. Prefix frames.
 5. The shell: a stop button, `loadId`, and the navigation reserve deleted from
    `BrowserViewController`, with the "Superseded by" line added to ADR 0041.

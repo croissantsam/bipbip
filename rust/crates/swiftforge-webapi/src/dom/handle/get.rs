@@ -7,6 +7,8 @@
 
 use super::*;
 
+use swiftforge_dom::Node;
+
 impl DOMHandle {
     /// Get a property on a DOM node wrapper. Routes to `doc_key`.
     pub fn get(&self, doc_key: usize, node: NodeId, key: &str) -> Option<Value> {

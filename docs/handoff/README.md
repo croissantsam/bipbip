@@ -56,3 +56,46 @@ sont faits par d'autres agents, crate par crate.
 - Découpages de fonctions en cours : `swiftforge-css`, `swiftforge-layout`,
   `swiftforge-webapi`, `swiftforge-canvas`, `swiftforge-js`. Comportement
   inchangé, tests inchangés.
+
+## Guidelines Rust : les grosses fonctions découpées (2026-12-11)
+
+Un passage de fond, crate par crate, sur les écarts de la page des guidelines.
+Comportement et tests inchangés : aucune assertion touchée, aucun test perdu
+(297 noms de test de `swiftforge-js` avant et après, identiques).
+
+- `swiftforge-css` : `ComputedStyle` et ses aides dans `src/computed.rs`,
+  at-rules dans `src/parser/at_rules.rs`, sélecteurs dans
+  `src/parser/selectors.rs`. `parser.rs` 972 → 559, `cascade.rs` 945 → 733,
+  `compute_subtree` de 9 à 4 arguments. 0 fonction ≥ 100 lignes.
+- `swiftforge-layout` : `tree/builder.rs` (984, une fonction de 972 lignes)
+  devient `tree/builder/` en six fichiers ; `build_box` fait 67 lignes, la plus
+  grande fonction de la crate 69.
+- `swiftforge-webapi` : `context/install.rs` 846 → 296 (`install_globals` 633 →
+  61), `call_impl.rs` 583 → 31 plus `calls.rs`/`calls_read.rs`,
+  `methods/` (`call_method` de 582 lignes ramené à un répartiteur),
+  `props_get`/`props_set`/`get.rs` découpés par famille.
+- `swiftforge-canvas` : `context.rs` 652 → 89, `webgl/mod.rs` 835 → 144, les
+  tables de méthodes dans `context/` et `webgl/install/`.
+- `swiftforge-display` : `emit_self` (365 lignes) dans `builder/self_paint.rs` ;
+  `builder.rs` 634, `paint_context` de 7 à 5 arguments.
+- `swiftforge-page` : `interactive/paint.rs` devient `paint/` (mod 424, plus
+  `style`, `layout`, `display`, `patch`) ; `render` 47 lignes.
+- `swiftforge-js` : builtins (`install_builtins`, `install_date`,
+  `install_object` devient une liste d'installateurs), `exec.rs` et `eval.rs`
+  dans `exec/` et `eval/`.
+
+État mesuré : aucun fichier au-dessus de la limite d'un fichier (le plus gros
+est `wasm/exec.rs`, 989 lignes), 8 fichiers entre 800 et 999 lignes, 92
+fonctions encore au-delà du seuil de refonte forte (maximum `frames.rs::load_frame`,
+439 lignes). Dette restante : `swiftforge-js` toujours au-dessus du plafond de
+crate (ADR 0053), et `swiftforge-webapi` le frôle — chaque découpage y ajoute des
+signatures, donc la prochaine étape est un vrai déplacement de famille.
+
+Vérifié : `cargo test -p swiftforge-js -p swiftforge-js-syntax -p swiftforge-webapi
+-p swiftforge-page -p swiftforge-css -p swiftforge-layout -p swiftforge-display
+-p swiftforge-canvas -p swiftforge-renderer -p swiftforge-ffi --no-fail-fast`
+→ 1379 tests passés. 4 échecs, tous dans `swiftforge-renderer` et hors de ce
+découpage : `ffi_remote_links` (3 tests de lien en iframe isolée) et
+`process_navigation::a_load_after_a_stop_still_paints`. Ils échouent de nouveau
+à l'identique sur un second passage, sans qu'aucun corps de test ne diffère de
+HEAD ; ils appartiennent au chantier d'annulation de chargement (ADR 0054).

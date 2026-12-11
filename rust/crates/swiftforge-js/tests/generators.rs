@@ -1,46 +1,16 @@
 //! Generator semantics: laziness, resumption with a sent value, `return`,
 //! `throw`, `finally`, and independent instances.
 
-use swiftforge_js::{Context, Interpreter, Value};
+mod support;
 
-struct TestCtx;
-
-impl Context for TestCtx {
-    fn get_global(&self, _name: &str) -> Option<Value> {
-        None
-    }
-    fn get_prop(&self, _object: &Value, _key: &str) -> Option<Value> {
-        None
-    }
-    fn set_prop(&self, _object: &Value, _key: &str, _value: Value) -> bool {
-        false
-    }
-    fn call_method(
-        &self,
-        _this: &Value,
-        _method: &str,
-        _args: Vec<Value>,
-    ) -> Option<swiftforge_js::Result<Value>> {
-        None
-    }
-}
-
-fn eval(src: &str) -> String {
-    let ctx = TestCtx;
-    let mut interp = Interpreter::new(&ctx);
-    let prog = swiftforge_js::parse(src).expect("parse");
-    match interp.run(&prog) {
-        Ok(v) => v.to_string(),
-        Err(e) => panic!("run error: {}", e),
-    }
-}
+use support::eval_str;
 
 #[test]
 fn calling_a_generator_does_not_run_the_body_and_next_resumes_it() {
     // `after-call` proves `g()` is lazy; the body starts only at the first
     // `.next()`, and the second/third resumes continue after each `yield`
     // with the value handed to `.next()`.
-    let out = eval(
+    let out = eval_str(
         "var log = []; \
          function* g(){ \
              log.push('start'); \
@@ -69,7 +39,7 @@ fn calling_a_generator_does_not_run_the_body_and_next_resumes_it() {
 fn yield_resumes_inside_operators_and_call_arguments() {
     // The suspension point is inside an expression, not just a statement: the
     // continuation must rebuild the expression around the sent value.
-    let out = eval(
+    let out = eval_str(
         "function* sum(){ return 1 + (yield 2); } \
          function twice(x){ return x * 2; } \
          function* call(){ return twice(yield 5); } \
@@ -83,7 +53,7 @@ fn yield_resumes_inside_operators_and_call_arguments() {
 
 #[test]
 fn generators_are_independent_and_loop_over_yields() {
-    let out = eval(
+    let out = eval_str(
         "function* nums(){ var i = 0; while (i < 3) { yield i; i++; } } \
          var a = nums(); var b = nums(); \
          a.next(); a.next(); b.next(); \
@@ -94,7 +64,7 @@ fn generators_are_independent_and_loop_over_yields() {
 
 #[test]
 fn throw_is_caught_at_the_suspension_point_and_finally_runs() {
-    let out = eval(
+    let out = eval_str(
         "var log = []; \
          function* g(){ \
              try { yield 1; yield 2; } \
@@ -113,7 +83,7 @@ fn throw_is_caught_at_the_suspension_point_and_finally_runs() {
 
 #[test]
 fn an_uncaught_throw_reaches_the_caller() {
-    let out = eval(
+    let out = eval_str(
         "function* g(){ yield 1; } \
          var it = g(); it.next(); \
          var caught = 'none'; \
@@ -126,7 +96,7 @@ fn an_uncaught_throw_reaches_the_caller() {
 
 #[test]
 fn return_runs_finally_and_a_yielding_finally_can_suspend_it() {
-    let out = eval(
+    let out = eval_str(
         "function* g(){ \
              try { yield 1; } \
              finally { yield 'cleanup'; } \
@@ -142,7 +112,7 @@ fn return_runs_finally_and_a_yielding_finally_can_suspend_it() {
 
 #[test]
 fn return_before_the_first_next_does_not_enter_the_body() {
-    let out = eval(
+    let out = eval_str(
         "var ran = 0; \
          function* g(){ try { ran = ran + 1; yield 1; } finally { ran = ran + 10; } } \
          var it = g(); \
@@ -154,7 +124,7 @@ fn return_before_the_first_next_does_not_enter_the_body() {
 
 #[test]
 fn a_generator_object_is_its_own_iterator_and_has_no_own_keys() {
-    let out = eval(
+    let out = eval_str(
         "function* g(){ yield 1; } \
          var it = g(); \
          [typeof it.next, typeof it.return, typeof it.throw, \
@@ -165,7 +135,7 @@ fn a_generator_object_is_its_own_iterator_and_has_no_own_keys() {
 
 #[test]
 fn this_is_captured_when_the_generator_is_created() {
-    let out = eval(
+    let out = eval_str(
         "var o = { x: 7, *g(){ yield typeof this + ':' + this.x + ':' + (this === o); } }; \
          var f = o.g; \
          var direct = o.g(); \
@@ -177,7 +147,7 @@ fn this_is_captured_when_the_generator_is_created() {
 
 #[test]
 fn labeled_for_let_loops_keep_their_block_scope() {
-    let out = eval(
+    let out = eval_str(
         "function* g(){ \
              outer: for (let i = 0; i < 3; i++) { \
                  if (i === 1) { continue outer; } \
@@ -195,7 +165,7 @@ fn labeled_for_let_loops_keep_their_block_scope() {
 fn a_try_block_in_a_generator_scopes_its_own_declarations() {
     // Async functions use the same try executor: a `let` in the try block must
     // shadow an outer binding, not overwrite it (see the async Next client).
-    let out = eval(
+    let out = eval_str(
         "function* g(){ let v = 'fn'; try { let v = 'try'; yield 1; } finally { let v = 'fin'; } return v; } \
          var it = g(); var a = it.next(); var b = it.next(); [a.value, b.value].join('|')",
     );
@@ -204,7 +174,7 @@ fn a_try_block_in_a_generator_scopes_its_own_declarations() {
 
 #[test]
 fn a_generator_is_not_a_constructor() {
-    let out = eval(
+    let out = eval_str(
         "function* g(){ yield 1; } \
          var msg = 'none'; \
          try { new g(); } catch (e) { msg = e.name + ':' + (e.message.indexOf('not a constructor') !== -1); } \
@@ -215,7 +185,7 @@ fn a_generator_is_not_a_constructor() {
 
 #[test]
 fn async_generators_fail_loudly() {
-    let out = eval(
+    let out = eval_str(
         "var msg = 'none'; \
          async function* g(){ yield 1; } \
          try { g(); } catch (e) { msg = e.name + ':' + (e.message.indexOf('async generators') === 0); } \

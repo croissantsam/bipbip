@@ -12,7 +12,6 @@
 //! listener is unregistered before it runs (so a throw cannot leave it
 //! installed), and a `passive` listener runs with `preventDefault` muted.
 
-use crate::error::*;
 use crate::runtime::*;
 use crate::value::*;
 

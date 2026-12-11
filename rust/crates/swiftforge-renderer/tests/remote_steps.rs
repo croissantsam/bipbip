@@ -45,8 +45,7 @@ impl Server {
                                 let rest = &target[at + 3..];
                                 rest.find('/').map(|i| &rest[i..]).unwrap_or("/")
                             })
-                            .unwrap_or_else(|| Some(target))
-                            .unwrap_or("/")
+                            .unwrap_or(target)
                             .to_string()
                     })
                     .unwrap_or_else(|| "/".into());

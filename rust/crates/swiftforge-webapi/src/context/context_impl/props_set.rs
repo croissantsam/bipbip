@@ -307,7 +307,7 @@ fn child_list_record(
         .borrow_mut()
         .set("attributeNamespace", Value::Null);
     let (probe, _post) = if new_kids.is_empty() {
-        (&before.kids, false)
+        (before.kids.as_slice(), false)
     } else {
         (new_kids, true)
     };

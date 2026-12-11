@@ -1,4 +1,4 @@
-# Change workflow, parallel work, conventions, definition of done
+# Change workflow, parallel work, running commands, conventions, definition of done
 
 `AGENTS.md` holds the non-negotiable rules; this page is the procedure that
 follows them.
@@ -99,6 +99,27 @@ what "pass" means for the others.
 
 The report format, the file ownership table and the ready, blocked and
 decision-first lists are in `docs/plans/agents/README.md`.
+
+## Running commands and scripts
+
+Every command an agent runs, and every script it writes, follows these rules.
+
+- **Always set a timeout.** Use 30 seconds for a simple transformation script
+  and 120 seconds for a heavier operation. Never wait on a process for an
+  unlimited time: stop it and report the failure.
+- **Show the logs while the command runs.** Do not hide the output, and read the
+  log of a background command before you say that it passed.
+- **Check the exit code.** A command passes only when its exit code is 0. The
+  risk is a pipeline that keeps the status of the last command only, not the
+  pipe itself: `cmd | head` reports the status of `head` and hides a failure of
+  `cmd`. A pipe is fine when the status of the first command survives, for
+  example with `set -o pipefail` or `${PIPESTATUS[0]}`. Then `| head` and
+  `| tail` are allowed. Without that, run the command on its own.
+- **Make changes atomically.** Write the full new content, then replace the
+  file in one step. Never leave a half-written file behind.
+- **Read the diff after each transformation.** Run `git diff` on the files you
+  touched and confirm that the change is the one you meant and nothing else
+  moved.
 
 ## Conventions
 

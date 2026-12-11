@@ -105,7 +105,7 @@ Every test command, the test knobs and the "run only what changed" rules are in
 | --- | --- |
 | What to run after a change, safety rules, the report | `docs/engineering/testing.md` |
 | Crate map, one family per crate | `docs/engineering/crate-map.md` |
-| Change workflow, parallel work, conventions, done | `docs/engineering/workflow.md` |
+| Change workflow, parallel work, how to run commands and scripts, conventions, done | `docs/engineering/workflow.md` |
 | Parallel stream briefs, file ownership | `docs/plans/agents/README.md` |
 | File and crate limits, targets, crate separation | `docs/engineering/rust-guidelines.md` |
 | Architecture, ADRs, standards, security, performance | `docs/README.md` |

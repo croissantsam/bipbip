@@ -5,7 +5,6 @@
 //! it; the body is unchanged.
 
 use crate::ast::*;
-use crate::error::*;
 use crate::value::*;
 use crate::runtime::*;
 use crate::runtime::objects::unboxed;

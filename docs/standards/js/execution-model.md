@@ -97,16 +97,16 @@ locations and the crate split. Update this file with the code.
   `tests/bytecode.rs::the_bytecode_vm_agrees_with_the_tree_walker_on_the_corpus`
   runs 31 programs through both engines and pins each expected answer, so a
   corpus both engines answer `undefined` cannot look like agreement;
-  `a_loop_that_calls_a_function_agrees_with_the_tree_walker` and
-  `a_method_call_sees_its_receiver_as_this` pin the call shapes;
-  `an_error_in_bytecode_carries_the_same_position_as_in_the_tree_walker` shows a
+  `tests/bytecode.rs::a_loop_that_calls_a_function_agrees_with_the_tree_walker` and
+  `tests/bytecode.rs::a_method_call_sees_its_receiver_as_this` pin the call shapes;
+  `tests/bytecode.rs::an_error_in_bytecode_carries_the_same_position_as_in_the_tree_walker` shows a
   missing global reports the same `ReferenceError`, offset included;
-  `a_nested_block_scope_keeps_the_program_on_the_tree_walker` and
-  `an_unsupported_construct_keeps_the_whole_program_on_the_tree_walker` pin the
+  `tests/bytecode.rs::a_nested_block_scope_keeps_the_program_on_the_tree_walker` and
+  `tests/bytecode.rs::an_unsupported_construct_keeps_the_whole_program_on_the_tree_walker` pin the
   refusal rule. **`Interpreter::run_program` now runs the VM whenever
   `compile` accepts the program, and the tree walker otherwise** (2026-12-10).
   Evidence: `tests/bytecode.rs::run_takes_the_vm_for_a_program_in_the_subset`
-  pins the path with the `vm_runs` counter, `a_program_outside_the_subset_stays_on_the_tree_walker`
+  pins the path with the `vm_runs` counter, `tests/bytecode.rs::a_program_outside_the_subset_stays_on_the_tree_walker`
   pins the refusal, the whole `swiftforge-js`, `swiftforge-webapi` and
   `swiftforge-page` suites pass, and the verdicts of
   `TodoMVC-JavaScript-ES5`, `TodoMVC-jQuery` and `TodoMVC-Lit-Complex-DOM` are
@@ -138,11 +138,11 @@ locations and the crate split. Update this file with the code.
   is not a traced root set, so ADR 0042 step 2 is partial. **No speed number is claimed**: a dated run in
   `docs/performance/speedometer-run.md` would have to come with it.
 - **No JIT**; an inline cache and a profiler exist and are
-  tested (`tests/m9.rs::ic_miss_then_hit`, `profiler_counts_work`). The cache
+  tested (`tests/m9.rs::ic_miss_then_hit`, `tests/m9.rs::profiler_counts_work`). The cache
   keys on `Object::uid` and the write `version`, never on the object's address:
   a recycled address aliased a dead object (same key, same version 0) and served
   its property, which is how two consecutive `e.name` reads in an observer
   callback returned the first error's name
-  (`tests/js.rs::a_member_read_does_not_hit_a_recycled_object_address`).
+  (`tests/object_model.rs::a_member_read_does_not_hit_a_recycled_object_address`).
 - No site isolation inside the renderer; the process boundary is described in
   ADR 0010.

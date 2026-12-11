@@ -16,8 +16,9 @@ use swiftforge_page::load::{LoadJob, StopFlag};
 
 use crate::backend::Backend;
 use crate::{err, ok, on_owner_thread, set_error, SFEngine, SFPage, SFStatus};
-use crate::{SF_ERR_CANCELLED, SF_ERR_INVALID_ARG, SF_ERR_INVALID_HANDLE, SF_ERR_IO,
-    SF_ERR_UNIMPLEMENTED, SF_ERR_WRONG_THREAD};
+use crate::{
+    SF_ERR_CANCELLED, SF_ERR_INVALID_ARG, SF_ERR_INVALID_HANDLE, SF_ERR_IO, SF_ERR_UNIMPLEMENTED,
+};
 
 /// Ids start at 1: 0 is "no load", which the shell reads as "nothing to stop".
 static NEXT_LOAD: AtomicU64 = AtomicU64::new(1);
@@ -151,9 +152,11 @@ pub extern "C" fn sf_page_cancel_load(
         return err(SF_ERR_IO, "the page has no engine");
     };
     if !backend.cancel_load(staged) {
+        // The two arms disagree about where the document runs: refusals stay
+        // refusals instead of reporting a stop that did not happen.
         return err(
-            SF_ERR_UNIMPLEMENTED,
-            "a load in a renderer process cannot be stopped yet (ADR 0054 step 3)",
+            SF_ERR_INVALID_ARG,
+            "the page cannot stop a load it does not run",
         );
     }
     ok()
