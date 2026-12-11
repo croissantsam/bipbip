@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- Parent on https://a.example/ with eight cross-site frames, the cap in
+     swiftforge-browser. The tab and its children share one budget (ADR 0057
+     D8); crossing it kills the children before the tab. The test needs D8 and
+     a real session; it is not written yet. -->
+<html>
+<head><meta charset="utf-8"><title>frame-budget</title></head>
+<body>
+  <iframe src="https://b.example/security/frame-budget/child.html?1" width="120" height="60"></iframe>
+  <iframe src="https://b.example/security/frame-budget/child.html?2" width="120" height="60"></iframe>
+  <iframe src="https://b.example/security/frame-budget/child.html?3" width="120" height="60"></iframe>
+  <iframe src="https://b.example/security/frame-budget/child.html?4" width="120" height="60"></iframe>
+  <iframe src="https://c.example/security/frame-budget/child.html?5" width="120" height="60"></iframe>
+  <iframe src="https://c.example/security/frame-budget/child.html?6" width="120" height="60"></iframe>
+  <iframe src="https://c.example/security/frame-budget/child.html?7" width="120" height="60"></iframe>
+  <iframe src="https://c.example/security/frame-budget/child.html?8" width="120" height="60"></iframe>
+  <script>
+    window.__probe = 'eight-frames';
+  </script>
+</body>
+</html>

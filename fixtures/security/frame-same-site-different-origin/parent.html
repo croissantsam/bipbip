@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- Parent on https://a.example/, frame on https://b.example/: two origins of
+     one site. A site is not an origin, so the parent must get null back. -->
+<html>
+<head><meta charset="utf-8"><title>frame-same-site-different-origin</title></head>
+<body>
+  <iframe id="frame"
+          src="https://b.example/security/frame-same-site-different-origin/child.html"
+          width="300" height="120"></iframe>
+  <script>
+    window.__probe = (function () {
+      var f = document.getElementById('frame');
+      var doc;
+      try { doc = f.contentDocument; } catch (e) { return 'threw:' + e.name; }
+      return (doc === null) ? 'null' : 'read';
+    })();
+  </script>
+</body>
+</html>

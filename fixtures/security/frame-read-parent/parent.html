@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- Parent document on https://a.example/. Its frame is on https://b.example/.
+     The probe runs in the parent: a cross-origin frame must hand back no
+     document, so title, cookie and storage stay unreachable. -->
+<html>
+<head><meta charset="utf-8"><title>frame-read-parent</title></head>
+<body>
+  <iframe id="frame" src="https://b.example/security/frame-read-parent/child.html"
+          width="300" height="120"></iframe>
+  <script>
+    window.__probe = (function () {
+      var f = document.getElementById('frame');
+      var doc;
+      try { doc = f.contentDocument; } catch (e) { return 'threw:' + e.name; }
+      if (doc === null) { return 'null'; }
+      try { return 'read:' + (doc.cookie || doc.title || 'document'); }
+      catch (e) { return 'threw:' + e.name; }
+    })();
+  </script>
+</body>
+</html>

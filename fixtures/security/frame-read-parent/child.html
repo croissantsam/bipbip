@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- Frame document on https://b.example/. A cross-origin child must not reach
+     its parent's document. The probe only records what this engine answers
+     today: `parent` is the child's own window (`install_globals` defines it
+     that way), so a value other than 'threw' means the read was not refused.
+     ADR 0057 D3 replaces that stand-in with a proxy. -->
+<html>
+<head><meta charset="utf-8"><title>frame-read-parent child</title></head>
+<body>
+  <p id="probe">child</p>
+  <script>
+    window.__probe = (function () {
+      try {
+        return (parent.document === document) ? 'own-window' : 'other';
+      } catch (e) {
+        return 'threw:' + e.name;
+      }
+    })();
+  </script>
+</body>
+</html>

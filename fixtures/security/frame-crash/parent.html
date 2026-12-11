@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- Parent on https://a.example/ with one cross-site frame. Killing the child
+     renderer must leave this page intact, usable and repainted (ADR 0057 D7).
+     The test belongs in swiftforge-renderer/tests/ and needs a real session
+     with a child process; it is not written yet. -->
+<html>
+<head><meta charset="utf-8"><title>frame-crash</title></head>
+<body>
+  <p id="parent-probe">parent alive</p>
+  <iframe id="frame" src="https://b.example/security/frame-crash/child.html"
+          width="200" height="100"></iframe>
+  <script>
+    window.__probe = 'parent-loaded';
+  </script>
+</body>
+</html>

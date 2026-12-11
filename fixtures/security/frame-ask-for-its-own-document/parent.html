@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- Parent document on https://a.example/ embedding a frame on
+     https://b.example/. A parent renderer that fetches this frame document by
+     itself must be refused by the broker (ADR 0057 D1); the box stays blank and
+     one console line says so. The test for it lives in swiftforge-net over
+     FetcherBroker and is not written yet. -->
+<html>
+<head><meta charset="utf-8"><title>frame-ask-for-its-own-document</title></head>
+<body>
+  <iframe id="frame" src="https://b.example/security/frame-ask-for-its-own-document/child.html"
+          width="200" height="100"></iframe>
+  <script>
+    window.__probe = 'parent-loaded';
+  </script>
+</body>
+</html>
