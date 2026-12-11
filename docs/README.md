@@ -32,8 +32,9 @@ the one for the layer you touch, then keep it true.
   shadows, animation.
 - `standards/layout.md` — block, inline, flex, grid, tables, positioning,
   scroll, damage tracking.
-- `standards/js.md` — language features, builtins, modules, observers,
-  selection, limits. Large: search it.
+- `standards/js.md` — the JavaScript matrix **index**: language, built-ins,
+  host objects, execution model, reproducing. One page per area under
+  `standards/js/`.
 - `standards/html.md` — tokenizer and tree builder.
 - `standards/networking.md` — HTTP, cookies, cache, security posture.
 - `standards/eventloop.md` — task and microtask ordering, budgets, preemption.
