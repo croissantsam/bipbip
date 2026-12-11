@@ -1,21 +1,25 @@
 //! The display-list diff: which device-pixel region a mutation frame has to
 //! repaint, and the pixel identity of the ops it compares.
 //!
-//! Split out of `paint.rs` so that file stays under the 1000-line limit
+//! Split out of `paint.rs` so that file stays under the size limit
 //! (`AGENTS.md` rule 6). The behaviour is the one that lived there.
 
 use swiftforge_display::{DisplayList, Rect};
 
-/// The device-pixel region a mutation frame has to repaint, or `None` when the
-/// two lists are identical.
+/// The device-pixel regions a mutation frame has to repaint. Empty when the two
+/// lists are identical.
 ///
 /// Only the items that differ count, old bounds and new: a box that moved has to
-/// erase where it was. Repainting the whole list clipped to this region then
-/// reproduces every pixel inside it — paint order is preserved and the region
+/// erase where it was. Repainting the whole list clipped to these regions then
+/// reproduces every pixel inside them — paint order is preserved and each region
 /// starts from the background, so an op that overlaps a changed box is replayed
 /// exactly as a full frame would replay it, and an unchanged op that comes
-/// after a changed one costs nothing because it stays outside the region.
-pub(super) fn changed_region(
+/// after a changed one costs nothing because it stays outside the regions.
+///
+/// The answer is a **list**, not one union: a caret at the top and a clock at the
+/// bottom of the screen are two small regions, and the band between them is
+/// pixels nobody touched (ADR 0055 D2).
+pub(super) fn changed_rects(
     previous: &DisplayList,
     previous_keys: &[u64],
     current: &DisplayList,
@@ -23,8 +27,8 @@ pub(super) fn changed_region(
     scale: f32,
     width: usize,
     height: usize,
-) -> Option<Rect> {
-    let mut union: Option<Rect> = None;
+) -> Vec<Rect> {
+    let mut boxes: Vec<Rect> = Vec::new();
     let (mut i, mut j) = (0usize, 0usize);
     while i < previous.items.len() || j < current.items.len() {
         match (previous.items.get(i), current.items.get(j)) {
@@ -47,40 +51,51 @@ pub(super) fn changed_region(
                     j,
                 ) {
                     for item in &previous.items[i..ni] {
-                        union = grow(union, paint_bounds(&item.paint));
+                        boxes.push(paint_bounds(&item.paint));
                     }
                     for item in &current.items[j..nj] {
-                        union = grow(union, paint_bounds(&item.paint));
+                        boxes.push(paint_bounds(&item.paint));
                     }
                     i = ni;
                     j = nj;
                 } else {
                     // A replaced op (or an edit too tangled to realign): both
                     // versions are repainted.
-                    union = grow(union, paint_bounds(&a.paint));
-                    union = grow(union, paint_bounds(&b.paint));
+                    boxes.push(paint_bounds(&a.paint));
+                    boxes.push(paint_bounds(&b.paint));
                     i += 1;
                     j += 1;
                 }
             }
             (Some(a), None) => {
-                union = grow(union, paint_bounds(&a.paint));
+                boxes.push(paint_bounds(&a.paint));
                 i += 1;
             }
             (None, Some(b)) => {
-                union = grow(union, paint_bounds(&b.paint));
+                boxes.push(paint_bounds(&b.paint));
                 j += 1;
             }
             (None, None) => break,
         }
     }
-    let region = union?;
     // A rounded corner and a blurred shadow are coverage, so the pixel just
-    // outside the box belongs to it: two device pixels of margin, clamped.
-    let x0 = (region.x * scale - 2.0).max(0.0);
-    let y0 = (region.y * scale - 2.0).max(0.0);
-    let x1 = ((region.x + region.width) * scale + 2.0).min(width as f32);
-    let y1 = ((region.y + region.height) * scale + 2.0).min(height as f32);
+    // outside the box belongs to it: two device pixels of margin, clamped to the
+    // canvas. A box entirely outside the canvas damages nothing, which is why the
+    // list can be shorter than the boxes collected.
+    let mut rects: Vec<Rect> = boxes
+        .into_iter()
+        .filter_map(|b| device_rect(b, scale, width, height))
+        .collect();
+    merge_rects(&mut rects);
+    rects
+}
+
+/// One changed box, in CSS pixels, as a device-pixel rect clamped to the canvas.
+fn device_rect(box_: Rect, scale: f32, width: usize, height: usize) -> Option<Rect> {
+    let x0 = (box_.x * scale - 2.0).max(0.0);
+    let y0 = (box_.y * scale - 2.0).max(0.0);
+    let x1 = ((box_.x + box_.width) * scale + 2.0).min(width as f32);
+    let y1 = ((box_.y + box_.height) * scale + 2.0).min(height as f32);
     if x1 <= x0 || y1 <= y0 {
         return None;
     }
@@ -90,6 +105,71 @@ pub(super) fn changed_region(
         width: x1 - x0,
         height: y1 - y0,
     })
+}
+
+/// Merge rects that cost little to join, then enforce the 32-rect cap.
+///
+/// Two rects that overlap or nearly touch are painted more cheaply as one; two
+/// rects a screen apart are not, and joining them would repaint the band nobody
+/// touched — the whole reason D2 exists. Past the cap the rects are merged
+/// anyway, smallest union first: a long list is worse than a slightly larger
+/// one, and painting more than asked for is always correct.
+fn merge_rects(rects: &mut Vec<Rect>) {
+    /// A merge may grow the covered area by this much and still be a win.
+    const GROWTH_ALLOWED: f32 = 0.25;
+    /// The most rects a frame may report (ADR 0055 D2, `RectSet::MAX`).
+    const MAX_RECTS: usize = 32;
+
+    fn area(r: Rect) -> f32 {
+        r.width.max(0.0) * r.height.max(0.0)
+    }
+
+    // Pass 1: join cheap pairs until none is left. Each join removes one rect,
+    // so the loop runs at most `len` times and the lists are short.
+    'join: loop {
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let sum = area(rects[i]) + area(rects[j]);
+                let joined = union_of(rects[i], rects[j]);
+                if area(joined) - sum <= sum * GROWTH_ALLOWED {
+                    rects[i] = joined;
+                    rects.remove(j);
+                    continue 'join;
+                }
+            }
+        }
+        break;
+    }
+    // Pass 2: over the cap, join the pair whose union is smallest.
+    while rects.len() > MAX_RECTS {
+        let (mut bi, mut bj, mut best) = (0usize, 1usize, f32::INFINITY);
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let joined = union_of(rects[i], rects[j]);
+                if area(joined) < best {
+                    best = area(joined);
+                    bi = i;
+                    bj = j;
+                }
+            }
+        }
+        rects[bi] = union_of(rects[bi], rects[bj]);
+        rects.remove(bj);
+    }
+}
+
+/// The smallest rect containing both.
+fn union_of(a: Rect, b: Rect) -> Rect {
+    let x = a.x.min(b.x);
+    let y = a.y.min(b.y);
+    let x1 = (a.x + a.width).max(b.x + b.width);
+    let y1 = (a.y + a.height).max(b.y + b.height);
+    Rect {
+        x,
+        y,
+        width: x1 - x,
+        height: y1 - y,
+    }
 }
 
 /// Where the two lists line up again after one contiguous insertion or removal.
@@ -203,25 +283,6 @@ fn same_op(
 /// The key of the item at `index`, with `0` for ops that carry none.
 fn key_at(keys: &[u64], index: usize) -> u64 {
     keys.get(index).copied().unwrap_or(0)
-}
-
-/// The smallest rect containing both, for the union above.
-fn grow(union: Option<Rect>, r: Rect) -> Option<Rect> {
-    Some(match union {
-        None => r,
-        Some(u) => {
-            let x = u.x.min(r.x);
-            let y = u.y.min(r.y);
-            let x1 = (u.x + u.width).max(r.x + r.width);
-            let y1 = (u.y + u.height).max(r.y + r.height);
-            Rect {
-                x,
-                y,
-                width: x1 - x,
-                height: y1 - y,
-            }
-        }
-    })
 }
 
 /// The area a paint op can touch, in CSS pixels.

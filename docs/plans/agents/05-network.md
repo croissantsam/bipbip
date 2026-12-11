@@ -58,4 +58,4 @@ cargo test -p swiftforge-net --test http2
 - Each test uses a loopback server or `MockFetcher`, never the real internet.
 - `docs/standards/networking.md` rows name the tests; what stays absent is
   written.
-- Every touched file is under 1000 lines.
+- Every touched file is inside the file limit (`docs/engineering/rust-guidelines.md`).

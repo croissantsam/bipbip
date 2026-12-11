@@ -229,17 +229,47 @@ pub extern "C" fn sf_page_copy_pixels_rect(
         wrong_thread("sf_page_copy_pixels_rect");
         return 0;
     }
-    if x < 0 || y < 0 || width == 0 || height == 0 {
-        err(SF_ERR_INVALID_ARG, "empty or negative pixel rect");
-        return 0;
-    }
     let page = unsafe { &*page };
     let Some((pixels, sw, sh)) = page.backend.as_ref().and_then(|backend| backend.pixels()) else {
         return 0;
     };
-    let (sw, sh) = (sw as usize, sh as usize);
+    copy_rect(
+        pixels,
+        (sw as usize, sh as usize),
+        SFRect {
+            x,
+            y,
+            width,
+            height,
+        },
+        stride,
+        out,
+        out_len,
+    )
+}
+
+/// Copy one device-pixel rect of a `surface`-sized RGBA buffer into `out` at
+/// `stride`, refusing a rect or a buffer that does not fit.
+///
+/// Shared by the rect copy and the paint-and-copy call: a refused rect must
+/// never become a short copy, because a host patching those bytes would show
+/// pixels from the wrong place with nothing to catch it.
+pub(crate) fn copy_rect(
+    pixels: &[u8],
+    surface: (usize, usize),
+    rect: SFRect,
+    stride: usize,
+    out: *mut u8,
+    out_len: usize,
+) -> usize {
+    let (sw, sh) = surface;
+    let (x, y) = (rect.x, rect.y);
+    if x < 0 || y < 0 || rect.width == 0 || rect.height == 0 {
+        err(SF_ERR_INVALID_ARG, "empty or negative pixel rect");
+        return 0;
+    }
     let (x, y) = (x as usize, y as usize);
-    let (w, h) = (width as usize, height as usize);
+    let (w, h) = (rect.width as usize, rect.height as usize);
     if x + w > sw || y + h > sh {
         err(
             SF_ERR_INVALID_ARG,
@@ -273,4 +303,108 @@ pub extern "C" fn sf_page_copy_pixels_rect(
         }
     }
     row_bytes * h
+}
+
+/// What [`sf_page_render_damage`] produced: how many rects it wrote, how many
+/// bytes it patched into the caller's buffer, and how far the frame scrolled.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SFRenderDamage {
+    /// Rects written to `rects` (never more than the caller's capacity).
+    pub count: u32,
+    /// Bytes copied into `out`; `0` means nothing was patched and the caller
+    /// must blit the frame whole.
+    pub bytes: usize,
+    /// How far the frame scrolled, in device pixels (negative = the content
+    /// moved up). Non-zero means every row moved, so nothing was copied.
+    pub shift: i32,
+}
+
+/// Paint the document, then read and copy the frame it produced, in one engine
+/// job (ADR 0055 D6, the strong form).
+///
+/// Input calls mutate and stop painting, so a keystroke would otherwise paint
+/// nothing before the host asks for its pixels. This call paints once and hands
+/// back that frame's rects and those rects' pixels, so style and layout run once
+/// per input instead of twice — 4.7 ms of cascade per keystroke.
+///
+/// **`out` is the frame buffer**, `stride` its row size in bytes; each rect is
+/// patched at its own corner, as [`sf_page_copy_pixels_rect`] does. Up to
+/// `capacity` rects are written to `rects`. The answer's `bytes` is `0` when
+/// there is nothing to patch (an unchanged frame, a scroll, a refused rect), and
+/// the caller then blits the frame whole. Nothing else can render between the
+/// paint and the copy: the whole call is one job on the owner thread.
+#[no_mangle]
+pub extern "C" fn sf_page_render_damage(
+    page: *mut SFPage,
+    stride: usize,
+    out: *mut u8,
+    out_len: usize,
+    rects: *mut SFRect,
+    capacity: usize,
+    shift: *mut i32,
+) -> SFRenderDamage {
+    let mut answer = SFRenderDamage::default();
+    if page.is_null() || out.is_null() {
+        return answer;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_render_damage");
+        return answer;
+    }
+    let page = unsafe { &mut *page };
+    let Some(backend) = page.backend.as_mut() else {
+        return answer;
+    };
+    // The paint and everything below it stay in this one job.
+    backend.render();
+    answer.shift = backend.damage_shift();
+    let reported = backend.damage_rects();
+    // A list the caller cannot hold would leave part of the frame stale, so it
+    // is refused, never truncated: the caller blits the frame whole instead.
+    if reported.len() > capacity || (rects.is_null() && !reported.is_empty()) {
+        err(
+            SF_ERR_INVALID_ARG,
+            &format!("{} damage rects, capacity {capacity}", reported.len()),
+        );
+        return answer;
+    }
+    answer.count = reported.len() as u32;
+    for (index, rect) in reported.iter().enumerate() {
+        unsafe { *rects.add(index) = *rect };
+    }
+    if !shift.is_null() {
+        unsafe { *shift = answer.shift };
+    }
+    // A scrolled frame moved every row: a band copied now is pixels the caller
+    // throws away, so ask it to blit the frame whole.
+    if answer.shift != 0 || answer.count == 0 || stride == 0 {
+        return answer;
+    }
+    let Some((pixels, sw, sh)) = page.backend.as_ref().and_then(|backend| backend.pixels()) else {
+        return answer;
+    };
+    let mut bytes = 0usize;
+    for rect in reported.iter().take(answer.count as usize) {
+        let origin = rect.y.max(0) as usize * stride + rect.x.max(0) as usize * 4;
+        let copied = copy_rect(
+            pixels,
+            (sw as usize, sh as usize),
+            *rect,
+            stride,
+            unsafe { out.add(origin) },
+            out_len.saturating_sub(origin),
+        );
+        // A refused rect leaves a partly patched buffer, so the answer carries
+        // no bytes: the caller blits the frame whole, which repairs it.
+        if copied == 0 {
+            return SFRenderDamage {
+                bytes: 0,
+                ..answer
+            };
+        }
+        bytes += copied;
+    }
+    answer.bytes = bytes;
+    answer
 }

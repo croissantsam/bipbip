@@ -1,12 +1,13 @@
 # 0055 — A frame follows the display, and a frame repaints only what changed
 
-Status: proposed (2026-12-11). **Partly built.** In the tree: D1 (the display
-link answers the display's period), D3 (the damage crosses the ABI), D5 (the
-shell patches a region), D7 (the debug verifier), and the damage read and copy
-share one job (D6). Not built: D4 (a rect set in the rasterizer), the strong
-single-call form of D6, the frame-pacing measurement, and D2's move of the diff
-into `swiftforge-display` — the diff now lives in
-`swiftforge-page/src/interactive/damage.rs`, next to its only caller.
+Status: accepted (2026-12-11). **Built.** D1–D7 are in the tree: the display
+link answers the display's period, the damage is a rect list, it crosses the ABI
+in device pixels, the rasterizer honours every rect, the shell patches a region,
+one call paints and copies a frame, and a debug verifier names a short damage.
+Both measurements are recorded: pacing in D1 and
+`docs/performance/frame-pacing.md`, the verifier sweep in D7. The only follow-up
+left is not a gate: `CVDisplayLink` is deprecated from macOS 15, and the swap to
+`NSView.displayLink` is a later change (D1).
 
 ## Context
 
@@ -118,13 +119,48 @@ Time moves by the wall clock between ticks, not by the tick count:
 frame jumps to the right time; it does not replay the frames it missed.
 
 **Gate.** `swiftforge-page/tests/frame_due.rs::a_page_with_no_animation_and_no_timer_reports_no_frame_due`
-and `a_hidden_page_is_not_due_until_its_timers_fire`; `macos/SwiftForgeAppTests/FrameClockTests.swift::testASecondTickIsDroppedWhileAFrameRuns`.
-**Measurement.** A new `swiftforge-bench/tests/frame_pacing.rs` prints the
-inter-tick interval histogram for a 60 Hz and a 120 Hz display, recorded in
-`docs/performance/frame-pacing.md`. Gate: p95 within 1.5 display periods, and at
-most one dropped tick per 100 beats while the page animates.
+and `a_hidden_page_is_not_due_until_its_timers_fire`;
+`macos/SwiftForgeAppTests/FrameClockTests.swift::testASecondTickIsDroppedWhileAFrameRuns`
+and `testAFailedDisplayLinkIsReportedAndDoesNotClaimToRun`. All four pass.
+**Measurement (done 2026-12-11).** `swiftforge-bench/tests/frame_pacing.rs`
+drives 300 beats at 60 Hz and at 120 Hz on the Google fixture and on a small
+page, and prints the inter-tick interval histogram. The dated run is in
+`docs/performance/frame-pacing.md`.
+
+| Page | Period | Interval p95 | Swallowed ticks | Frame p50 |
+| --- | --- | --- | --- | --- |
+| google | 16.667 ms | 17.257 ms (1.04 periods) | 0 | 6.478 ms |
+| google | 8.333 ms | 8.634 ms (1.04 periods) | 0 | 5.689 ms |
+| small | 16.667 ms | 20.255 ms (1.22 periods) | 0 | 0.241 ms |
+| small | 8.333 ms | 8.462 ms (1.02 periods) | 0 | 0.200 ms |
+
+Gate: p95 within 1.5 display periods and at most one swallowed tick per 100
+beats, while the page animates. **All four rows pass**; the worst is 1.22
+periods, and a second run the same day gave 1.02–1.17 with no swallowed tick.
+`frame_due` costs 0.2–0.6 µs, so an idle tab costs about 0.04 ms a second at
+60 Hz. The Google page uses 65–78 % of a 120 Hz period for one small box, which
+is the number to watch.
+
+The periods are driven by the test, not by a panel: no 120 Hz screen is tested
+here. The link's own behaviour is pinned by `FrameClockTests.swift` and by the
+`SF_SMOKE` report (59 ticks, 57 frames on an animated page; 60 ticks, 0 frames on
+an idle one).
 
 ### D2 — The damage is a short list of rects and a scroll shift, computed once
+
+**Built (2026-12-11).** The page answers a rect list: `changed_rects` in
+`swiftforge-page/src/interactive/damage.rs` collects the changed boxes, merges
+the pair whose union costs at most 25 % more area, and caps the list at 32 by
+joining the cheapest pairs — never by dropping a rect. `last_damage()` answers
+`&[Rect]`, and `Backend::damage_rects()` reports every rect over the ABI.
+
+Where the text below and the code differ, the code is corrected here: the diff
+lives in `swiftforge-page/src/interactive/damage.rs`, not in
+`swiftforge-display/src/damage.rs`; it did not move to the display crate because
+its only caller is the page, and a third copy one crate away buys nothing.
+`swiftforge-renderer/src/damage.rs` keeps its own `list_damage`: it is the
+renderer process's damage, computed from its own display list, and the two sides
+never share a frame's list in one process.
 
 Chosen representation: **a rect list (≤ 32 after merging), plus `shift: i32`, or
 one full-viewport rect**. This is the policy `list_damage` already implements; it
@@ -144,12 +180,9 @@ Rejected in this decision:
   32 rects, and the raster is already tile-aware for the parallel path. Worth
   revisiting when the damage list is routinely long.
 
-One implementation, in a new `swiftforge-display/src/damage.rs`: the display
-list and `Rect` live in that crate, and the page and the renderer must agree on
-what changed. `swiftforge-renderer/src/damage.rs` (429 lines) keeps only the
-conversion to `swiftforge_ipc::Rect` (i32/u32) and loses its own copy of the
-diff. `changed_region` in `paint.rs` stops unioning and answers the same list;
-`InteractivePage::last_damage()` becomes `-> &[Rect]`.
+One implementation, in `swiftforge-page/src/interactive/damage.rs`: the walk is
+the same one the page already had, and `paint.rs` hands the list to the
+rasterizer through `Canvas::set_damage`.
 
 Keep the two-device-pixel margin for rounded corners and blurred shadows, and
 keep the text estimate: a `TextRun` op has no exact width in the engine (the
@@ -160,7 +193,8 @@ what hides it, and the verifier in D6 is what catches it.
 **Gate.** `swiftforge-page/tests/damage.rs::the_same_display_list_pair_damages_the_same_rects_on_both_paths`
 and `a_caret_and_a_clock_two_screens_apart_damage_two_rects`; the existing
 `swiftforge-bench/tests/frame_stages.rs` assertion that a mutation repaints under
-1 % of the canvas must still hold, now against the sum of the list.
+1 % of the canvas must still hold, now against the sum of the list. All three
+pass (2026-12-11).
 **Measurement.** The frame-stage log gains a `damage rects` column (count and
 covered area) per scenario. Gate: the Google fixture's 10-frame median stays
 under 1 % covered, and no scenario emits more than 32 rects.
@@ -217,12 +251,17 @@ committed with the change.
 
 ### D4 — The rasterizer consumes a rect list
 
-`Canvas::damage` becomes `Option<RectSet>` — a small inline list with a
-single-rect fast path, so the common one-change frame carries no allocation.
-`clear_rect` runs per rect; the paint walk tests each op against the set and
-paints it once per rect it intersects (an op that spans two rects paints twice;
-that is correct and cheaper than the union). `paint_tiles` sums the set's area
-for its switch, so the 8 192 device-pixel threshold keeps its meaning.
+**Built (2026-12-11).** `Canvas::damage` is `Option<RectSet>`
+(`swiftforge-render/src/rect_set.rs`): an inline list of up to 32 rects, so the
+common one-change frame carries no allocation. `clear_rect` runs per rect, on the
+page side. `paint_tiles` sums the set's area for its switch, so the 8 192
+device-pixel threshold keeps its meaning.
+
+The rule is **per-pixel membership**, not the union and not one paint per rect: a
+pixel is painted when it falls inside any rect of the set. The text below said
+an op that spans two rects "paints twice"; it must not. A pixel painted twice
+double-blends a translucent op and stops matching a full repaint. The loop is
+still narrowed to the union's bounds, so a small damage keeps small loops.
 
 The scroll path keeps its own shape: `copy_scrolled` plus the revealed band, and
 `shift` tells the shell the same thing. A frame that both scrolled and changed
@@ -230,9 +269,10 @@ inside the band stays two operations: copy, then patch the band.
 
 **Gate.** `swiftforge-render/tests/damage.rs::damaged_rects_paint_the_same_pixels_as_a_full_repaint`
 (byte for byte, background and clip included) and
-`an_op_that_spans_two_damage_rects_paints_the_same_pixels_twice`; the existing
-`paint_tiles_keeps_the_serial_pixels_on_both_sides_of_the_switch` must still
-pass unchanged.
+`an_op_spanning_two_damage_rects_leaves_the_gap_alone` (the pixels between the
+two rects keep their previous value, so the union is gone); the existing
+`paint_tiles_keeps_the_serial_pixels_on_both_sides_of_the_switch` still passes
+unchanged. Both new tests pass (2026-12-11).
 
 ### D5 — The shell patches a region into the buffer it already shows
 
@@ -289,10 +329,40 @@ image figure includes CoreGraphics clipping a scaled 2560×1600 image.
 
 ### D6 — The damage and its copy share one job; the render is not in that job
 
-`sf_page_render` stays exactly as it is: render, then pump permission prompts,
-no return value. The ABI does not fork. This decision was first written as "one
-frame is one engine job"; the code does not do that, and the claim is corrected
-here rather than left for a reader to discover.
+**Built (2026-12-11).** The strong form is in the tree. Input calls mutate and
+stop painting, and one call paints and copies the frame it painted:
+
+```
+key      -> sf_page_key            job A: mutate, no paint
+present  -> sf_page_render_damage  job B: paint, read the rects, copy them
+draw     -> main thread: rebuild the image, invalidate those rects
+```
+
+`sf_page_render_damage(page, stride, out, out_len, rects, capacity, *shift)`
+paints the current document, reads that frame's damage and copies those rects
+into the caller's buffer, all inside one job on the owner thread. Its answer is
+`SFRenderDamage { count, bytes, shift }`; `bytes == 0` means nothing was patched
+(an unchanged frame, a scroll, a refused rect) and the caller blits whole. A
+list the caller's `capacity` cannot hold is **refused, never truncated**: a
+partial patch would leave stale pixels.
+
+The calls that no longer paint: `sf_page_key`, `sf_page_click`,
+`sf_page_dispatch_event`, `sf_page_eval` and `sf_page_set_color_scheme`. A
+keystroke now runs style and layout once instead of twice (4.7 ms of cascade per
+keystroke). `sf_page_render` still paints and returns nothing, for a host that
+wants a frame without patching it.
+
+Two calls still paint, and both for a reason:
+
+- **a resize** (`sf_page_set_viewport`): the host asks the surface for its size
+  before it can decide whether it can patch it, so the new size must exist when
+  the call answers;
+- **a load**: the new document paints its first frame, and the shell's first
+  present only copies it (`renderCurrentPage(paint: false)`).
+
+The weaker rule this decision used to record is still true — no render lands
+between a frame and the read of its damage — but it is now true by
+construction, not by ordering.
 
 **What the code does.** The render happens *inside the call that caused it*:
 `sf_page_key`, `sf_page_click`, `sf_page_set_scroll`, `sf_page_eval`,
@@ -322,18 +392,19 @@ The damage getters therefore still need no version counter: a render would
 invalidate it, and no render can happen between the read and the copy, because
 those two share one job.
 
-**Why the strong form is not here yet.** The shape this decision first claimed
-is a single call that renders *and* copies — `sf_page_render_damage(page, stride,
-out, out_len, rects, capacity, *shift)` — and it cannot land before the input
-calls stop painting. They render today, so a render-and-copy call after a
-keystroke would run style and layout twice for the same frame; the fixture's
-mutation frame spends 4.7 ms in the cascade alone, per keystroke.
+**What is not in that job.** The rest of the frame is not a second call: the
+shell reads the text runs (`sf_page_text_runs`) after the patch, and a key that
+raised a permission prompt is pumped by its own call. Neither of those paints,
+so neither can move the frame the rects describe.
 
-The step is therefore ordered before it: input calls mutate and stop painting;
-the frame path paints once through that call; the shell's tick becomes
-`frame_due` → `sf_page_render_damage` → patch, which is the block D1 and D5
-already describe. Until then this ADR records the weaker invariant, and the test
-below pins it.
+**Gate (strong form).** `swiftforge-ffi/tests/frames.rs::a_keystroke_frame_is_painted_and_copied_by_one_call`
+mutates the page, shows that the input call painted nothing (the damage still
+describes the previous frame), then calls `sf_page_render_damage` once: the
+rects it reports cover the box, the bytes it copies match a full copy of the
+same frame row by row, and a capacity too small for the list is refused.
+`macos/SwiftForgeAppTests/DamageCostTests.swift::testAKeystrokeFrameCostsABandNotTheSurface`
+now measures that one call: 102 440 bytes of 16 384 000 (0.63 %), 2 text runs
+instead of 44.
 
 **Gate.** The read and the copy describe one frame:
 `swiftforge-ffi/tests/frames.rs::a_damage_read_its_copy_and_a_full_copy_agree`
@@ -350,10 +421,21 @@ main thread is busy loses them in any browser; it never builds a backlog and it
 never replays. `requestAnimationFrame` callbacks run once for that frame, not
 once per missed refresh.
 
-**Gate (for the tick, which is not built yet).**
-`swiftforge-page/tests/frame_due.rs::a_long_script_then_three_ticks_run_one_frame`
-and `the_animation_clock_never_advances_more_than_250_ms_in_one_frame`. They name
-the tick D1 plans; `sf_page_frame_due` does not exist in the tree today.
+**Gate, tick (closed 2026-12-11).** `sf_page_frame_due` and the
+`elapsed.min(250.0)` clamp in `run_animation_frame` are in the tree, pinned by
+two tests in `swiftforge-page/tests/frame_due.rs`:
+
+- `a_long_script_then_three_ticks_run_one_frame` holds the thread with an 80 ms
+  script (three 60 Hz ticks), asks `frame_due` three times, then draws. The
+  animation-frame callback ran **once** (`frame 1` in the console), and the page
+  asks for the next frame, so the next tick draws.
+- `the_animation_clock_never_advances_more_than_250_ms_in_one_frame` queues a
+  300 ms timer, waits 600 ms, and draws: the timer does **not** fire. One more
+  frame of 120 ms does fire it. So 600 ms of wall time moved the timer clock
+  250 ms, not 600.
+
+The strong single-call form is still not here, and this paragraph is why: it
+needs the input calls to stop painting first.
 
 ### D7 — A debug verifier makes a wrong rect loud
 
@@ -381,9 +463,28 @@ must not be silent.
 Tests: `swiftforge-render/tests/damage.rs::the_verifier_names_the_rect_that_disagrees`
 (3x2 stale block, the rect comes back as 10,7 3x2) and
 `swiftforge-page/tests/damage.rs::the_verifier_finds_no_gap_in_a_real_mutation_frame`
-(the page runs it on a real diff and reports nothing). **Not done:** the
-frame-stage run with the verifier on. It costs a full repaint per frame, so it
-belongs with the frame-stage measurement, not with a unit test.
+(the page runs it on a real diff and reports nothing).
+
+**Frame-stage run (2026-12-11, debug build).**
+`SF_VERIFY_DAMAGE=1 cargo test -p swiftforge-bench --test frame_stages -- --nocapture`
+runs every scenario with the verifier on: sticky, cards, the four card edits, and
+the Google page, at 1× and 2×. **No scenario reported a mismatch**, so the damage
+the page computes is correct on all of them.
+
+The cost is the full repaint the verifier makes on purpose, and it lands in the
+raster stage only:
+
+| Scenario | raster, verifier off | raster, verifier on | total, off → on |
+| --- | --- | --- | --- |
+| sticky 1× | 0.16 ms | 61.75 ms | 5.04 → 66.45 ms |
+| sticky 2× | 0.51 ms | 334.86 ms | 3.46 → 339.21 ms |
+| google 2× | 0.34 ms | 217.94 ms | 85.21 → 414.29 ms |
+
+The earlier wording of this gate asked for "the same medians with the verifier on
+within noise". That is wrong and is corrected here: the verifier repaints the
+whole list, so it can never be free, and it must not be: its value is that no
+frame passes it with a short damage. Keep it off when a number is recorded; the
+run above is a correctness sweep, not a performance measurement.
 
 ## Alternatives
 

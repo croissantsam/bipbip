@@ -5,7 +5,7 @@
 //! painted must not stay in the list: leaving it there claims a font the page
 //! did not get, and the next family is the one a browser would show. This module
 //! holds that one rule so the cascade stays readable (`cascade.rs` was at its
-//! 1000-line limit).
+//! size limit, `AGENTS.md` rule 6).
 
 use crate::cascade::{value_to_css, ComputedStyle};
 use crate::stylesheet::Stylesheet;

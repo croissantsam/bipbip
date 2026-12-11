@@ -108,9 +108,10 @@ fn paint_tiles_keeps_the_serial_pixels_on_both_sides_of_the_switch() {
                 width: 0.0,
                 height: 0.0,
             }));
-            chosen.damage = damage;
+            // `None` means the whole frame is a candidate: no damage set.
+            chosen.damage = damage.map(swiftforge_render::RectSet::from);
             let mut plain = base_canvas(&serial, strip);
-            plain.damage = damage;
+            plain.damage = damage.map(swiftforge_render::RectSet::from);
             let workers = swiftforge_render::paint_tiles(&mut chosen, &list);
             swiftforge_render::paint_without_text(&mut plain, &list);
             assert_eq!(chosen.pixels, plain.pixels, "{w}x{h} damage {damage:?}");
@@ -134,7 +135,7 @@ fn base_canvas(base: &swiftforge_render::Canvas, damage: Rect) -> swiftforge_ren
     canvas.pixels.copy_from_slice(&base.pixels);
     canvas.background = base.background;
     canvas.clear_rect(damage);
-    canvas.damage = Some(damage);
+    canvas.set_damage(&[damage]);
     canvas
 }
 

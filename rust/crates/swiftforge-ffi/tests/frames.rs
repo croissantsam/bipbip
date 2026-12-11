@@ -87,9 +87,12 @@ fn a_damage_rect_crosses_the_abi_in_device_pixels() {
         "a first frame damages the whole surface in device pixels"
     );
 
-    // One 40x40 box turns blue: the damage is that box, not the viewport.
+    // One 40x40 box turns blue: the damage is that box, not the viewport. An
+    // eval mutates and stops painting (ADR 0055 D6), so the frame comes from the
+    // explicit call.
     let script = cstr("document.getElementById('a').style.background = '#0000ff'");
     assert_eq!(sf_page_eval(page, script.as_ptr()).code, 0, "{}", last_err());
+    sf_page_render(page);
     assert_eq!(sf_page_damage_count(page), 1, "one box changed");
     let damaged = rect_of(page, 0);
     assert!(
@@ -135,10 +138,8 @@ fn an_unchanged_frame_reports_zero_rects() {
 /// same frame: a host patches those rects into the frame it shows, so a copy
 /// from a later frame would leave the first one's pixels on screen.
 ///
-/// ADR 0055 (D6) holds this with a weaker rule than "one job": the render
-/// happens inside the input call, and the read and the copy share one job, so no
-/// call in between can render. This test pins that: nothing runs between the
-/// read and the copy, and both agree with a full copy of the frame.
+/// ADR 0055 (D6): the read and the copy share one job, so no call in between can
+/// render, and both agree with a full copy of the frame.
 #[test]
 fn a_damage_read_its_copy_and_a_full_copy_agree() {
     let engine = make_engine();
@@ -147,8 +148,11 @@ fn a_damage_read_its_copy_and_a_full_copy_agree() {
     assert_eq!(sf_page_load_file(engine, page, path.as_ptr()).code, 0);
     let script = cstr("document.getElementById('b').style.background = '#0000ff'");
     assert_eq!(sf_page_eval(page, script.as_ptr()).code, 0, "{}", last_err());
+    // An eval no longer paints (ADR 0055 D6); this test is about the read and
+    // the copy, so the frame is made by the explicit call.
+    sf_page_render(page);
 
-    // The read: every rect of the frame the eval produced.
+    // The read: every rect of the frame the call produced.
     let count = sf_page_damage_count(page);
     assert_eq!(count, 1, "one box changed");
     let rect = rect_of(page, 0);
@@ -245,6 +249,94 @@ fn a_rect_copy_lands_on_the_stride_the_caller_asked_for() {
         0,
         "a rect past the right edge is refused"
     );
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}
+
+/// ADR 0055 D6, the strong form: an input call mutates and stops painting, and
+/// one call paints and copies the frame it painted. A keystroke then runs style
+/// and layout once, not twice.
+#[test]
+fn a_keystroke_frame_is_painted_and_copied_by_one_call() {
+    let engine = make_engine();
+    let page = sf_page_create(engine);
+    let path = fixture();
+    assert_eq!(sf_page_load_file(engine, page, path.as_ptr()).code, 0);
+    let (w, h) = (sf_page_width(page), sf_page_height(page));
+
+    // The mutation alone paints nothing: the damage still describes the load's
+    // frame, so a host that reads it here would show the old pixels.
+    let before = sf_page_damage_count(page);
+    let script = cstr("document.getElementById('a').style.background = '#0000ff'");
+    assert_eq!(sf_page_eval(page, script.as_ptr()).code, 0, "{}", last_err());
+    assert_eq!(
+        sf_page_damage_count(page),
+        before,
+        "an eval mutates and stops painting"
+    );
+
+    // One call paints and copies. The rects it reports and the bytes it copies
+    // are the frame it painted.
+    let stride = (w * 4) as usize;
+    let mut frame = vec![0u8; (w * h * 4) as usize];
+    let mut rects = vec![SFRect::default(); 32];
+    let mut shift = 7i32;
+    let damage = sf_page_render_damage(
+        page,
+        stride,
+        frame.as_mut_ptr(),
+        frame.len(),
+        rects.as_mut_ptr(),
+        rects.len(),
+        &mut shift,
+    );
+    assert!(
+        damage.count >= 1,
+        "the mutation produced a frame with damage: {}",
+        last_err()
+    );
+    assert_eq!(shift, 0, "a mutation did not scroll");
+    assert!(damage.bytes > 0, "the rects were copied: {}", last_err());
+
+    // The copied bytes are that frame's pixels: a full copy of the same frame
+    // agrees, row by row, over every rect the call reported.
+    let mut whole = vec![0u8; (w * h * 4) as usize];
+    assert_eq!(
+        sf_page_copy_pixels(page, whole.as_mut_ptr(), whole.len()),
+        whole.len()
+    );
+    for (index, rect) in rects.iter().take(damage.count as usize).enumerate() {
+        assert!(
+            rect.width >= 40 && rect.height >= 40,
+            "rect {index} covers the 40x40 box: {rect:?}"
+        );
+        let row = rect.width as usize * 4;
+        for y in 0..rect.height as usize {
+            let at = ((rect.y as usize + y) * w as usize + rect.x as usize) * 4;
+            assert_eq!(
+                &frame[at..at + row],
+                &whole[at..at + row],
+                "rect {index} row {y} is the frame the call painted"
+            );
+        }
+    }
+
+    // A capacity that cannot hold the list is refused, never truncated: a
+    // partial patch would leave stale pixels with nothing to catch them.
+    let script = cstr("document.getElementById('b').style.background = '#0000ff'");
+    assert_eq!(sf_page_eval(page, script.as_ptr()).code, 0, "{}", last_err());
+    let refused = sf_page_render_damage(
+        page,
+        stride,
+        frame.as_mut_ptr(),
+        frame.len(),
+        rects.as_mut_ptr(),
+        0,
+        &mut shift,
+    );
+    assert_eq!(refused.count, 0, "no rect fits a capacity of 0");
+    assert_eq!(refused.bytes, 0, "and nothing was copied");
 
     sf_page_destroy(engine, page);
     sf_engine_destroy(engine);

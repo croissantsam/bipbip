@@ -1,6 +1,6 @@
 //! The policy around a page's `fetch`: CORS, the preflight, the headers a
 //! script may set, the method and body of an init object, and the history state
-//! `pushState` stores. Split out of `context/install.rs` for the 1000-line limit
+//! `pushState` stores. Split out of `context/install.rs` for the size limit
 //! (`AGENTS.md` rule 6); the code is unchanged.
 
 use std::cell::RefCell;

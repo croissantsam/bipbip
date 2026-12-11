@@ -168,7 +168,10 @@ pub struct InteractivePage {
     /// `None` alone cannot say which: a full repaint and a frame whose pixels
     /// did not move both answer `None`. `frame_full` is what tells them apart,
     /// so a host that patches the previous frame knows when it must not.
-    frame_damage: Option<Rect>,
+    /// Device-pixel regions the last frame repainted: a list, not one union, so
+    /// two changes far apart do not repaint the band between them (ADR 0055 D2).
+    /// Empty means nothing changed, or the frame took the full path.
+    frame_damage: Vec<Rect>,
     /// Whether the last frame was a full repaint (first frame, resize, scroll).
     frame_full: bool,
     /// What the damage verifier found wrong in the last patch, when
@@ -339,7 +342,7 @@ impl InteractivePage {
             style_cache: swiftforge_css::StyleCache::default(),
             sheet_revision: 0,
             styles_reusable: true,
-            frame_damage: None,
+            frame_damage: Vec::new(),
             frame_full: false,
             frame_damage_error: None,
             display_items: 0,

@@ -289,7 +289,7 @@ in one review, the collector keeps a `match` per kind for one more commit and
 2.6 splits into four (one per kind) — the algorithm does not change either way,
 so the gate is the same.
 
-## 9. Files under the 1000-line rule
+## 9. Files inside the file limit
 
 | File | Lines (est.) | Holds |
 |---|---|---|
@@ -310,16 +310,17 @@ so the gate is the same.
 the roots and the stack traces land, and that is ~250 lines of addition; growing
 it to 760 would leave one more feature before the rule bites.
 
-## 10. The 20 000-line rule, and the arithmetic that does not fit
+## 10. The crate limit, and the arithmetic that does not fit
 
 `wc -l` on the crate today: **20 859 in `src/`**, **6 542 in `tests/`**, **27 401**
-together. AGENTS.md rule 8 counts both, so the crate is **7 401 lines over** the
-limit before step 2 adds anything, and step 2 adds about 1 100 in `heap/` and
-~300 across `runtime.rs`, `member/` and `objects.rs`.
+together. AGENTS.md rule 8 counts both against the limit in
+`docs/engineering/rust-guidelines.md`, so the crate is **7 401 lines over** it
+before step 2 adds anything, and step 2 adds about 1 100 in `heap/` and ~300
+across `runtime.rs`, `member/` and `objects.rs`.
 
 That makes step 2 the second ADR-level conflict in this plan: ADR 0050 says "no
 new crate — all of this is the `swiftforge-js` family (ADR 0047)", and rule 8
-says a crate over 20 000 must move a family out. The numbers say the family that
+says a crate over the limit must move a family out. The numbers say the family that
 can leave is not the one ADR 0050 assumed would stay:
 
 | Move | Lines out | Edge (one way) | Verdict |
@@ -341,8 +342,8 @@ What the plan therefore requires, in order:
 
 1. Move the three families (5 234 lines) in their own commits, each with its own
    `cargo test -p` run and a `docs/standards/` row that cites the new path.
-2. Land 2.0–2.2 (arena, objects) at ~20 000 + 400, which the three moves make
-   room for; stop there if the count is still above 20 000.
+2. Land 2.0–2.2 (arena, objects) at the limit + 400, which the three moves make
+   room for; stop there if the count is still above the limit.
 3. Land 2.3–2.8 only after step 1's gate closes and the walker's deletion brings
    the crate under the limit.
 
@@ -398,8 +399,9 @@ would read comes from.
 - `docs/decisions/0042-garbage-collection.md` — reference counting, the cycle
   collector, and steps 2–8.
 - `docs/decisions/0043-bytecode-tier.md` — the tier and its all-or-nothing subset.
-- `docs/decisions/0047-a-crate-owns-one-family.md`, AGENTS.md rules 6, 7 and 8 —
-  the size limits this plan runs into.
+- `docs/engineering/rust-guidelines.md` — the file and crate limits this plan runs
+  into (AGENTS.md rules 6, 7 and 8 point there).
+- `docs/decisions/0047-a-crate-owns-one-family.md` — why a family moves out.
 - `docs/standards/gc.md` — the measured baselines the gates read.
 - `docs/performance/suite-stage-budget.md` — step 0's split, the only place a
   heap speedup could be read.

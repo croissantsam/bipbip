@@ -13,7 +13,7 @@ use swiftforge_render::paint_tiles;
 use swiftforge_render::Canvas;
 use swiftforge_render::TextRun;
 use super::*;
-use super::damage::{changed_region, image_key};
+use super::damage::{changed_rects, image_key};
 use super::images::add_canvas_paints;
 use super::images::add_image_paints;
 use super::images::canvas_background_color;
@@ -38,14 +38,20 @@ impl InteractivePage {
     pub fn set_cascade_timing(&self, on: bool) {
         swiftforge_css::set_cascade_timing_enabled(on);
     }
-    /// The device-pixel region the last render actually repainted.
+    /// The device-pixel regions the last render actually repainted.
     ///
-    /// `None` means the frame took the full path (first frame, resize, zoom, a
+    /// Empty means the frame took the full path (first frame, resize, zoom, a
     /// scrolled document) or that nothing changed at all. Anything else is the
-    /// region the display-list diff narrowed the work to, once `damage` clipped
-    /// it to the canvas.
-    pub fn last_damage(&self) -> Option<Rect> {
-        self.frame_damage
+    /// regions the display-list diff narrowed the work to, once the canvas
+    /// clipped them. Read [`last_frame_is_full`](Self::last_frame_is_full) first:
+    /// a frame can report no region because its pixels did not move, or because
+    /// it repainted everything, and only the first may be patched.
+    ///
+    /// A list, not one union: a caret at the top and a clock at the bottom are
+    /// two small regions, and the band between them is untouched pixels (ADR
+    /// 0055 D2).
+    pub fn last_damage(&self) -> &[Rect] {
+        &self.frame_damage
     }
     /// What the damage verifier found wrong in the last patch, if it ran.
     ///
@@ -339,13 +345,15 @@ impl InteractivePage {
         if let Some((mut canvas, old)) = damaged {
             marks[3] = std::time::Instant::now();
             self.frame_damage =
-                changed_region(&old, &previous_keys, &list, &keys, scale, pw, ph);
+                changed_rects(&old, &previous_keys, &list, &keys, scale, pw, ph);
             // No damage means the pixels did not move: the canvas is the
             // previous one, not a full repaint.
             self.frame_full = false;
-            if let Some(region) = self.frame_damage {
-                canvas.clear_rect(region);
-                canvas.damage = Some(region);
+            if !self.frame_damage.is_empty() {
+                for rect in &self.frame_damage {
+                    canvas.clear_rect(*rect);
+                }
+                canvas.set_damage(&self.frame_damage);
                 self.refresh_text_runs(&list);
                 // `paint_tiles` keeps the serial pixels: it only splits the work
                 // above 8 192 device pixels of damage, and returns 0 when it did
@@ -381,7 +389,7 @@ impl InteractivePage {
         }
         // A full render is not a scroll: the content may have changed anywhere,
         // so the next frame must not be built by shifting the previous one.
-        self.frame_damage = None;
+        self.frame_damage.clear();
         self.frame_full = true;
         self.display_list = Some(list);
         self.display_keys = keys;
@@ -461,7 +469,7 @@ impl InteractivePage {
             .is_some_and(|c| c.width == w && c.height == h);
         // Nothing moved: what is on screen is already the answer.
         if delta == 0.0 && reusable {
-            self.frame_damage = None;
+            self.frame_damage.clear();
             self.frame_full = false;
             return self.last_canvas.as_ref().unwrap();
         }
@@ -487,7 +495,7 @@ impl InteractivePage {
             // Less than half a device pixel of travel: nothing to paint, the
             // frame stays as it is and the offset waits for the next event.
             self.display_list = Some(list);
-            self.frame_damage = None;
+            self.frame_damage.clear();
             self.frame_full = false;
             return self.last_canvas.as_ref().unwrap();
         } else if reusable && rows < h && !list.has_sticky_paint() && !list.has_fixed_paint() {
@@ -524,12 +532,12 @@ impl InteractivePage {
             // is at the bottom when the content rises, at the top when it falls.
             canvas.copy_scrolled(&previous, -step);
             let band_y = if step > 0 { (h - rows) as f32 } else { 0.0 };
-            canvas.damage = Some(Rect {
+            canvas.set_damage(&[Rect {
                 x: 0.0,
                 y: band_y,
                 width: w as f32,
                 height: rows as f32,
-            });
+            }]);
         }
         let _workers = paint_tiles(&mut canvas, &list);
         self.display_list = Some(list);
@@ -537,7 +545,7 @@ impl InteractivePage {
         // A scroll built a new canvas from the previous one: a host holding the
         // old pixels cannot patch the band alone, because everything above or
         // below it moved. It is a full frame to any host.
-        self.frame_damage = None;
+        self.frame_damage.clear();
         self.frame_full = true;
         self.last_canvas_scroll = self.scroll_y;
         self.frame_stages.raster = raster_started.elapsed().as_secs_f64() * 1000.0;

@@ -1,5 +1,5 @@
 //! Groups of page globals installed by `WebContext::install_globals`, split
-//! out of `context/install.rs` to keep every file under the 1000-line limit
+//! out of `context/install.rs` to keep every file under the size limit
 //! (`AGENTS.md` rule 6). The code is the same; only where it lives changed.
 
 use std::cell::RefCell;

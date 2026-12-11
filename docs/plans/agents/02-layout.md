@@ -47,5 +47,6 @@ cargo test -p swiftforge-page
 
 - A test passes by layout + paint, not by asserting a struct field.
 - `docs/standards/layout.md` rows carry the test names.
-- Every touched file is under 1000 lines; `interactive.rs` is 3189 today, so it
+- Every touched file is inside the file limit (`docs/engineering/rust-guidelines.md`);
+  `interactive.rs` is 3189 today, so it
   may shrink but must not grow.

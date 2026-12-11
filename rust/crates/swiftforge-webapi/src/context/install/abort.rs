@@ -1,6 +1,6 @@
 //! A group of page globals, installed by `WebContext::install_globals`.
 //!
-//! Split out of `context/install.rs` to keep every file under the 1000-line
+//! Split out of `context/install.rs` to keep every file under the size
 //! limit (`AGENTS.md` rule 6). The code is the same; only where it lives
 //! changed.
 

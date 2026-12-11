@@ -591,8 +591,38 @@ final class Page {
         }
     }
 
+    /// Paint, then read and copy the frame's damage, in one engine job
+    /// (ADR 0055 D6, the strong form).
+    ///
+    /// Input calls mutate and stop painting, so this is what makes a keystroke
+    /// run style and layout once: the frame it patches is the frame it painted,
+    /// and nothing can render between them. `dst` is the frame buffer, `stride`
+    /// its row size; each rect is patched at its own corner. `bytes == 0` means
+    /// nothing was patched — an unchanged frame, a scroll, or a refused rect —
+    /// and the caller blits the frame whole.
+    func renderDamage(
+        into dst: UnsafeMutableRawPointer, stride: Int, capacity: Int = 32
+    ) -> (rects: [DamageRect], shift: Int32, bytes: Int) {
+        guard let handle else { return ([], 0, 0) }
+        return SFEngineThread.sync {
+            var rects = [SFRect](repeating: SFRect(), count: capacity)
+            var shift: Int32 = 0
+            let outLen = stride * Int(sf_page_height(handle))
+            var damage = SFRenderDamage()
+            rects.withUnsafeMutableBufferPointer { buffer in
+                damage = sf_page_render_damage(
+                    handle, stride, dst, outLen, buffer.baseAddress, capacity, &shift
+                )
+            }
+            let patched = rects.prefix(Int(damage.count)).map {
+                DamageRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height)
+            }
+            return (patched, damage.shift, Int(damage.bytes))
+        }
+    }
+
     /// Read what the last frame changed and copy those rects into `dst`, in one
-    /// engine job.
+    /// engine job, without painting anything.
     ///
     /// `dst` is the frame buffer, `stride` its row size in bytes; each rect is
     /// patched at its own corner. Answers what was patched and how far the frame

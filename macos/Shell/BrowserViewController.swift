@@ -545,7 +545,8 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
             self.refreshAddress()
             // The new document may have a new viewport requirement.
             self.lastViewportSize = .zero
-            self.renderCurrentPage()
+            // The load painted its first frame; this call only copies it.
+            self.renderCurrentPage(paint: false)
             self.refreshAccessibility()
             self.updateStatus()
             self.startAnimLoop()
@@ -819,8 +820,8 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
             return page.frameDue(atMilliseconds: now)
         }
         clock.drawFrame = { [weak self] _ in
-            guard let self, let page = self.page else { return }
-            page.render()
+            guard let self, self.page != nil else { return }
+            // The present paints and copies in one job (ADR 0055 D6).
             self.presentCurrentFrame()
         }
         if !clock.start() {
@@ -874,7 +875,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     }
 
     /// Push engine pixels to the surface view, sized to the current viewport.
-    func renderCurrentPage() {
+    func renderCurrentPage(paint: Bool = true) {
         guard let page, !loading else { return }
         let size = contentView.bounds.size
         let w = max(1, UInt32(size.width))
@@ -894,7 +895,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
             lastScale = scale
             page.setViewport(width: w, height: h, scale: Float(scale))
         }
-        presentCurrentFrame()
+        presentCurrentFrame(paint: paint)
         // After the frame, so the dump carries the title this frame produced.
         if ProcessInfo.processInfo.environment["SF_DUMP"] != nil, page.displayItems >= 0 {
             let dump = "viewport=\(w)x\(h) display_items=\(page.displayItems) nodes=\(page.nodeCount) title=\(currentTitle)\n" + (page.textRunsJSON() ?? "")
@@ -917,24 +918,39 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     }
 
     /// Blit the engine's current frame without re-running style or layout.
-    func presentCurrentFrame() {
+    /// Show the page's frame, painting first when the caller has not.
+    ///
+    /// Input calls mutate and stop painting (ADR 0055 D6), so this is where the
+    /// frame comes from: one engine job paints, reads the damage and copies it,
+    /// so a keystroke runs style and layout once instead of twice. A load has
+    /// already painted its first frame, so it asks for `paint: false`.
+    func presentCurrentFrame(paint: Bool = true) {
         guard let page, !loading else { return }
         refreshTitle()
-        // One engine job reads the damage and patches the view's buffer: the
-        // read and the copy are the same call, so they cannot describe two
-        // different frames.
+        var painted = false
+        // One engine job paints, reads the damage and patches the view's buffer:
+        // the rects and the pixels are the same frame.
         if contentView.canPatch(width: page.pixelWidth, height: page.pixelHeight) {
             let patched = contentView.presentDamage(
                 width: page.pixelWidth,
                 height: page.pixelHeight,
                 textRunsJSON: page.textRunsJSON()
             ) { dst, stride in
-                page.copyDamage(into: dst, stride: stride)
+                if paint {
+                    painted = true
+                    let damage = page.renderDamage(into: dst, stride: stride)
+                    return (damage.rects, damage.shift)
+                }
+                return page.copyDamage(into: dst, stride: stride)
             }
             if patched { return }
         }
         // A full frame, a scroll (the engine rebuilt its canvas, so every row
-        // moved), or a view with no frame at this size yet.
+        // moved), or a view with no frame at this size yet. The whole surface
+        // needs a painted frame: the patch above is where input paints.
+        if paint && !painted {
+            page.render()
+        }
         contentView.present(
             width: page.pixelWidth,
             height: page.pixelHeight,

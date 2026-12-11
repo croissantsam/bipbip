@@ -1,7 +1,8 @@
 # Speedometer 3.1 — the earlier passes (before 2026-12-10)
 
 This is the first part of what used to be `speedometer-run.md`, moved out on
-2026-12-10 so that file stays under 1000 lines (`AGENTS.md` rule 6). Nothing here
+2026-12-10 so that file stays inside the file limit (`AGENTS.md` rule 6,
+`docs/engineering/rust-guidelines.md`). Nothing here
 was edited: the counts are the states of those days, and a section the current
 report calls wrong is still wrong here.
 

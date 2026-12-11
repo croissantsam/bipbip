@@ -226,22 +226,15 @@ pub(super) fn paint_turned(
     shifted.clip = None;
     paint_item(&mut tile, &shifted, text);
 
-    let damage = canvas.damage;
     for dy in y0..y1 {
         // The tile is the op's box; only the rows this canvas holds are written.
         if dy < canvas.origin_y || dy >= canvas.origin_y + canvas.height {
             continue;
         }
         for dx in x0..x1 {
-            if let Some(d) = damage {
-                let inside = (dx as f32) >= d.x
-                    && (dy as f32) >= d.y
-                    && (dx as f32) < d.x + d.width
-                    && (dy as f32) < d.y + d.height;
-                if !inside {
-                    continue;
-                }
-            }
+            // `clip_coverage` carries the damage: a pixel inside no rect of the
+            // set reads 0 and is skipped, so the gap between two rects is left
+            // alone (ADR 0055 D4).
             let cov = canvas.clip_coverage(dx, dy);
             if cov <= 0.0 {
                 continue;

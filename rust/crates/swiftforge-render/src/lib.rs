@@ -7,9 +7,11 @@
 
 mod damage;
 mod image;
+mod rect_set;
 mod software;
 
 pub use damage::{first_mismatch, verify_requested};
+pub use rect_set::RectSet;
 
 pub use image::{decode_avif, decode_image, decode_svg, is_avif};
 pub use software::{render, render_without_text, render_without_text_scaled, paint_without_text,

@@ -43,7 +43,7 @@ matching matrix under `docs/standards/`. The three C calls the shell needed
 (`sf_page_accessibility_json`, `sf_page_find_json`, `sf_page_download`) and the
 splits of `swiftforge-ffi/src/lib.rs`, `swiftforge-browser/src/lib.rs` and
 `swiftforge-webapi/src/context/install.rs` came with them, and the last eight
-files over 1000 lines have since been split by responsibility:
+files over the limit have since been split by responsibility:
 `swiftforge-page/src/interactive.rs` (419 + `interactive/*.rs`),
 `swiftforge-renderer/src/lib.rs` (502 + `renderer/*.rs`),
 `swiftforge-webapi/src/context/context_impl.rs` (254 + `context_impl/*.rs`),
@@ -53,7 +53,8 @@ files over 1000 lines have since been split by responsibility:
 `swiftforge-render/src/software.rs` (222 + `software/*.rs`) and
 `swiftforge-js/src/runtime/gc.rs` (405 + `runtime/gc/*.rs`) plus
 `runtime/generator.rs` (154 + `runtime/generator/*.rs`). No file under any
-`src/` is over 1000 lines now; a new file must stay under it (AGENTS.md rule 6).
+`src/` is over the limit now; a new file must stay inside it (AGENTS.md rule 6,
+`docs/engineering/rust-guidelines.md`).
 
 ## Shared files and who touches them
 
@@ -105,7 +106,8 @@ A stream may start early if its first test does not need another stream.
    number without a dated run.
 3. **Your matrix row the same day.** Each stream owns the matrix file listed
    above; update the row with the test name.
-4. **Files stay under 1000 lines.** Split by responsibility, never append.
+4. **Files stay inside the file limit** (`docs/engineering/rust-guidelines.md`).
+   Split by responsibility, never append.
 5. **No repo-wide format.** The tree is not `rustfmt`-clean; touch only your
    lines.
 6. **Keep the layers.** Engine in Rust, UI in Swift, `sf_*` as the only bridge.

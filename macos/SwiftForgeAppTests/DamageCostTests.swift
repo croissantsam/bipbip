@@ -118,22 +118,25 @@ final class DamageCostTests: XCTestCase {
             "the keystroke reached the page and changed one line"
         )
 
-        let damage = page.damage()
-        XCTAssertEqual(damage.rects.count, 1, "one keystroke changes one region")
-        XCTAssertEqual(damage.shift, 0)
-        let bytes = damage.rects.reduce(0) { $0 + Int($1.width) * Int($1.height) * 4 }
-        let surfaceBytes = Int(page.pixelWidth) * Int(page.pixelHeight) * 4
-
-        // The patch path: copy the rects, rebuild the image, draw only that
-        // rect — what the window's dirty region asks for in the app.
+        // The keystroke mutates and stops painting (ADR 0055 D6): one call
+        // paints and copies the frame it painted, so this measurement is one
+        // cascade, not two.
         let patched = view.presentDamage(
             width: page.pixelWidth,
             height: page.pixelHeight,
             textRunsJSON: page.textRunsJSON()
         ) { dst, stride in
-            page.copyDamage(into: dst, stride: stride)
+            let damage = page.renderDamage(into: dst, stride: stride)
+            return (damage.rects, damage.shift)
         }
         XCTAssertTrue(patched, "the keystroke frame took the patch path")
+
+        // The damage still describes that frame: nothing rendered since.
+        let damage = page.damage()
+        XCTAssertEqual(damage.rects.count, 1, "one keystroke changes one region")
+        XCTAssertEqual(damage.shift, 0)
+        let bytes = damage.rects.reduce(0) { $0 + Int($1.width) * Int($1.height) * 4 }
+        let surfaceBytes = Int(page.pixelWidth) * Int(page.pixelHeight) * 4
         let scale = view.bounds.width / CGFloat(page.pixelWidth)
         let patch = drawCost(
             damage.rects[0].inView(scale: scale, viewHeight: view.bounds.height)

@@ -271,10 +271,13 @@ fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, posit
 
     let canvas = page.canvas().expect("a rendered frame");
     let (cw, ch) = (canvas.width, canvas.height);
-    let damage = page
-        .last_damage()
-        .expect("a mutation frame repaints a narrowed region");
-    let area = damage.width * damage.height;
+    let damage = page.last_damage();
+    assert!(
+        !damage.is_empty(),
+        "{label}: a mutation frame repaints a narrowed region"
+    );
+    // The regions, not one union: a list may cover less than its bounds.
+    let area: f32 = damage.iter().map(|r| r.width * r.height).sum();
     assert!(
         area < (cw * ch) as f32 * 0.01,
         "{label}: repainted {area} of {} device pixels",
@@ -301,6 +304,10 @@ fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, posit
     let display = median(|s| s.display);
     let raster = median(|s| s.raster);
     let total = cascade + layout + display + raster;
+    // The damage as a list (ADR 0055 D2): how many regions, and how much of the
+    // canvas they cover together.
+    let damage_rects = damage.len();
+    let damage_area: f32 = damage.iter().map(|r| r.width * r.height).sum();
     assert!(total > 0.0, "{label}: the stage marks must measure something");
     println!(
         "{label:16} n={FRAMES} cascade {cascade:6.2} ms ({:3.0}%) [clean {cascade_clean:5.2}] \
@@ -310,13 +317,12 @@ fn measure(mut page: InteractivePage, label: &str, scale: f32, tick: &str, posit
          rules {c_rules:6.0} tests {c_tests:6.0}] | \
          layout {layout:5.2} ms ({:3.0}%) | \
          display {display:5.2} ms ({:3.0}%) | raster {raster:6.2} ms ({:3.0}%) | total {total:6.2} ms | \
-         damage {:.0}x{:.0} px",
+         damage {damage_rects} rects {:.0} px",
         100.0 * cascade / total,
         100.0 * layout / total,
         100.0 * display / total,
         100.0 * raster / total,
-        damage.width,
-        damage.height,
+        damage_area,
     );
     damaged_equals_full(&mut page, label, tick);
 }

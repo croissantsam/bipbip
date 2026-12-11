@@ -1,7 +1,7 @@
 //! Navigation, history and input: loading a document, walking the history
 //! stack, and the hit tests that turn a viewport point into a link.
 //!
-//! Split out of `lib.rs` so that file stays under the 1000-line limit
+//! Split out of `lib.rs` so that file stays under the size limit
 //! (`AGENTS.md` rule 6). The behaviour is the one that lived there.
 
 use std::ffi::{c_char, CStr};

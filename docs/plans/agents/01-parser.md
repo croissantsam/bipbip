@@ -51,4 +51,4 @@ cargo test -p swiftforge-html
 
 - Each test passes through the normal parse path, not a hand-built DOM.
 - `docs/standards/{html,css}.md` name the new tests; a row that moved loses its ❌.
-- Every touched file is under 1000 lines.
+- Every touched file is inside the file limit (`docs/engineering/rust-guidelines.md`).

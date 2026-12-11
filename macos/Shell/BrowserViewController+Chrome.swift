@@ -2,7 +2,7 @@
 // strip, the toolbar, the status line and the menu commands.
 //
 // Split out of `BrowserViewController.swift` so that file stays under the
-// 1000-line limit (`AGENTS.md` rule 6). The behaviour is unchanged: these are
+// size limit (`AGENTS.md` rule 6). The behaviour is unchanged: these are
 // the same methods, in the same class, one file further along.
 
 import AppKit

@@ -1,6 +1,6 @@
 use super::*;
 
-// The globals are installed area by area, so no file outgrows the 1000-line
+// The globals are installed area by area, so no file outgrows the size
 // limit (`AGENTS.md` rule 6). `install_globals` calls each in order.
 mod abort;
 mod console;

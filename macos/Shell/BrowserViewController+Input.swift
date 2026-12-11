@@ -2,7 +2,7 @@
 // over the page surface.
 //
 // Split out of `BrowserViewController.swift` so that file stays under the
-// 1000-line limit (`AGENTS.md` rule 6). The behaviour is unchanged.
+// size limit (`AGENTS.md` rule 6). The behaviour is unchanged.
 
 import AppKit
 

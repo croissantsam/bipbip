@@ -69,4 +69,4 @@ xcodebuild test -project macos/SwiftForge.xcodeproj -scheme SwiftForge
 - The engine tests and the Swift tests pass without launching the UI.
 - The app still builds; report the window title you saw, or say you could not
   launch it.
-- Every touched file is under 1000 lines.
+- Every touched file is inside the file limit (`docs/engineering/rust-guidelines.md`).

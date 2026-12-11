@@ -61,7 +61,9 @@ pub(super) fn sample_bilinear(
 impl Canvas {
     pub(super) fn fill_rect(&mut self, rect: &Rect, color: Color, alpha: f32) {
         let (x0, y0, x1, y1) = self.bounds(rect);
-        let clipped = matches!(self.clip, Some(c) if c.radius > 0.0);
+        // A damaged frame answers per pixel, so the plain-fill fast path (no
+        // rounded clip) may not skip the coverage when a damage set is present.
+        let clipped = matches!(self.clip, Some(c) if c.radius > 0.0) || self.damage.is_some();
         for y in y0..y1 {
             for x in x0..x1 {
                 let cov = if clipped { self.clip_coverage(x, y) } else { 1.0 };
@@ -272,6 +274,12 @@ impl Canvas {
                         if rad > 0.0 && !inside_rounded(xx as f32 + 0.5, yy as f32 + 0.5, rect, rad) {
                             continue;
                         }
+                        // This path blends the rounded clip itself, so it has
+                        // to ask the damage set itself: two rects far apart must
+                        // not repaint the band between them (ADR 0055 D4).
+                        if !self.in_damage(xx, yy) {
+                            continue;
+                        }
                         let a = match self.clip {
                             Some(c) if c.radius > 0.0 => a * rounded_coverage(&c.rect, c.radius, xx, yy),
                             _ => a,
@@ -328,7 +336,10 @@ impl Canvas {
             x1 = x1.min(((c.rect.x + c.rect.width).max(0.0) as usize).min(self.width));
             y1 = y1.min(((c.rect.y + c.rect.height).max(0.0) as usize).min(self.origin_y + self.height));
         }
-        if let Some(d) = self.damage {
+        // The union narrows the loop, never the rule: `clip_coverage` still
+        // decides each pixel, so the gap between two rects is left alone
+        // (ADR 0055 D4).
+        if let Some(d) = self.damage.as_ref().and_then(crate::RectSet::bounds) {
             x0 = x0.max(d.x.max(0.0) as usize);
             y0 = y0.max(d.y.max(0.0) as usize);
             x1 = x1.min(((d.x + d.width).max(0.0) as usize).min(self.width));

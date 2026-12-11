@@ -32,12 +32,13 @@ pub fn paint_without_text_parallel(canvas: &mut Canvas, list: &DisplayList, thre
         .iter()
         .enumerate()
         .any(|(i, _)| list.rotation_at(i).is_some_and(|r| r.angle != 0.0));
-    let (width, scale, background, damage) = (canvas.width, canvas.scale, canvas.background, canvas.damage);
+    let (width, scale, background) = (canvas.width, canvas.scale, canvas.background);
+    let damage = canvas.damage.clone();
     // Only the damaged rows are copied in and out. Copying the whole frame made a
     // 42x22 px repaint pay for 900 rows: the split then lost to the serial path by
     // 14x at 1x and 19x at 2x (tests/tile_switch.rs), and that was the copy, not
     // the paint.
-    let (row0, row1) = match damage {
+    let (row0, row1) = match damage.as_ref().and_then(crate::RectSet::bounds) {
         Some(d) => {
             let top = (d.y.max(0.0) as usize).min(canvas.height);
             let bottom = ((d.y + d.height).max(0.0) as usize).min(canvas.height);
@@ -64,6 +65,9 @@ pub fn paint_without_text_parallel(canvas: &mut Canvas, list: &DisplayList, thre
             // What the destination already holds: a damaged frame paints over the
             // previous pixels, not over the background.
             let initial = canvas.pixels[start..start + band_h * width * 4].to_vec();
+            // Each band takes its own copy: the set is inline and small, and the
+            // closure moves what it captures.
+            let damage = damage.clone();
             handles.push((
                 y0,
                 scope.spawn(move || {
@@ -107,8 +111,8 @@ pub fn tiled_worker_count() -> usize {
 /// log the decision instead of guessing it. Pixels are the serial frame's own in
 /// both cases.
 pub fn paint_tiles(canvas: &mut Canvas, list: &DisplayList) -> usize {
-    let area = match canvas.damage {
-        Some(d) => (d.width.max(0.0) as usize).saturating_mul(d.height.max(0.0) as usize),
+    let area = match canvas.damage.as_ref() {
+        Some(d) => d.area(),
         None => canvas.width.saturating_mul(canvas.height),
     };
     if area < TILED_MIN_AREA || canvas.height < 16 {

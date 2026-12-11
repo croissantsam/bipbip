@@ -94,11 +94,14 @@ impl Backend {
                 if page.last_frame_is_full() {
                     return vec![crate::SFRect::surface(w as u32, h as u32)];
                 }
+                // One ABI rect per damaged region (ADR 0055 D2): a frame with a
+                // caret and a clock answers two small rects, not the band
+                // between them.
                 page.last_damage()
-                    .and_then(|rect| {
+                    .iter()
+                    .filter_map(|rect| {
                         crate::SFRect::clip(rect.x, rect.y, rect.width, rect.height, w, h)
                     })
-                    .into_iter()
                     .collect()
             }
         }
@@ -219,16 +222,13 @@ impl Backend {
         }
     }
 
-    /// Run a script and repaint. A local page repaints here; a renderer paints
-    /// as its next task and the answer carries the frame.
+    /// Run a script. The caller paints: `sf_page_render`, or
+    /// `sf_page_render_damage` which paints and hands back the frame in one job
+    /// (ADR 0055 D6). Painting here would run style and layout twice per input.
     pub(crate) fn eval(&mut self, src: &str) -> Result<(), String> {
         match self {
             Backend::Remote(page) => page.eval(src),
-            Backend::Local(page) => {
-                page.run_script(src).map_err(|e| e)?;
-                page.render();
-                Ok(())
-            }
+            Backend::Local(page) => page.run_script(src).map(|_| ()).map_err(|e| e),
         }
     }
 
@@ -252,30 +252,23 @@ impl Backend {
         }
     }
 
-    /// Dispatch a DOM event to a node, then repaint.
+    /// Dispatch a DOM event to a node. The caller paints (ADR 0055 D6).
     pub(crate) fn dispatch(&mut self, node: u32, event: &str) {
         match self {
             Backend::Remote(page) => page.dispatch(node, event),
-            Backend::Local(page) => {
-                page.dispatch(node, event);
-                page.render();
-            }
+            Backend::Local(page) => page.dispatch(node, event),
         }
     }
 
     /// Follow the link at a viewport point.
     ///
-    /// A local page repaints only when a handler changed the document: a click
-    /// on static content needs no frame.
+    /// The page mutates and the caller paints (ADR 0055 D6): one frame paints
+    /// whatever the click, its focus change and its handlers produced.
     pub(crate) fn click(&mut self, x: f32, y: f32) -> Option<LinkInfo> {
         match self {
             Backend::Remote(page) => page.click(x, y),
             Backend::Local(page) => {
-                let before = page.dom_signature();
                 let url = page.click_at(x, y);
-                if page.dom_signature() != before {
-                    page.render();
-                }
                 let no_referrer = page.take_link_noreferrer();
                 let target = page.take_link_target();
                 url.map(|url| LinkInfo::new(url, no_referrer, target))
@@ -307,19 +300,13 @@ impl Backend {
         }
     }
 
-    /// Deliver one key to the focused element, repainting when the document
-    /// changed. Answers whether a text control took it.
+    /// Deliver one key to the focused element. The caller paints, so a keystroke
+    /// runs style and layout once (ADR 0055 D6). Answers whether a text control
+    /// took it.
     pub(crate) fn key(&mut self, key: &str) -> bool {
         match self {
             Backend::Remote(page) => page.key(key),
-            Backend::Local(page) => {
-                let before = page.dom_signature();
-                let consumed = page.key(key);
-                if page.dom_signature() != before {
-                    page.render();
-                }
-                consumed
-            }
+            Backend::Local(page) => page.key(key),
         }
     }
 
@@ -353,6 +340,9 @@ impl Backend {
                 if page.viewport() != viewport || page.device_scale() != scale {
                     page.set_viewport(viewport);
                     page.set_device_scale(scale);
+                    // A resize paints here, unlike an input call: the host asks
+                    // the surface for its size before it can decide to patch it,
+                    // so the new size must exist by the time the call answers.
                     page.render();
                 }
             }
@@ -387,7 +377,6 @@ impl Backend {
             Backend::Remote(page) => page.set_color_scheme(dark),
             Backend::Local(page) => {
                 page.set_prefers_dark(dark);
-                page.render();
                 Ok(())
             }
         }

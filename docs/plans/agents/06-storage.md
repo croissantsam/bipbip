@@ -63,4 +63,4 @@ cargo test -p swiftforge-origin
 - Each test drives the API from page script through the normal bindings.
 - `docs/security/threat-model.md` is not yours: send the lead the paragraph on
   the new storage surface and the quotas.
-- Every touched file is under 1000 lines.
+- Every touched file is inside the file limit (`docs/engineering/rust-guidelines.md`).

@@ -92,10 +92,10 @@ fn a_damaged_tile_matches_the_serial_damage() {
     let mut tiled = render_without_text_scaled(&list, 1280, 900, 1.0);
     // The same starting pixels, then the same band repainted both ways.
     serial.clear_rect(damage);
-    serial.damage = Some(damage);
+    serial.set_damage(&[damage]);
     paint_without_text(&mut serial, &list);
     tiled.clear_rect(damage);
-    tiled.damage = Some(damage);
+    tiled.set_damage(&[damage]);
     paint_without_text_parallel(&mut tiled, &list, 4);
     assert_eq!(serial.pixels, tiled.pixels, "a damaged band differs");
 }

@@ -2,7 +2,7 @@
 //! history, its crash and idle state, its title and text runs, and the input
 //! it accepts.
 //!
-//! Split out of `lib.rs` so that file stays under the 1000-line limit
+//! Split out of `lib.rs` so that file stays under the size limit
 //! (`AGENTS.md` rule 6). The behaviour is the one that lived there.
 
 use std::ffi::{c_char, CStr, CString};

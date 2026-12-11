@@ -24,6 +24,8 @@ pub use text::{collect_text_runs, collect_text_runs_in_viewport, TextRun};
 
 use swiftforge_display::{Clip, Rect};
 
+use crate::RectSet;
+
 use geom::rounded_coverage;
 
 /// An 8-bit-per-channel RGB color.
@@ -46,13 +48,14 @@ pub struct Canvas {
     /// every primitive is mapped through this factor when it paints, so the
     /// shape is rasterized at the backing resolution rather than upscaled later.
     pub scale: f32,
-    /// When set, only pixels inside this rect (device pixels) are painted.
+    /// When set, only pixels inside these rects (device pixels) are painted.
     ///
-    /// A scroll reveals a strip and moves everything else, so the frame can be
-    /// built by shifting the previous one and repainting that strip — but only
-    /// if every paint op respects the strip, or unchanged pixels get redrawn
-    /// over the copy. `None` = the whole canvas.
-    pub damage: Option<Rect>,
+    /// A mutation frame repaints where the page changed, and a scroll reveals a
+    /// strip and moves everything else — both only work if every paint op
+    /// respects the rects, or unchanged pixels get redrawn over the copy.
+    /// `None` = the whole canvas. The set is a list because two changes far
+    /// apart must not repaint the band between them (ADR 0055 D2/D4).
+    pub damage: Option<RectSet>,
     /// The colour of everything no paint op covers: white by default, and the
     /// root element's background when the document propagates one to the
     /// canvas. A damaged region is reset to this colour before it is repainted.
@@ -140,6 +143,16 @@ impl Canvas {
 
     /// Reset a device-pixel rect to the canvas's background.
     ///
+    /// Narrow every later paint op to `rects` (device pixels). The whole-frame
+    /// path leaves `damage` at `None`.
+    pub fn set_damage(&mut self, rects: &[Rect]) {
+        self.damage = if rects.is_empty() {
+            None
+        } else {
+            Some(RectSet::from_slice(rects).0)
+        };
+    }
+
     /// A damaged frame starts from the previous pixels and repaints only the
     /// region that changed, so that region goes back to the background first —
     /// otherwise a box that moved away keeps showing through. Unlike a paint op
@@ -208,11 +221,32 @@ impl Canvas {
         }
     }
 
-    /// How much of a pixel is inside the clip, 0..1.
+    /// How much of a pixel may be painted: 0 when it is outside the damage, or
+    /// the clip's coverage when it is inside, 0..1.
+    ///
+    /// Damage is a question about one pixel, not about a window: two changes far
+    /// apart must not repaint the band between them (ADR 0055 D4). Every paint
+    /// path goes through here before it writes a pixel, so this is the one place
+    /// the rule lives.
     fn clip_coverage(&self, x: usize, y: usize) -> f32 {
+        if !self.in_damage(x, y) {
+            return 0.0;
+        }
         match self.clip {
             Some(c) if c.radius > 0.0 => rounded_coverage(&c.rect, c.radius, x, y),
             _ => 1.0,
+        }
+    }
+
+    /// Whether a paint op may read this pixel at all: the damage set, when the
+    /// frame has one.
+    ///
+    /// A path that writes without blending (a copy of an opaque block) tests
+    /// this directly, because it never asks for a coverage.
+    pub(super) fn in_damage(&self, x: usize, y: usize) -> bool {
+        match &self.damage {
+            Some(set) => set.contains(x as f32 + 0.5, y as f32 + 0.5),
+            None => true,
         }
     }
 
@@ -244,7 +278,11 @@ impl Canvas {
             x1 = x1.min(((c.rect.x + c.rect.width).max(0.0) as usize).min(self.width));
             y1 = y1.min(((c.rect.y + c.rect.height).max(0.0) as usize).min(self.origin_y + self.height));
         }
-        if let Some(d) = self.damage {
+        // The damage narrows the *window* to its union, so a small band keeps a
+        // small loop; it never decides what is painted. `clip_coverage` answers
+        // that per pixel, which is what keeps the gap between two rects intact
+        // (ADR 0055 D4).
+        if let Some(d) = self.damage.as_ref().and_then(RectSet::bounds) {
             x0 = x0.max(d.x.max(0.0) as usize);
             y0 = y0.max(d.y.max(0.0) as usize);
             x1 = x1.min(((d.x + d.width).max(0.0) as usize).min(self.width));

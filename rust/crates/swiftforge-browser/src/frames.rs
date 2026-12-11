@@ -1,7 +1,7 @@
 //! `Session` — Child frames, their compositing, and the ancestor chain that keeps a frame from
 //! embedding itself.
 //!
-//! Split out of `lib.rs` so that file stays under the 1000-line limit
+//! Split out of `lib.rs` so that file stays under the size limit
 //! (`AGENTS.md` rule 6). The behaviour is the one that lived there: these are
 //! inherent methods of the same `Session`, which is why an `impl` block lives in
 //! more than one module.
