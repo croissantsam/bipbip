@@ -711,6 +711,26 @@ pub fn set_property(
     }
 }
 
+/// The shell's transport, on an element it reached through the FFI: `play`,
+/// `pause`, or `seek` to `value` seconds. `Some(true)` means the node is a
+/// media element and the command ran.
+///
+/// It goes through the same method and property writes a script uses, so the
+/// element's events still fire and its state is the one the page sees.
+pub fn transport(dom: &SharedDom, node: NodeId, command: &str, value: f64) -> Option<bool> {
+    if media_tag(dom.borrow().node(node).tag()).is_none() {
+        return None;
+    }
+    match command {
+        "play" => Some(method(dom, node, "play", &[], None).is_some()),
+        "pause" => Some(method(dom, node, "pause", &[], None).is_some()),
+        "seek" => Some(
+            set_property(dom, node, "currentTime", &Value::Number(value)) == Some(true),
+        ),
+        _ => None,
+    }
+}
+
 /// A media method. `Some(result)` means the method was media's.
 pub fn method(
     dom: &SharedDom,

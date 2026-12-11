@@ -32,6 +32,8 @@ mod fonts;
 mod frames;
 mod images;
 mod media;
+mod media_state;
+pub use media_state::PlacedMedia;
 mod paint;
 mod policy;
 mod scripts;

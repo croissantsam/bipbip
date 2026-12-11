@@ -29,6 +29,8 @@ mod page;
 pub use page::*;
 mod inspect;
 pub use inspect::*;
+mod media;
+pub use media::*;
 mod frame;
 pub use frame::*;
 mod download;

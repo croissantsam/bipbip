@@ -422,6 +422,32 @@ impl RemotePage {
         }
     }
 
+    /// The media elements of the renderer's document, as JSON, with the URLs
+    /// resolved and the boxes from the frame it painted (ADR 0066).
+    pub fn media_json(&mut self) -> Result<String, String> {
+        match self.ask(QueryKind::MediaJson)? {
+            QueryValue::Text(text) => Ok(text),
+            other => Err(format!("expected a string, got {other:?}")),
+        }
+    }
+
+    /// Drive one media element in the renderer's document; whether it took it.
+    pub fn media_command(
+        &mut self,
+        node: u32,
+        command: &str,
+        value: f64,
+    ) -> Result<bool, String> {
+        match self.ask(QueryKind::MediaCommand {
+            node,
+            command: command.to_string(),
+            value,
+        })? {
+            QueryValue::Bool(accepted) => Ok(accepted),
+            other => Err(format!("expected a bool, got {other:?}")),
+        }
+    }
+
     /// Follow the link at a viewport point; the answer carries its URL, policy
     /// and target in one round-trip.
     pub fn click(&mut self, x: f32, y: f32) -> Option<LinkInfo> {

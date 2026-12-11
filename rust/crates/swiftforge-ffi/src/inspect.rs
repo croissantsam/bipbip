@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// Write `json` into `*out_json` for the caller to free with `sf_string_free`.
-fn hand_over(json: String, out_json: *mut *mut c_char, what: &str) -> SFStatus {
+pub(crate) fn hand_over(json: String, out_json: *mut *mut c_char, what: &str) -> SFStatus {
     match CString::new(json) {
         Ok(text) => {
             unsafe { *out_json = text.into_raw() };

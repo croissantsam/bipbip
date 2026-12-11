@@ -657,3 +657,31 @@ Tests : `swiftforge-page/tests/filters.rs` (6), `tests/scroll_snap.rs` (3),
 Vérifié : `cargo test -p swiftforge-page --test filters --test scroll_snap
 --test webfonts` → 12 verts ; `cargo test -p swiftforge-css -p
 swiftforge-layout -p swiftforge-display` → vert.
+
+## Phase 1 de l'ADR 0066 : le shell lit et pilote les médias par l'FFI (2026-12-11)
+
+Le shell ne devine plus ce qu'un `<video>` joue. L'instantané est calculé là où
+le document est, et seules deux appels traversent l'ABI.
+
+- `sf_page_media_json(page, out_json)` : `{"elements":[{node, tag, url, rect,
+  paused, time, duration, width, height, ready}]}`. L'`url` est le `src` résolu
+  contre l'URL du document, `rect` la boîte peinte, `width`/`height` la taille
+  de l'image du conteneur. La chaîne se libère par `sf_string_free`.
+- `sf_page_media_command(page, node, "play"|"pause"|"seek", value, out_accepted)` :
+  passe par le même état que `video.play()`, donc `play`/`pause`/`timeupdate`
+  sortent comme pour un script.
+- Code : `swiftforge-ffi/src/media.rs` (frontière), `swiftforge-webapi/src/context/media_state.rs`
+  (état, URL résolue), `swiftforge-page/src/interactive/media_state.rs` (boîte et JSON),
+  `swiftforge-media/src/element.rs::transport` (transport). Le renderer répond
+  par `QueryKind::MediaJson` et `QueryKind::MediaCommand`.
+- Ligne 3.6 de `docs/standards/parity.md` mise à jour.
+
+Limites connues : le `rect` vient de la dernière frame peinte (`layout` quand
+aucune frame n'existe) ; un `<audio>` a un `rect` nul ; le trajet renderer n'est
+pas exercé par les tests FFI, qui tournent en in-process. `Backend::load_document`
+donne maintenant l'URL à une page in-process, comme le renderer.
+
+Tests : `cargo test -p swiftforge-ffi` → 48 verts, dont les 6 nouveaux de
+`swiftforge-ffi/tests/media.rs`. La compilation de l'arbre principal était
+cassée par `swiftforge-page/src/load/job.rs` (travail d'un autre agent) ; les
+tests ont donc tourné dans un worktree sur `HEAD` avec ces seuls changements.

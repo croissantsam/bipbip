@@ -37,7 +37,9 @@ use swiftforge_js::{Interpreter, Value};
 
 mod element;
 
-pub use element::{element_property, frame_at, is_media_key, method_fn, set_property, VideoFrame};
+pub use element::{
+    element_property, frame_at, is_media_key, method_fn, set_property, transport, VideoFrame,
+};
 
 /// A document as the host registry keeps it.
 pub type SharedDom = Rc<RefCell<Document>>;

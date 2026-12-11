@@ -145,6 +145,15 @@ pub enum QueryKind {
     /// D6). The renderer answers with the worker's bytes when the worker it
     /// hosts has them, or an error: the browser then loads from the network.
     ServiceWorkerDocument(String),
+    /// The page's media elements, as JSON (the shape `swiftforge-page`'s
+    /// `InteractivePage::media_json` writes), answered as `Text`.
+    ///
+    /// Built where the document and its layout are: the resolved URL comes from
+    /// the page and the rect from the frame it painted (ADR 0066, phase 1).
+    MediaJson,
+    /// Drive one media element's transport: `play`, `pause`, or `seek` to
+    /// `value` seconds. The value says whether the element took it.
+    MediaCommand { node: u32, command: String, value: f64 },
 }
 
 /// The answer to a [`QueryKind`].

@@ -370,6 +370,17 @@ impl Renderer {
                 let found = swiftforge_product::find::Find::of(page, query);
                 (Ok(QueryValue::Text(found.to_json())), false)
             }
+            QueryKind::MediaJson => (Ok(QueryValue::Text(page.media_json())), false),
+            QueryKind::MediaCommand {
+                node,
+                command,
+                value,
+            } => {
+                // A command changes what the page paints only through the
+                // element itself; the playhead is the shell's to show (ADR 0066).
+                let accepted = page.media_command(*node, command, *value);
+                (Ok(QueryValue::Bool(accepted)), false)
+            }
         }
     }
 }

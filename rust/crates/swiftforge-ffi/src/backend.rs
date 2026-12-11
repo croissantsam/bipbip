@@ -235,6 +235,28 @@ impl Backend {
         }
     }
 
+    /// The page's media elements as JSON, with the URL resolved and the box
+    /// from the frame the document painted (ADR 0066).
+    pub(crate) fn media_json(&mut self) -> Result<String, String> {
+        match self {
+            Backend::Remote(page) => page.media_json(),
+            Backend::Local(page) => Ok(page.media_json()),
+        }
+    }
+
+    /// Drive one media element's transport; whether it took the command.
+    pub(crate) fn media_command(
+        &mut self,
+        node: u32,
+        command: &str,
+        value: f64,
+    ) -> Result<bool, String> {
+        match self {
+            Backend::Remote(page) => page.media_command(node, command, value),
+            Backend::Local(page) => Ok(page.media_command(node, command, value)),
+        }
+    }
+
     /// Run a script. The caller paints: `sf_page_render`, or
     /// `sf_page_render_damage` which paints and hands back the frame in one job
     /// (ADR 0055 D6). Painting here would run style and layout twice per input.
@@ -586,6 +608,10 @@ impl Backend {
                 let viewport = page.viewport();
                 let scale = page.device_scale();
                 let mut next = InteractivePage::new(html, viewport);
+                // The document's URL is the one the embedder asked for: scripts
+                // read it as `location.href`, and a relative `src` resolves
+                // against it (a media snapshot carries that resolved URL).
+                next.set_page_url(url.to_string());
                 // The new document is a new page object, so the registry is
                 // installed again; it is the browser's store, not a copy.
                 swiftforge_page::service_worker::set_store(&next, service_workers.clone());
