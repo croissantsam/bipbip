@@ -99,10 +99,19 @@ none`). The page's own `fetch()` keeps its in-process interception, which is
 the one path the broker never sees. Test:
 `swiftforge-renderer/tests/service_worker_subresource.rs::a_subresource_is_answered_by_the_worker_with_the_network_off`.
 
-**Cache Storage is shared, and scripts can be imported (2026-12-11).** One
-`StorageManager` per process, keyed by origin, serves the page and the worker
-alike, so a page can pre-cache its shell and its worker answers from it
-(`swiftforge-webapi/tests/service_worker_script.rs::the_page_and_the_worker_share_one_cache`).
+**Cache Storage is the browser's, and scripts can be imported (2026-12-11).**
+One `StorageManager` in the browser
+(`swiftforge_browser::cache_storage::CacheStore`) serves the page and the worker
+that answers for it, wherever they run: a renderer page asks over its pipe
+(`Message::CacheRequest`/`CacheAnswer`), and a worker host asks over the host
+protocol (`HostEvent::Cache`/`HostCommand::CacheAnswer`), which the host forwards
+while the realm waits. The store used to be a process-global, which only held
+while the worker ran in the page's process. Tests:
+`swiftforge-webapi/tests/service_worker_script.rs::the_page_and_the_worker_share_one_cache`
+(one process) and
+`swiftforge-ffi/tests/service_worker_cache.rs::the_page_and_the_host_worker_share_one_cache`
+(the page writes, the worker in its host process reads that entry, and the page
+reads the entry the worker wrote).
 `importScripts` loads a helper into the worker's own realm under the document's
 policy (`…::an_imported_script_runs_in_the_worker_scope`).
 

@@ -2131,10 +2131,15 @@ dependencies = [
  "mimalloc",
  "swiftforge-dom",
  "swiftforge-html",
+ "swiftforge-js-bigint",
  "swiftforge-js-regex",
  "swiftforge-js-syntax",
  "tracing",
 ]
+
+[[package]]
+name = "swiftforge-js-bigint"
+version = "0.1.0"
 
 [[package]]
 name = "swiftforge-js-regex"

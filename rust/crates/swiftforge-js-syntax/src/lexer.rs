@@ -7,6 +7,9 @@ use crate::error::{syntax, Result};
 pub enum TokenKind {
     // Literals
     Number(f64),
+    /// A BigInt literal: its digits and radix prefix, without the `n` suffix
+    /// (`123`, `0x1f`, `0b101`). The value is built at run time.
+    BigInt(String),
     String(String),
     Template(String),
     Regex(String, String),
@@ -233,10 +236,27 @@ impl<'a> Lexer<'a> {
                 self.bump(); // '0'
                 self.bump(); // prefix char
                 let digits_start = self.pos;
-                while matches!(self.peek(), Some(c) if c.is_digit(radix)) {
-                    self.bump();
+                while matches!(self.peek(), Some(c) if c.is_alphanumeric()) {
+                    let c = self.peek().unwrap_or('0');
+                    // A digit of the radix, or the `n` suffix of a BigInt.
+                    if c.is_digit(radix) || (c == 'n' && self.pos > digits_start) {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                let text: String = self.chars[start..self.pos].iter().collect();
+                if let Some(body) = text.strip_suffix('n') {
+                    let digits = &body[2..];
+                    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+                        return Err(syntax(format!("bad BigInt literal: {text}")));
+                    }
+                    return Ok(TokenKind::BigInt(body.to_string()));
                 }
                 let digits: String = self.chars[digits_start..self.pos].iter().collect();
+                if digits.is_empty() {
+                    return Err(syntax(format!("bad number: {text}")));
+                }
                 let value = u128::from_str_radix(&digits, radix)
                     .map(|v| v as f64)
                     .unwrap_or(f64::NAN);
@@ -255,10 +275,24 @@ impl<'a> Lexer<'a> {
                 self.bump();
             }
         }
+        let mut has_exponent = false;
         if matches!(self.peek(), Some('e') | Some('E')) {
+            has_exponent = true;
             self.bump();
             if matches!(self.peek(), Some('+') | Some('-')) { self.bump(); }
             while matches!(self.peek(), Some(c) if c.is_ascii_digit()) { self.bump(); }
+        }
+        if self.peek() == Some('n') {
+            // `1n` is a BigInt; `1.5n` and `1e3n` are not a literal at all.
+            if has_leading_dot || has_exponent || self.chars[start..self.pos].contains(&'.') {
+                return Err(syntax("a BigInt literal cannot have a fraction or an exponent"));
+            }
+            self.bump();
+            let digits: String = self.chars[start..self.pos - 1].iter().collect();
+            if digits.is_empty() {
+                return Err(syntax("bad BigInt literal"));
+            }
+            return Ok(TokenKind::BigInt(digits));
         }
         let s: String = self.chars[start..self.pos].iter().collect();
         s.parse::<f64>()

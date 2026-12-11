@@ -20,7 +20,8 @@ pub(crate) fn flat_helper(items: &[Value], depth: usize, out: &mut Vec<Value>) {
 /// primitives, and promises by returning the same promise).
 pub(crate) fn structured_clone_value(_it: &mut crate::runtime::Interpreter, v: &Value) -> Value {
     match v {
-        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Symbol(_, _) => v.clone(),
+        // A BigInt is immutable, so a clone shares it.
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::BigInt(_) | Value::String(_) | Value::Symbol(_, _) => v.clone(),
         Value::Object(o) => {
             let o = o.borrow();
             if o.is_array {
@@ -47,7 +48,8 @@ pub(crate) fn structured_clone_value(_it: &mut crate::runtime::Interpreter, v: &
 /// Shallow clone helper for structuredClone (primitives and known types only).
 pub(crate) fn structured_clone_value_dummy(v: &Value) -> Value {
     match v {
-        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Symbol(_, _) => v.clone(),
+        // A BigInt is immutable, so a clone shares it.
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::BigInt(_) | Value::String(_) | Value::Symbol(_, _) => v.clone(),
         Value::Object(o) => {
             let o = o.borrow();
             if o.is_array {

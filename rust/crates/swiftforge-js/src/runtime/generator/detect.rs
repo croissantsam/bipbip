@@ -13,6 +13,7 @@ pub(super) fn expr_has_yield(e: &Expr) -> bool {
         Expr::Yield(_) => true,
         Expr::Function { .. } | Expr::Arrow { .. } => false,
         Expr::Number(_)
+        | Expr::BigInt(_)
         | Expr::String(_)
         | Expr::Bool(_)
         | Expr::Null

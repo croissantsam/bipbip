@@ -25,6 +25,7 @@ impl<'a> Interpreter<'a> {
         self.profile.evals += 1;
         match expr {
             Expr::Number(n) => Ok(Value::Number(*n)),
+            Expr::BigInt(digits) => Ok(crate::runtime::bigint::literal(digits)),
             Expr::String(s) => Ok(Value::string(s.clone())),
             Expr::Bool(b) => Ok(Value::Bool(*b)),
             Expr::Null => Ok(Value::Null),
@@ -384,7 +385,7 @@ impl<'a> Interpreter<'a> {
                     self.add_values(&cur, &rhs)?
                 } else {
                     let (cur, rhs) = operator_operands(bop, &cur, &rhs);
-                    apply_binary(bop, &cur, &rhs)
+                    apply_binary(bop, &cur, &rhs)?
                 }
             }
         };

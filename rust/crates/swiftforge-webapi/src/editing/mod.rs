@@ -1,9 +1,11 @@
-//! Text editing: a text control's own selection, a `contenteditable` caret,
-//! and the order an edit makes — `beforeinput`, then the mutation, then `input`.
+//! Text editing: a text control's own selection, a `contenteditable`
+//! selection, an IME composition, and the order an edit makes — `beforeinput`,
+//! then the mutation, then `input`.
 //!
 //! The model is the page's, not the host's: a text control's selection is a
-//! pair of UTF-16 offsets, and a `contenteditable` caret is a text node plus an
-//! offset. Both are per thread, like the `:focus` chain (every page runs on the
+//! pair of UTF-16 offsets, and a `contenteditable` selection is a pair of
+//! carets (a text node plus an offset) — an anchor that stays and a focus that
+//! moves. Both are per thread, like the `:focus` chain (every page runs on the
 //! thread that made it), keyed by document and node.
 //!
 //! No document borrow lives across a dispatch: a listener reads the DOM, so an
@@ -11,9 +13,11 @@
 //! applied, and `input` fires. An edit inserts or deletes text through the DOM
 //! the page already sees, so the next frame paints it with no second document.
 //!
-//! What is absent is written here rather than guessed: there is no IME, no
-//! composition, no spellcheck, no `contenteditable` range selection, and
-//! `execCommand` supports `insertText` only.
+//! What is absent is written here rather than guessed: a text control's
+//! `beforeinput` cannot be cancelled, there is no spellcheck, and
+//! `execCommand` supports `insertText` only. An IME composes in its own module
+//! ([`composition`]); it writes marked text into the DOM as
+//! `insertCompositionText` and ends with `compositionend`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,6 +25,9 @@ use std::collections::HashMap;
 use swiftforge_dom::{Document, NodeId, NodeKind};
 
 use crate::dom::SharedDom;
+
+mod composition;
+pub use composition::compose;
 
 /// A saved text-control selection: two UTF-16 offsets and which end moved.
 #[derive(Clone, Copy, Debug)]
@@ -31,18 +38,38 @@ struct Selection {
     direction: u8,
 }
 
-/// A `contenteditable` caret: the text node it sits in and its UTF-16 offset.
+/// A point in a `contenteditable` host: the text node it sits in and its
+/// UTF-16 offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caret {
     pub text: NodeId,
     pub offset: usize,
 }
 
+/// A host's selection: the end that stays (`anchor`) and the end that moves
+/// (`focus`). A collapsed selection holds the same caret twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Editable {
+    anchor: Caret,
+    focus: Caret,
+}
+
+/// One composition (IME) session: the host's absolute text it covers and the
+/// text the input method last wrote there.
+#[derive(Clone, Debug)]
+pub(super) struct Composing {
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
 thread_local! {
     /// Each text control's own selection, by document and node.
     static CONTROL: RefCell<HashMap<(usize, NodeId), Selection>> = RefCell::new(HashMap::new());
-    /// Each `contenteditable` host's caret, by document and host node.
-    static CARETS: RefCell<HashMap<(usize, NodeId), Caret>> = RefCell::new(HashMap::new());
+    /// Each `contenteditable` host's selection, by document and host node.
+    static EDITABLES: RefCell<HashMap<(usize, NodeId), Editable>> = RefCell::new(HashMap::new());
+    /// Each host's open composition, by document and focused node.
+    static COMPOSING: RefCell<HashMap<(usize, NodeId), Composing>> = RefCell::new(HashMap::new());
 }
 
 fn direction_name(direction: u8) -> &'static str {
@@ -90,6 +117,31 @@ fn splice(s: &str, from: usize, to: usize, insert: &str) -> String {
     next.push_str(insert);
     next.push_str(&s[end..]);
     next
+}
+
+/// The offset of the character before `offset`, and of the one after it.
+fn char_before(s: &str, offset: usize) -> usize {
+    let mut units = 0;
+    let mut previous = 0;
+    for ch in s.chars() {
+        if units >= offset {
+            return previous;
+        }
+        previous = units;
+        units += ch.len_utf16();
+    }
+    previous
+}
+
+fn char_after(s: &str, offset: usize) -> usize {
+    let mut units = 0;
+    for ch in s.chars() {
+        units += ch.len_utf16();
+        if units > offset {
+            return units;
+        }
+    }
+    units
 }
 
 /// Whether `node` is a text control: an `<input>` of a text-like type, or a
@@ -240,45 +292,141 @@ pub fn value_replaced(doc_key: usize, node: NodeId, len: usize) {
     });
 }
 
+/// Every text node inside `root`, in document order, with the offset of its
+/// first character in the host's concatenated text.
+///
+/// This is the map an edit reads: a range is two absolute offsets, and a caret
+/// is turned back into a node and an offset from the same list.
+pub fn text_runs(d: &Document, root: NodeId) -> Vec<(NodeId, usize, usize)> {
+    let mut runs = Vec::new();
+    let mut base = 0;
+    for id in d.descendants(root) {
+        if d.node(id).kind() == NodeKind::Text {
+            let len = utf16_len(d.node(id).text().unwrap_or(""));
+            runs.push((id, base, len));
+            base += len;
+        }
+    }
+    runs
+}
+
+/// The UTF-16 length of everything an editable host holds.
+pub fn host_length(d: &Document, root: NodeId) -> usize {
+    text_runs(d, root)
+        .last()
+        .map(|(_, base, len)| base + len)
+        .unwrap_or(0)
+}
+
+/// The host's text: every text node, in order, concatenated.
+pub fn host_text(d: &Document, root: NodeId) -> String {
+    let mut out = String::new();
+    for (text, _, _) in text_runs(d, root) {
+        out.push_str(d.node(text).text().unwrap_or(""));
+    }
+    out
+}
+
+/// The absolute offset of `caret` in the host's text.
+pub fn absolute(d: &Document, root: NodeId, caret: Caret) -> Option<usize> {
+    text_runs(d, root)
+        .into_iter()
+        .find(|(text, _, _)| *text == caret.text)
+        .map(|(_, base, len)| base + caret.offset.min(len))
+}
+
+/// The caret at absolute offset `at`, in the text node that holds it.
+pub fn caret_at(d: &Document, root: NodeId, at: usize) -> Option<Caret> {
+    let runs = text_runs(d, root);
+    for (text, base, len) in &runs {
+        if at <= base + len {
+            return Some(Caret {
+                text: *text,
+                offset: at.saturating_sub(*base).min(*len),
+            });
+        }
+    }
+    runs.last().map(|(text, base, len)| Caret {
+        text: *text,
+        offset: at.saturating_sub(*base).min(*len),
+    })
+}
+
+/// A saved caret, while its text node still belongs to the host.
+fn valid_caret(d: &Document, root: NodeId, caret: Caret) -> Option<Caret> {
+    if (caret.text.0 as usize) >= d.node_count() || d.node(caret.text).kind() != NodeKind::Text {
+        return None;
+    }
+    if !d.descendants(root).contains(&caret.text) {
+        return None;
+    }
+    let len = utf16_len(d.node(caret.text).text().unwrap_or(""));
+    Some(Caret {
+        offset: caret.offset.min(len),
+        ..caret
+    })
+}
+
+/// The end of the host's last text node: where a host nobody clicked writes.
+fn end_caret(d: &Document, root: NodeId) -> Option<Caret> {
+    text_runs(d, root)
+        .last()
+        .map(|(text, _, len)| Caret {
+            text: *text,
+            offset: *len,
+        })
+}
+
 /// Place a `contenteditable` caret at a text node and offset.
 pub fn place_caret(doc_key: usize, root: NodeId, text: NodeId, offset: usize) {
-    CARETS.with(|slot| {
+    let caret = Caret { text, offset };
+    place_selection(doc_key, root, caret, caret);
+}
+
+/// Place a `contenteditable` selection: the anchor stays, the focus moves.
+pub fn place_selection(doc_key: usize, root: NodeId, anchor: Caret, focus: Caret) {
+    EDITABLES.with(|slot| {
         slot.borrow_mut()
-            .insert((doc_key, root), Caret { text, offset });
+            .insert((doc_key, root), Editable { anchor, focus });
     });
 }
 
-/// Forget a `contenteditable` caret (a fresh document or host).
+/// Forget a `contenteditable` selection (a fresh document or host).
 pub fn clear_caret(doc_key: usize, root: NodeId) {
-    CARETS.with(|slot| {
+    EDITABLES.with(|slot| {
+        slot.borrow_mut().remove(&(doc_key, root));
+    });
+    COMPOSING.with(|slot| {
         slot.borrow_mut().remove(&(doc_key, root));
     });
 }
 
-/// The caret an edit reads: the saved one while its text node still belongs to
-/// the host, else the end of the host's last text node.
-pub fn caret_in(d: &Document, doc_key: usize, root: NodeId) -> Option<Caret> {
-    let saved = CARETS.with(|slot| slot.borrow().get(&(doc_key, root)).copied());
-    if let Some(caret) = saved {
-        if (caret.text.0 as usize) < d.node_count()
-            && d.node(caret.text).kind() == NodeKind::Text
-        {
-            let len = utf16_len(d.node(caret.text).text().unwrap_or(""));
-            return Some(Caret {
-                offset: caret.offset.min(len),
-                ..caret
-            });
+/// The selection an edit reads: the saved one while its text nodes still belong
+/// to the host, else a caret at the end of the host's last text node.
+pub fn selection_in(d: &Document, doc_key: usize, root: NodeId) -> Option<(Caret, Caret)> {
+    let saved = EDITABLES.with(|slot| slot.borrow().get(&(doc_key, root)).copied());
+    if let Some(sel) = saved {
+        if let (Some(anchor), Some(focus)) = (
+            valid_caret(d, root, sel.anchor),
+            valid_caret(d, root, sel.focus),
+        ) {
+            return Some((anchor, focus));
         }
     }
-    let texts: Vec<NodeId> = d
-        .descendants(root)
-        .into_iter()
-        .filter(|&id| d.node(id).kind() == NodeKind::Text)
-        .collect();
-    texts.last().map(|&text| Caret {
-        text,
-        offset: utf16_len(d.node(text).text().unwrap_or("")),
-    })
+    let end = end_caret(d, root)?;
+    Some((end, end))
+}
+
+/// The focus end of a host's selection: where a typed character goes.
+pub fn caret_in(d: &Document, doc_key: usize, root: NodeId) -> Option<Caret> {
+    selection_in(d, doc_key, root).map(|(_, focus)| focus)
+}
+
+/// A composition session's state for `node`, and the map it lives in.
+pub(super) fn composing_map<R>(
+    f: impl FnOnce(&mut HashMap<(usize, NodeId), Composing>) -> R,
+) -> R {
+    COMPOSING.with(|slot| f(&mut slot.borrow_mut()))
 }
 
 /// What one key asks for, decided before any event fires so the document is
@@ -293,14 +441,18 @@ enum KeyPlan {
     },
     /// Move a text control's caret; no edit, so no edit event.
     ControlCaret { to: usize },
-    /// Replace a text node's range inside a `contenteditable` host. `text` is
-    /// `None` when an empty host has no text node yet.
+    /// Replace the host's range between two carets with `data`. A `None` caret
+    /// means an empty host, which has no text node yet.
     EditableEdit {
         input_type: &'static str,
         data: String,
-        text: Option<NodeId>,
-        from: usize,
-        to: usize,
+        start: Option<Caret>,
+        end: Option<Caret>,
+    },
+    /// Move the host's selection; no edit, so no edit event.
+    EditableCaret {
+        anchor: Option<Caret>,
+        focus: Option<Caret>,
     },
     /// The element took the key and changes nothing.
     Consumed,
@@ -351,12 +503,12 @@ fn control_plan(d: &Document, doc_key: usize, node: NodeId, key: &str) -> Option
                 if start == 0 {
                     return Some(KeyPlan::Consumed);
                 }
-                (start - 1, start, "deleteContentBackward")
+                (char_before(&value, start), start, "deleteContentBackward")
             } else {
                 if end >= len {
                     return Some(KeyPlan::Consumed);
                 }
-                (end, end + 1, "deleteContentForward")
+                (end, char_after(&value, end), "deleteContentForward")
             };
             KeyPlan::ControlEdit {
                 input_type,
@@ -375,10 +527,10 @@ fn control_plan(d: &Document, doc_key: usize, node: NodeId, key: &str) -> Option
         // and submits the form, which needs the document, not this module.
         "Enter" => return None,
         "ArrowLeft" => KeyPlan::ControlCaret {
-            to: if start != end { start } else { start.saturating_sub(1) },
+            to: if start != end { start } else { char_before(&value, start) },
         },
         "ArrowRight" => KeyPlan::ControlCaret {
-            to: if start != end { end } else { (start + 1).min(len) },
+            to: if start != end { end } else { char_after(&value, end) },
         },
         "Home" => KeyPlan::ControlCaret { to: 0 },
         "End" => KeyPlan::ControlCaret { to: len },
@@ -393,48 +545,132 @@ fn control_plan(d: &Document, doc_key: usize, node: NodeId, key: &str) -> Option
 }
 
 fn editable_plan(d: &Document, doc_key: usize, root: NodeId, key: &str) -> Option<KeyPlan> {
-    Some(match key {
+    let selection = selection_in(d, doc_key, root);
+    let anchor = selection.map(|(anchor, _)| anchor);
+    let focus = selection.map(|(_, focus)| focus);
+    let anchor_at = anchor.and_then(|caret| absolute(d, root, caret));
+    let focus_at = focus.and_then(|caret| absolute(d, root, caret));
+    let (a, f) = (
+        anchor_at.unwrap_or_else(|| host_length(d, root)),
+        focus_at.unwrap_or_else(|| host_length(d, root)),
+    );
+    let (start, end) = (a.min(f), a.max(f));
+    let text = host_text(d, root);
+    let extend = key.strip_prefix("Shift+");
+    let base = extend.unwrap_or(key);
+    if let Some(base) = extend {
+        let target = match base {
+            "ArrowLeft" => Some(char_before(&text, f)),
+            "ArrowRight" => Some(char_after(&text, f)),
+            "Home" => Some(0),
+            "End" => Some(utf16_len(&text)),
+            _ => None,
+        };
+        return target.map(|to| KeyPlan::EditableCaret {
+            anchor,
+            focus: caret_at(d, root, to),
+        });
+    }
+    Some(match base {
         "Backspace" | "Delete" => {
-            let Some(caret) = caret_in(d, doc_key, root) else {
-                return Some(KeyPlan::Consumed);
-            };
-            let (from, to, input_type) = if key == "Backspace" {
-                if caret.offset == 0 {
+            let (from, to, input_type) = if start != end {
+                (
+                    start,
+                    end,
+                    if base == "Backspace" {
+                        "deleteContentBackward"
+                    } else {
+                        "deleteContentForward"
+                    },
+                )
+            } else if base == "Backspace" {
+                if f == 0 {
                     return Some(KeyPlan::Consumed);
                 }
-                (caret.offset - 1, caret.offset, "deleteContentBackward")
+                (char_before(&text, f), f, "deleteContentBackward")
             } else {
-                (caret.offset, caret.offset + 1, "deleteContentForward")
+                if f >= utf16_len(&text) {
+                    return Some(KeyPlan::Consumed);
+                }
+                (f, char_after(&text, f), "deleteContentForward")
             };
             KeyPlan::EditableEdit {
                 input_type,
                 data: String::new(),
-                text: Some(caret.text),
-                from,
-                to,
+                start: caret_at(d, root, from),
+                end: caret_at(d, root, to),
             }
         }
-        key if printable(key) => {
-            let caret = caret_in(d, doc_key, root);
-            KeyPlan::EditableEdit {
-                input_type: "insertText",
-                data: key.to_string(),
-                text: caret.map(|c| c.text),
-                from: caret.map(|c| c.offset).unwrap_or(0),
-                to: caret.map(|c| c.offset).unwrap_or(0),
+        "ArrowLeft" => {
+            let to = if start != end { start } else { char_before(&text, f) };
+            let caret = caret_at(d, root, to);
+            KeyPlan::EditableCaret {
+                anchor: caret,
+                focus: caret,
             }
         }
+        "ArrowRight" => {
+            let to = if start != end { end } else { char_after(&text, f) };
+            let caret = caret_at(d, root, to);
+            KeyPlan::EditableCaret {
+                anchor: caret,
+                focus: caret,
+            }
+        }
+        "Home" | "End" => {
+            let to = if base == "Home" { 0 } else { utf16_len(&text) };
+            let caret = caret_at(d, root, to);
+            KeyPlan::EditableCaret {
+                anchor: caret,
+                focus: caret,
+            }
+        }
+        key if printable(key) => KeyPlan::EditableEdit {
+            input_type: "insertText",
+            data: key.to_string(),
+            start: caret_at(d, root, start),
+            end: caret_at(d, root, end),
+        },
         _ => return None,
     })
 }
 
+/// Replace the host's text between two absolute offsets, inserting `data`
+/// once. Answers the absolute offset just past the inserted text.
+fn replace_range(d: &mut Document, root: NodeId, from: usize, to: usize, data: &str) -> usize {
+    let (from, to) = (from.min(to), to.max(from));
+    let runs = text_runs(d, root);
+    if runs.is_empty() {
+        let text = d.create_text(data);
+        d.append(root, text);
+        return utf16_len(data);
+    }
+    let mut inserted = false;
+    for (node, base, len) in runs {
+        let end = base + len;
+        let lo = from.saturating_sub(base).min(len);
+        let hi = to.saturating_sub(base).min(len);
+        let insert_here = !inserted && from >= base && from <= end;
+        if lo == hi && !insert_here {
+            continue;
+        }
+        let current = d.node(node).text().unwrap_or("").to_string();
+        let next = splice(&current, lo, hi, if insert_here { data } else { "" });
+        if insert_here {
+            inserted = true;
+        }
+        d.node_mut(node).set_text(next);
+    }
+    from + utf16_len(data)
+}
+
 /// Apply a planned edit and leave the caret after the change.
 fn apply_plan(dom: &SharedDom, doc_key: usize, node: NodeId, plan: &KeyPlan) {
-    let mut d = dom.borrow_mut();
     match plan {
         KeyPlan::ControlEdit {
             data, from, to, ..
         } => {
+            let mut d = dom.borrow_mut();
             let value = control_value(&d, node);
             let next = splice(&value, *from, *to, data);
             set_control_value(&mut d, node, &next);
@@ -442,36 +678,38 @@ fn apply_plan(dom: &SharedDom, doc_key: usize, node: NodeId, plan: &KeyPlan) {
             set_caret(doc_key, node, caret, utf16_len(&next));
         }
         KeyPlan::ControlCaret { to } => {
+            let d = dom.borrow();
             let len = utf16_len(&control_value(&d, node));
             set_caret(doc_key, node, *to, len);
         }
         KeyPlan::EditableEdit {
-            data, text, from, ..
+            data, start, end, ..
         } => {
-            let text = match text {
-                Some(text) => *text,
-                None => {
-                    let created = d.create_text("");
-                    d.append(node, created);
-                    created
-                }
-            };
-            let current = d.node(text).text().unwrap_or("").to_string();
-            let next = splice(&current, *from, *from, data);
-            d.node_mut(text).set_text(next);
-            place_caret(doc_key, node, text, from + utf16_len(data));
+            let mut d = dom.borrow_mut();
+            let total = host_length(&d, node);
+            let from = start.and_then(|c| absolute(&d, node, c)).unwrap_or(total);
+            let to = end.and_then(|c| absolute(&d, node, c)).unwrap_or(total);
+            let at = replace_range(&mut d, node, from.min(to), from.max(to), data);
+            if let Some(caret) = caret_at(&d, node, at) {
+                place_caret(doc_key, node, caret.text, caret.offset);
+            }
+        }
+        KeyPlan::EditableCaret { anchor, focus } => {
+            if let (Some(anchor), Some(focus)) = (anchor, focus) {
+                place_selection(doc_key, node, *anchor, *focus);
+            }
         }
         KeyPlan::Consumed => {}
     }
 }
 
-fn fire(
+/// Fire one event with the fields an edit listener reads.
+pub(super) fn fire_fields(
     dispatch: &mut dyn FnMut(&str, &[(&str, &str)]),
     event: &str,
-    input_type: &str,
-    data: &str,
+    fields: &[(&str, &str)],
 ) {
-    dispatch(event, &[("inputType", input_type), ("data", data)]);
+    dispatch(event, fields);
 }
 
 /// Apply one key to the focused control or `contenteditable` host.
@@ -498,18 +736,26 @@ pub fn apply_key(
         return false;
     };
     if let Some((input_type, data)) = plan.edit_event() {
-        fire(dispatch, "beforeinput", input_type, data);
+        fire_fields(
+            dispatch,
+            "beforeinput",
+            &[("inputType", input_type), ("data", data), ("isComposing", "false")],
+        );
     }
     apply_plan(dom, doc_key, node, &plan);
     if let Some((input_type, data)) = plan.edit_event() {
-        fire(dispatch, "input", input_type, data);
+        fire_fields(
+            dispatch,
+            "input",
+            &[("inputType", input_type), ("data", data), ("isComposing", "false")],
+        );
     }
     true
 }
 
 /// `document.execCommand`: the one command this engine serves is `insertText`,
-/// which inserts at a `contenteditable` caret. Everything else answers `false`
-/// rather than doing something else under the name.
+/// which replaces the `contenteditable` selection. Everything else answers
+/// `false` rather than doing something else under the name.
 pub fn exec_command(
     dom: &SharedDom,
     doc_key: usize,
@@ -526,17 +772,24 @@ pub fn exec_command(
         let Some(root) = editable_root(&d, node) else {
             return false;
         };
-        let caret = caret_in(&d, doc_key, root);
+        let selection = selection_in(&d, doc_key, root);
         KeyPlan::EditableEdit {
             input_type: "insertText",
             data: value.to_string(),
-            text: caret.map(|c| c.text),
-            from: caret.map(|c| c.offset).unwrap_or(0),
-            to: caret.map(|c| c.offset).unwrap_or(0),
+            start: selection.map(|(anchor, _)| anchor),
+            end: selection.map(|(_, focus)| focus),
         }
     };
-    fire(dispatch, "beforeinput", "insertText", value);
+    fire_fields(
+        dispatch,
+        "beforeinput",
+        &[("inputType", "insertText"), ("data", value), ("isComposing", "false")],
+    );
     apply_plan(dom, doc_key, node, &plan);
-    fire(dispatch, "input", "insertText", value);
+    fire_fields(
+        dispatch,
+        "input",
+        &[("inputType", "insertText"), ("data", value), ("isComposing", "false")],
+    );
     true
 }

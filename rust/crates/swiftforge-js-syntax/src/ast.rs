@@ -128,6 +128,10 @@ pub enum ExportKind {
 #[derive(Debug, Clone)]
 pub enum Expr {
     Number(f64),
+    /// A BigInt literal, as its digits with any radix prefix and no `n`
+    /// suffix (`123`, `0x1f`). The run time builds the value, so the front end
+    /// keeps no integer of its own.
+    BigInt(String),
     String(String),
     Bool(bool),
     Null,

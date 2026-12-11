@@ -492,6 +492,37 @@ pub extern "C" fn sf_page_key(page: *mut SFPage, utf8_key: *const c_char) -> boo
     consumed
 }
 
+/// Write one IME composition update into the focused text control or
+/// `contenteditable` host: `utf8_text` replaces the marked text the input
+/// method wrote before, and `commit` ends the composition with
+/// `compositionend`. Returns whether an editable element took it.
+#[no_mangle]
+pub extern "C" fn sf_page_composition(
+    page: *mut SFPage,
+    utf8_text: *const c_char,
+    commit: bool,
+) -> bool {
+    if page.is_null() || utf8_text.is_null() {
+        return false;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_composition");
+        return false;
+    }
+    let text = match unsafe { CStr::from_ptr(utf8_text) }.to_str() {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let page = unsafe { &mut *page };
+    let taken = page
+        .backend
+        .as_mut()
+        .map_or(false, |backend| backend.compose(text, commit));
+    // A composition handler that asks for a device must reach the shell now.
+    page.pump_permission_prompts();
+    taken
+}
+
 /// Scroll the isolated cross-site frame under a viewport point by `dy` CSS
 /// pixels (a wheel event), clamped to that frame's own content — the box is its
 /// viewport. Returns whether a frame took the scroll; when it returns false the

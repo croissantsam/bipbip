@@ -1,15 +1,16 @@
-//! Editing geometry and the Tab order: where the caret sits, the band a
+//! Editing geometry and the Tab order: where the caret sits, the bands a
 //! selection paints, and which element Tab reaches next.
 //!
 //! The edit model itself is `swiftforge_webapi::editing` (a control's UTF-16
-//! selection, a `contenteditable` caret). This module only reads that state and
-//! turns it into a place on the page: the advance of the text before the caret,
-//! measured with the same shaper that laid the line out, so a caret lands
-//! between two glyphs and nowhere else.
+//! selection, a `contenteditable` anchor and focus). This module only reads
+//! that state and turns it into places on the page: the advance of the text
+//! before the caret, measured with the same shaper that laid the line out, so a
+//! caret lands between two glyphs and nowhere else.
 
 use swiftforge_display::{DisplayItem, DisplayList, Paint, Rect};
 use swiftforge_dom::{Document, NodeId, NodeKind};
 use swiftforge_layout::LayoutBox;
+use swiftforge_webapi::editing;
 
 use super::*;
 
@@ -49,10 +50,7 @@ impl InteractivePage {
             Some("input") => !attr("type").is_some_and(|ty| ty == "hidden"),
             Some("textarea") | Some("select") | Some("button") => true,
             Some("a") => attr("href").is_some(),
-            _ => {
-                attr("tabindex").is_some()
-                    || swiftforge_webapi::editing::editable_root(d, node).is_some()
-            }
+            _ => attr("tabindex").is_some() || editing::editable_root(d, node).is_some(),
         }
     }
 
@@ -87,14 +85,18 @@ impl InteractivePage {
     /// Place the caret where a click lands, in a text control or a
     /// `contenteditable` host. A point outside the element's text leaves the
     /// caret where it was.
+    ///
+    /// A host can hold several text nodes; the click picks the box it fell in
+    /// and the offset is read in that box's own text, so a second paragraph
+    /// takes the caret instead of the host's first one.
     pub(super) fn place_caret_at(&mut self, node: NodeId, x: f32, y: f32) {
         let document_y = y + self.scroll_y;
         let Some(root) = self.painted_layout.as_ref().or(self.layout.as_ref()) else {
             return;
         };
         let d = self.dom.borrow();
-        if swiftforge_webapi::editing::is_text_control(&d, node) {
-            let value = swiftforge_webapi::editing::control_value(&d, node);
+        if editing::is_text_control(&d, node) {
+            let value = editing::control_value(&d, node);
             let Some(b) = find_node_box(root, node) else {
                 return;
             };
@@ -106,28 +108,47 @@ impl InteractivePage {
                 b.word_spacing,
                 x - b.rect.x,
             );
-            let len = swiftforge_webapi::editing::utf16_len(&value);
-            swiftforge_webapi::editing::set_caret(0, node, offset, len);
+            let len = editing::utf16_len(&value);
+            editing::set_caret(0, node, offset, len);
             return;
         }
-        if let Some(editable) = swiftforge_webapi::editing::editable_root(&d, node) {
-            if let Some(b) = text_box_under(root, editable, x, document_y) {
-                let text = b.text.clone();
-                let offset = swiftforge_layout::offset_in_run(
-                    &b.font,
-                    b.font_size,
-                    &text,
-                    b.letter_spacing,
-                    b.word_spacing,
-                    x - b.rect.x,
-                );
-                // A text run's box carries node 0, so the caret names the text
-                // node the run was laid out from.
-                if let Some(node) = first_text_node(&d, editable) {
-                    swiftforge_webapi::editing::place_caret(0, editable, node, offset);
-                }
-            }
+        let Some(host) = editing::editable_root(&d, node) else {
+            return;
+        };
+        let Some(host_box) = find_node_box(root, host) else {
+            return;
+        };
+        let boxes = text_boxes_with_base(host_box);
+        let Some(index) = boxes.iter().position(|(b, _)| covers(b, x, document_y)) else {
+            return;
+        };
+        let (b, base) = boxes[index];
+        let offset = swiftforge_layout::offset_in_run(
+            &b.font,
+            b.font_size,
+            &b.text,
+            b.letter_spacing,
+            b.word_spacing,
+            x - b.rect.x,
+        );
+        if let Some(caret) = editing::caret_at(&d, host, base + offset) {
+            editing::place_caret(0, host, caret.text, caret.offset);
         }
+    }
+
+    /// Write one IME composition update into the focused control or
+    /// `contenteditable` host: `text` replaces the text the input method wrote
+    /// before, and `commit` ends the composition. Answers whether the element
+    /// took it.
+    pub fn compose(&mut self, text: &str, commit: bool) -> bool {
+        let Some(node) = self.focus else {
+            return false;
+        };
+        let dom = self.dom.clone();
+        let mut dispatch = |event: &str, fields: &[(&str, &str)]| {
+            self.dispatch_with(node.0, event, fields);
+        };
+        editing::compose(&dom, 0, node, text, commit, &mut dispatch)
     }
 
     /// Paint the caret, the selected range and the keyboard focus ring on top of
@@ -143,10 +164,10 @@ impl InteractivePage {
             return;
         };
         let d = self.dom.borrow();
-        let (selection, caret) = self.editing_rects(&d, root, focus);
+        let (bands, caret) = self.editing_rects(&d, root, focus);
         // A selected range paints behind the element's text; the caret and the
         // ring paint above everything the box drew.
-        if let Some(rect) = selection {
+        for rect in bands {
             let at = list
                 .items
                 .iter()
@@ -191,39 +212,51 @@ impl InteractivePage {
         }
     }
 
-    /// The rects the caret and the selected range occupy, in the list's own
-    /// coordinates. `None` when the element paints no text.
+    /// The rects a selection paints (one band per text box it covers) and where
+    /// the caret sits, in the list's own coordinates.
     fn editing_rects(
         &self,
         d: &Document,
         root: &LayoutBox,
         focus: NodeId,
-    ) -> (Option<Rect>, Option<Rect>) {
-        if swiftforge_webapi::editing::is_text_control(d, focus) {
-            let value = swiftforge_webapi::editing::control_value(d, focus);
-            let len = swiftforge_webapi::editing::utf16_len(&value);
-            let (start, end, _) = swiftforge_webapi::editing::control_selection(0, focus, len);
+    ) -> (Vec<Rect>, Option<Rect>) {
+        if editing::is_text_control(d, focus) {
+            let value = editing::control_value(d, focus);
+            let len = editing::utf16_len(&value);
+            let (start, end, _) = editing::control_selection(0, focus, len);
             let Some(b) = find_node_box(root, focus) else {
-                return (None, None);
+                return (Vec::new(), None);
             };
-            return self.range_rects(b, &value, start, end);
+            let (selection, caret) = self.range_rects(b, &value, start, end);
+            return (selection.into_iter().collect(), caret);
         }
-        let Some(editable) = swiftforge_webapi::editing::editable_root(d, focus) else {
-            return (None, None);
+        let Some(host) = editing::editable_root(d, focus) else {
+            return (Vec::new(), None);
         };
-        let Some(caret) = swiftforge_webapi::editing::caret_in(d, 0, editable) else {
-            return (None, None);
+        let Some(host_box) = find_node_box(root, host) else {
+            return (Vec::new(), None);
         };
-        // A text run's layout box carries node 0, not the text node it came
-        // from, so the caret's box is the host's own text box.
-        let Some(host) = find_node_box(root, editable) else {
-            return (None, None);
+        let Some((anchor, focus)) = editing::selection_in(d, 0, host) else {
+            return (Vec::new(), None);
         };
-        let Some(b) = find_node_box(root, caret.text).or_else(|| first_text_box(host)) else {
-            return (None, None);
-        };
-        let text = b.text.clone();
-        self.range_rects(b, &text, caret.offset, caret.offset)
+        let end = editing::absolute(d, host, focus).unwrap_or(0);
+        let start = editing::absolute(d, host, anchor).unwrap_or(end);
+        let (start, end) = (start.min(end), start.max(end));
+        let boxes = text_boxes_with_base(host_box);
+        let caret = caret_rect(&boxes, end);
+        if start == end {
+            return (Vec::new(), caret);
+        }
+        let mut bands = Vec::new();
+        for (b, base) in &boxes {
+            let len = editing::utf16_len(&b.text);
+            let lo = start.saturating_sub(*base).min(len);
+            let hi = end.saturating_sub(*base).min(len);
+            if hi > lo {
+                bands.push(band_rect(b, lo, hi));
+            }
+        }
+        (bands, caret)
     }
 
     /// The caret rect at `end`, and the band between `start` and `end`, for the
@@ -235,35 +268,128 @@ impl InteractivePage {
         start: usize,
         end: usize,
     ) -> (Option<Rect>, Option<Rect>) {
-        let line = b.lines.first();
-        let line_y = b.rect.y + line.map(|l| l.y).unwrap_or(0.0);
-        let line_h = line.map(|l| l.height).unwrap_or(b.font_size * 1.2);
-        let height = (line_h - 4.0).max(b.font_size * 0.8).max(8.0);
-        let top = line_y + ((line_h - height) / 2.0).max(0.0);
-        let x_at = |offset: usize| {
-            b.rect.x
-                + swiftforge_layout::measure_run(
-                    &b.font,
-                    b.font_size,
-                    prefix(text, offset),
-                    b.letter_spacing,
-                    b.word_spacing,
-                )
-        };
-        let caret = Rect {
-            x: x_at(end),
-            y: top,
-            width: CARET_WIDTH,
-            height,
-        };
-        let selection = (start != end).then(|| Rect {
-            x: x_at(start),
-            y: top,
-            width: (x_at(end) - x_at(start)).max(0.0),
-            height,
-        });
-        (selection, Some(caret))
+        let caret = Some(caret_rect_in(b, text, end));
+        let selection = (start != end).then(|| band_rect_in(b, text, start, end));
+        (selection, caret)
     }
+}
+
+/// The text boxes inside `b`'s subtree, in order, with the offset of each box's
+/// first character in the subtree's text.
+fn text_boxes_with_base(b: &LayoutBox) -> Vec<(&LayoutBox, usize)> {
+    let mut out = Vec::new();
+    let mut base = 0;
+    fn walk<'a>(b: &'a LayoutBox, out: &mut Vec<(&'a LayoutBox, usize)>, base: &mut usize) {
+        if b.kind == swiftforge_layout::BoxKind::Text {
+            out.push((b, *base));
+            *base += editing::utf16_len(&b.text);
+            return;
+        }
+        for child in &b.children {
+            walk(child, out, base);
+        }
+    }
+    walk(b, &mut out, &mut base);
+    out
+}
+
+/// Whether a viewport point is inside a text box.
+fn covers(b: &LayoutBox, x: f32, y: f32) -> bool {
+    let r = b.border_rect();
+    x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height
+}
+
+/// The vertical band the first line of `b` occupies: its top and height.
+fn line_band(b: &LayoutBox) -> (f32, f32) {
+    let line = b.lines.first();
+    let line_y = b.rect.y + line.map(|l| l.y).unwrap_or(0.0);
+    let line_h = line.map(|l| l.height).unwrap_or(b.font_size * 1.2);
+    let height = (line_h - 4.0).max(b.font_size * 0.8).max(8.0);
+    (line_y + ((line_h - height) / 2.0).max(0.0), height)
+}
+
+/// The x of UTF-16 offset `offset` in `b`'s laid-out text.
+fn x_at(b: &LayoutBox, offset: usize) -> f32 {
+    b.rect.x
+        + swiftforge_layout::measure_run(
+            &b.font,
+            b.font_size,
+            prefix(&b.text, offset),
+            b.letter_spacing,
+            b.word_spacing,
+        )
+}
+
+/// The caret rect at `offset` in the text `text` laid out in `b`.
+fn caret_rect_in(b: &LayoutBox, text: &str, offset: usize) -> Rect {
+    let (top, height) = line_band(b);
+    let x = b.rect.x
+        + swiftforge_layout::measure_run(
+            &b.font,
+            b.font_size,
+            prefix(text, offset),
+            b.letter_spacing,
+            b.word_spacing,
+        );
+    Rect {
+        x,
+        y: top,
+        width: CARET_WIDTH,
+        height,
+    }
+}
+
+/// The band `[from, to)` of `b`'s own text paints.
+fn band_rect(b: &LayoutBox, from: usize, to: usize) -> Rect {
+    let (top, height) = line_band(b);
+    let x = x_at(b, from);
+    Rect {
+        x,
+        y: top,
+        width: (x_at(b, to) - x).max(0.0),
+        height,
+    }
+}
+
+/// The band `[from, to)` of the text `text` laid out in `b` paints.
+fn band_rect_in(b: &LayoutBox, text: &str, from: usize, to: usize) -> Rect {
+    let (top, height) = line_band(b);
+    let x = b.rect.x
+        + swiftforge_layout::measure_run(
+            &b.font,
+            b.font_size,
+            prefix(text, from),
+            b.letter_spacing,
+            b.word_spacing,
+        );
+    let right = b.rect.x
+        + swiftforge_layout::measure_run(
+            &b.font,
+            b.font_size,
+            prefix(text, to),
+            b.letter_spacing,
+            b.word_spacing,
+        );
+    Rect {
+        x,
+        y: top,
+        width: (right - x).max(0.0),
+        height,
+    }
+}
+
+/// The caret rect at the host's absolute offset `at`, in the text box that
+/// holds it.
+fn caret_rect(boxes: &[(&LayoutBox, usize)], at: usize) -> Option<Rect> {
+    for (b, base) in boxes {
+        let len = editing::utf16_len(&b.text);
+        if at <= base + len {
+            return Some(caret_rect_in(b, &b.text, at.saturating_sub(*base)));
+        }
+    }
+    boxes
+        .last()
+        .map(|(b, _)| caret_rect_in(b, &b.text, editing::utf16_len(&b.text)))
 }
 
 /// The part of `text` before UTF-16 offset `offset`.
@@ -317,47 +443,6 @@ fn find_node_box<'a>(b: &'a LayoutBox, node: NodeId) -> Option<&'a LayoutBox> {
     }
     for child in &b.children {
         if let Some(found) = find_node_box(child, node) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-/// The text box under a point inside `editable`'s own layout subtree.
-fn text_box_under<'a>(root: &'a LayoutBox, editable: NodeId, x: f32, y: f32) -> Option<&'a LayoutBox> {
-    let host = find_node_box(root, editable)?;
-    fn walk<'a>(b: &'a LayoutBox, x: f32, y: f32) -> Option<&'a LayoutBox> {
-        if b.kind == swiftforge_layout::BoxKind::Text {
-            let r = b.border_rect();
-            if x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height {
-                return Some(b);
-            }
-        }
-        for child in &b.children {
-            if let Some(found) = walk(child, x, y) {
-                return Some(found);
-            }
-        }
-        None
-    }
-    walk(host, x, y)
-}
-
-/// The first text node inside `root`, which is where an edit writes.
-fn first_text_node(d: &Document, root: NodeId) -> Option<NodeId> {
-    d.descendants(root)
-        .into_iter()
-        .find(|&id| d.node(id).kind() == NodeKind::Text)
-}
-
-/// The first text box inside `b`'s subtree: where an editable host's text was
-/// laid out.
-fn first_text_box(b: &LayoutBox) -> Option<&LayoutBox> {
-    if b.kind == swiftforge_layout::BoxKind::Text {
-        return Some(b);
-    }
-    for child in &b.children {
-        if let Some(found) = first_text_box(child) {
             return Some(found);
         }
     }

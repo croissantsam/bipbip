@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use swiftforge_js_bigint::BigInt;
+
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::error::{Error, Result};
 
@@ -53,6 +55,8 @@ pub enum Value {
     Null,
     Bool(bool),
     Number(f64),
+    /// A `BigInt`: an integer of any size, shared so a copy is a refcount bump.
+    BigInt(Rc<BigInt>),
     String(Rc<str>),
     Symbol(u64, Option<Rc<str>>),
     Object(Rc<RefCell<Object>>),
@@ -428,6 +432,7 @@ impl std::fmt::Debug for Value {
             Value::Null => write!(f, "null"),
             Value::Bool(b) => write!(f, "{b}"),
             Value::Number(n) => write!(f, "{n}"),
+            Value::BigInt(b) => write!(f, "{b:?}n"),
             Value::String(s) => write!(f, "{s:?}"),
             Value::Symbol(id, desc) => write!(f, "Symbol({}#{id})", desc.as_deref().unwrap_or("")),
             Value::Object(_) => write!(f, "[object]"),
@@ -471,6 +476,7 @@ impl Value {
             Value::Undefined | Value::Null => false,
             Value::Bool(b) => *b,
             Value::Number(n) => *n != 0.0 && !n.is_nan(),
+            Value::BigInt(b) => !b.is_zero(),
             Value::String(s) => !s.is_empty(),
             _ => true,
         }
@@ -488,6 +494,10 @@ impl Value {
                 }
             }
             Value::Number(n) => *n,
+            // JS makes an implicit conversion of a BigInt a TypeError; the
+            // operator paths raise it (see `runtime::bigint`), and this arm is
+            // the explicit `Number(bigint)` conversion.
+            Value::BigInt(b) => b.to_f64(),
             Value::String(s) => s.trim().parse().unwrap_or(f64::NAN),
             _ => f64::NAN,
         }
@@ -499,6 +509,9 @@ impl Value {
             Value::Null => "null".into(),
             Value::Bool(b) => b.to_string(),
             Value::Number(n) => fmt_number(*n),
+            Value::BigInt(b) => b
+                .to_string_radix(10)
+                .unwrap_or_else(|| String::from("0")),
             Value::String(s) => s.to_string(),
             Value::Symbol(_, desc) => format!("Symbol({})", desc.as_deref().unwrap_or("")),
             Value::Object(o) => {
@@ -537,6 +550,7 @@ impl Value {
             Value::Null => "object",
             Value::Bool(_) => "boolean",
             Value::Number(_) => "number",
+            Value::BigInt(_) => "bigint",
             Value::String(_) => "string",
             Value::Symbol(_, _) => "symbol",
             Value::Function(_) => "function",
@@ -552,6 +566,7 @@ impl Value {
             (Value::Null, Value::Null) => true,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Number(a), Value::Number(b)) => a == b,
+            (Value::BigInt(a), Value::BigInt(b)) => a == b,
             (Value::String(a), Value::String(b)) => a == b,
             (Value::Symbol(a, _), Value::Symbol(b, _)) => a == b,
             (Value::Object(a), Value::Object(b)) => {
@@ -580,6 +595,10 @@ impl Value {
             (Value::Null, Value::Undefined) | (Value::Undefined, Value::Null) => true,
             (Value::Number(_), Value::String(_)) => self.to_number() == other.to_number(),
             (Value::String(_), Value::Number(_)) => self.to_number() == other.to_number(),
+            // A BigInt equals the number with the same value, and no other.
+            (Value::BigInt(_), Value::Number(_)) | (Value::Number(_), Value::BigInt(_)) => {
+                crate::runtime::bigint::bigint_equals_number(self, other)
+            }
             (Value::Bool(_), _) => self.to_number() == other.to_number(),
             (_, Value::Bool(_)) => self.to_number() == other.to_number(),
             _ => false,
@@ -630,8 +649,13 @@ fn shift_count(r: &Value) -> u32 {
     (to_int32(r.to_number()) as u32) & 31
 }
 
-pub fn apply_binary(op: BinaryOp, l: &Value, r: &Value) -> Value {
-    match op {
+pub fn apply_binary(op: BinaryOp, l: &Value, r: &Value) -> Result<Value> {
+    // A BigInt operand follows the BigInt rules for every operator, including
+    // the TypeError a mix with a Number raises (see `runtime::bigint`).
+    if let Some(answer) = crate::runtime::bigint::binary(op, l, r) {
+        return answer;
+    }
+    Ok(match op {
         BinaryOp::Add => {
             if matches!(l, Value::String(_)) || matches!(r, Value::String(_)) {
                 Value::string(format!("{}{}", l.to_string(), r.to_string()))
@@ -661,7 +685,7 @@ pub fn apply_binary(op: BinaryOp, l: &Value, r: &Value) -> Value {
         BinaryOp::UShr => Value::Number(((to_int32(l.to_number()) as u32) >> shift_count(r)) as f64),
         BinaryOp::InstanceOf => Value::Bool(false),
         BinaryOp::In => Value::Bool(has_in(r, &to_property_key(l))),
-    }
+    })
 }
 
 /// `key in target`: an own property, an array element or `length`, or anything
@@ -701,6 +725,9 @@ pub(crate) fn has_in(target: &Value, key: &str) -> bool {
 
 /// Apply a unary operator.
 pub fn apply_unary(op: UnaryOp, v: &Value) -> Result<Value> {
+    if let Some(answer) = crate::runtime::bigint::unary(op, v) {
+        return answer;
+    }
     Ok(match op {
         UnaryOp::Neg => Value::Number(-v.to_number()),
         UnaryOp::Plus => Value::Number(v.to_number()),
@@ -716,6 +743,9 @@ pub fn to_property_key(v: &Value) -> PropertyKey {
     match v {
         Value::String(s) => s.to_string(),
         Value::Number(n) => fmt_number(*n),
+        Value::BigInt(b) => b
+            .to_string_radix(10)
+            .unwrap_or_else(|| String::from("0")),
         Value::Symbol(id, _) => format!("{SYMBOL_KEY_PREFIX}{id}"),
         other => other.to_string(),
     }

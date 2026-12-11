@@ -133,15 +133,21 @@ pub(crate) fn source_pixels(
             return Some((w, h, px));
         }
         // An `<img>`: the host decodes the source, or finds it already decoded.
-        let source = {
+        // A `<video>`: the host answers the picture its playhead is on.
+        let (tag, source) = {
             let doc = nodes.document(doc_key)?;
             let d = doc.borrow();
-            if d.node(node).tag() != Some("img") {
-                return None;
-            }
-            d.node(node).attributes().get("src").map(|s| s.to_string())?
+            let tag = d.node(node).tag().map(|t| t.to_string())?;
+            let source = d.node(node).attributes().get("src").map(|s| s.to_string());
+            (tag, source)
         };
-        return canvases.borrow().decode(&source);
+        if tag == "video" {
+            return nodes.video_pixels(doc_key, node);
+        }
+        if tag != "img" {
+            return None;
+        }
+        return canvases.borrow().decode(&source?);
     }
     read_image_data(src)
 }

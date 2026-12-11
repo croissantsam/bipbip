@@ -134,7 +134,7 @@ impl<'a> Interpreter<'a> {
             || (matches!(op, BinaryOp::EqEq | BinaryOp::NotEq)
                 && matches!((&l, &r), (Value::Object(_), Value::Object(_))));
         if identity {
-            return Ok(apply_binary(op, &l, &r));
+            return apply_binary(op, &l, &r);
         }
         // `==`/`!=` never convert an object when the other side is `null` or
         // `undefined`: the answer is decided without ToPrimitive. Converting
@@ -146,12 +146,12 @@ impl<'a> Interpreter<'a> {
             let object_like =
                 |v: &Value| matches!(v, Value::Object(_) | Value::Function(_) | Value::Promise(_));
             if (nullish(&l) && object_like(&r)) || (nullish(&r) && object_like(&l)) {
-                return Ok(apply_binary(op, &l, &r));
+                return apply_binary(op, &l, &r);
             }
         }
         let l = self.to_number_primitive(&l)?;
         let r = self.to_number_primitive(&r)?;
-        Ok(apply_binary(op, &l, &r))
+        apply_binary(op, &l, &r)
     }
 
     /// `l + r`, with the `ToPrimitive` step JS requires (`'' + date` is the
@@ -159,7 +159,7 @@ impl<'a> Interpreter<'a> {
     pub(crate) fn add_values(&mut self, l: &Value, r: &Value) -> Result<Value> {
         let l = self.to_primitive(l, false)?;
         let r = self.to_primitive(r, false)?;
-        Ok(apply_binary(BinaryOp::Add, &l, &r))
+        apply_binary(BinaryOp::Add, &l, &r)
     }
 
     /// Whether a prototype in `o`'s chain defines `key` (a data member or an

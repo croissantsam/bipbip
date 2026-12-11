@@ -334,6 +334,7 @@ impl Parser {
         let tok = self.advance();
         match tok {
             TokenKind::Number(n) => Ok(Expr::Number(n)),
+            TokenKind::BigInt(digits) => Ok(Expr::BigInt(digits)),
             TokenKind::String(s) => Ok(Expr::String(s)),
             TokenKind::Template(raw) => parse_template(&raw),
             TokenKind::Regex(p, flags) => Ok(Expr::Object(vec![
@@ -581,6 +582,7 @@ impl Parser {
             TokenKind::Identifier(s) => s,
             TokenKind::String(s) => s,
             TokenKind::Number(n) => n.to_string(),
+            TokenKind::BigInt(digits) => digits,
             other => match keyword_name(&other) {
                 Some(s) => s.to_string(),
                 None => {

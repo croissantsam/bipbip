@@ -131,6 +131,11 @@ pub enum QueryKind {
     /// key such as `Backspace`/`Enter`). The value says whether a text control
     /// took it.
     Key { key: String },
+    /// Write one IME composition update into the focused control or
+    /// `contenteditable` host: `text` replaces the marked text written before,
+    /// and `commit` ends the composition with `compositionend`. The value says
+    /// whether an editable element took it.
+    Composition { text: String, commit: bool },
     /// The accessibility tree as JSON, in the shape `swiftforge-page`'s
     /// `AccessibilityTree::to_json` writes, answered as `Text`.
     ///

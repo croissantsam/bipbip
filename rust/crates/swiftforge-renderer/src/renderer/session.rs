@@ -369,6 +369,14 @@ impl Renderer {
                 let repaint = page.dom_signature() != before;
                 (Ok(QueryValue::Bool(consumed)), repaint)
             }
+            QueryKind::Composition { text, commit } => {
+                // Marked text is a document change too: the composition events
+                // and the text they wrote both reach the next frame.
+                let before = page.dom_signature();
+                let taken = page.compose(text, *commit);
+                let repaint = page.dom_signature() != before;
+                (Ok(QueryValue::Bool(taken)), repaint)
+            }
             QueryKind::SetScroll(y) => {
                 // `scroll_to` re-rasterizes from the cached display list
                 // (~1.5 ms); the serve loop only has to ship the pixels.

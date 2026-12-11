@@ -874,3 +874,28 @@ Reste de la liste « média absent » : MSE, EME/DRM, WebM/Matroska, PiP,
 `captureStream`, `requestVideoFrameCallback`, `WebCodecs`, `drawImage(video)`,
 et le décodage hors macOS. Ce sont des projets séparés, pas une suite de
 correctifs.
+
+## `requestVideoFrameCallback` et `drawImage(video)` (2026-12-11)
+
+Deux trous de la matrice média sont fermés.
+
+- `requestVideoFrameCallback(callback)` garde le callback sur l'élément et rend
+  un handle ; `cancelVideoFrameCallback(handle)` le retire. Quand une nouvelle
+  image est présentée par `swiftforge-media::frame_at`, les callbacks en attente
+  sont posés en tâche de page et appelés une fois, avec `(now, metadata)`. La
+  metadata porte `width`, `height`, `mediaTime`, `presentedFrames`,
+  `presentationTime`, `expectedDisplayTime` et `processingDuration`.
+  Test : `swiftforge-page/tests/media.rs::a_page_hears_each_presented_frame_through_request_video_frame_callback`.
+- `drawImage(video, …)` copie l'image du playhead : `NodeAccess::video_pixels`
+  laisse le canvas demander les pixels au host, et le webapi répond avec
+  `swiftforge_media::frame_at`. Le canvas ne décode jamais de vidéo.
+  Test : `a_page_draws_a_video_frame_into_its_canvas`.
+
+Limite, dite dans la matrice : l'image doit être présentée par le moteur. Un
+onglet dont le shell peint l'image (ADR 0066) ne présente rien côté moteur, donc
+`requestVideoFrameCallback` n'y répond pas encore.
+
+Observation en marge : dans le test, un callback qui change un style ou ajoute un
+élément ne se voit pas dans la peinture suivante, et `setTimeout` fait la même
+chose. Le test observe donc l'état de l'élément (`muted`, `volume`) et pas les
+pixels.

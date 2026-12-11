@@ -13,6 +13,8 @@ use crate::value::{
 };
 
 mod promise; mod modules; mod exec; mod eval; mod member; mod calls; mod proxy; mod generator; mod dispatch;
+/// The `BigInt` operator rules and its global (ADR 0067).
+pub(crate) mod bigint;
 pub(crate) mod timezone;
 
 /// Allocation accounting and the reference-count cycle collector. See

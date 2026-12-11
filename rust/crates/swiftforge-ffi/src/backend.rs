@@ -345,6 +345,15 @@ impl Backend {
         }
     }
 
+    /// Write one IME composition update into the focused editable element. The
+    /// caller paints, as it does after a key.
+    pub(crate) fn compose(&mut self, text: &str, commit: bool) -> bool {
+        match self {
+            Backend::Remote(page) => page.compose(text, commit),
+            Backend::Local(page) => page.compose(text, commit),
+        }
+    }
+
     /// Scroll the isolated frame under a viewport point.
     pub(crate) fn scroll_child(&mut self, x: f32, y: f32, dy: f32) -> bool {
         match self {

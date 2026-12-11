@@ -40,4 +40,16 @@ impl swiftforge_selection::Host for WebState {
     fn set_selection(&self, doc_key: usize, value: Value) {
         self.selection.borrow_mut().insert(doc_key, value);
     }
+
+    /// A `contenteditable` host that holds the caret answers with its own
+    /// selection, so `window.getSelection()` reads what a key just moved. A
+    /// focused text control keeps its own `selectionStart` family instead.
+    fn editable_selection(&self, doc_key: usize) -> Option<(NodeId, usize, NodeId, usize)> {
+        let node = crate::dom::focus::focused_in(doc_key)?;
+        let dom = self.document(doc_key);
+        let d = dom.borrow();
+        let root = crate::editing::editable_root(&d, node)?;
+        let (anchor, focus) = crate::editing::selection_in(&d, doc_key, root)?;
+        Some((anchor.text, anchor.offset, focus.text, focus.offset))
+    }
 }

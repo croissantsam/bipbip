@@ -45,6 +45,12 @@ pub trait Host {
     /// Keep the document's selection object, so `document.getSelection()` and
     /// `window.getSelection()` answer the same value.
     fn set_selection(&self, doc_key: usize, value: Value);
+    /// The engine's own selection in a `contenteditable` host, as `(anchor
+    /// node, anchor offset, focus node, focus offset)`. `None` when no host
+    /// holds the caret, so the selection a script set is the one that answers.
+    fn editable_selection(&self, _doc_key: usize) -> Option<(NodeId, usize, NodeId, usize)> {
+        None
+    }
 }
 
 /// A page's host, shared by every object this crate builds for it.
@@ -489,47 +495,85 @@ fn selection_object(host: &HostRef, doc_key: usize) -> Value {
     let state = Rc::new(RefCell::new(None::<Span>));
     let obj = Value::object();
 
-    let refresh_selection: Rc<dyn Fn()> = {
+    // What the object reports right now: the engine's selection in an editable
+    // host wins while that host holds the caret; otherwise the range a script
+    // set is the one that answers. The properties are accessors, so a key that
+    // moves the caret is visible to `getSelection()` without a notification.
+    let live: Rc<dyn Fn() -> Option<Span>> = {
         let h = host.clone();
         let s = state.clone();
-        let o = obj.clone();
         Rc::new(move || {
-            let current = *s.borrow();
-            let mut target = o.as_object().borrow_mut();
-            match current {
-                // No range at all: `removeAllRanges` left the selection empty.
-                None => {
-                    target.set("rangeCount", Value::Number(0.0));
-                    target.set("isCollapsed", Value::Bool(true));
-                    target.set("anchorNode", Value::Null);
-                    target.set("anchorOffset", Value::Number(0.0));
-                    target.set("focusNode", Value::Null);
-                    target.set("focusOffset", Value::Number(0.0));
-                    target.set("type", Value::string("None"));
-                }
-                // One range, which may be a collapsed caret.
-                Some(span) => {
-                    let wrap = |p: Point| h.wrap_node(p.doc, p.node);
-                    let collapsed = span.start == span.end;
-                    target.set("rangeCount", Value::Number(1.0));
-                    target.set("isCollapsed", Value::Bool(collapsed));
-                    target.set("anchorNode", wrap(span.start));
-                    target.set("anchorOffset", Value::Number(span.start.offset as f64));
-                    target.set("focusNode", wrap(span.end));
-                    target.set("focusOffset", Value::Number(span.end.offset as f64));
-                    target.set(
-                        "type",
-                        Value::string(if collapsed { "Caret" } else { "Range" }),
-                    );
-                }
+            if let Some((anchor, anchor_offset, focus, focus_offset)) = h.editable_selection(doc_key)
+            {
+                return Some(Span {
+                    start: Point {
+                        doc: doc_key,
+                        node: anchor,
+                        offset: anchor_offset,
+                    },
+                    end: Point {
+                        doc: doc_key,
+                        node: focus,
+                        offset: focus_offset,
+                    },
+                });
             }
+            *s.borrow()
         })
     };
-    refresh_selection();
+    {
+        let l = live.clone();
+        accessor(&obj, "rangeCount", move |_i, _t, _a| {
+            Ok(Value::Number(if l().is_some() { 1.0 } else { 0.0 }))
+        });
+    }
+    {
+        let l = live.clone();
+        accessor(&obj, "isCollapsed", move |_i, _t, _a| {
+            Ok(Value::Bool(l().map(|s| s.start == s.end).unwrap_or(true)))
+        });
+    }
+    {
+        let l = live.clone();
+        accessor(&obj, "anchorNode", move |_i, _t, _a| {
+            Ok(l()
+                .map(|s| host.wrap_node(s.start.doc, s.start.node))
+                .unwrap_or(Value::Null))
+        });
+    }
+    {
+        let l = live.clone();
+        accessor(&obj, "anchorOffset", move |_i, _t, _a| {
+            Ok(Value::Number(l().map(|s| s.start.offset as f64).unwrap_or(0.0)))
+        });
+    }
+    {
+        let l = live.clone();
+        accessor(&obj, "focusNode", move |_i, _t, _a| {
+            Ok(l()
+                .map(|s| host.wrap_node(s.end.doc, s.end.node))
+                .unwrap_or(Value::Null))
+        });
+    }
+    {
+        let l = live.clone();
+        accessor(&obj, "focusOffset", move |_i, _t, _a| {
+            Ok(Value::Number(l().map(|s| s.end.offset as f64).unwrap_or(0.0)))
+        });
+    }
+    {
+        let l = live.clone();
+        accessor(&obj, "type", move |_i, _t, _a| {
+            Ok(Value::string(match l() {
+                None => "None",
+                Some(span) if span.start == span.end => "Caret",
+                Some(_) => "Range",
+            }))
+        });
+    }
 
     {
         let s = state.clone();
-        let refresh = refresh_selection.clone();
         let host = host.clone();
         set_method(&obj, "addRange", move |_i, _t, args| {
             let range = args
@@ -545,20 +589,18 @@ fn selection_object(host: &HostRef, doc_key: usize) -> Value {
                 ));
             }
             *s.borrow_mut() = Some(span);
-            refresh();
             Ok(Value::Undefined)
         });
     }
     // `empty()` is `removeAllRanges()` under another name, as in the DOM.
     obj.as_object()
         .borrow_mut()
-        .set("removeAllRanges", clear_method(&state, refresh_selection.clone()));
+        .set("removeAllRanges", clear_method(&state));
     obj.as_object()
         .borrow_mut()
-        .set("empty", clear_method(&state, refresh_selection.clone()));
+        .set("empty", clear_method(&state));
     {
         let s = state.clone();
-        let refresh = refresh_selection.clone();
         let host = host.clone();
         set_method(&obj, "removeRange", move |_i, _t, args| {
             let span = span_of(&host, args.first().unwrap_or(&Value::Undefined))
@@ -569,28 +611,24 @@ fn selection_object(host: &HostRef, doc_key: usize) -> Value {
                 ));
             }
             *s.borrow_mut() = None;
-            refresh();
             Ok(Value::Undefined)
         });
     }
     {
         let h = host.clone();
         let s = state.clone();
-        let refresh = refresh_selection.clone();
         set_method(&obj, "collapse", move |_i, _t, args| {
             let point = point_arg(&h, args.first(), args.get(1))?;
             *s.borrow_mut() = Some(Span {
                 start: point,
                 end: point,
             });
-            refresh();
             Ok(Value::Undefined)
         });
     }
     {
         let h = host.clone();
         let s = state.clone();
-        let refresh = refresh_selection.clone();
         set_method(&obj, "selectAllChildren", move |_i, _t, args| {
             let node = args
                 .first()
@@ -611,20 +649,18 @@ fn selection_object(host: &HostRef, doc_key: usize) -> Value {
                     offset: len,
                 },
             });
-            refresh();
             Ok(Value::Undefined)
         });
     }
     {
         let h = host.clone();
-        let s = state.clone();
+        let l = live.clone();
         set_method(&obj, "getRangeAt", move |_i, _t, args| {
             let index = match args.first() {
                 Some(Value::Number(n)) => *n as i64,
                 _ => 0,
             };
-            let current = *s.borrow();
-            match current {
+            match l() {
                 Some(span) if index == 0 => Ok(range_object(&h, doc_key, span)),
                 _ => Err(Error::new(format!(
                     "IndexSizeError: there is no range at index {index}"
@@ -634,9 +670,9 @@ fn selection_object(host: &HostRef, doc_key: usize) -> Value {
     }
     {
         let h = host.clone();
-        let s = state.clone();
+        let l = live.clone();
         set_method(&obj, "toString", move |_i, _t, _a| {
-            Ok(Value::string(match *s.borrow() {
+            Ok(Value::string(match l() {
                 Some(span) => text_between(&h, span),
                 None => String::new(),
             }))
@@ -646,12 +682,22 @@ fn selection_object(host: &HostRef, doc_key: usize) -> Value {
     obj
 }
 
+/// Define a live property: its getter runs on every read.
+fn accessor<F>(obj: &Value, name: &str, f: F)
+where
+    F: Fn(&mut swiftforge_js::Interpreter, Value, Vec<Value>) -> swiftforge_js::Result<Value>
+        + 'static,
+{
+    obj.as_object()
+        .borrow_mut()
+        .set_accessor(name, Value::Function(Rc::new(Function::Native(Box::new(f)))));
+}
+
 /// Drop the selection's range: `removeAllRanges()`/`empty()`.
-fn clear_method(state: &Rc<RefCell<Option<Span>>>, refresh: Rc<dyn Fn()>) -> Value {
+fn clear_method(state: &Rc<RefCell<Option<Span>>>) -> Value {
     let s = state.clone();
     Value::Function(Rc::new(Function::Native(Box::new(move |_i, _t, _a| {
         *s.borrow_mut() = None;
-        refresh();
         Ok(Value::Undefined)
     }))))
 }

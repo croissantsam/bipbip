@@ -57,4 +57,12 @@ impl swiftforge_canvas::NodeAccess for CanvasNodes {
     fn document(&self, doc_key: usize) -> Option<SharedDom> {
         self.docs.borrow().get(doc_key).cloned()
     }
+
+    /// A `<video>` source for `drawImage`: the picture at the element's
+    /// playhead, decoded by the media layer (never by this crate).
+    fn video_pixels(&self, doc_key: usize, node: NodeId) -> Option<(u32, u32, Vec<u8>)> {
+        let dom = self.docs.borrow().get(doc_key).cloned()?;
+        let frame = swiftforge_media::frame_at(&dom, node, swiftforge_media::now_ms())?;
+        Some((frame.width, frame.height, frame.rgba))
+    }
 }

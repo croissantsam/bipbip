@@ -49,6 +49,24 @@ impl Session {
         )
     }
 
+    /// Deliver one IME composition update to whatever has focus: the isolated
+    /// frame the last click went into, or this document. Returns whether an
+    /// editable element took it.
+    pub fn compose(&mut self, text: &str, commit: bool, timeout: Duration) -> bool {
+        let kind = QueryKind::Composition {
+            text: text.to_string(),
+            commit,
+        };
+        if let Some(node) = self.focused_child {
+            if let Some(child) = self.children.get_mut(&node) {
+                return matches!(child.session.query(kind, timeout), Ok(QueryValue::Bool(true)));
+            }
+            // The frame is gone: the document has the keyboard again.
+            self.focused_child = None;
+        }
+        matches!(self.query(kind, timeout), Ok(QueryValue::Bool(true)))
+    }
+
     /// Scroll the isolated frame under a viewport point by `dy` CSS pixels,
     /// clamped to that frame's own content. A wheel over a frame belongs to the
     /// frame, not to the page it is embedded in. Returns whether a frame took

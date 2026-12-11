@@ -11,6 +11,7 @@ fn object_tag(this: &Value) -> String {
         Value::Null => "Null".to_string(),
         Value::Bool(_) => "Boolean".to_string(),
         Value::Number(_) => "Number".to_string(),
+        Value::BigInt(_) => "BigInt".to_string(),
         Value::String(_) => "String".to_string(),
         Value::Symbol(..) => "Symbol".to_string(),
         Value::Function(_) => "Function".to_string(),

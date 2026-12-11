@@ -92,6 +92,7 @@ impl<'a> Interpreter<'a> {
         self.install_regexp();
         self.install_eval();
         self.install_value_globals();
+        self.install_bigint();
         self.install_uri_globals();
         self.install_task_globals();
         self.install_queuing_strategies();

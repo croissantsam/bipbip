@@ -526,6 +526,16 @@ impl RemotePage {
         consumed
     }
 
+    /// Write one IME composition update into the page's focused element (or
+    /// the isolated frame the last click went into).
+    pub fn compose(&mut self, text: &str, commit: bool) -> bool {
+        let taken = self.session.compose(text, commit, TIMEOUT);
+        if taken {
+            self.settle_frames();
+        }
+        taken
+    }
+
     pub fn scroll_to(&mut self, y: f32) {
         if self.ask(QueryKind::SetScroll(y)).is_ok() {
             // The new offset arrives with the frame; without waiting, the

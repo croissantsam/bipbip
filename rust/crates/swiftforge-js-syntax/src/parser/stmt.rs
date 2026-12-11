@@ -227,6 +227,7 @@ impl Parser {
                         TokenKind::Identifier(s) => s,
                         TokenKind::String(s) => s,
                         TokenKind::Number(n) => n.to_string(),
+                        TokenKind::BigInt(digits) => digits,
                         other => match keyword_name(&other) {
                             Some(s) => s.to_string(),
                             None => return Err(syntax("expected key in binding pattern")),
