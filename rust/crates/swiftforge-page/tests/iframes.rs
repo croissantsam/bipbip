@@ -631,3 +631,67 @@ fn an_iframe_onload_handler_runs_on_every_load() {
         "each load of the frame must fire its `load` event"
     );
 }
+
+/// A link followed inside a frame replaces that frame's document, and the new
+/// document reuses every node id of the old one. The old document's
+/// `MutationObserver` must not see the new document's changes: its callback
+/// belongs to a document that is gone, and running it throws inside the
+/// library's own observer flush (Speedometer batch, 2026-12-10).
+#[test]
+fn a_frame_navigation_does_not_fire_the_observer_of_the_replaced_document() {
+    let mut page = page(
+        "<html><body style='margin:0'><iframe width='200' height='100' srcdoc=\"\
+         &lt;div id='x'&gt;&lt;/div&gt;&lt;div id='mark'&gt;&lt;/div&gt;\"></iframe></body></html>",
+    );
+    page.render();
+    let node = page.first_frame_node().expect("a rendered frame");
+
+    let frame = page.frame_document_mut(node).expect("frame page");
+    assert_eq!(
+        frame.eval_for_test(
+            "var mo = new MutationObserver(function () {\
+               document.getElementById('mark').setAttribute('data-fired', 'yes');\
+             });\
+             mo.observe(document.getElementById('x'), { childList: true, subtree: true });\
+             'observed'"
+        ),
+        "observed"
+    );
+
+    // The frame navigates: a new document under the same iframe node, built the
+    // way `navigate_frame` builds one.
+    let replacement = InteractivePage::new_frame(
+        "<div id='x'></div><div id='mark'></div>",
+        viewport(),
+    );
+    *page.frame_document_mut(node).expect("frame page") = replacement;
+
+    let frame = page.frame_document_mut(node).expect("frame page");
+    assert_eq!(
+        frame.eval_for_test(
+            "var own = new MutationObserver(function () {\
+               document.getElementById('mark').setAttribute('data-own', 'yes');\
+             });\
+             own.observe(document.getElementById('x'), { childList: true, subtree: true });\
+             document.getElementById('x').appendChild(document.createElement('span'));\
+             'mutated'"
+        ),
+        "mutated"
+    );
+
+    let dom = frame.dom();
+    let d = dom.borrow();
+    let root = d.root();
+    let mark = d.get_element_by_id(root, "mark").expect("mark element");
+    let attrs = d.node(mark).attributes();
+    assert_eq!(
+        attrs.get("data-own").unwrap_or(""),
+        "yes",
+        "the new document's own observer must see its own mutation"
+    );
+    assert_eq!(
+        attrs.get("data-fired").unwrap_or(""),
+        "",
+        "the replaced document's observer ran against the new document"
+    );
+}

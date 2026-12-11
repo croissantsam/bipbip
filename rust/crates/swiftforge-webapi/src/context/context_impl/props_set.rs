@@ -285,7 +285,7 @@ pub(super) fn set_prop(ctx: &WebContext, object: &Value, key: &str, value: Value
                 rec.as_object()
                     .borrow_mut()
                     .set("ancestors", Value::array(anc));
-                swiftforge_js::notify_mutation(rec);
+                swiftforge_js::notify_mutation(ctx.state.page_id as usize, rec);
             }
         }
         result

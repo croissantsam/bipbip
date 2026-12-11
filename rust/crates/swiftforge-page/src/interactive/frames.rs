@@ -45,7 +45,7 @@ impl InteractivePage {
         let resource = response.into_resource();
         let html = resource.text();
         let final_url = resource.url;
-        let mut page = InteractivePage::new(&html, viewport);
+        let mut page = InteractivePage::new_frame(&html, viewport);
         page.frame_depth = self.frame_depth + 1;
         page.set_prefers_dark(self.prefers_dark);
         page.set_ancestors(chain);
@@ -240,7 +240,7 @@ impl InteractivePage {
                 }
                 _ => continue,
             };
-            let mut page = InteractivePage::new(&html, viewport);
+            let mut page = InteractivePage::new_frame(&html, viewport);
             page.frame_depth = self.frame_depth + 1;
             page.set_prefers_dark(self.prefers_dark);
             page.set_ancestors(self.ancestor_chain());

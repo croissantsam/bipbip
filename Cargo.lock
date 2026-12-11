@@ -2119,8 +2119,18 @@ dependencies = [
  "mimalloc",
  "swiftforge-dom",
  "swiftforge-html",
+ "swiftforge-js-regex",
+ "swiftforge-js-syntax",
  "tracing",
 ]
+
+[[package]]
+name = "swiftforge-js-regex"
+version = "0.1.0"
+
+[[package]]
+name = "swiftforge-js-syntax"
+version = "0.1.0"
 
 [[package]]
 name = "swiftforge-layout"

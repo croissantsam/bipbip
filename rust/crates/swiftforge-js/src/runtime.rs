@@ -182,6 +182,15 @@ pub trait Context {
     fn set_prop(&self, object: &Value, key: &str, value: Value) -> bool;
     /// Call a method on a host object.
     fn call_method(&self, this: &Value, method: &str, args: Vec<Value>) -> Option<Result<Value>>;
+    /// Identity of the document this context serves, unique for the life of the
+    /// thread. Mutation observers are registered per thread, and node ids
+    /// collide between documents (a page and its replaced frame both start at
+    /// 0), so delivery compares this number before it compares a node. `0` is
+    /// the answer for a context that holds no document of its own, which is
+    /// what the test contexts in this crate want.
+    fn page_identity(&self) -> usize {
+        0
+    }
     /// Resolve a module specifier to its source text (ES modules).
     fn get_module_source(&self, spec: &str) -> Option<String> {
         let _ = spec;

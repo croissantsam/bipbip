@@ -267,7 +267,27 @@ pub struct LinkHit {
 }
 impl InteractivePage {
     /// Create a page from HTML, binding Web APIs. Scripts are not run yet.
+    ///
+    /// A top-level load is the end of the document that was on this thread
+    /// before it, so the MutationObservers it registered are dropped here: a
+    /// new document reuses the same node ids, and an observer from the old one
+    /// would match them. A nested `<iframe>` document shares the thread with
+    /// its parent, so it is built with [`Self::new_frame`] and clears nothing.
     pub fn new(html: &str, viewport: Viewport) -> Self {
+        swiftforge_js::clear_mutation_observers();
+        Self::build(html, viewport)
+    }
+
+    /// Create a nested `<iframe>` document over its parent's thread.
+    ///
+    /// It must not clear the thread's MutationObservers: the parent's are still
+    /// live, and its own are stamped with their own page id, so the two never
+    /// match each other's nodes.
+    pub fn new_frame(html: &str, viewport: Viewport) -> Self {
+        Self::build(html, viewport)
+    }
+
+    fn build(html: &str, viewport: Viewport) -> Self {
         // Security: cap input size before parsing to bound resource use.
         const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
         let src = if html.len() > MAX_HTML_BYTES {

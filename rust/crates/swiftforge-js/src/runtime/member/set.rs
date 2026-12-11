@@ -24,7 +24,15 @@ impl<'a> Interpreter<'a> {
     }
 
     pub(crate)     fn drain_mutation_callbacks(&mut self) {
+        // The queue is per thread, so it can hold another document's callback (a
+        // frame's, drained here because this page drives the frame's loop).
+        // Deliver only this document's, and put the rest back.
+        let page = self.ctx.page_identity();
         for obs in take_pending_mutation_callbacks() {
+            if crate::runtime::records::observer_page(&obs) != page {
+                crate::runtime::records::requeue_pending_observer(obs);
+                continue;
+            }
             let Value::Object(obj) = &obs else { continue };
             let cb = obj.borrow().get("_cb").cloned().unwrap_or(Value::Undefined);
             if matches!(cb, Value::Undefined) {

@@ -45,6 +45,12 @@ embedded or linked. Speedometer 3.1 is a target, not a source of shortcuts.
    ADR 0047). Moving a module inside the catch-all does not answer it. A family
    that still reads the host state object is debt: the map row names it and an
    ADR says what move removes it, so it cannot pass as a design choice.
+8. **Keep every crate under 20000 lines.** Count the crate's own `.rs` lines in
+   `src/` and `tests/` with `wc -l`. When a crate nears the limit, refactor
+   before you add more: move one family or one responsibility into its own
+   crate with a one-way dependency edge (rule 7), or split the modules inside
+   the crate. Do not grow a crate that is already over 20000 lines; shrink it
+   over time. The refactor must not change behaviour: the tests pass unchanged.
 
 ## Quick start
 
@@ -54,7 +60,9 @@ embedded or linked. Speedometer 3.1 is a target, not a source of shortcuts.
 | Build the macOS app | `./scripts/build-app.sh` |
 | Build the engine and launch the app | `./scripts/run.sh` |
 | Type-check the whole workspace (fast) | `cargo check --workspace` |
-| Run the whole Rust test suite (what CI runs) | `cargo test --workspace --no-fail-fast` |
+| Run the crates a change affects (normal case) | `cargo test -p a-crate -p b-crate --no-fail-fast` |
+| Find what depends on a crate | `cargo tree -i -p swiftforge-css -e normal,build,dev` |
+| Run the whole Rust test suite (before merge, CI) | `cargo test --workspace --no-fail-fast` |
 | Run one crate | `cargo test -p swiftforge-js` |
 | Run one test file | `cargo test -p swiftforge-webapi --test events` |
 | Run one test | `cargo test -p swiftforge-layout --test position a_fixed_box` |
@@ -77,17 +85,121 @@ Cross-cutting test knobs:
 - `swiftforge-js` has an optional `count-alloc` feature that counts allocation
   calls; it is off by default and used by the GC probes.
 
+## Testing: run only what changed
+
+Feedback time matters. Run the tests your change can break, not the whole
+workspace. "The whole suite" below means
+`cargo test --workspace --no-fail-fast`, which is what CI runs
+(`.github/workflows/ci.yml`).
+
+### 1. Find the affected crates
+
+Before any test run:
+
+1. Read `git status --porcelain` and `git diff` (staged and unstaged). Untracked
+   files count as changes.
+2. Map each changed path to its crate: the first directory under
+   `rust/crates/` owns it.
+3. Add every crate that depends on a changed crate, directly or transitively.
+   `cargo tree -i -p <crate> -e normal,build,dev` lists the reverse
+   dependencies; `cargo metadata` answers the same question when the tree is
+   hard to read.
+4. Add the test targets that read a changed non-Rust file (step 5).
+
+A changed crate is not the whole answer. Downstream crates link its code, and
+their tests break on a public type or a behaviour change.
+
+### 2. Run the affected crates
+
+One invocation for all affected packages:
+
+```bash
+cargo test -p swiftforge-layout -p swiftforge-page --no-fail-fast
+```
+
+`cargo nextest run -p <crate>` is faster when nextest is installed; it is not
+installed in this checkout today, so the plain command is the one that works.
+Narrow the run while you iterate: `cargo test -p swiftforge-layout --test
+position a_fixed_box`.
+
+### 3. What counts as a dependency
+
+All four kinds count: normal, build, dev and proc-macro. Treat these as shared
+too:
+
+- A public type or trait in a crate's `lib.rs`, including `pub use`
+  re-exports.
+- The `swiftforge-ffi` surface (`sf_*`, the header): every Swift caller and
+  every crate above it.
+- The probes in `swiftforge-test-support`.
+- A fixture in `fixtures/`.
+
+### 4. Run the full suite when the change is global
+
+The dependency graph cannot help with these. Run the whole suite:
+
+- Root `Cargo.toml`, `Cargo.lock`, `members` or `default-members`.
+- `.cargo/config.toml` (`RUST_MIN_STACK`), the toolchain, `[profile.*]`,
+  `[workspace.lints]`, a feature or version change in a shared dependency.
+- `scripts/build-engine.sh`, the cbindgen setup, generated code,
+  `swiftforge_ffi.h`.
+- A crate many crates sit above: `swiftforge-js`, `swiftforge-dom`,
+  `swiftforge-css`, `swiftforge-layout`, `swiftforge-page`.
+- Anything whose reach you cannot state in one sentence. Uncertainty expands the
+  scope; it never shrinks it.
+
+`cargo nextest` does not run doctests. After a doc comment change on a public
+item, run `cargo test --workspace --doc`.
+
+### 5. Files that are not Rust
+
+A build script, fixture, snapshot, resource, migration, config or generated file
+can break a test that never names it. Search for the path or the fixture name,
+take the packages that read it into the run.
+
+### 6. Safety rules
+
+- Do not skip a crate because you did not touch it. Skip it because nothing it
+  links changed.
+- A green `cargo check` is not a green test run. It proves the types, not the
+  behaviour.
+- Do not hide a failure with a filter, `--skip` or a narrower run. Fix the
+  cause, or report it.
+- A test that skips is not a pass. Name the ones that skipped.
+- Run the full suite before you merge or release, even when the targeted run was
+  green.
+
+### 7. Keep the run fast
+
+- Reuse `target/`. Do not run `cargo clean` to "be safe".
+- Combine the affected packages into one command.
+- Use `cargo nextest` and `sccache` when they are on the machine.
+- Do not repeat a command that already passed on the same tree.
+
+### 8. Report what you ran
+
+Every hand-off ends with this, in the reply or the final message:
+
+- Changed crates, and changed files outside Rust.
+- Affected crates you also tested, and why.
+- The command you ran, and its result.
+- Crates or tests you left out, and why.
+- Skips and failures, named.
+- The duration, when the run was long.
+
 ## Repository map
 
 | Path | What lives there |
 | --- | --- |
-| `swiftforge-js` | Lexer, parser, AST, tree-walking interpreter, builtins, modules, cycle collector, profiler. No WebAssembly: that is `swiftforge-wasm`, installed by the host (ADR 0047). Start at `rust/crates/swiftforge-js/src/runtime.rs`. |
+| `swiftforge-js` | Tree-walking interpreter, value model, builtins, modules, cycle collector, profiler and the bytecode tier. No front end (that is `swiftforge-js-syntax`) and no WebAssembly (that is `swiftforge-wasm`, installed by the host, ADR 0047). Start at `rust/crates/swiftforge-js/src/runtime.rs`. |
+| `swiftforge-js-syntax` | The JavaScript front end: lexer, AST and recursive-descent parser. Reads source, answers a `Program`, holds no value and no host; `swiftforge-js` depends on it (ADR 0053). |
+| `swiftforge-js-regex` | The JavaScript RegExp engine: pattern compile, backtracking match, captures and lookaround. A leaf with no dependency; `swiftforge-js` depends on it (ADR 0053). |
 | `swiftforge-wasm` | WebAssembly decoder, instantiator and interpreter. A host module of the engine, not a second runtime: `swiftforge-wasm/src/lib.rs` installs the global into an `Interpreter`. |
 | `swiftforge-webapi` | The page host layer: DOM bindings, events, timers, event loop, frames, forms, observers. Start at `rust/crates/swiftforge-webapi/src/context.rs` and `rust/crates/swiftforge-webapi/src/dom/`. |
 | `swiftforge-canvas` | HTML canvas 2D and WebGL 1: the surface registry, the JS context objects, paths, text, gradients and the software triangle fill. `rust/crates/swiftforge-canvas/src/lib.rs` holds the surface and the `NodeAccess` contract. |
 | `swiftforge-indexeddb` | The `indexedDB` binding: factory, databases, object stores, indexes, cursors and requests. It takes the origin and a later task from the host through its own `Host` trait (ADR 0048); `swiftforge-webapi` implements it in `src/indexed_db_host.rs`. |
-| `swiftforge-opfs` | `navigator.storage` and the origin private file system: directory/file handles, writables, `estimate`. Takes the origin through its own `Host` trait (ADR 0049). |
-| `swiftforge-cache-storage` | `window.caches` and `Cache`: `open`, `put`, `match`, `keys`, `delete`, and the response objects. Takes the origin, the document URL and a resolved URL through its own `Host` trait (ADR 0049). |
+| `swiftforge-opfs` | `navigator.storage` and the origin private file system: directory/file handles, writables, `estimate`. Takes the origin through its own `Host` trait (ADR 0052). |
+| `swiftforge-cache-storage` | `window.caches` and `Cache`: `open`, `put`, `match`, `keys`, `delete`, and the response objects. Takes the origin, the document URL and a resolved URL through its own `Host` trait (ADR 0052). |
 | `swiftforge-webaudio` | Web Audio: `AudioContext`, the oscillator → gain → analyser graph, `AudioBuffer`, `AudioParam`. Takes the document clock through its own `Host` trait (ADR 0051). |
 | `swiftforge-media` | `<video>` and `<audio>`: element state, transport, `MEDIA_ERR_*`. Takes the clock, a later task, a fetch and an event dispatch through its own `Host` trait (ADR 0051). |
 | `swiftforge-selection` | `Range` and `Selection`: boundary points, the text between them, one selection per document. Takes the documents, the node wrappers and the selection cache through its own `Host` trait (ADR 0051). |
@@ -136,8 +248,9 @@ sit next to the code with `#[cfg(test)]`.
    as a sentence (for example `a_fixed_box_offsets_from_the_viewport`).
 3. Make the smallest general change. Do not special-case a site, a suite or a
    test URL.
-4. Run the crate's tests, then `cargo test --workspace --no-fail-fast` when the
-   change crosses crates or touches `swiftforge-ffi`.
+4. Run the crate's tests, then the tests of every crate that depends on it (see
+   "Testing: run only what changed"). Run the full suite when the change is
+   global or touches `swiftforge-ffi`.
 5. Update the docs the change makes stale: the matrix row in `docs/standards/`,
    and — for a structural decision — a new ADR in `docs/decisions/` (next free
    number, never rewrite an accepted ADR; add a "Superseded by" line instead).
@@ -196,6 +309,9 @@ sit next to the code with `#[cfg(test)]`.
   nothing; say so.
 - **`.cargo/config.toml` sets `RUST_MIN_STACK=32 MiB`.** The interpreter needs
   it; do not remove it to shorten a test run.
+- **`cargo nextest` is not installed here**, and it never runs doctests. The
+  plain `cargo test` commands in this file are the ones that work in this
+  checkout.
 
 ## Environment variables
 
@@ -206,9 +322,12 @@ default and are documented next to the code that reads them.
 
 ## Definition of done
 
-- The crate's tests pass; the workspace passes when crates interact.
+- The crate's tests and the tests of its dependents pass; the full suite passes
+  before merge.
 - The new capability has a named test through the normal path.
 - `docs/standards/` matches the code, or the gap is stated explicitly.
 - No benchmark figure is claimed without a run and a recorded date.
 - No unexplained formatting churn, no dead files, no generated files committed.
 - Every touched file is under 1000 lines, or the split is part of the change.
+- Every touched crate is under 20000 lines of Rust, or the split is part of the
+  change.

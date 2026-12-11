@@ -74,6 +74,7 @@ impl WebContext {
         // drew into is the one the host reads back.
         let canvases = Rc::new(RefCell::new(crate::dom::CanvasRegistry::new()));
         let state = Rc::new(WebState {
+            page_id: crate::context::next_page_id(),
             dom: dom.clone(),
             canvases: canvases.clone(),
             timers: RefCell::new(TimerQueue::new()),
@@ -125,6 +126,12 @@ impl WebContext {
         // …and no wrapper from the previous page may answer for this one's
         // nodes, which reuse the same `docKey` 0.
         crate::dom::clear_wrappers();
+        // Mutation observers need no reset here: each one records the page that
+        // registered it (`Context::page_identity`), and delivery compares that
+        // id before it compares a node, so a stale observer never matches. A
+        // frame document is built here too, and it must NOT drop its parent's
+        // observers; only a top-level page load drops the previous page's
+        // (`InteractivePage::new`).
         let ctx = WebContext {
             state: state.clone(),
             dom_handle: DOMHandle::with_docs_and_canvases(documents, dom, canvases),

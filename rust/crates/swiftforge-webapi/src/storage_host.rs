@@ -1,7 +1,7 @@
 //! The page host's half of the two origin-private storage contracts:
 //! `swiftforge_opfs::Host` and `swiftforge_cache_storage::Host`.
 //!
-//! Both families live in their own crates (ADR 0049). Each one takes only the
+//! Both families live in their own crates (ADR 0052). Each one takes only the
 //! facts it needs from the host that owns a document; this is where `WebState`
 //! answers them, and no other field of `WebState` crosses the boundary.
 

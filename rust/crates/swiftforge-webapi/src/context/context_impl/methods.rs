@@ -534,7 +534,7 @@ pub(super) fn call_method(
             rec.as_object()
                 .borrow_mut()
                 .set("ancestors", Value::array(anc));
-            swiftforge_js::notify_mutation(rec);
+            swiftforge_js::notify_mutation(ctx.state.page_id as usize, rec);
         }
         result
     }

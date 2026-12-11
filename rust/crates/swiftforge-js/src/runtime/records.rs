@@ -137,6 +137,37 @@ pub(crate) fn record_for_observer(record: &Value, wants_old: bool) -> Value {
     out
 }
 
+/// The document that registered `observer`, from its `_page` stamp.
+pub(crate) fn observer_page(observer: &Value) -> usize {
+    match observer {
+        Value::Object(o) => match o.borrow().get("_page") {
+            Some(Value::Number(n)) => *n as usize,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// Put a callback back in the pending list, for a document this drain is not
+/// serving (a frame's callback, drained by its parent).
+pub(crate) fn requeue_pending_observer(observer: Value) {
+    PENDING_MUTATION_OBSERVERS.with(|p| p.borrow_mut().push(observer));
+}
+
+/// Drop every registered observer and every callback still queued.
+///
+/// The registry is per thread, and a page load reuses the same `docKey` and
+/// node ids. Without this call the previous page's observer matches the new
+/// page's node and its callback runs inside the new page's interpreter, where
+/// the view it holds no longer exists (a `TypeError: undefined is not a
+/// function` inside the library's own observer flush). One page per thread is
+/// the engine's shape, so a load is the boundary: the host calls this when it
+/// builds a page, next to the focus and wrapper resets.
+pub fn clear_mutation_observers() {
+    MUTATION_OBSERVERS.with(|m| m.borrow_mut().clear());
+    PENDING_MUTATION_OBSERVERS.with(|p| p.borrow_mut().clear());
+}
+
 /// Drain the observers queued for a callback and return them.
 pub fn take_pending_mutation_callbacks() -> Vec<Value> {
     PENDING_MUTATION_OBSERVERS.with(|p| p.borrow_mut().drain(..).collect())

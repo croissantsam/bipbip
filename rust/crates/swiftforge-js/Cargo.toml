@@ -19,6 +19,12 @@ count-alloc = []
 
 [dependencies]
 swiftforge-dom = { path = "../swiftforge-dom" }
+# The front end: lexer, AST and parser. It reads source and answers a Program,
+# so the edge points one way and it cannot reach the interpreter (ADR 0053).
+swiftforge-js-syntax = { path = "../swiftforge-js-syntax" }
+# The RegExp engine: a pattern compiler and a backtracking matcher with no
+# value and no host (ADR 0053).
+swiftforge-js-regex = { path = "../swiftforge-js-regex" }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 mimalloc = { version = "0.1", optional = true }
 

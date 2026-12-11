@@ -547,3 +547,61 @@ fn observer_can_be_observed_again_after_disconnect() {
     );
     assert_eq!(out, "1");
 }
+
+// ---------------------------------------------------------------------------
+// one page per thread
+// ---------------------------------------------------------------------------
+
+fn attribute(ctx: &WebContext, id: &str, name: &str) -> String {
+    let d = ctx.state.dom.borrow();
+    let root = d.root();
+    let node = d.get_element_by_id(root, id).expect("element");
+    d.node(node).attributes().get(name).unwrap_or("").to_string()
+}
+
+/// The harness runs twenty pages in one process, and a new page reuses the node
+/// ids of the old one. The observer registry lives on the thread, so a page that
+/// loads next must not deliver a record to the previous page's callback: that
+/// callback's view is gone, and its own `readMutation` throws `undefined is not
+/// a function` against the current page's tree (2026-12-10 runs,
+/// React-Stockcharts-SVG after the editor suites).
+#[test]
+fn a_new_page_does_not_fire_the_observer_the_previous_page_registered() {
+    let first = ctx_with("<div id='x'></div><div id='mark'></div>");
+    let mut first_interp = swiftforge_js::Interpreter::new(first);
+    first.install_globals(&mut first_interp);
+    let observe = swiftforge_js::parse(
+        "var mo = new MutationObserver(function () {\n\
+           document.getElementById('mark').setAttribute('data-fired', 'yes');\n\
+         });\n\
+         mo.observe(document.getElementById('x'), { attributes: true, childList: true, subtree: true });",
+    )
+    .unwrap();
+    first_interp.run(&observe).unwrap();
+
+    // A second page on the same thread, built the way a load builds one.
+    let second = ctx_with("<div id='x'></div><div id='mark'></div>");
+    let mut second_interp = swiftforge_js::Interpreter::new(second);
+    second.install_globals(&mut second_interp);
+    let mutate = swiftforge_js::parse(
+        "var own = new MutationObserver(function () {\n\
+           document.getElementById('mark').setAttribute('data-page2', 'yes');\n\
+         });\n\
+         own.observe(document.getElementById('x'), { attributes: true, childList: true, subtree: true });\n\
+         document.getElementById('x').appendChild(document.createElement('span'));\n\
+         document.getElementById('x').setAttribute('data-poke', '1');",
+    )
+    .unwrap();
+    second_interp.run(&mutate).unwrap();
+
+    assert_eq!(
+        attribute(second, "mark", "data-page2"),
+        "yes",
+        "this page's own observer must see its own mutation"
+    );
+    assert_eq!(
+        attribute(second, "mark", "data-fired"),
+        "",
+        "the previous page's observer ran against this page's document"
+    );
+}

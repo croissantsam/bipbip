@@ -92,7 +92,12 @@ pub(crate) fn uuid_random_u64() -> u64 {
 
 /// Queue `record` on every registered MutationObserver whose `observe()`
 /// options accept it, and mark those observers as needing a (batched) callback.
-pub fn notify_mutation(record: Value) {
+///
+/// `page` is the identity of the document the mutation happened in
+/// (`Context::page_identity`). Node ids collide between documents — a page and
+/// the frame document that replaced it both start at 0 — so the page decides
+/// which observers may see the record, before any node comparison.
+pub fn notify_mutation(page: usize, record: Value) {
     let rtype = record_type(&record);
     let rec_target = record_target(&record);
     let attr_name = record_attr_name(&record);
@@ -101,6 +106,9 @@ pub fn notify_mutation(record: Value) {
     let obs: Vec<Value> = MUTATION_OBSERVERS.with(|m| m.borrow().clone());
     for o in obs {
         let Value::Object(obj) = &o else { continue };
+        if observer_page(&o) != page {
+            continue;
+        }
 
         // Find the `observe()` entry that matches this record.
         let matched = {

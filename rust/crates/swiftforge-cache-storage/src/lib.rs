@@ -24,7 +24,7 @@ use swiftforge_origin::Origin;
 /// What this crate needs from the page that owns it: the origin an entry belongs
 /// to, and the document URL a relative request is resolved against. The host
 /// owns both (`WebState` in `swiftforge-webapi`), so this crate never names it
-/// (ADR 0049).
+/// (ADR 0052).
 pub trait Host {
     /// The origin of the document making the call; `None` before a load.
     fn origin(&self) -> Option<Origin>;

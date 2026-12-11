@@ -7,6 +7,10 @@ mod props_set;
 mod pump;
 
 impl Context for WebContext {
+    fn page_identity(&self) -> usize {
+        self.state.page_id as usize
+    }
+
     fn get_global(&self, name: &str) -> Option<Value> {
         // A browser's global object *is* `window`, so a script that assigns
         // `window.Foo = …` (a UMD bundle publishing its global, a page setting

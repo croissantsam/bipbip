@@ -182,8 +182,28 @@ pub(crate) fn resolve_against(base: &str, spec: &str) -> String {
     parts.join("/")
 }
 
+thread_local! {
+    /// Serial for `WebState::page_id`. A thread runs a page, then the next one,
+    /// and every frame document gets a state of its own, so an id is never
+    /// reused: an observer stamped with a dead document's id can never match a
+    /// document that loads later.
+    static NEXT_PAGE_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+/// A fresh identity for one document (a page, or one frame document).
+pub(crate) fn next_page_id() -> u64 {
+    NEXT_PAGE_ID.with(|c| {
+        let id = c.get();
+        c.set(id + 1);
+        id
+    })
+}
+
 /// Shared, reference-counted web state.
 pub struct WebState {
+    /// This document's identity on the thread. Never reused; the JS interpreter
+    /// reads it through `Context::page_identity`.
+    pub page_id: u64,
     pub dom: Rc<RefCell<Document>>,
     pub timers: RefCell<TimerQueue>,
     /// Registered DOM listeners: one record per `addEventListener`, carrying

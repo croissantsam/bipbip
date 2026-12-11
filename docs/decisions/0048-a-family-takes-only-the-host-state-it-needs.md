@@ -61,7 +61,7 @@ paths, the four `Rc<WebState>` types becoming `Rc<dyn Host>`, and two calls:
 - The same pattern is now the recipe for the families that remain: the family
   declares the two or three facts it needs, the bindings implement them, and the
   dependency edge points one way. OPFS and Cache Storage have since left that
-  way (ADR 0049); Web Audio and media elements need more (the fetcher, the page
+  way (ADR 0052); Web Audio and media elements need more (the fetcher, the page
   URL and the element registry), and selection needs the DOM wrapper contract.
 
 ## Alternatives

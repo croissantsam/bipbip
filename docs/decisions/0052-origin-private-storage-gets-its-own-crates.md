@@ -1,4 +1,4 @@
-# 0049 — Origin-private storage gets its own crates
+# 0052 — Origin-private storage gets its own crates
 
 Status: accepted (2026-12-10).
 

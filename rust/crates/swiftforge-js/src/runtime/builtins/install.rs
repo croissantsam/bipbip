@@ -364,7 +364,7 @@ impl<'a> Interpreter<'a> {
         }
         crate::url::install(self);
         // MutationObserver — DOM "Mutation observers" module.
-        let mo_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_it, _t, a| {
+        let mo_ctor = Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|it, _t, a| {
             let Some(cb) = a.first().cloned() else {
                 return Err(Error::new("TypeError: MutationObserver requires a callback"));
             };
@@ -375,6 +375,14 @@ impl<'a> Interpreter<'a> {
             inst.as_object().borrow_mut().set("_records", Value::array(Vec::new()));
             inst.as_object().borrow_mut().set("_observed", Value::array(Vec::new()));
             inst.as_object().borrow_mut().set("_cb", cb);
+            // Which document registered this observer. The registry is per
+            // thread and node ids collide across documents, so delivery and the
+            // drain both compare it: an observer whose document is gone can
+            // never match a later document's node.
+            let page = it.ctx.page_identity();
+            inst.as_object()
+                .borrow_mut()
+                .set("_page", Value::Number(page as f64));
 
             let inst_cb = inst.clone();
             let inst_reg = inst.clone();

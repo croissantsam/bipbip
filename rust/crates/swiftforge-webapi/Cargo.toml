@@ -21,7 +21,7 @@ swiftforge-css = { path = "../swiftforge-css" }
 # through its own `Host` trait, so it does not depend on this crate (ADR 0048).
 swiftforge-indexeddb = { path = "../swiftforge-indexeddb" }
 # The two origin-private storage shells. Each takes what it needs from the host
-# through its own trait, so neither depends on this crate (ADR 0049).
+# through its own trait, so neither depends on this crate (ADR 0052).
 swiftforge-opfs = { path = "../swiftforge-opfs" }
 swiftforge-cache-storage = { path = "../swiftforge-cache-storage" }
 swiftforge-origin = { path = "../swiftforge-origin" }
