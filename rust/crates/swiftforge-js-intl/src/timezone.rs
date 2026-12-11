@@ -28,7 +28,7 @@ enum Rule {
 }
 
 /// The offset in minutes from UTC that `zone` uses at `ms`.
-pub(crate) fn offset_minutes(zone: &str, ms: f64) -> Option<i32> {
+pub fn offset_minutes(zone: &str, ms: f64) -> Option<i32> {
     let (std, dst, rule) = match zone {
         "UTC" | "Etc/UTC" | "Etc/GMT" | "GMT" => (0, None, Rule::None),
         "Asia/Tokyo" | "Asia/Seoul" => (540, None, Rule::None),
@@ -53,7 +53,7 @@ pub(crate) fn offset_minutes(zone: &str, ms: f64) -> Option<i32> {
         _ => return None,
     };
     let Some(dst) = dst else { return Some(std) };
-    let (year, _, _, _, _, _, _) = crate::runtime::ms_to_civil_utc(ms);
+    let (year, _, _, _, _, _, _) = crate::dates::ms_to_civil_utc(ms);
     let in_dst = match rule {
         Rule::Us => {
             let start = ms_of(year, 3, nth_sunday(year, 3, 2), 7);
@@ -158,4 +158,3 @@ mod tests {
         assert_eq!(offset_minutes("Mars/Olympus", jan), None);
     }
 }
-

@@ -9,10 +9,17 @@
 //! selects the `fr` tables when it starts with `fr`, the `ja` ones when it
 //! starts with `ja`, and the English ones otherwise; the names are the ones the
 //! engine carries, not a CLDR build, and the zones are the table in
-//! `runtime/timezone.rs`. Without a `timeZone` a date is formatted in UTC, which
+//! `swiftforge-js-intl`. Without a `timeZone` a date is formatted in UTC, which
 //! is also this engine's local time.
+//!
+//! The formatting itself is pure and lives in `swiftforge-js-intl` (ADR 0071).
+//! This file keeps the `Value` plumbing: option bags, the constructor objects
+//! and the native closures.
 use super::*;
-use crate::runtime::{ms_to_civil_utc, ms_to_utc_day};
+use swiftforge_js_intl::collate::collate;
+use swiftforge_js_intl::date_format::{format_parts, DateSpec, Lang};
+use swiftforge_js_intl::number::{format_number, NumberSpec};
+use swiftforge_js_intl::timezone::offset_minutes;
 
 impl<'a> Interpreter<'a> {
     pub(crate) fn install_intl(&mut self) {
@@ -144,116 +151,6 @@ fn collator_new(locales: Value, options: Value) -> Value {
     inst
 }
 
-/// Compare two strings the way `compare` does: fold according to `sensitivity`,
-/// then compare by code units or, with `numeric`, digit run by digit run.
-fn collate(a: &str, b: &str, sensitivity: &str, numeric: bool, ignore_punctuation: bool) -> i32 {
-    let clean = |s: &str| -> String {
-        let folded = fold_for_collation(s, sensitivity);
-        if ignore_punctuation {
-            folded
-                .chars()
-                .filter(|c| !c.is_ascii_punctuation() && !c.is_whitespace())
-                .collect()
-        } else {
-            folded
-        }
-    };
-    let (x, y) = (clean(a), clean(b));
-    let ord = if numeric {
-        numeric_cmp(&x, &y)
-    } else {
-        x.cmp(&y)
-    };
-    match ord {
-        std::cmp::Ordering::Less => -1,
-        std::cmp::Ordering::Equal => 0,
-        std::cmp::Ordering::Greater => 1,
-    }
-}
-
-/// `sensitivity` decides what is ignored: `base` folds case and accents,
-/// `accent` folds case, `case` folds accents, `variant` folds nothing.
-fn fold_for_collation(s: &str, sensitivity: &str) -> String {
-    let case_insensitive = matches!(sensitivity, "base" | "accent");
-    let accent_insensitive = matches!(sensitivity, "base" | "case");
-    s.chars()
-        .map(|c| {
-            let c = if case_insensitive {
-                c.to_lowercase().next().unwrap_or(c)
-            } else {
-                c
-            };
-            if accent_insensitive {
-                deaccent(c)
-            } else {
-                c
-            }
-        })
-        .collect()
-}
-
-/// Fold the accented Latin letters that carry a plain ASCII base.
-fn deaccent(c: char) -> char {
-    match c {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => 'a',
-        'ç' | 'Ç' => 'c',
-        'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => 'e',
-        'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => 'i',
-        'ñ' | 'Ñ' => 'n',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => 'o',
-        'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => 'u',
-        'ý' | 'ÿ' | 'Ý' | 'Ÿ' => 'y',
-        'š' | 'Š' => 's',
-        'ž' | 'Ž' => 'z',
-        'ł' | 'Ł' => 'l',
-        _ => c,
-    }
-}
-
-/// Compare strings treating each run of digits as a number, so `file2` sorts
-/// before `file10` while `a1` and `a01` are equal.
-fn numeric_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    fn chunks(s: &str) -> Vec<(bool, String)> {
-        let mut out: Vec<(bool, String)> = Vec::new();
-        for c in s.chars() {
-            let digit = c.is_ascii_digit();
-            match out.last_mut() {
-                Some((d, run)) if *d == digit => run.push(c),
-                _ => out.push((digit, c.to_string())),
-            }
-        }
-        out
-    }
-    fn digits_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-        // Leading zeros carry no value; after trimming, a longer run is bigger.
-        let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
-        a.len().cmp(&b.len()).then_with(|| a.cmp(b))
-    }
-    let (ca, cb) = (chunks(a), chunks(b));
-    for (x, y) in ca.iter().zip(cb.iter()) {
-        let ord = if x.0 && y.0 {
-            digits_cmp(&x.1, &y.1)
-        } else {
-            x.1.cmp(&y.1)
-        };
-        if ord != std::cmp::Ordering::Equal {
-            return ord;
-        }
-    }
-    ca.len().cmp(&cb.len())
-}
-
-#[derive(Clone)]
-struct NumberSpec {
-    locale: String,
-    style: String,
-    currency: String,
-    grouping: bool,
-    min_int: usize,
-    min_frac: usize,
-    max_frac: usize,
-}
-
 fn number_format_new(locales: Value, options: Value) -> Value {
     let style = opt_string(&options, "style").unwrap_or_else(|| "decimal".to_string());
     let currency = opt_string(&options, "currency").unwrap_or_default();
@@ -326,110 +223,6 @@ fn number_format_new(locales: Value, options: Value) -> Value {
     inst
 }
 
-fn format_number(n: f64, spec: &NumberSpec) -> String {
-    if n.is_nan() {
-        return "NaN".to_string();
-    }
-    if n.is_infinite() {
-        return if n > 0.0 { "∞" } else { "-∞" }.to_string();
-    }
-    let value = if spec.style == "percent" { n * 100.0 } else { n };
-    let negative = value < 0.0;
-    let mut body = format!("{:.*}", spec.max_frac, value.abs());
-    // Drop the fraction digits that only padding produced, down to the minimum.
-    if spec.max_frac > spec.min_frac {
-        if let Some(dot) = body.find('.') {
-            let mut frac = body[dot + 1..].to_string();
-            while frac.len() > spec.min_frac && frac.ends_with('0') {
-                frac.pop();
-            }
-            body.truncate(dot);
-            if !frac.is_empty() {
-                body.push('.');
-                body.push_str(&frac);
-            }
-        }
-    }
-    let (int_part, frac_part) = match body.find('.') {
-        Some(dot) => (body[..dot].to_string(), body[dot + 1..].to_string()),
-        None => (body, String::new()),
-    };
-    let mut int_part = int_part;
-    while int_part.len() < spec.min_int {
-        int_part.insert(0, '0');
-    }
-    let mut out = if spec.grouping {
-        group_thousands(&int_part)
-    } else {
-        int_part
-    };
-    if !frac_part.is_empty() {
-        out.push('.');
-        out.push_str(&frac_part);
-    }
-    if spec.style == "percent" {
-        out.push('%');
-    } else if spec.style == "currency" {
-        out = format!("{}{}", currency_symbol(&spec.currency), out);
-    }
-    if negative {
-        out.insert(0, '-');
-    }
-    out
-}
-
-/// `en-US` grouping: a comma every three integer digits.
-fn group_thousands(digits: &str) -> String {
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
-fn currency_symbol(code: &str) -> String {
-    match code {
-        "USD" => "$".to_string(),
-        "EUR" => "€".to_string(),
-        "GBP" => "£".to_string(),
-        "JPY" => "¥".to_string(),
-        // No locale data: an unknown code is shown as the code itself.
-        other => format!("{} ", other),
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Lang {
-    En,
-    Fr,
-    Ja,
-}
-
-/// A resolved `DateTimeFormat`: which components were asked for, in which
-/// style, and which language's tables render them.
-#[derive(Clone)]
-struct DateSpec {
-    locale: String,
-    lang: Lang,
-    /// The zone the civil fields are computed in (`UTC` unless asked for).
-    time_zone: String,
-    weekday: Option<String>,
-    year: Option<String>,
-    month: Option<String>,
-    day: Option<String>,
-    hour: Option<String>,
-    minute: Option<String>,
-    second: Option<String>,
-    hour12: bool,
-    /// `dateStyle`/`timeStyle` as requested, only so `resolvedOptions` can
-    /// report them: the components above are what renders.
-    date_style: Option<String>,
-    time_style: Option<String>,
-}
-
 fn date_time_format_new(locales: Value, options: Value) -> Result<Value, Error> {
     let locale = locale_of(&locales);
     let lang = if locale.to_lowercase().starts_with("fr") {
@@ -442,7 +235,7 @@ fn date_time_format_new(locales: Value, options: Value) -> Result<Value, Error> 
     // A zone the table does not know is a RangeError, not a silent fall back to
     // UTC: a page that asks for a zone must not get another one.
     let time_zone = opt_string(&options, "timeZone").unwrap_or_else(|| "UTC".to_string());
-    if crate::runtime::timezone::offset_minutes(&time_zone, 0.0).is_none() {
+    if offset_minutes(&time_zone, 0.0).is_none() {
         return Err(Error::new(format!("RangeError: Invalid time zone: {time_zone}")));
     }
     let date_style = opt_string(&options, "dateStyle");
@@ -522,7 +315,8 @@ fn date_time_format_new(locales: Value, options: Value) -> Result<Value, Error> 
         o.set(
             "format",
             Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, a| {
-                let parts = date_parts(time_value(a.first()), &fmt)?;
+                let parts = format_parts(time_value(a.first()), &fmt)
+                    .ok_or_else(|| Error::new("RangeError: Invalid time value"))?;
                 Ok(Value::string(
                     parts.into_iter().map(|(_, text)| text).collect::<String>(),
                 ))
@@ -532,7 +326,8 @@ fn date_time_format_new(locales: Value, options: Value) -> Result<Value, Error> 
         o.set(
             "formatToParts",
             Value::Function(crate::runtime::gc::function(Function::Native(Box::new(move |_i, _t, a| {
-                let parts = date_parts(time_value(a.first()), &fmt)?;
+                let parts = format_parts(time_value(a.first()), &fmt)
+                    .ok_or_else(|| Error::new("RangeError: Invalid time value"))?;
                 Ok(Value::array(
                     parts
                         .into_iter()
@@ -612,242 +407,4 @@ fn now_ms() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as f64
-}
-
-fn literal(text: &str) -> (String, String) {
-    ("literal".to_string(), text.to_string())
-}
-
-/// The formatted pieces, in order. `format` concatenates them and
-/// `formatToParts` reports them, so the two cannot disagree.
-fn date_parts(ms: f64, spec: &DateSpec) -> Result<Vec<(String, String)>, Error> {
-    if !ms.is_finite() {
-        return Err(Error::new("RangeError: Invalid time value"));
-    }
-    // Every field below is the zone's civil time: shift the instant by the
-    // zone's offset and read the UTC calendar of the result.
-    let offset = crate::runtime::timezone::offset_minutes(&spec.time_zone, ms).unwrap_or(0);
-    let zoned = ms + offset as f64 * 60_000.0;
-    let (year, month, day, hour, minute, second, _) = ms_to_civil_utc(zoned);
-    // A requested weekday promotes a numeric month to its long name, which is
-    // what browsers print for `{ weekday, year, month, day }`.
-    let month_style = spec.month.as_ref().map(|m| {
-        if spec.weekday.is_some() && matches!(m.as_str(), "numeric" | "2-digit") {
-            "long".to_string()
-        } else {
-            m.clone()
-        }
-    });
-    let numeric_month = !matches!(
-        month_style.as_deref(),
-        Some("long") | Some("short") | Some("narrow")
-    );
-    let month_text = |style: &str| {
-        if numeric_month {
-            number_field(month, style)
-        } else {
-            month_name(month, style, spec.lang)
-        }
-    };
-
-    let mut date: Vec<(String, String)> = Vec::new();
-    match spec.lang {
-        // ja-JP: 2024年1月15日, then the weekday with no separator.
-        Lang::Ja => {
-            if let Some(style) = &spec.year {
-                date.push(("year".to_string(), format!("{}年", year_field(year, style))));
-            }
-            if let Some(style) = &month_style {
-                date.push(("month".to_string(), format!("{}月", number_field(month, style))));
-            }
-            if let Some(style) = &spec.day {
-                date.push(("day".to_string(), format!("{}日", number_field(day, style))));
-            }
-            if let Some(style) = &spec.weekday {
-                date.push((
-                    "weekday".to_string(),
-                    weekday_name(zoned, style, Lang::Ja),
-                ));
-            }
-        }
-        // en-US: month, day, year.
-        Lang::En => {
-            if let Some(style) = &month_style {
-                date.push(("month".to_string(), month_text(style)));
-            }
-            if let Some(style) = &spec.day {
-                if !numeric_month && !date.is_empty() {
-                    date.push(literal(" "));
-                }
-                date.push(("day".to_string(), number_field(day, style)));
-            }
-            if let Some(style) = &spec.year {
-                if !numeric_month && !date.is_empty() {
-                    date.push(literal(", "));
-                }
-                date.push(("year".to_string(), year_field(year, style)));
-            }
-        }
-        // fr-FR: day, month, year.
-        Lang::Fr => {
-            if let Some(style) = &spec.day {
-                date.push(("day".to_string(), number_field(day, style)));
-            }
-            if let Some(style) = &month_style {
-                if !numeric_month && !date.is_empty() {
-                    date.push(literal(" "));
-                }
-                date.push(("month".to_string(), month_text(style)));
-            }
-            if let Some(style) = &spec.year {
-                if !numeric_month && !date.is_empty() {
-                    date.push(literal(" "));
-                }
-                date.push(("year".to_string(), year_field(year, style)));
-            }
-        }
-    }
-    if numeric_month && spec.lang != Lang::Ja {
-        let mut joined: Vec<(String, String)> = Vec::new();
-        for (i, part) in date.into_iter().enumerate() {
-            if i > 0 {
-                joined.push(literal("/"));
-            }
-            joined.push(part);
-        }
-        date = joined;
-    }
-    if let (Some(style), true) = (&spec.weekday, spec.lang != Lang::Ja) {
-        let name = weekday_name(zoned, style, spec.lang);
-        if date.is_empty() {
-            date.push(("weekday".to_string(), name));
-        } else {
-            date.insert(0, literal(if spec.lang == Lang::En { ", " } else { " " }));
-            date.insert(0, ("weekday".to_string(), name));
-        }
-    }
-
-    let mut time: Vec<(String, String)> = Vec::new();
-    if let Some(style) = &spec.hour {
-        time.push(("hour".to_string(), hour_field(hour, style, spec.hour12)));
-    }
-    for (style, kind, value) in [
-        (&spec.minute, "minute", minute),
-        (&spec.second, "second", second),
-    ] {
-        if let Some(style) = style {
-            if !time.is_empty() {
-                time.push(literal(":"));
-            }
-            time.push((kind.to_string(), number_field(value, style)));
-        }
-    }
-    if spec.hour12 && spec.hour.is_some() {
-        time.push(literal(if hour < 12 { " AM" } else { " PM" }));
-    }
-    let zone_name = matches!(spec.time_style.as_deref(), Some("full") | Some("long"));
-    if zone_name && !time.is_empty() {
-        // The zone's long and short names coincide: the IANA identifier's offset
-        // label, which is what a reader needs and what the table can prove.
-        let label = if matches!(spec.time_zone.as_str(), "UTC" | "Etc/UTC" | "GMT") {
-            "UTC".to_string()
-        } else {
-            crate::runtime::timezone::gmt_label(offset)
-        };
-        time.push(literal(&format!(" {label}")));
-    }
-    if !date.is_empty() && !time.is_empty() {
-        date.push(literal(if spec.lang == Lang::En { ", " } else { " " }));
-    }
-    date.extend(time);
-    Ok(date)
-}
-
-/// A numeric field: `2-digit` zero-pads, `numeric` does not.
-fn number_field(n: i64, style: &str) -> String {
-    if style == "2-digit" {
-        format!("{:02}", n)
-    } else {
-        n.to_string()
-    }
-}
-
-fn year_field(year: i64, style: &str) -> String {
-    if style == "2-digit" {
-        format!("{:02}", year.rem_euclid(100))
-    } else {
-        year.to_string()
-    }
-}
-
-/// `hour12` folds 13..23 into 1..11, with 12 at noon and midnight.
-fn hour_field(hour: i64, style: &str, hour12: bool) -> String {
-    if hour12 {
-        number_field(if hour % 12 == 0 { 12 } else { hour % 12 }, style)
-    } else {
-        number_field(hour, style)
-    }
-}
-
-fn month_name(month: i64, style: &str, lang: Lang) -> String {
-    const EN_LONG: [&str; 12] = [
-        "January", "February", "March", "April", "May", "June", "July", "August",
-        "September", "October", "November", "December",
-    ];
-    const EN_SHORT: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    const FR_LONG: [&str; 12] = [
-        "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
-        "septembre", "octobre", "novembre", "décembre",
-    ];
-    const FR_SHORT: [&str; 12] = [
-        "janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.",
-        "oct.", "nov.", "déc.",
-    ];
-    let i = (month.clamp(1, 12) - 1) as usize;
-    if lang == Lang::Ja {
-        // A Japanese month name is the number and 月; the long, short and narrow
-        // forms differ only in whether the number is padded.
-        return match style {
-            "2-digit" => format!("{:02}月", month.clamp(1, 12)),
-            _ => format!("{}月", month.clamp(1, 12)),
-        };
-    }
-    let (long, short) = match lang {
-        Lang::En => (EN_LONG[i], EN_SHORT[i]),
-        Lang::Fr => (FR_LONG[i], FR_SHORT[i]),
-        Lang::Ja => unreachable!("handled above"),
-    };
-    match style {
-        "long" => long.to_string(),
-        "short" => short.to_string(),
-        // `narrow`: the first letter of the long name.
-        _ => long.chars().next().unwrap_or_default().to_string(),
-    }
-}
-
-fn weekday_name(ms: f64, style: &str, lang: Lang) -> String {
-    const EN_LONG: [&str; 7] = [
-        "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
-    ];
-    const EN_SHORT: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const FR_LONG: [&str; 7] = [
-        "dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi",
-    ];
-    const FR_SHORT: [&str; 7] = ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."];
-    const JA_LONG: [&str; 7] = [
-        "日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日",
-    ];
-    let i = ms_to_utc_day(ms).rem_euclid(7.0) as usize;
-    let (long, short) = match lang {
-        Lang::En => (EN_LONG[i], EN_SHORT[i]),
-        Lang::Fr => (FR_LONG[i], FR_SHORT[i]),
-        Lang::Ja => (JA_LONG[i], JA_LONG[i]),
-    };
-    match style {
-        "long" => long.to_string(),
-        "short" => short.to_string(),
-        _ => long.chars().next().unwrap_or_default().to_string(),
-    }
 }

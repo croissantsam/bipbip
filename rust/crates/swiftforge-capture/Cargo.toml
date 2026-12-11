@@ -1,0 +1,21 @@
+[package]
+name = "swiftforge-capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_capture"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The page's objects: native functions and the promises a reader answers.
+swiftforge-js = { path = "../swiftforge-js" }
+# A captured picture leaves as a WebCodecs `VideoFrame`, so a page has one frame
+# type, not two.
+swiftforge-webcodecs = { path = "../swiftforge-webcodecs" }
+# The picture type the closure hands over.
+swiftforge-video-decode = { path = "../swiftforge-video-decode" }

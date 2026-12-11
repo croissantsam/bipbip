@@ -49,13 +49,15 @@ extension BrowserViewController {
         middle.buttonMask = 1 << 2
         contentView.addGestureRecognizer(middle)
         // Dragging over text selects a range. A pan starts only after the
-        // pointer moved, and neither recognizer delays the other's events
-        // (`delaysPrimaryMouseButtonEvents` defaults to false), so a click still
-        // places a caret and follows a link.
+        // pointer moved, so a click still places a caret and follows a link.
         let drag = NSPanGestureRecognizer(
             target: self,
             action: #selector(contentDraggedText(_:))
         )
+        // A pan holds the view's own mouse events back by default. The page has
+        // no mouse handler of its own today, but a handler added later must not
+        // silently stop receiving clicks, so nothing waits here.
+        drag.delaysPrimaryMouseButtonEvents = false
         contentView.addGestureRecognizer(drag)
         contentView.onMouseExit = { [weak self] in self?.pointerExited() }
 

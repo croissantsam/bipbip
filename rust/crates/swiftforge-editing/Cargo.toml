@@ -1,0 +1,19 @@
+[package]
+name = "swiftforge-editing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_editing"
+
+[lints]
+workspace = true
+
+[dependencies]
+# A selection is a pair of points in a document, and an edit changes that
+# document. That is the whole contract: the family reads no clock, fetches
+# nothing and dispatches no event itself, so it depends on the DOM and on
+# nothing in the host (ADR 0071).
+swiftforge-dom = { path = "../swiftforge-dom" }

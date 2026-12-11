@@ -111,6 +111,54 @@ fn a_webm_vp8_track_is_named_without_a_decoder_configuration() {
     samples_are_whole(&track, VP8);
 }
 
+/// A file that is cut short, or is not a container at all, must answer "no
+/// track" instead of panicking: a page can hand the engine any bytes it likes,
+/// and a panic here would take the tab with it.
+#[test]
+fn truncated_and_random_bytes_do_not_panic() {
+    for (name, file) in [
+        ("webm vp9", VP9),
+        ("webm vp8", VP8),
+        ("webm av1", AV1),
+        ("matroska h264", H264_MKV),
+    ] {
+        // Every prefix, so an element that ends mid-payload is read too.
+        for len in 0..file.len() {
+            let _ = webm::is_webm(&file[..len]);
+            let _ = webm::video_track(&file[..len]);
+        }
+        // One byte at a time replaced by the value that most often breaks a
+        // variable-size integer: a size of all ones, and a zero.
+        for at in 0..file.len() {
+            for byte in [0x00, 0xFF] {
+                let mut bytes = file.to_vec();
+                bytes[at] = byte;
+                let _ = webm::is_webm(&bytes);
+                let _ = webm::video_track(&bytes);
+                assert!(true, "{name}: no panic on byte {at}");
+            }
+        }
+    }
+    // Deterministic pseudo-random buffers, including sizes that look like an
+    // EBML header, so the walk meets element ids and sizes it never saw.
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for _ in 0..2_000 {
+        let len = (next() % 512) as usize;
+        let mut bytes: Vec<u8> = (0..len).map(|_| (next() & 0xFF) as u8).collect();
+        if len > 4 {
+            bytes[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+        }
+        let _ = webm::is_webm(&bytes);
+        let _ = webm::video_track(&bytes);
+    }
+}
+
 #[test]
 fn a_file_that_is_not_webm_or_matroska_names_no_track() {
     assert!(!webm::is_webm(b"not an EBML file"));

@@ -2046,6 +2046,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftforge-capture"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-js",
+ "swiftforge-video-decode",
+ "swiftforge-webcodecs",
+]
+
+[[package]]
 name = "swiftforge-core"
 version = "0.1.0"
 dependencies = [
@@ -2075,6 +2084,13 @@ dependencies = [
 [[package]]
 name = "swiftforge-dom"
 version = "0.1.0"
+
+[[package]]
+name = "swiftforge-editing"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-dom",
+]
 
 [[package]]
 name = "swiftforge-ffi"
@@ -2132,6 +2148,7 @@ dependencies = [
  "swiftforge-dom",
  "swiftforge-html",
  "swiftforge-js-bigint",
+ "swiftforge-js-intl",
  "swiftforge-js-regex",
  "swiftforge-js-syntax",
  "tracing",
@@ -2139,6 +2156,10 @@ dependencies = [
 
 [[package]]
 name = "swiftforge-js-bigint"
+version = "0.1.0"
+
+[[package]]
+name = "swiftforge-js-intl"
 version = "0.1.0"
 
 [[package]]
@@ -2330,18 +2351,22 @@ version = "0.1.0"
 dependencies = [
  "swiftforge-cache-storage",
  "swiftforge-canvas",
+ "swiftforge-capture",
  "swiftforge-css",
  "swiftforge-dom",
+ "swiftforge-editing",
  "swiftforge-html",
  "swiftforge-indexeddb",
  "swiftforge-js",
  "swiftforge-media",
+ "swiftforge-media-codec",
  "swiftforge-net",
  "swiftforge-opfs",
  "swiftforge-origin",
  "swiftforge-selection",
  "swiftforge-wasm",
  "swiftforge-webaudio",
+ "swiftforge-webcodecs",
  "swiftforge-webgpu",
  "tracing",
 ]
@@ -2352,6 +2377,15 @@ version = "0.1.0"
 dependencies = [
  "swiftforge-js",
  "swiftforge-media-codec",
+]
+
+[[package]]
+name = "swiftforge-webcodecs"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-js",
+ "swiftforge-media-codec",
+ "swiftforge-video-decode",
 ]
 
 [[package]]

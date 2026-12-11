@@ -265,6 +265,12 @@ impl WebContext {
             .set("defaultView", self.window_value());
 
         self.install_dom_globals(interp, &global);
+        // `MediaSource` and the object-URL methods on the runtime's `URL`.
+        crate::media_source::install(interp, &global, &self.state.clone());
+        // WebCodecs: a page decodes its own chunks through the platform decoder.
+        swiftforge_webcodecs::install(&global);
+        // `captureStream`'s reader: a page reads a track as WebCodecs frames.
+        swiftforge_capture::install(&global);
         self.install_abort(interp, &global);
         self.install_navigator(interp, &global, &window);
         // `WebSocket`: the socket lives in `swiftforge-net`, the binding here.

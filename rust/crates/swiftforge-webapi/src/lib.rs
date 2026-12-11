@@ -4,6 +4,7 @@
 //! [`Context`] implementation. It owns the event loop used by the page.
 
 mod audio_host;
+mod capture;
 mod clipboard;
 mod context;
 mod dom;
@@ -14,11 +15,16 @@ mod fullscreen;
 mod geolocation;
 mod indexed_db_host;
 mod media_host;
+mod media_source;
 mod messaging;
 mod notifications;
 mod picture_in_picture;
 mod observers;
-pub mod editing;
+/// The edit model: a text control's own selection, a `contenteditable` caret,
+/// an IME composition, and the `beforeinput` → mutation → `input` order. The
+/// family lives in its own crate (ADR 0071); the name stays here because the
+/// bindings call it.
+pub use swiftforge_editing as editing;
 pub mod permissions;
 mod selection_host;
 pub mod service_worker;

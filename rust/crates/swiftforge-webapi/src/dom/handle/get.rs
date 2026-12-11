@@ -167,13 +167,21 @@ fn find_method<'a>(table: &[&'a str], key: &str) -> Option<&'a str> {
 }
 
 fn media_property(dom: &SharedDom, node: NodeId, key: &str) -> Option<Value> {
-    if !swiftforge_media::is_media_key(key) {
-        return None;
+    if swiftforge_media::is_media_key(key) {
+        if let Some(value) = swiftforge_media::element_property(dom, node, key) {
+            return Some(value);
+        }
+        if let Some(value) = swiftforge_media::method_fn(dom, node, key) {
+            return Some(value);
+        }
     }
-    if let Some(value) = swiftforge_media::element_property(dom, node, key) {
-        return Some(value);
+    // `captureStream()` is the capture family: the stream takes the element's
+    // picture, and the element never learns that it was captured. Only a
+    // `<video>` has a picture to give; an `<audio>` keeps the name absent.
+    if key == "captureStream" && dom.borrow().node(node).tag() == Some("video") {
+        return Some(crate::capture::capture_stream_method(dom, node));
     }
-    swiftforge_media::method_fn(dom, node, key)
+    None
 }
 
 /// What a node is: its type, names and its own text.

@@ -144,7 +144,11 @@ impl NavigationRequest {
 /// the origin; path-relative resolves against the base directory. Non-http
 /// bases (e.g. file mirrors) leave `spec` unchanged.
 pub(crate) fn resolve_against(base: &str, spec: &str) -> String {
-    if spec.starts_with("http://") || spec.starts_with("https://") || spec.starts_with("data:") {
+    if spec.starts_with("http://")
+        || spec.starts_with("https://")
+        || spec.starts_with("data:")
+        || spec.starts_with("blob:")
+    {
         return spec.to_string();
     }
     if base.is_empty() {

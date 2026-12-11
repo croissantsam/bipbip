@@ -73,6 +73,9 @@ struct Element {
     /// Whether the source was fetched once already (a second attempt would
     /// repeat the same failure on every read).
     tried: bool,
+    /// The MediaSource generation the source was read at, when `src` is an
+    /// object URL: a later append bumps it, and the element reloads (MSE).
+    source_generation: Option<u64>,
     /// `requestVideoFrameCallback` callbacks waiting for a picture: the handle
     /// the page gets back, the callback, and the element it is called on.
     frame_callbacks: Vec<FrameCallback>,
@@ -112,6 +115,7 @@ impl Element {
             muted: false,
             error: None,
             tried: false,
+            source_generation: None,
             frame_callbacks: Vec::new(),
             next_frame_callback: 1,
             picture_in_picture: false,
@@ -345,9 +349,17 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
             .map(|s| s.to_string())
             .unwrap_or_default()
     };
+    // A MediaSource's object URL carries bytes the page appends later, so its
+    // generation, not the URL text, says whether the element is up to date.
+    // This check copies nothing: the file is only read when the element really
+    // reloads, not on every property read.
+    let appended = crate::media_source::state_of(&src);
     let needs_load = {
         let e = el.borrow();
-        !e.tried || (e.loaded_src != src && !src.is_empty())
+        match appended {
+            Some((generation, _)) => e.source_generation != Some(generation),
+            None => !e.tried || (e.loaded_src != src && !src.is_empty()),
+        }
     };
     if !needs_load {
         return;
@@ -357,6 +369,7 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
         let first_load = !e.tried;
         e.tried = true;
         e.loaded_src = src.clone();
+        e.source_generation = appended.map(|(generation, _)| generation);
         e.source = Source::None;
         e.error = None;
         e.position = 0.0;
@@ -374,13 +387,30 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
         return;
     }
     let now = host.now_ms();
-    let bytes = match fetch_bytes(&host, &src) {
-        Ok(bytes) => bytes,
-        Err(why) => {
+    let bytes = match appended {
+        // The page has not appended anything yet: no source, no error, and the
+        // generation already matches, so the first append loads it.
+        Some((_, 0)) => return,
+        Some(_) => match crate::media_source::bytes_for(&src) {
+            Some(bytes) => bytes,
+            None => return,
+        },
+        None if src.starts_with("blob:") => {
             let mut e = el.borrow_mut();
-            e.error = Some((ERR_DECODE, why));
+            e.error = Some((
+                ERR_SRC_NOT_SUPPORTED,
+                "the object URL names no MediaSource this page created".to_string(),
+            ));
             return;
         }
+        None => match fetch_bytes(&host, &src) {
+            Ok(bytes) => bytes,
+            Err(why) => {
+                let mut e = el.borrow_mut();
+                e.error = Some((ERR_DECODE, why));
+                return;
+            }
+        },
     };
     let loaded = if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
         wav::decode(&bytes)

@@ -21,10 +21,13 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use swiftforge_dom::{Document, NodeId, NodeKind};
 
-use crate::dom::SharedDom;
+/// The document a page owns. The host hands its DOM bindings the same handle,
+/// so an edit changes the document the page already reads.
+pub type SharedDom = Rc<RefCell<Document>>;
 
 mod composition;
 pub use composition::compose;
@@ -57,7 +60,7 @@ struct Editable {
 /// One composition (IME) session: the host's absolute text it covers and the
 /// text the input method last wrote there.
 #[derive(Clone, Debug)]
-pub(super) struct Composing {
+pub(crate) struct Composing {
     pub start: usize,
     pub end: usize,
     pub text: String,
@@ -423,7 +426,7 @@ pub fn caret_in(d: &Document, doc_key: usize, root: NodeId) -> Option<Caret> {
 }
 
 /// A composition session's state for `node`, and the map it lives in.
-pub(super) fn composing_map<R>(
+pub(crate) fn composing_map<R>(
     f: impl FnOnce(&mut HashMap<(usize, NodeId), Composing>) -> R,
 ) -> R {
     COMPOSING.with(|slot| f(&mut slot.borrow_mut()))
@@ -704,7 +707,7 @@ fn apply_plan(dom: &SharedDom, doc_key: usize, node: NodeId, plan: &KeyPlan) {
 }
 
 /// Fire one event with the fields an edit listener reads.
-pub(super) fn fire_fields(
+pub(crate) fn fire_fields(
     dispatch: &mut dyn FnMut(&str, &[(&str, &str)]),
     event: &str,
     fields: &[(&str, &str)],

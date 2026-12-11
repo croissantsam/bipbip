@@ -13,7 +13,7 @@
 use swiftforge_dom::{Document, NodeId};
 
 use super::*;
-use crate::dom::SharedDom;
+use crate::SharedDom;
 
 /// Where a composition writes.
 enum Target {

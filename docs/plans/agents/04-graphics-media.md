@@ -47,7 +47,13 @@ Rust 1.80, and `cmake` is a documented build requirement.
    `swiftforge-webapi/tests/media.rs::the_playhead_decodes_to_the_picture_on_screen`,
    `swiftforge-video-decode/tests/decode.rs` (one per codec). What is left: the
    MP4/WebM audio track (AAC/Opus) and an output device in the shell, the
-   engine's own VP8/VP9 picture in WebM, MSE and EME.
+   engine's own VP8/VP9 picture in WebM, and EME. MSE now has a first slice
+   (one whole file per `MediaSource`, ADR 0069); fragmented segments are next.
+   WebCodecs has its first slice too: `VideoDecoder`, `EncodedVideoChunk` and
+   `VideoFrame` over the same decoder (ADR 0070); an encoder and an audio
+   decoder are next. `captureStream()` has its first slice (a live track read as
+   `VideoFrame`s, ADR 0073); a frame queue, `srcObject` and a stream consumer are
+   next.
 2. **WebGPU — slice 1 done (2026-12-11).** ADR 0065 fixed the shape: a crate of its
    own (`swiftforge-webgpu`) that owns the object model, WGSL and the validation,
    painting through the same rasterizer, with `swiftforge-webapi` binding

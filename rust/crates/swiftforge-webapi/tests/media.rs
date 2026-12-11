@@ -57,6 +57,16 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// The file's bytes as the body of `new Uint8Array([...])`, so a page can
+/// append the same fixture the other tests load from a `data:` URL.
+fn byte_array(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| b.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 fn video_url() -> String {
     format!("data:video/mp4;base64,{}", base64(RED_H264))
 }
@@ -312,6 +322,106 @@ v.currentTime = 0.3;
         &rgba[at..at + 4]
     );
     assert_eq!(*version, 1, "the first picture is version one");
+}
+
+#[test]
+fn a_media_source_appended_bytes_become_the_video_source() {
+    // A player's own MSE flow: create a source, append the media, hand the
+    // object URL to the element. The element must read the appended bytes, not
+    // fetch the URL: there is nothing behind a `blob:` URL but these bytes.
+    let (ctx, mut interp) = setup("<html><body><video id='v'></video></body></html>");
+    let script = format!(
+        "\
+var v = document.getElementById('v');
+var ms = new MediaSource();
+var url = URL.createObjectURL(ms);
+if (url.indexOf('blob:') !== 0) {{ throw new Error('object URL ' + url); }}
+var sb = ms.addSourceBuffer('video/webm; codecs=\"vp9\"');
+if (ms.sourceBuffers.length !== 1) {{ throw new Error('no source buffer'); }}
+var ended = false;
+sb.addEventListener('updateend', function () {{ ended = true; }});
+sb.appendBuffer(new Uint8Array([{bytes}]));
+if (!sb.updating) {{ throw new Error('appendBuffer did not start'); }}
+v.src = url;
+if (v.videoWidth !== 64 || v.videoHeight !== 64) {{
+  throw new Error('size ' + v.videoWidth + 'x' + v.videoHeight);
+}}
+if (Math.abs(v.duration - 1) > 0.01) {{ throw new Error('duration ' + v.duration); }}
+if (v.readyState !== 1) {{ throw new Error('readyState ' + v.readyState); }}
+if (v.error) {{ throw new Error('error ' + v.error.message); }}
+ms.endOfStream();
+if (ms.readyState !== 'ended') {{ throw new Error('readyState ' + ms.readyState); }}
+setTimeout(function () {{
+  if (!ended) {{ throw new Error('updateend did not fire'); }}
+  if (sb.updating) {{ throw new Error('the buffer is still updating'); }}
+  document.title = 'ok';
+}}, 0);
+",
+        bytes = byte_array(RED_VP9_WEBM)
+    );
+    run(&ctx, &mut interp, &script);
+    assert_eq!(ctx.state.dom.borrow().title(), "ok");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_media_source_appended_h264_mp4_decodes_its_picture() {
+    // The appended MP4 goes through the same coded path a `src` URL does, so
+    // the playhead reaches a decoded picture, not just metadata.
+    let (ctx, mut interp) = setup("<html><body><video id='v'></video></body></html>");
+    let script = format!(
+        "\
+var v = document.getElementById('v');
+var ms = new MediaSource();
+var sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.42E01E\"');
+sb.appendBuffer(new Uint8Array([{bytes}]));
+v.src = URL.createObjectURL(ms);
+if (v.error) {{ throw new Error('error ' + v.error.message); }}
+if (v.readyState !== 4) {{ throw new Error('readyState ' + v.readyState); }}
+v.currentTime = 0.3;
+",
+        bytes = byte_array(RED_H264)
+    );
+    run(&ctx, &mut interp, &script);
+    let frames = ctx.video_snapshots();
+    assert_eq!(frames.len(), 1, "one video element, one picture");
+    let (_, width, height, version, rgba) = &frames[0];
+    assert_eq!((*width, *height), (64, 64));
+    let at = ((32 * 64) + 32) * 4;
+    assert!(
+        rgba[at] > 200 && rgba[at + 1] < 70 && rgba[at + 2] < 70,
+        "the centre pixel is red: {:?}",
+        &rgba[at..at + 4]
+    );
+    assert_eq!(*version, 1, "the first picture is version one");
+}
+
+#[test]
+fn a_media_source_refuses_what_it_cannot_read() {
+    // A page must hear why a type or a payload was refused, on the buffer's
+    // `error` for bytes and as a thrown error for the type, the way a browser
+    // reports them. Neither may become a silent empty source.
+    let (ctx, mut interp) = setup("<html><body><video id='v'></video></body></html>");
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var ms = new MediaSource();
+var refused = '';
+try { ms.addSourceBuffer('audio/mpeg'); } catch (e) { refused = e.message; }
+if (refused.indexOf('video/mp4') < 0) { throw new Error('type: ' + refused); }
+var sb = ms.addSourceBuffer('video/mp4');
+sb.addEventListener('error', function () { document.title = 'error'; });
+sb.appendBuffer(new Uint8Array([1, 2, 3, 4]));
+if (!sb.error) { throw new Error('bad bytes were accepted'); }
+if (sb.error.name !== 'NotSupportedError') { throw new Error('error name ' + sb.error.name); }
+sb.error = null;
+var typed = '';
+try { sb.appendBuffer('not bytes'); } catch (e) { typed = e.message; }
+if (typed.indexOf('needs an ArrayBuffer') < 0) { throw new Error('argument: ' + typed); }
+",
+    );
+    assert_eq!(ctx.state.dom.borrow().title(), "error");
 }
 
 #[test]

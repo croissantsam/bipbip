@@ -32,8 +32,13 @@
 //! The window is the host's, on the same platform player that shows the picture
 //! (ADR 0068); this crate never draws it.
 //!
-//! Absent, and reported as absent rather than faked: Media Source Extensions,
-//! EME/DRM, `captureStream`, WebCodecs, an audio output device (a renderer
+//! Media Source Extensions feed an element too: a page appends bytes to a
+//! `MediaSource`'s buffer, and the element demuxes them through the same coded
+//! path ([`media_source`]). This slice reads one whole file per source, not
+//! fragmented media segments.
+//!
+//! Absent, and reported as absent rather than faked: EME/DRM, `captureStream`,
+//! WebCodecs, an audio output device (a renderer
 //! cannot open one, ADR 0010), the audio track of an MP4 or a WebM (AAC/Opus
 //! decode is not wired yet), and any codec other than H.264, HEVC, VP8, VP9
 //! and AV1.
@@ -45,6 +50,7 @@ use swiftforge_dom::{Document, NodeId};
 use swiftforge_js::{Interpreter, Value};
 
 mod element;
+pub mod media_source;
 
 pub use element::{
     element_property, frame_at, is_media_key, method_fn, set_property, transport, VideoFrame,

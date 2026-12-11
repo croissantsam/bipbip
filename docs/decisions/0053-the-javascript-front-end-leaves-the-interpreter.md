@@ -1,6 +1,6 @@
 # 0053 — The JavaScript front end and its pattern engine leave the interpreter
 
-Status: accepted (2026-12-11).
+Status: accepted (2026-12-11); the front end and the pattern engine moved as decided. The formatting family followed in ADR 0072, leaving `swiftforge-js` at 27 450 lines (7 450 over rule 8).
 
 ## Context
 

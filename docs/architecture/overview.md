@@ -19,6 +19,7 @@ SwiftForge Engine (Rust)
   ├── swiftforge-js     JS interpreter, value model, builtins, cycle collector
   ├── swiftforge-js-syntax  JS front end: lexer, AST, parser (ADR 0053)
   ├── swiftforge-js-regex   JS RegExp engine: compile and match (ADR 0053)
+  ├── swiftforge-js-intl    JS formatting: Intl, date math, zones, codecs (ADR 0072)
   ├── swiftforge-wasm   WebAssembly decoder/VM, installed by the host (ADR 0047)
   ├── swiftforge-canvas Canvas 2D + WebGL 1 contexts and their surfaces
   ├── swiftforge-webaudio   Web Audio graph, over its own host trait (ADR 0051)

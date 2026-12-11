@@ -1021,10 +1021,114 @@ Tests :
 - `swiftforge-ffi/tests/media.rs` 9 verts, `swiftforge-page/tests/media.rs`
   4 verts ; `swiftforge-video-decode` 7 + 2 verts.
 
+- **Non vérifié à l'écran** : je n'ai pas lancé l'app sur un WebM. Les tests
+  prouvent le moteur et les fixtures, pas la coquille : la lecture par `AVPlayer`
+  est une intention, aucune fenêtre n'a montré une vidéo WebM.
+
 Limites : pas de piste audio (AAC/Opus non lus), pas de bloc vidéo lacé, un
-`Cluster` de taille inconnue est lu jusqu'à la fin de son parent, et je n'ai pas
-lancé une vraie vidéo WebM dans l'app : la lecture par `AVPlayer` reste à voir à
-l'écran. `canPlayType` ne promet donc que `maybe` pour VP8/VP9.
+`Cluster` de taille inconnue est lu jusqu'à la fin de son parent, et la lecture
+WebM par la coquille reste non vérifiée à l'écran (voir ci-dessus).
+`canPlayType` ne promet donc que `maybe` pour VP8/VP9.
 
 Docs : `docs/standards/parity.md` 3.6, `compat.md`, `engineering/crate-map.md`,
 `plans/agents/04-graphics-media.md`, `fixtures/media/README.md`.
+
+## MSE : premier morceau, un fichier entier par source (2026-12-11)
+
+Le troisième trou de la liste « média absent » a son premier morceau.
+
+- `swiftforge-media/src/media_source.rs` (nouveau) : les `MediaSource` d'une
+  page, leur type MIME, leurs octets, une génération incrémentée à chaque
+  ajout, et `ended`. L'URL d'objet est `blob:swiftforge/<n>`.
+- `swiftforge-webapi/src/media_source.rs` (nouveau) : `new MediaSource()`,
+  `addSourceBuffer(type)`, `appendBuffer`, `endOfStream`, les événements
+  `updateend`/`error`/`sourceended`, et `URL.createObjectURL` /
+  `URL.revokeObjectURL` posés sur le `URL` du moteur JS. Un type non lu lève,
+  des octets non-conteneur remplissent `sourceBuffer.error` en
+  `NotSupportedError` puis tirent `error`.
+- `swiftforge-media/src/element.rs` : pour un `src` `blob:`, l'élément lit les
+  octets ajoutés au lieu d'appeler le réseau. Une nouvelle génération recharge ; une source encore vide attend le premier ajout sans erreur ; une URL d'objet
+  révoquée donne `MEDIA_ERR_SRC_NOT_SUPPORTED`.
+- `resolve_against` laisse passer `blob:` comme `data:` : le snapshot de la
+  coquille nomme l'URL d'objet sans la réécrire sous la page.
+
+Tests : `swiftforge-webapi/tests/media.rs` → 11 verts, dont
+`a_media_source_appended_bytes_become_the_video_source` (WebM VP9 ajouté,
+`duration` 1, `videoWidth` 64, `readyState` 1, `updateend`, `ended`),
+`a_media_source_appended_h264_mp4_decodes_its_picture` (macOS : image rouge
+décodée) et `a_media_source_refuses_what_it_cannot_read` (type et octets
+refusés, jamais une source vide silencieuse).
+
+Limites : un fichier entier par source (pas de segments fragmentés `moof`, un
+second ajout est refusé), un seul `SourceBuffer` par source, pas de
+`sourceopen`/`sourceclose`, ni `buffered`, `remove()` ou `changeType()`, et pas
+de piste audio. La coquille ne peut pas ouvrir l'URL `blob:` : l'image vient du
+décodeur du moteur, donc VP8/VP9 n'ont pas d'image par ce chemin.
+
+Docs : ADR 0069, `docs/standards/parity.md` 3.6, `compat.md`,
+`engineering/crate-map.md`, `plans/agents/04-graphics-media.md`.
+
+## WebCodecs : premier morceau, `VideoDecoder` (2026-12-11)
+
+Le quatrième trou de la liste « média absent » a son premier morceau.
+
+- `swiftforge-webcodecs` (nouvelle crate) : `VideoDecoder` (`configure`,
+  `decode`, `flush`, `close`, `state`, `decodeQueueSize`), `EncodedVideoChunk`
+  (`type`, `timestamp`, `data`, `byteLength`) et `VideoFrame` (`codedWidth`,
+  `codedHeight`, `format`, `timestamp`, `allocationSize()`, `copyTo()`,
+  `close()`). Le décodeur est celui de `swiftforge-video-decode`, le même que
+  celui des éléments.
+- `configure` lit la chaîne de codec et l'enregistrement de configuration
+  (`avcC`/`hvcC`/`av1C`) que la page passe ; un codec non décodable sur la
+  machine est refusé par son nom.
+- `swiftforge-webapi` dépend de la crate et installe les trois globales ; les
+  tests de page sont dans `swiftforge-webapi/tests/webcodecs.rs`.
+
+Tests : `a_video_decoder_turns_a_chunk_into_a_frame_the_page_reads` (macOS :
+`avcC` du MP4 rouge, premier échantillon clé, `copyTo` rend le rouge) et
+`a_decoder_for_a_codec_this_machine_lacks_is_refused` (cible sans décodeur).
+
+Limites : la sortie arrive dans `decode` (pas de file de décodeur), donc `flush`
+répond une promesse déjà tenue ; pas de `VideoEncoder`, pas de
+`AudioDecoder`/`AudioEncoder`, pas de `VideoFrame` depuis un canvas ou une
+image, pas d'options de rognage/redimensionnement dans `copyTo`, et VP8/VP9 se
+configurent seulement depuis un enregistrement que le décodeur de la plateforme
+accepte.
+
+- Les octets d'un `EncodedVideoChunk` sont libérés par `decode` : une longue
+  lecture ne garde que le chunk en main, `byteLength` reste lisible, et un
+  second `decode` du même chunk est refusé.
+
+Docs : ADR 0070, `docs/standards/parity.md` 3.6, `compat.md`,
+`engineering/crate-map.md`, `plans/agents/04-graphics-media.md`.
+
+## `captureStream` : premier morceau, une piste vidéo lue en `VideoFrame` (2026-12-11)
+
+Le cinquième trou de la liste « média absent » a son premier morceau.
+
+- `swiftforge-capture` (nouvelle crate) : `captureStream()` rend un
+  `MediaStream` avec une piste vidéo vivante (`id`, `kind`, `label`, `enabled`,
+  `muted`, `readyState`, `getSettings()`, `stop()`, `getVideoTracks`/
+  `getAudioTracks`/`getTracks`/`getTrackById`, `active`, événements
+  `addtrack`/`ended`/`inactive`) et `MediaStreamTrackProcessor`, dont le
+  `readable.getReader().read()` rend la `VideoFrame` WebCodecs du moment.
+- La crate ne connaît ni document ni horloge : la coquille lui passe une
+  fermeture qui lit l'élément avec `frame_at`. L'horodatage de la frame est le
+  playhead de l'élément, en microsecondes.
+- `swiftforge-webapi` dépend de la crate, installe le processeur et ajoute
+  `captureStream` aux méthodes d'un `<video>` (`dom/handle/get.rs`).
+
+Tests : `swiftforge-webapi/tests/capture.rs` → 2 verts :
+`a_video_element_captures_a_live_video_track` (piste, taille, stop et
+événements, absence sur `<audio>`, nouvelle piste à chaque appel) et
+`a_captured_track_reads_the_elements_picture` (macOS : lecture à 0,3 s, frame
+64x64 rouge, `done` après `stop`).
+
+Limites : pas de file d'images (une lecture entre deux images rend la même), une
+lecture avant la première image rejette en `InvalidStateError`, pas de piste
+audio, `captureStream` absent sur `<audio>`, et pas de `srcObject`,
+`MediaRecorder` ni `RTCPeerConnection` : la piste se lit, elle ne se publie pas
+encore.
+
+Docs : ADR 0073, `docs/standards/parity.md` 3.6, `compat.md`,
+`engineering/crate-map.md`, `plans/agents/04-graphics-media.md`.

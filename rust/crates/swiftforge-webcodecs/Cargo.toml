@@ -1,0 +1,20 @@
+[package]
+name = "swiftforge-webcodecs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_webcodecs"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The page's objects: native functions and the promises `flush`/`copyTo` answer.
+swiftforge-js = { path = "../swiftforge-js" }
+# The codec name and the configuration record a `VideoDecoderConfig` carries.
+swiftforge-media-codec = { path = "../swiftforge-media-codec" }
+# The platform decoder (macOS VideoToolbox, an OS service: AGENTS.md rule 1).
+swiftforge-video-decode = { path = "../swiftforge-video-decode" }
