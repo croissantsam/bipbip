@@ -1,11 +1,15 @@
 # 0065 — WebGPU is its own crate, and its first slice paints a mesh
 
-Status: accepted (2026-12-11). Implemented: the engine half of slice 1 in
+Status: accepted (2026-12-11). Implemented: slice 1, engine and page. The engine half lives in
 `swiftforge-webgpu` (WGSL subset and its info log, render pipeline, command
 encoder, render pass, clear and triangles through the shared rasterizer;
-`swiftforge-webgpu/tests/paint.rs` and `tests/wgsl.rs`). Not implemented:
-`navigator.gpu`, the two Promises and `getContext("webgpu")`, so no page can
-reach it and both matrices still list WebGPU as absent. The crate numbers
+`swiftforge-webgpu/tests/paint.rs` and `tests/wgsl.rs`). The page half lives
+in `swiftforge-webapi/src/webgpu.rs`: `navigator.gpu`, the two Promises,
+`getContext("webgpu")`, a real `features` `Set`, `GPUBufferUsage`, a
+`Float32Array` into `writeBuffer`, and a `GPUValidationError` whose message
+names the fault (`swiftforge-webapi/tests/webgpu.rs::a_navigator_gpu_triangle_reaches_the_canvas_pixels`,
+`a_wgsl_shader_outside_the_subset_is_a_validation_error`,
+`a_canvas_that_has_webgl_answers_null_for_webgpu`). The crate numbers
 every object (`BufferId`, `PipelineId`, `TextureId`, `ViewId`, `EncoderId`,
 `PassId`, `CommandBufferId`), so a pass survives the separate calls a page
 makes, and it paints at `submit`, not at `end`: a recorded pass that is

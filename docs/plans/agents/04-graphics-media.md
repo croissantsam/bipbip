@@ -48,15 +48,19 @@ Rust 1.80, and `cmake` is a documented build requirement.
    `swiftforge-video-decode/tests/decode.rs` (one per codec). What is left: the
    MP4 audio track (AAC/Opus) and an output device in the shell, WebM/Matroska,
    MSE and EME.
-2. **WebGPU — decided, not started.** ADR 0065 fixes the shape: a crate of its
+2. **WebGPU — slice 1 done (2026-12-11).** ADR 0065 fixed the shape: a crate of its
    own (`swiftforge-webgpu`) that owns the object model, WGSL and the validation,
    painting through the same rasterizer, with `swiftforge-webapi` binding
    `navigator.gpu` above it. The first slice is clear and triangles: the two
    Promises, `configure`, `createShaderModule`, `createRenderPipeline`,
    `createBuffer`/`queue.writeBuffer`, a render pass with `setPipeline`,
    `setVertexBuffer` and `draw`, then `queue.submit`. Size, honestly: 2,500–3,500
-   lines over several sessions. Nothing is published early, because a
-   `navigator.gpu` whose device cannot paint is the false result rule 2 forbids.
+   lines over several sessions. What is done: `navigator.gpu`, the two
+   Promises, `getContext("webgpu")`, one WGSL `@vertex`/`@fragment` pair, a
+   render pipeline, one vertex buffer, a render pass that paints at
+   `queue.submit` (`swiftforge-webapi/tests/webgpu.rs`). What is left:
+   textures and bind groups, compute, multisampling, a depth attachment,
+   `drawIndexed`, instancing, error scopes.
 3. **A radial gradient's inner radius**, glyph outlines (text paints one block
    per advance), `repeat-x`/`repeat-y` tiling in one direction only, and
    `OffscreenCanvas`, `Path2D` and `ImageBitmap`.
