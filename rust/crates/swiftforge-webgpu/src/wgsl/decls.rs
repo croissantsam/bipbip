@@ -54,15 +54,26 @@ fn bind(text: &str, decls: &mut Decls) -> Result<(), String> {
         .and_then(|rest| rest.split(')').next())
         .and_then(|number| number.trim().parse().ok())
         .ok_or_else(|| format!("`{}` has no `@binding(n)`", first_words(text)))?;
+    // `var name: type` or `var<storage, read_write> name: type`: the access
+    // mode sits between `var` and the name.
     let after = text
-        .split("var ")
+        .split("var")
         .nth(1)
         .ok_or_else(|| format!("`{}` declares no variable", first_words(text)))?;
+    let after = after.trim_start();
+    let after = match after.strip_prefix('<') {
+        Some(rest) => match rest.split_once('>') {
+            Some((_, tail)) => tail.trim_start(),
+            None => return Err("the access mode of a `var` is never closed".to_string()),
+        },
+        None => after,
+    };
     let (name, kind) = after
         .split_once(':')
         .ok_or_else(|| format!("the binding `{name}` has no type", name = after.trim()))?;
     let name = name.trim().to_string();
-    match tight(kind).as_str() {
+    let kind = tight(kind);
+    match kind.as_str() {
         "texture_2d<f32>" => {
             if binding != 0 {
                 return Err(format!(
@@ -70,6 +81,16 @@ fn bind(text: &str, decls: &mut Decls) -> Result<(), String> {
                 ));
             }
             decls.textures.push(name);
+        }
+        // `var<storage, read_write> data: array<f32>`: the buffer a compute
+        // body writes and a render pass can read.
+        "array<f32>" => {
+            if binding != 0 {
+                return Err(format!(
+                    "this subset binds the storage buffer at `@binding(0)`; `{name}` is at `@binding({binding})`"
+                ));
+            }
+            decls.storage = Some(name);
         }
         "sampler" => {
             if binding != 1 {
@@ -81,7 +102,7 @@ fn bind(text: &str, decls: &mut Decls) -> Result<(), String> {
         }
         other => {
             return Err(format!(
-                "this subset binds `texture_2d<f32>` and `sampler`; `{other}` is refused"
+                "this subset binds `texture_2d<f32>`, `sampler` and `array<f32>`; `{other}` is refused"
             ))
         }
     }

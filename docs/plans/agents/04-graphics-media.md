@@ -63,8 +63,9 @@ Rust 1.80, and `cmake` is a documented build requirement.
    `pushErrorScope`/`popErrorScope` (`swiftforge-webapi/tests/webgpu.rs`).
    Textures work too: one varying struct carries a `vec2f`, a bind group
    binds an `rgba8unorm` texture and a nearest sampler, and
-   `textureSample` reads it. What is left: compute (it needs storage
-   buffers and statements), and the `onuncapturederror` event.
+   `textureSample` reads it. Compute works too: a `@compute` pipeline writes
+   a storage buffer and `dispatchWorkgroups` runs it at `submit`. What is left:
+   the `onuncapturederror` event, and compute bodies with expressions.
 3. **A radial gradient's inner radius**, glyph outlines (text paints one block
    per advance), `repeat-x`/`repeat-y` tiling in one direction only, and
    `OffscreenCanvas`, `Path2D` and `ImageBitmap`.

@@ -1,16 +1,20 @@
-//! A WGSL source outside the slice-1 subset is a compile error that names the
+//! A WGSL source outside the subset is a compile error that names the
 //! construct, never a draw that paints nothing.
 
 use swiftforge_webgpu::wgsl;
 
 #[test]
 fn a_shader_outside_the_subset_is_refused_with_a_reason() {
-    let compute = r#"
-        @compute @workgroup_size(1)
-        fn main() {}
+    // `@compute` is carried now; a `let` in a body still is not.
+    let bound = r#"
+        @vertex
+        fn vs(@location(0) p: vec3f) -> @builtin(position) vec4f {
+            let v = p;
+            return vec4f(v, 1.0);
+        }
     "#;
-    let message = wgsl::parse(compute).expect_err("compute is not carried");
-    assert!(message.contains("@compute"), "message: {message}");
+    let message = wgsl::parse(bound).expect_err("a `let` is not carried");
+    assert!(message.contains("let v"), "message: {message}");
 
     let helper = r#"
         fn twice(v: f32) -> f32 { return v * 2.0; }

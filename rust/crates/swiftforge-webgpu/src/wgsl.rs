@@ -19,6 +19,7 @@
 pub enum Stage {
     Vertex,
     Fragment,
+    Compute,
 }
 
 /// The component count a vertex input carries.
@@ -102,6 +103,24 @@ pub enum Output {
     /// `textureSample(t, s, uv)`: the fragment reads the bound texture at the
     /// coordinate the vertex stage handed over.
     Sampled,
+    /// What a compute body writes into its storage buffer, in source order.
+    Writes(Vec<Write>),
+}
+
+/// One write a compute body makes: `data[3] = 0.5;`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Write {
+    pub index: Index,
+    pub value: f32,
+}
+
+/// Where a compute write lands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Index {
+    /// `data[3]`: one slot.
+    Fixed(usize),
+    /// `data[id.x]`: the slot the invocation owns.
+    Invocation,
 }
 
 /// The module-level declarations the subset reads: the bindings, and the one
@@ -119,6 +138,8 @@ pub struct Decls {
     pub varying_uv: u32,
     /// The name of that member, which a fragment body reads as `in.uv`.
     pub varying_uv_name: String,
+    /// The `array<f32>` a compute body writes.
+    pub storage: Option<String>,
 }
 
 /// One entry point that parsed.
@@ -137,6 +158,8 @@ pub struct Entry {
     pub texture: Option<String>,
     /// The sampler it reads with.
     pub sampler: Option<String>,
+    /// The workgroup size a compute entry point declares.
+    pub workgroup: u32,
     pub output: Output,
 }
 
@@ -221,7 +244,8 @@ pub fn parse(code: &str) -> Result<Vec<Entry>, String> {
         let after = &rest[at + word.len()..];
         let stage = match word {
             "@vertex" => Stage::Vertex,
-            _ => Stage::Fragment,
+            "@fragment" => Stage::Fragment,
+            _ => Stage::Compute,
         };
         let (entry, next) = parse_entry(after, stage, &decls)?;
         if entries
@@ -240,21 +264,18 @@ pub fn parse(code: &str) -> Result<Vec<Entry>, String> {
         return Err(stray(rest));
     }
     if entries.is_empty() {
-        return Err("a shader needs a `@vertex` entry point".to_string());
+        return Err("a shader needs at least one entry point".to_string());
     }
     Ok(entries)
 }
 
 /// The next `@vertex` or `@fragment` marker: where it starts, and which one.
 fn entry_point_at(src: &str) -> Option<(usize, &'static str)> {
-    let vertex = src.find("@vertex").map(|at| (at, "@vertex"));
-    let fragment = src.find("@fragment").map(|at| (at, "@fragment"));
-    match (vertex, fragment) {
-        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    }
+    let markers = ["@vertex", "@fragment", "@compute"];
+    markers
+        .iter()
+        .filter_map(|marker| src.find(marker).map(|at| (at, *marker)))
+        .min_by_key(|(at, _)| *at)
 }
 
 /// The first words of a piece of source, for an error message.
@@ -279,6 +300,23 @@ fn stray(text: &str) -> String {
 /// Read `fn name(params) -> type { body }` after a stage marker.
 fn parse_entry<'a>(after: &'a str, stage: Stage, decls: &Decls) -> Result<(Entry, &'a str), String> {
     let text = after.trim_start();
+    // `@compute` is followed by `@workgroup_size(n)`.
+    let (text, workgroup) = match text.strip_prefix("@workgroup_size(") {
+        Some(rest) => {
+            let Some(close) = rest.find(')') else {
+                return Err("`@workgroup_size(` is never closed".to_string());
+            };
+            let size: u32 = rest[..close]
+                .trim()
+                .parse()
+                .map_err(|_| format!("`{}` is not a workgroup size", &rest[..close]))?;
+            if size == 0 {
+                return Err("a workgroup size is at least 1".to_string());
+            }
+            (rest[close + 1..].trim_start(), size)
+        }
+        None => (text, 1),
+    };
     let Some(rest) = text.strip_prefix("fn") else {
         return Err(format!(
             "an entry point must read `fn name(...)`, not `{}`",
@@ -304,14 +342,20 @@ fn parse_entry<'a>(after: &'a str, stage: Stage, decls: &Decls) -> Result<(Entry
     let returned = tight(returned);
     // The arrow is not part of the type; a page writes `-> @builtin(position) vec4f`.
     let returned = returned.strip_prefix("->").unwrap_or(&returned).to_string();
+    if stage == Stage::Compute && !returned.is_empty() {
+        return Err(format!(
+            "a `@compute` entry point returns nothing; `->{returned}` is refused"
+        ));
+    }
     let expected = match stage {
         Stage::Vertex => "@builtin(position)vec4f",
         Stage::Fragment => "@location(0)vec4f",
+        Stage::Compute => "",
     };
     let struct_name = decls.varying.as_deref();
     // A vertex may return the varying struct instead of the bare position.
     let returns_struct = stage == Stage::Vertex && struct_name == Some(returned.as_str());
-    if returned != expected && !returns_struct {
+    if stage != Stage::Compute && returned != expected && !returns_struct {
         let or_struct = match (stage, struct_name) {
             (Stage::Vertex, Some(name)) => format!(" or `{name}`"),
             _ => String::new(),
@@ -324,13 +368,18 @@ fn parse_entry<'a>(after: &'a str, stage: Stage, decls: &Decls) -> Result<(Entry
     let (body, consumed) = balanced(rest, '{', '}')
         .ok_or_else(|| format!("the body of `{name}` is never closed"))?;
     let mut instance = None;
+    let mut invocation = None;
     let inputs = match stage {
         Stage::Vertex => parse_inputs(&params, &name, &mut instance)?,
         // The fragment's one parameter is the varying struct, read below.
-        Stage::Fragment => Vec::new(),
+        _ => Vec::new(),
     };
     let parameter = match stage {
         Stage::Fragment => fragment_parameter(&params, struct_name)?,
+        Stage::Compute => {
+            invocation = Some(compute_parameter(&params)?);
+            None
+        }
         Stage::Vertex => None,
     };
     let body = parse_body(
@@ -339,6 +388,7 @@ fn parse_entry<'a>(after: &'a str, stage: Stage, decls: &Decls) -> Result<(Entry
         &inputs,
         &name,
         instance.as_deref(),
+        invocation.as_deref(),
         returns_struct,
         decls,
         parameter.as_deref(),
@@ -352,6 +402,7 @@ fn parse_entry<'a>(after: &'a str, stage: Stage, decls: &Decls) -> Result<(Entry
             varying: body.varying,
             texture: body.texture,
             sampler: body.sampler,
+            workgroup,
             output: body.output,
         },
         &rest[consumed..],
@@ -387,6 +438,7 @@ fn stage_name(stage: Stage) -> &'static str {
     match stage {
         Stage::Vertex => "vertex",
         Stage::Fragment => "fragment",
+        Stage::Compute => "compute",
     }
 }
 
@@ -654,6 +706,77 @@ fn varying_of(text: &str, inputs: &[Input]) -> Result<Varying, String> {
     Ok(Varying::Input(index))
 }
 
+/// The compute entry point's one parameter, `@builtin(global_invocation_id)
+/// id: vec3u`, whose name a body writes through (`data[id.x] = …`).
+fn compute_parameter(params: &str) -> Result<String, String> {
+    let param = params.trim();
+    let Some(after) = param.strip_prefix("@builtin(global_invocation_id)") else {
+        return Err(format!(
+            "this subset reads `@builtin(global_invocation_id) id: vec3u` in a compute entry point; `{param}` is refused"
+        ));
+    };
+    let Some((name, kind)) = after.trim().split_once(':') else {
+        return Err(format!("the input `{param}` has no type"));
+    };
+    let kind = tight(kind);
+    if kind != "vec3u" && kind != "vec3<u32>" {
+        return Err(format!(
+            "`@builtin(global_invocation_id)` is a `vec3u`; `{kind}` is refused"
+        ));
+    }
+    Ok(name.trim().to_string())
+}
+
+/// The writes a compute body makes: `data[3] = 0.5;` and `data[id.x] = 1.0;`.
+fn compute_body(
+    body: &str,
+    storage: &str,
+    invocation: Option<&str>,
+    entry: &str,
+) -> Result<Vec<Write>, String> {
+    let mut writes = Vec::new();
+    for statement in body.split(';') {
+        let text = statement.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let Some((target, value)) = text.split_once('=') else {
+            return Err(format!(
+                "this subset writes `{storage}[i] = value;`; `{}` is refused",
+                first_words(text)
+            ));
+        };
+        let target = target.trim();
+        let slot = target
+            .strip_prefix(storage)
+            .map(str::trim)
+            .and_then(|rest| rest.strip_prefix('['))
+            .and_then(|rest| rest.strip_suffix(']'))
+            .ok_or_else(|| {
+                format!("this subset writes `{storage}[i]`; `{target}` is refused")
+            })?;
+        let slot = slot.trim();
+        let index = match invocation {
+            Some(name) if slot == format!("{name}.x") => Index::Invocation,
+            _ => Index::Fixed(
+                slot.parse::<usize>()
+                    .map_err(|_| format!("`{slot}` is not an element of `{storage}`"))?,
+            ),
+        };
+        let value: f32 = value
+            .trim()
+            .parse()
+            .map_err(|_| format!("`{}` is not a number in `{entry}`", value.trim()))?;
+        writes.push(Write { index, value });
+    }
+    if writes.is_empty() {
+        return Err(format!(
+            "the compute body of `{entry}` writes nothing, so its dispatch would do nothing"
+        ));
+    }
+    Ok(writes)
+}
+
 /// The single `return` a body carries.
 fn parse_body(
     body: &str,
@@ -661,11 +784,26 @@ fn parse_body(
     inputs: &[Input],
     entry: &str,
     instance: Option<&str>,
+    invocation: Option<&str>,
     returns_struct: bool,
     decls: &Decls,
     parameter: Option<&str>,
 ) -> Result<Body, String> {
     let body = body.trim();
+    if stage == Stage::Compute {
+        let Some(storage) = decls.storage.clone() else {
+            return Err(
+                "a compute body needs a `var<storage, read_write> data: array<f32>` binding"
+                    .to_string(),
+            );
+        };
+        return Ok(Body {
+            output: Output::Writes(compute_body(body, &storage, invocation, entry)?),
+            varying: None,
+            texture: None,
+            sampler: None,
+        });
+    }
     let Some(rest) = body.strip_prefix("return") else {
         return Err(format!(
             "this subset carries one `return` per entry point; `{}` is refused",
@@ -813,6 +951,11 @@ fn parse_body(
         output: match stage {
             Stage::Vertex => Output::Position(Position::Constant(value)),
             Stage::Fragment => Output::Colour(value),
+            Stage::Compute => {
+                return Err(
+                    "a compute body writes its storage buffer and returns nothing".to_string(),
+                )
+            }
         },
         ..plain
     })

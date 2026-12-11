@@ -32,8 +32,17 @@ with a `@builtin(position) vec4f` and one `@location(n) vec2f`, one
 a fragment body of `return textureSample(t, s, in.uv)`. The vertex stage
 writes the coordinate into `ShadedVertex::varyings`, the rasterizer
 interpolates it, and the crate samples a nearest texel. A texture is
-`rgba8unorm` and starts transparent black. What is left: compute, and the
-`onuncapturederror` event. The crate numbers
+`rgba8unorm` and starts transparent black.
+
+Slice 5 adds compute. `@compute @workgroup_size(n)` takes
+`@builtin(global_invocation_id)`, and its body is a list of
+`data[slot] = number;` writes, where the slot is a number or `id.x`. The
+crate keeps the writes in a `ComputePipeline`, an encoder step, and
+`dispatchWorkgroups` runs them at `submit`, in the order the page wrote
+them. The buffer is a plain float buffer, so a render pass can draw from
+what the dispatch wrote. `queue.writeTexture` now honours `bytesPerRow`.
+What is left: the `onuncapturederror` event, other filter modes, and any
+compute expression other than a slot and a number. The crate numbers
 every object (`BufferId`, `PipelineId`, `TextureId`, `ViewId`, `EncoderId`,
 `PassId`, `CommandBufferId`), so a pass survives the separate calls a page
 makes, and it paints at `submit`, not at `end`: a recorded pass that is

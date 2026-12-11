@@ -118,3 +118,48 @@ fn a_step_that_names_no_instance_is_refused() {
         "the message names it: {message}"
     );
 }
+
+#[test]
+fn a_compute_body_writes_the_slots_it_names() {
+    let code = r#"
+        @group(0) @binding(0) var<storage, read_write> data: array<f32>;
+
+        @compute @workgroup_size(4)
+        fn main(@builtin(global_invocation_id) id: vec3u) {
+            data[0] = -1.0;
+            data[id.x] = 0.5;
+        }
+    "#;
+    let entries = parse(code).expect("parses");
+    assert_eq!(entries[0].stage, Stage::Compute);
+    assert_eq!(entries[0].workgroup, 4);
+    assert_eq!(
+        entries[0].output,
+        Output::Writes(vec![
+            Write {
+                index: Index::Fixed(0),
+                value: -1.0
+            },
+            Write {
+                index: Index::Invocation,
+                value: 0.5
+            }
+        ])
+    );
+}
+
+#[test]
+fn a_compute_body_that_writes_nothing_is_refused() {
+    let code = r#"
+        @group(0) @binding(0) var<storage, read_write> data: array<f32>;
+
+        @compute @workgroup_size(1)
+        fn main(@builtin(global_invocation_id) id: vec3u) {
+        }
+    "#;
+    let message = parse(code).expect_err("an empty dispatch does nothing");
+    assert!(
+        message.contains("writes nothing"),
+        "the message says it: {message}"
+    );
+}

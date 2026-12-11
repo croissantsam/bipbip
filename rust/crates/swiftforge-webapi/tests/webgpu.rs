@@ -110,11 +110,11 @@ var outcome = 'pending';
 navigator.gpu.requestAdapter().then(function (adapter) {
   return adapter.requestDevice();
 }).then(function (device) {
-  var module = device.createShaderModule({ code: '@compute @workgroup_size(1) fn main() {}' });
+  var module = device.createShaderModule({ code: 'const SCALE: f32 = 2.0; @vertex fn vs() -> @builtin(position) vec4f { return vec4f(0.0, 0.0, 0.0, 1.0); }' });
   try {
     device.createRenderPipeline({
-      vertex: { module: module, entryPoint: 'nope', buffers: [] },
-      fragment: { module: module, entryPoint: 'nope' }
+      vertex: { module: module, entryPoint: 'vs', buffers: [] },
+      fragment: { module: module, entryPoint: 'vs' }
     });
     outcome = 'compiled';
   } catch (e) {
@@ -126,7 +126,7 @@ navigator.gpu.requestAdapter().then(function (adapter) {
     run(
         &ctx,
         &mut interp,
-        "if (outcome.indexOf('@compute') < 0) { throw new Error('the error does not name the construct: ' + outcome); }",
+        "if (outcome.indexOf('const SCALE') < 0) { throw new Error('the error does not name the construct: ' + outcome); }",
     );
 }
 
@@ -525,4 +525,178 @@ navigator.gpu.requestAdapter().then(function (adapter) {{
     };
     assert_eq!(at(2, 6), [255, 0, 0, 255], "the left of the triangle reads the red texel");
     assert_eq!(at(6, 6), [0, 0, 255, 255], "the right of the triangle reads the blue texel");
+}
+
+#[test]
+fn a_compute_dispatch_puts_the_triangle_on_the_canvas() {
+    // The buffer starts at zero, so only the dispatch can make a triangle: a
+    // zero vertex is not a visible one.
+    let compute = r#"
+@group(0) @binding(0) var<storage, read_write> data: array<f32>;
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    data[0] = -1.0;
+    data[1] = -1.0;
+    data[2] = 0.0;
+    data[3] = 1.0;
+    data[4] = -1.0;
+    data[5] = 0.0;
+    data[6] = 0.0;
+    data[7] = 1.0;
+    data[8] = 0.0;
+}
+"#;
+    let (ctx, mut interp) = setup("<canvas id='c' width='8' height='8'></canvas>");
+    let script = format!(
+        r#"
+var outcome = 'pending';
+navigator.gpu.requestAdapter().then(function (adapter) {{
+  return adapter.requestDevice();
+}}).then(function (device) {{
+  var gpu = document.getElementById('c').getContext('webgpu');
+  gpu.configure({{ device: device, format: 'bgra8unorm' }});
+  var module = device.createShaderModule({{ code: {compute} }});
+  var pipeline = device.createComputePipeline({{ compute: {{ module: module, entryPoint: 'main' }} }});
+  var buffer = device.createBuffer({{ size: 36, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }});
+  var group = device.createBindGroup({{ layout: 'auto', entries: [{{ binding: 0, resource: buffer }}] }});
+  var render = device.createShaderModule({{ code: {render} }});
+  var draw = device.createRenderPipeline({{
+    vertex: {{ module: render, entryPoint: 'vs', buffers: [{{ arrayStride: 12, attributes: [{{ shaderLocation: 0, offset: 0, format: 'float32x3' }}] }}] }},
+    fragment: {{ module: render, entryPoint: 'fs', targets: [{{ format: 'bgra8unorm' }}] }}
+  }});
+  var encoder = device.createCommandEncoder();
+  var computePass = encoder.beginComputePass();
+  computePass.setPipeline(pipeline);
+  computePass.setBindGroup(0, group);
+  computePass.dispatchWorkgroups(1);
+  computePass.end();
+  var pass = encoder.beginRenderPass({{ colorAttachments: [{{
+    view: gpu.getCurrentTexture().createView(),
+    clearValue: {{ r: 0.0, g: 0.0, b: 0.0, a: 1.0 }},
+    loadOp: 'clear',
+    storeOp: 'store'
+  }}] }});
+  pass.setPipeline(draw);
+  pass.setVertexBuffer(0, buffer);
+  pass.draw(3);
+  pass.end();
+  device.queue.submit([encoder.finish()]);
+  outcome = 'painted';
+}}).catch(function (e) {{ outcome = 'failed: ' + (e && e.message ? e.message : e); }});
+"#,
+        compute = format!("{compute:?}"),
+        render = format!("{WGSL:?}"),
+    );
+    run(&ctx, &mut interp, &script);
+    run(
+        &ctx,
+        &mut interp,
+        "if (outcome !== 'painted') { throw new Error(String(outcome)); }",
+    );
+    let snapshots = ctx.canvas_snapshots();
+    let (_, _, _, _, pixels) = &snapshots[0];
+    let i = (4 * 8 + 4) * 4;
+    assert_eq!(
+        pixels[i..i + 4],
+        [0, 0, 255, 255],
+        "the dispatch wrote the vertices the pass drew"
+    );
+}
+
+#[test]
+fn write_texture_honours_bytes_per_row() {
+    let shader = r#"
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+
+struct V {
+    @builtin(position) pos: vec4f,
+    @location(0) uv: vec2f,
+}
+
+@vertex
+fn vs(@location(0) p: vec3f, @location(1) uv: vec2f) -> V {
+    return V(vec4f(p, 1.0), uv);
+}
+
+@fragment
+fn fs(in: V) -> @location(0) vec4f {
+    return textureSample(tex, samp, in.uv);
+}
+"#;
+    let (ctx, mut interp) = setup("<canvas id='c' width='8' height='8'></canvas>");
+    let script = format!(
+        r#"
+var outcome = 'pending';
+navigator.gpu.requestAdapter().then(function (adapter) {{
+  return adapter.requestDevice();
+}}).then(function (device) {{
+  var gpu = document.getElementById('c').getContext('webgpu');
+  gpu.configure({{ device: device, format: 'bgra8unorm' }});
+  var module = device.createShaderModule({{ code: {code} }});
+  var pipeline = device.createRenderPipeline({{
+    vertex: {{ module: module, entryPoint: 'vs', buffers: [{{ arrayStride: 20, attributes: [
+      {{ shaderLocation: 0, offset: 0, format: 'float32x3' }},
+      {{ shaderLocation: 1, offset: 12, format: 'float32x2' }}
+    ] }}] }},
+    fragment: {{ module: module, entryPoint: 'fs', targets: [{{ format: 'bgra8unorm' }}] }}
+  }});
+  // Two rows of two texels, each row padded to 16 bytes: red, green, then
+  // blue, white. The padding is what `bytesPerRow` describes.
+  var image = device.createTexture({{ size: {{ width: 2, height: 2 }}, format: 'rgba8unorm' }});
+  var texels = new Float32Array([
+    255, 0, 0, 255,   0, 255, 0, 255,   9, 9, 9, 9,   9, 9, 9, 9,
+    0, 0, 255, 255,   255, 255, 255, 255,   9, 9, 9, 9,   9, 9, 9, 9
+  ]);
+  device.queue.writeTexture(image, texels, {{ bytesPerRow: 16 }}, {{ width: 2, height: 2 }});
+  var sampler = device.createSampler({{}});
+  var group = device.createBindGroup({{ layout: 'auto', entries: [
+    {{ binding: 0, resource: image.createView() }},
+    {{ binding: 1, resource: sampler }}
+  ] }});
+  var vertices = new Float32Array([
+    -1.0, -1.0, 0.0, 0.0, 1.0,
+     1.0, -1.0, 0.0, 1.0, 1.0,
+    -1.0,  1.0, 0.0, 0.0, 0.0,
+    -1.0,  1.0, 0.0, 0.0, 0.0,
+     1.0, -1.0, 0.0, 1.0, 1.0,
+     1.0,  1.0, 0.0, 1.0, 0.0
+  ]);
+  var buffer = device.createBuffer({{ size: vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }});
+  device.queue.writeBuffer(buffer, 0, vertices);
+  var encoder = device.createCommandEncoder();
+  var pass = encoder.beginRenderPass({{ colorAttachments: [{{
+    view: gpu.getCurrentTexture().createView(),
+    clearValue: {{ r: 0.0, g: 0.0, b: 0.0, a: 1.0 }},
+    loadOp: 'clear',
+    storeOp: 'store'
+  }}] }});
+  pass.setPipeline(pipeline);
+  pass.setBindGroup(0, group);
+  pass.setVertexBuffer(0, buffer);
+  pass.draw(6);
+  pass.end();
+  device.queue.submit([encoder.finish()]);
+  outcome = 'painted';
+}}).catch(function (e) {{ outcome = 'failed: ' + (e && e.message ? e.message : e); }});
+"#,
+        code = format!("{shader:?}"),
+    );
+    run(&ctx, &mut interp, &script);
+    run(
+        &ctx,
+        &mut interp,
+        "if (outcome !== 'painted') { throw new Error(String(outcome)); }",
+    );
+    let snapshots = ctx.canvas_snapshots();
+    let (_, _, _, _, pixels) = &snapshots[0];
+    let at = |x: usize, y: usize| {
+        let i = (y * 8 + x) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    };
+    assert_eq!(at(1, 1), [255, 0, 0, 255], "the first row's left texel is red");
+    assert_eq!(at(6, 1), [0, 255, 0, 255], "the first row's right texel is green");
+    assert_eq!(at(1, 6), [0, 0, 255, 255], "the second row's left texel is blue");
+    assert_eq!(at(6, 6), [255, 255, 255, 255], "the second row's right texel is white");
 }

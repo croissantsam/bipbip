@@ -26,8 +26,8 @@
 //! Clear, triangles, indexed draws, several draws in one pass, a depth test,
 //! `samples: 4` coverage anti-aliasing, instancing, error scopes that capture a
 //! fault instead of throwing, and sampled `rgba8unorm` textures read through a
-//! bind group with a nearest sampler. A compute pass is absent, and the matrix
-//! says so. Validation
+//! bind group with a nearest sampler, and compute: a `@compute` body writes a
+//! storage buffer, and `dispatchWorkgroups` runs it at `submit`. Validation
 //! is not trimmed away with them: a draw with no pipeline, a buffer that cannot
 //! feed it, or a count that is not whole triangles is an error that names the
 //! fault, and the surface keeps the pixels it had (AGENTS.md rule 2).
@@ -45,7 +45,7 @@ use std::rc::Rc;
 use swiftforge_canvas::CanvasSurface;
 
 pub use render::{Attribute, Compare, DepthState, PassDesc, RenderPipeline};
-pub use wgsl::{Kind, Output, Position, Stage};
+pub use wgsl::{Index, Kind, Output, Position, Stage, Write};
 
 /// A vertex buffer, as `createBuffer` numbered it.
 pub type BufferId = u32;
@@ -73,7 +73,7 @@ pub(crate) struct Buffer {
 /// The commands an encoder has recorded, in the order a page recorded them.
 #[derive(Default)]
 pub(crate) struct CommandList {
-    pub(crate) commands: Vec<render::Command>,
+    pub(crate) commands: Vec<Step>,
 }
 
 /// A texture: the drawing buffer a page paints and presents, or an image a
@@ -91,11 +91,35 @@ pub(crate) struct Image {
     pub(crate) pixels: Vec<u8>,
 }
 
-/// A bind group: the texture a `textureSample` reads. The sampler is nearest,
-/// so it carries no state.
+/// A bind group: the texture a `textureSample` reads, or the buffer a compute
+/// body writes. The sampler is nearest, so it carries no state.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BindGroup {
-    pub(crate) view: ViewId,
+    pub(crate) view: Option<ViewId>,
+    pub(crate) buffer: Option<BufferId>,
+}
+
+/// A compute pipeline: the writes its body makes, and its workgroup size.
+pub(crate) struct ComputePipeline {
+    pub(crate) writes: Vec<wgsl::Write>,
+    pub(crate) workgroup: u32,
+}
+
+/// One compute pass a page has opened and not yet ended.
+pub(crate) struct OpenComputePass {
+    pub(crate) encoder: EncoderId,
+    pub(crate) pipeline: Option<PipelineId>,
+    pub(crate) bind: Option<BindGroupId>,
+}
+
+/// One step an encoder recorded, in the order the page wrote it.
+pub(crate) enum Step {
+    Render(render::Command),
+    Compute {
+        pipeline: PipelineId,
+        bind: BindGroupId,
+        workgroups: u32,
+    },
 }
 
 /// A view of a texture. A pass names the view, as `colorAttachments` does.
@@ -115,6 +139,8 @@ pub struct Device {
     pub(crate) commands: HashMap<CommandBufferId, CommandList>,
     pub(crate) textures: HashMap<TextureId, Texture>,
     pub(crate) bind_groups: HashMap<BindGroupId, BindGroup>,
+    pub(crate) compute_pipelines: HashMap<PipelineId, ComputePipeline>,
+    pub(crate) compute_passes: HashMap<PassId, OpenComputePass>,
     /// The open error scopes, innermost last.
     pub(crate) scopes: Vec<Vec<String>>,
     /// The faults no scope captured, which `onuncapturederror` reports.
@@ -219,6 +245,33 @@ impl Device {
         Ok(id)
     }
 
+    /// `createComputePipeline`: the writes of a `@compute` entry point.
+    pub fn create_compute_pipeline(
+        &mut self,
+        code: &str,
+        entry: &str,
+    ) -> Result<PipelineId, String> {
+        let entries = wgsl::parse(code)?;
+        let found = entries
+            .iter()
+            .find(|found| found.stage == Stage::Compute && found.name == entry)
+            .ok_or_else(|| {
+                format!("the shader has no `@compute` entry point named `{entry}`")
+            })?;
+        let Output::Writes(writes) = found.output.clone() else {
+            return Err(format!("`{entry}` is not a compute body"));
+        };
+        let id = self.alloc();
+        self.compute_pipelines.insert(
+            id,
+            ComputePipeline {
+                writes,
+                workgroup: found.workgroup,
+            },
+        );
+        Ok(id)
+    }
+
     /// `createCommandEncoder`.
     pub fn create_encoder(&mut self) -> EncoderId {
         let id = self.alloc();
@@ -294,7 +347,30 @@ impl Device {
             return Err(format!("there is no texture view {view}"));
         }
         let id = self.alloc();
-        self.bind_groups.insert(id, BindGroup { view });
+        self.bind_groups.insert(
+            id,
+            BindGroup {
+                view: Some(view),
+                buffer: None,
+            },
+        );
+        Ok(id)
+    }
+
+    /// `createBindGroup` with a buffer resource: the storage buffer a compute
+    /// body writes.
+    pub fn create_buffer_bind_group(&mut self, buffer: BufferId) -> Result<BindGroupId, String> {
+        if !self.buffers.contains_key(&buffer) {
+            return Err(format!("there is no buffer {buffer}"));
+        }
+        let id = self.alloc();
+        self.bind_groups.insert(
+            id,
+            BindGroup {
+                view: None,
+                buffer: Some(buffer),
+            },
+        );
         Ok(id)
     }
 
@@ -468,6 +544,141 @@ impl Device {
         Ok(())
     }
 
+    /// `beginComputePass` on an encoder.
+    pub fn begin_compute_pass(&mut self, encoder: EncoderId) -> Result<PassId, String> {
+        if !self.encoders.contains_key(&encoder) {
+            return Err(format!("there is no encoder {encoder}"));
+        }
+        let id = self.alloc();
+        self.compute_passes.insert(
+            id,
+            OpenComputePass {
+                encoder,
+                pipeline: None,
+                bind: None,
+            },
+        );
+        Ok(id)
+    }
+
+    fn compute_pass_mut(&mut self, pass: PassId) -> Result<&mut OpenComputePass, String> {
+        self.compute_passes
+            .get_mut(&pass)
+            .ok_or_else(|| format!("there is no open compute pass {pass}"))
+    }
+
+    /// `setPipeline` on an open compute pass.
+    pub fn set_compute_pipeline(
+        &mut self,
+        pass: PassId,
+        pipeline: PipelineId,
+    ) -> Result<(), String> {
+        if !self.compute_pipelines.contains_key(&pipeline) {
+            return Err(format!("there is no compute pipeline {pipeline}"));
+        }
+        self.compute_pass_mut(pass)?.pipeline = Some(pipeline);
+        Ok(())
+    }
+
+    /// `setBindGroup` on an open compute pass.
+    pub fn set_compute_bind_group(
+        &mut self,
+        pass: PassId,
+        group: BindGroupId,
+    ) -> Result<(), String> {
+        let Some(bind) = self.bind_groups.get(&group) else {
+            return Err(format!("there is no bind group {group}"));
+        };
+        if bind.buffer.is_none() {
+            return Err(
+                "a compute pass binds a storage buffer; this bind group names a texture".to_string(),
+            );
+        }
+        self.compute_pass_mut(pass)?.bind = Some(group);
+        Ok(())
+    }
+
+    /// `dispatchWorkgroups`: record the work, which `submit` runs.
+    pub fn dispatch_workgroups(&mut self, pass: PassId, workgroups: u32) -> Result<(), String> {
+        if workgroups == 0 {
+            return Err("`dispatchWorkgroups(0)` runs nothing".to_string());
+        }
+        let open = self
+            .compute_passes
+            .get(&pass)
+            .ok_or_else(|| format!("there is no open compute pass {pass}"))?;
+        let Some(pipeline) = open.pipeline else {
+            return Err(
+                "a dispatch needs a pipeline; call `setPipeline` before `dispatchWorkgroups`"
+                    .to_string(),
+            );
+        };
+        let Some(bind) = open.bind else {
+            return Err(
+                "a dispatch needs a bind group; call `setBindGroup` before `dispatchWorkgroups`"
+                    .to_string(),
+            );
+        };
+        let encoder = open.encoder;
+        let Some(list) = self.encoders.get_mut(&encoder) else {
+            return Err(format!("the encoder {encoder} is gone"));
+        };
+        list.commands.push(Step::Compute {
+            pipeline,
+            bind,
+            workgroups,
+        });
+        Ok(())
+    }
+
+    /// `end()` on a compute pass.
+    pub fn end_compute_pass(&mut self, pass: PassId) -> Result<(), String> {
+        self.compute_passes
+            .remove(&pass)
+            .map(|_| ())
+            .ok_or_else(|| format!("there is no open compute pass {pass}"))
+    }
+
+    /// Run one recorded dispatch: every invocation writes the slots its body
+    /// names.
+    fn run_compute(
+        &mut self,
+        pipeline: PipelineId,
+        bind: BindGroupId,
+        workgroups: u32,
+    ) -> Result<(), String> {
+        let Some(program) = self.compute_pipelines.get(&pipeline) else {
+            return Err(format!("there is no compute pipeline {pipeline}"));
+        };
+        let writes = program.writes.clone();
+        let workgroup = program.workgroup.max(1);
+        let Some(group) = self.bind_groups.get(&bind) else {
+            return Err(format!("there is no bind group {bind}"));
+        };
+        let Some(buffer) = group.buffer else {
+            return Err("the bind group names no storage buffer".to_string());
+        };
+        let Some(slot) = self.buffers.get_mut(&buffer) else {
+            return Err(format!("there is no buffer {buffer}"));
+        };
+        for work in 0..workgroups {
+            for local in 0..workgroup {
+                let invocation = (work * workgroup + local) as usize;
+                for write in &writes {
+                    let index = match write.index {
+                        wgsl::Index::Fixed(index) => index,
+                        wgsl::Index::Invocation => invocation,
+                    };
+                    if slot.values.len() <= index {
+                        slot.values.resize(index + 1, 0.0);
+                    }
+                    slot.values[index] = write.value;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// `draw(first, count, instances)`: `count` vertices from `first`, three at
     /// a time, repeated once per instance index. WebGPU validates a draw when
     /// it is issued, so this does too.
@@ -540,7 +751,7 @@ impl Device {
         };
         match self.encoders.get_mut(&open.encoder) {
             Some(encoder) => {
-                encoder.commands.push(command);
+                encoder.commands.push(Step::Render(command));
                 Ok(())
             }
             None => Err(format!("the encoder {} is gone", open.encoder)),
@@ -550,7 +761,15 @@ impl Device {
     /// `finish()`: the commands become a buffer a page can submit. An encoder
     /// with an open pass is refused, as WebGPU refuses it.
     pub fn finish(&mut self, encoder: EncoderId) -> Result<CommandBufferId, String> {
-        if self.passes.values().any(|pass| pass.encoder == encoder) {
+        if self
+            .passes
+            .values()
+            .any(|pass| pass.encoder == encoder)
+            || self
+                .compute_passes
+                .values()
+                .any(|pass| pass.encoder == encoder)
+        {
             return Err(format!(
                 "the encoder {encoder} still has an open render pass; call `end` on it first"
             ));
@@ -568,19 +787,29 @@ impl Device {
     /// and nowhere earlier, which is the one rule this refactor exists for.
     pub fn submit(&mut self, commands: &[CommandBufferId]) -> Result<(), String> {
         for id in commands {
-            let Some(list) = self.commands.get(id) else {
+            // Taken out of the registry for the walk, so a step can borrow the
+            // device mutably while it runs.
+            let Some(list) = self.commands.remove(id) else {
                 return Err(format!("there is no command buffer {id}"));
             };
-            for command in &list.commands {
-                render::paint(
-                    command,
-                    &self.pipelines,
-                    &self.buffers,
-                    &self.bind_groups,
-                    &self.views,
-                    &self.textures,
-                )?;
+            for step in &list.commands {
+                match step {
+                    Step::Render(command) => render::paint(
+                        command,
+                        &self.pipelines,
+                        &self.buffers,
+                        &self.bind_groups,
+                        &self.views,
+                        &self.textures,
+                    )?,
+                    Step::Compute {
+                        pipeline,
+                        bind,
+                        workgroups,
+                    } => self.run_compute(*pipeline, *bind, *workgroups)?,
+                }
             }
+            self.commands.insert(*id, list);
         }
         Ok(())
     }

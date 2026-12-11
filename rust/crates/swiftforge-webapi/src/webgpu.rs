@@ -8,9 +8,10 @@
 //! `createRenderPipeline`, `createBuffer`, `queue.writeBuffer`, a command
 //! encoder, a render pass, then `queue.submit`.
 //!
-//! Slice 1 paints clear and triangles, from a vertex buffer, with a constant
-//! fragment colour. A call outside that subset fails with a `GPUValidationError`
-//! whose message names the fault, and it never paints a wrong frame silently.
+//! The subset covers clear, triangles, indexed and instanced draws, a depth
+//! test, `samples: 4`, sampled textures, error scopes and compute. A call
+//! outside it fails with a `GPUValidationError` whose message names the fault,
+//! and it never paints a wrong frame silently.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -149,6 +150,7 @@ pub(crate) fn install(navigator: &Value, global: &swiftforge_js::runtime::Env) {
         u.set("UNIFORM", Value::Number(64.0));
         u.set("COPY_DST", Value::Number(8.0));
         u.set("COPY_SRC", Value::Number(4.0));
+        u.set("STORAGE", Value::Number(128.0));
     }
     global.borrow_mut().define("GPUBufferUsage".to_string(), usage);
 
@@ -263,6 +265,42 @@ fn device(shared: &Shared) -> Value {
         }),
     );
 
+    let compute_state = shared.clone();
+    b.set(
+        "createComputePipeline",
+        method(move |_it, args| {
+            let desc = args.first().cloned().unwrap_or(Value::Undefined);
+            let compute = match &desc {
+                Value::Object(o) => o.borrow().get("compute").cloned(),
+                _ => None,
+            }
+            .ok_or_else(|| invalid("`createComputePipeline` needs a `compute` stage"))?;
+            let entry = text(&compute, "entryPoint");
+            if entry.is_empty() {
+                return Err(invalid("the `compute` stage needs an `entryPoint`"));
+            }
+            let module_id = match compute.as_object().borrow().get("module").and_then(|m| id_of(&m))
+            {
+                Some(id) => id,
+                None => return Err(invalid("`compute.module` is not a shader module")),
+            };
+            let code = compute_state
+                .borrow()
+                .modules
+                .get(&module_id)
+                .cloned()
+                .ok_or_else(|| invalid("the shader module is gone"))?;
+            let built = compute_state
+                .borrow_mut()
+                .device
+                .create_compute_pipeline(&code, &entry);
+            let Some(id) = scoped_id(&compute_state, built)? else {
+                return Ok(Value::Undefined);
+            };
+            Ok(wrapper("GPUComputePipeline", id))
+        }),
+    );
+
     let create_buffer = shared.clone();
     b.set(
         "createBuffer",
@@ -359,16 +397,37 @@ fn device(shared: &Shared) -> Value {
                 _ => None,
             }
             .ok_or_else(|| invalid("this subset reads binding 0: the texture view"))?;
-            let view = match &first {
-                Value::Object(entry) => entry.borrow().get("resource").and_then(|r| id_of(&r)),
-                _ => None,
+            // Binding 0 is a texture view for `textureSample`, or a storage
+            // buffer for a compute body.
+            let (id, is_buffer) = match &first {
+                Value::Object(entry) => {
+                    let entry = entry.borrow();
+                    let resource = entry.get("resource").cloned();
+                    let class = match &resource {
+                        Some(Value::Object(r)) => r.borrow().class.clone(),
+                        _ => String::new(),
+                    };
+                    match resource.as_ref().and_then(id_of) {
+                        Some(id) => (id, class == "GPUBuffer"),
+                        None => (0, false),
+                    }
+                }
+                _ => (0, false),
+            };
+            if id == 0 {
+                return Err(invalid("`entries[0].resource` is not a texture view or a buffer"));
             }
-            .ok_or_else(|| invalid("`entries[0].resource` is not a texture view"))?;
-            let group = group_state
-                .borrow_mut()
-                .device
-                .create_bind_group(view)
-                .map_err(invalid)?;
+            let built = if is_buffer {
+                group_state
+                    .borrow_mut()
+                    .device
+                    .create_buffer_bind_group(id)
+            } else {
+                group_state.borrow_mut().device.create_bind_group(id)
+            };
+            let Some(group) = scoped_id(&group_state, built)? else {
+                return Ok(Value::Undefined);
+            };
             Ok(wrapper("GPUBindGroup", group))
         }),
     );
@@ -436,14 +495,42 @@ fn queue(shared: &Shared) -> Value {
                     .unwrap_or(0),
                 _ => 0,
             };
+            // `bytesPerRow` is the stride between rows: a page that pads a row
+            // gets the texels it meant, and the padding is dropped.
+            let bytes_per_row = args.get(2).map(|layout| layout.clone()).and_then(|layout| {
+                layout
+                    .as_object()
+                    .borrow()
+                    .get("bytesPerRow")
+                    .map(|v| v.to_number() as usize)
+            });
             let bytes: Vec<u8> = pixels
                 .iter()
                 .map(|value| value.round().clamp(0.0, 255.0) as u8)
                 .collect();
+            let row = width as usize * 4;
+            let stride = bytes_per_row.unwrap_or(row);
+            if stride < row {
+                return Err(invalid(format!(
+                    "`bytesPerRow: {stride}` cannot hold a row of {row} bytes"
+                )));
+            }
+            let mut packed = Vec::with_capacity(row * height as usize);
+            for y in 0..height as usize {
+                let start = y * stride;
+                let end = start + row;
+                if bytes.len() < end {
+                    return Err(invalid(format!(
+                        "the write hands {} bytes and `bytesPerRow: {stride}` needs {end}",
+                        bytes.len()
+                    )));
+                }
+                packed.extend_from_slice(&bytes[start..end]);
+            }
             let written = texture_write
                 .borrow_mut()
                 .device
-                .write_texture(texture, width, height, &bytes);
+                .write_texture(texture, width, height, &packed);
             guard(&texture_write, written)
         }),
     );
@@ -705,6 +792,17 @@ fn encoder(shared: &Shared, id: u32) -> Value {
                 Ok(pass_object(&begin_state, pass))
             }),
         );
+        let compute_begin = shared.clone();
+        b.set(
+            "beginComputePass",
+            method(move |_it, _args| {
+                let opened = compute_begin.borrow_mut().device.begin_compute_pass(id);
+                let Some(pass) = scoped_id(&compute_begin, opened)? else {
+                    return Ok(Value::Undefined);
+                };
+                Ok(compute_pass(&compute_begin, pass))
+            }),
+        );
         let finish_state = shared.clone();
         b.set(
             "finish",
@@ -732,116 +830,9 @@ fn text_f32(v: &Value, name: &str) -> f32 {
     }
 }
 
-/// One open render pass: set the pipeline and the buffer, draw, end.
-fn pass_object(shared: &Shared, id: u32) -> Value {
-    let o = wrapper("GPURenderPassEncoder", id);
-    {
-        let mut b = o.as_object().borrow_mut();
-        let pipeline_state = shared.clone();
-        b.set(
-            "setPipeline",
-            method(move |_it, args| {
-                let pipeline = args
-                    .first()
-                    .and_then(id_of)
-                    .ok_or_else(|| invalid("`setPipeline` needs a pipeline"))?;
-                pipeline_state
-                    .borrow_mut()
-                    .device
-                    .set_pipeline(id, pipeline)
-                    .map_err(invalid)?;
-                Ok(Value::Undefined)
-            }),
-        );
-        let buffer_state = shared.clone();
-        b.set(
-            "setVertexBuffer",
-            method(move |_it, args| {
-                let buffer = args
-                    .get(1)
-                    .and_then(id_of)
-                    .ok_or_else(|| invalid("`setVertexBuffer` needs a buffer"))?;
-                buffer_state
-                    .borrow_mut()
-                    .device
-                    .set_vertex_buffer(id, buffer)
-                    .map_err(invalid)?;
-                Ok(Value::Undefined)
-            }),
-        );
-        let draw_state = shared.clone();
-        b.set(
-            "draw",
-            method(move |_it, args| {
-                let count = args.first().map(|v| v.to_number() as u32).unwrap_or(0);
-                let instances = args.get(1).map(|v| v.to_number() as u32).unwrap_or(1);
-                let first = args.get(2).map(|v| v.to_number() as u32).unwrap_or(0);
-                draw_state
-                    .borrow_mut()
-                    .device
-                    .draw(id, first, count, instances)
-                    .map_err(invalid)?;
-                Ok(Value::Undefined)
-            }),
-        );
-        let group_state = shared.clone();
-        b.set(
-            "setBindGroup",
-            method(move |_it, args| {
-                let group = args
-                    .get(1)
-                    .and_then(id_of)
-                    .ok_or_else(|| invalid("`setBindGroup` needs a bind group"))?;
-                let set = group_state
-                    .borrow_mut()
-                    .device
-                    .set_bind_group(id, group);
-                guard(&group_state, set)
-            }),
-        );
-        let index_state = shared.clone();
-        b.set(
-            "setIndexBuffer",
-            method(move |_it, args| {
-                // `setIndexBuffer(buffer, format)`: the format names how the
-                // indices are stored, and this subset reads them as floats.
-                let buffer = args
-                    .first()
-                    .and_then(id_of)
-                    .ok_or_else(|| invalid("`setIndexBuffer` needs a buffer"))?;
-                index_state
-                    .borrow_mut()
-                    .device
-                    .set_index_buffer(id, buffer)
-                    .map_err(invalid)?;
-                Ok(Value::Undefined)
-            }),
-        );
-        let indexed_state = shared.clone();
-        b.set(
-            "drawIndexed",
-            method(move |_it, args| {
-                let count = args.first().map(|v| v.to_number() as u32).unwrap_or(0);
-                let first_index = args.get(1).map(|v| v.to_number() as u32).unwrap_or(0);
-                indexed_state
-                    .borrow_mut()
-                    .device
-                    .draw_indexed(id, first_index, count)
-                    .map_err(invalid)?;
-                Ok(Value::Undefined)
-            }),
-        );
-        let end_state = shared.clone();
-        b.set(
-            "end",
-            method(move |_it, _args| {
-                end_state.borrow_mut().device.end_pass(id).map_err(invalid)?;
-                Ok(Value::Undefined)
-            }),
-        );
-    }
-    o
-}
+mod pass;
+
+use pass::{compute_pass, pass_object};
 
 /// `canvas.getContext("webgpu")`: the canvas context a page configures and
 /// whose current texture a pass paints.
