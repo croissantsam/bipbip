@@ -19,6 +19,17 @@ extension Page {
         }
     }
 
+    /// Write one IME update off the main thread. Answers whether an editable
+    /// element took it.
+    func composeAsync(_ text: String, commit: Bool, completion: @escaping (Bool) -> Void) {
+        guard let handle else { completion(false); return }
+        let done = UncheckedSendable(value: completion)
+        SFEngineThread.async {
+            let taken = text.withCString { sf_page_composition(handle, $0, commit) }
+            DispatchQueue.main.async { done.value(taken) }
+        }
+    }
+
     /// Click a point off the main thread. Answers the navigation the page asked
     /// for, or nil when the click was not on a link.
     func clickAsync(

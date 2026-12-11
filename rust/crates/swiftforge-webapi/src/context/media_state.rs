@@ -39,6 +39,9 @@ pub struct MediaElement {
     /// Whether a source decoded (`readyState >= HAVE_METADATA`), so a shell
     /// player has something to play.
     pub ready: bool,
+    /// Whether the page asked for picture-in-picture and no one left it yet.
+    /// The shell opens its window on it (ADR 0067).
+    pub picture_in_picture: bool,
 }
 
 impl WebContext {
@@ -72,6 +75,10 @@ impl WebContext {
                     width: number(&dom, node, "videoWidth") as u32,
                     height: number(&dom, node, "videoHeight") as u32,
                     ready: number(&dom, node, "readyState") >= 1.0,
+                    picture_in_picture: matches!(
+                        property(&dom, node, "pictureInPicture"),
+                        Some(Value::Bool(true))
+                    ),
                 })
             })
             .collect()

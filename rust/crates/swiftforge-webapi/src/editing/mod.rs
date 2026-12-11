@@ -753,6 +753,55 @@ pub fn apply_key(
     true
 }
 
+/// Replace the focused element's selection with `text`, as one `insertText`
+/// edit. A host that produced text without a composition (a plain keystroke
+/// through the input context, a dead key) sends it here. Answers whether an
+/// editable element took it.
+pub fn insert_text(
+    dom: &SharedDom,
+    doc_key: usize,
+    node: NodeId,
+    text: &str,
+    dispatch: &mut dyn FnMut(&str, &[(&str, &str)]),
+) -> bool {
+    let plan = {
+        let d = dom.borrow();
+        if is_text_control(&d, node) {
+            let value = control_value(&d, node);
+            let len = utf16_len(&value);
+            let (start, end, _) = control_selection(doc_key, node, len);
+            KeyPlan::ControlEdit {
+                input_type: "insertText",
+                data: text.to_string(),
+                from: start,
+                to: end,
+            }
+        } else if let Some(root) = editable_root(&d, node) {
+            let selection = selection_in(&d, doc_key, root);
+            KeyPlan::EditableEdit {
+                input_type: "insertText",
+                data: text.to_string(),
+                start: selection.map(|(anchor, _)| anchor),
+                end: selection.map(|(_, focus)| focus),
+            }
+        } else {
+            return false;
+        }
+    };
+    fire_fields(
+        dispatch,
+        "beforeinput",
+        &[("inputType", "insertText"), ("data", text), ("isComposing", "false")],
+    );
+    apply_plan(dom, doc_key, node, &plan);
+    fire_fields(
+        dispatch,
+        "input",
+        &[("inputType", "insertText"), ("data", text), ("isComposing", "false")],
+    );
+    true
+}
+
 /// `document.execCommand`: the one command this engine serves is `insertText`,
 /// which replaces the `contenteditable` selection. Everything else answers
 /// `false` rather than doing something else under the name.

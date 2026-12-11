@@ -43,6 +43,9 @@ pub struct PlacedMedia {
     pub width: u32,
     pub height: u32,
     pub ready: bool,
+    /// The page asked for picture-in-picture: the shell shows its window on
+    /// this element (ADR 0067).
+    pub picture_in_picture: bool,
 }
 
 impl InteractivePage {
@@ -76,6 +79,7 @@ impl InteractivePage {
                 width: m.width,
                 height: m.height,
                 ready: m.ready,
+                picture_in_picture: m.picture_in_picture,
                 }
             })
             .collect()
@@ -158,7 +162,7 @@ impl PlacedMedia {
              \"rect\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}},\
              \"objectFit\":\"{}\",\"paused\":{},\"muted\":{},\"volume\":{},\
              \"time\":{},\"duration\":{},\
-             \"width\":{},\"height\":{},\"ready\":{}}}",
+             \"width\":{},\"height\":{},\"ready\":{},\"pictureInPicture\":{}}}",
             self.node,
             self.tag,
             escape(&self.url),
@@ -174,7 +178,8 @@ impl PlacedMedia {
             num(self.duration),
             self.width,
             self.height,
-            self.ready
+            self.ready,
+            self.picture_in_picture
         )
     }
 }

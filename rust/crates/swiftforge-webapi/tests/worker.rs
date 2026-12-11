@@ -96,6 +96,39 @@ fn a_worker_posts_a_message_back_to_the_page() {
 }
 
 #[test]
+fn a_bigint_survives_the_clone_between_the_two_realms() {
+    // A BigInt is exact, so the clone must carry the digits and not a
+    // rounded number: 2^53 + 1 has no double that holds it.
+    let scripts = Scripts::start(
+        vec![(
+            "/worker.js",
+            "onmessage = function (e) { postMessage(e.data + 1n); };",
+        )],
+        Duration::ZERO,
+    );
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
+
+    run(
+        &ctx,
+        &mut interp,
+        "globalThis.__got = '';\n\
+         globalThis.__w = new Worker('worker.js');\n\
+         globalThis.__w.onmessage = function (e) { globalThis.__got = String(e.data); };\n\
+         globalThis.__w.postMessage(9007199254740993n);",
+    );
+
+    assert!(
+        wait_for(
+            &ctx,
+            &mut interp,
+            |ctx, interp| eval(ctx, interp, "globalThis.__got") == "9007199254740994",
+            Duration::from_secs(5),
+        ),
+        "the worker reads the BigInt exactly and answers the next one"
+    );
+}
+
+#[test]
 fn the_worker_runs_in_a_scope_of_its_own() {
     let scripts = Scripts::start(
         vec![(

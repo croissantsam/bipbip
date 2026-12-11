@@ -50,10 +50,12 @@ before it (`swiftforge-layout/tests/margin_collapsing.rs`).
 
 **Step 2 (editing) landed the same day**: a text control has its own selection
 and a `contenteditable` host takes typing at a caret; the engine paints the
-caret, the selected range and a Tab focus ring. The rows in 3.5 and 3.11 cite
-the five named tests plus two paint tests. Still absent there: a range selection
-inside the host, IME, a cancellable `beforeinput`, and `execCommand` beyond
-`insertText`.
+caret, the selected range and a Tab focus ring. A later pass added a range
+selection inside the host (`Shift`+arrow, replace-on-type, one band per covered
+text box, read back by `getSelection()`) and IME composition (marked text,
+`compositionstart`/`update`/`end`, `isComposing`, and AppKit's `NSTextInputClient`
+through `sf_page_composition`). Still absent there: a cancellable `beforeinput`,
+Enter as a paragraph, and `execCommand` beyond `insertText`.
 
 ## 1. Where we are, in numbers (estimate, not a measurement)
 
@@ -61,7 +63,7 @@ inside the host, IME, a cancellable `beforeinput`, and `execCommand` beyond
 |---|---|---|
 | Shows a real page (simple site) | ~75 % | HTML + CSS + JS + layout + paint + fetch work, and multi-column text, IndexedDB and WebGL 1 and 2 subsets now render |
 | Runs a modern framework app | ~50 % | Croissant (React 19) renders; 14 of 20 Speedometer suites answer OK and 6 fail on page errors their own code raises (2026-12-10, fifth run), and the editor and chart suites stay red |
-| Chrome's **feature** surface | ~20 % | API families now exist that did not on the last check (IndexedDB, WebGL 1 and 2, WebAssembly, `SharedArrayBuffer`, disk cache, HSTS, charsets, SSE), but whole families are still absent: a shared or module worker, WebRTC, WebGPU, a service worker that intercepts. Text editing has a caret and a text-control selection, not a range inside a `contenteditable` |
+| Chrome's **feature** surface | ~20 % | API families now exist that did not on the last check (IndexedDB, WebGL 1 and 2, WebAssembly, `SharedArrayBuffer`, disk cache, HSTS, charsets, SSE), but whole families are still absent: a shared or module worker, WebRTC, WebGPU, a service worker that intercepts. Text editing has a caret, a text-control selection, a range inside a `contenteditable` and IME composition; it has no spellcheck and no rich commands |
 | Chrome's **product** surface (extensions, tools, sync) | ~8 % | print to PDF across pages, find bar, history and downloads sheets, page zoom and reader mode exist; no extensions, no console/network/debugger panels, no sync, no PDF viewer, no tab groups, no session restore |
 | Chrome's speed | no comparison | one suite scores 4.79 units; no full score is claimed |
 
@@ -117,7 +119,7 @@ run did not produce.
 | Have (test) | Missing | Step |
 |---|---|---|
 | Classes with `extends`/`super`, closures, hoisting, destructuring, generators, `with`, direct and indirect `eval`, modules and `import()`, optional chaining; a bytecode tier for the pure computational subset, all-or-nothing per program, with the tree walker as oracle (`tests/bytecode.rs::the_bytecode_vm_agrees_with_the_tree_walker_on_the_corpus`, `an_error_in_bytecode_carries_the_same_position_as_in_the_tree_walker`), and **`run` takes the VM for any program the compiler accepts** (`run_takes_the_vm_for_a_program_in_the_subset`, `a_call_pushes_a_frame_and_recursion_stays_in_the_loop`) | Modules stay on the tree walker; an explicit **traced** frame (a call pushes an explicit slot base today, but that frame is not a root set); a second JIT tier with deoptimisation; `test262` at **23.5 %** (12 706/53 998, 2026-12-11, checkout `a0d14da6`, CI run on Linux; `raw` files counted apart, `js.md` has the split) | 6a, 9 |
-| `Map`/`Set`, `WeakMap`/`WeakSet`, `Symbol`, `Proxy` (7 traps), `Reflect` (8 methods), typed arrays, `ArrayBuffer`, `DataView`, `RegExp` with groups and lookaround (`js.rs::proxy_traps_get_set_has_delete_ownkeys_apply_construct`); `Intl.Collator`/`NumberFormat`/`DateTimeFormat` over a documented subset (`intl.rs::resolved_options_report_the_zone_that_was_asked_for`, `an_unknown_zone_is_rejected_instead_of_formatted_as_utc`) | `BigInt` (and `BigInt64Array`), `WeakRef`, `FinalizationRegistry`, real weak semantics, `import` maps | 9, 14 |
+| `Map`/`Set`, `WeakMap`/`WeakSet`, `Symbol`, `Proxy` (7 traps), `Reflect` (8 methods), typed arrays, `ArrayBuffer`, `DataView`, `RegExp` with groups and lookaround (`js.rs::proxy_traps_get_set_has_delete_ownkeys_apply_construct`); `Intl.Collator`/`NumberFormat`/`DateTimeFormat` over a documented subset (`intl.rs::resolved_options_report_the_zone_that_was_asked_for`, `an_unknown_zone_is_rejected_instead_of_formatted_as_utc`); **`BigInt`**, arbitrary precision with the `n` literal, every operator (`+ - * / % **`, the three bitwise ones and both shifts), `BigInt()`, `toString(radix)` and `asIntN`/`asUintN` (`swiftforge-js/tests/bigint.rs::a_bigint_literal_keeps_every_digit`, `arithmetic_between_a_bigint_and_a_number_throws`, `division_truncates_and_a_zero_divisor_throws`, `a_bitwise_operation_reads_a_negative_value_as_twos_complement`, `as_int_n_and_as_uint_n_wrap_the_value_into_their_width`, `a_comparison_mixes_a_bigint_with_a_number_and_a_string`; the arithmetic is `swiftforge-js-bigint`, ADR 0067) | `BigInt64Array`/`BigUint64Array` (so `i64` atomics and bigint typed arrays are absent), `WeakRef`, `FinalizationRegistry`, real weak semantics, `import` maps | 9, 14 |
 | Reference counting plus a bounded cycle collector, 0.8–1.0 ms per pass at 1 M live containers (`gc.rs::the_five_cycle_shapes_are_reclaimed`); `SharedArrayBuffer` and `Atomics` inside a cross-origin isolated document (`shared_memory.rs::two_workers_increment_one_shared_counter`, `a_store_through_one_view_is_visible_through_another`, `an_atomics_operation_reports_the_value_it_replaced`); WebAssembly through `swiftforge-wasm` (`swiftforge-wasm/tests/wasm.rs::an_exported_add_returns_the_sum_of_its_two_arguments`, `memory_grown_by_the_module_is_visible_to_its_js_import`) | Tracing/generational/incremental GC and write barriers; `Atomics.wait`/`notify` (they need a blocked worker); wasm tables and `call_indirect`, reference types, SIMD, threads, exceptions, `compileStreaming` | 9, 10 |
 
 ### 3.5 DOM and Web APIs
@@ -177,7 +179,7 @@ run did not produce.
 | Have (test) | Missing | Step |
 |---|---|---|
 | Stable node handles, layout geometry, keyboard text entry into a focused control, `:focus`/`:focus-visible`/`:focus-within`; Tab/Shift-Tab walk the document's focusable elements in order and the engine paints a focus ring, unless the box already paints an authored `outline` (`focus_order.rs::tab_moves_focus_to_the_next_focusable_element`, `the_engine_ring_does_not_double_an_authored_outline`); a caret and a selected range paint where the document puts them (`caret.rs::the_caret_is_painted_where_the_document_says`, `a_selection_band_is_painted_between_its_end_points`); an accessibility tree with role, name, value, states and frame from layout, live regions announced, a hidden box not exposed, serialized as JSON with `exactFrame`, and each role mapped to its `NSAccessibility` tag by the shell (`swiftforge-page/tests/a11y.rs::a_button_exposes_its_role_its_name_and_its_frame`, `a_live_region_announces_its_change`, `the_tree_serializes_the_roles_the_names_and_the_frames`; `macos/SwiftForgeAppTests/AccessibilityTreeTests.swift::testAButtonNodeKeepsItsRoleAndName`) | `NSAccessibility`/VoiceOver driven by a test (the view exposes the tree as `AXWebArea` children, but nothing reads it back), full ARIA (no `aria-describedby`, `aria-owns`, `aria-activedescendant`), caret browsing, and `aria-checked`/`aria-expanded`/`pressed`/`selected`: `states_for` computes them, no test asserts them | 7b, 14 |
-| Text control typing and form submission, `contenteditable` typing at a caret, caret and selection painting (tests above) | IME/composition, spellcheck, autocorrect, drag-and-drop of text, autofill, Enter as a paragraph inside `contenteditable`, a range selection inside it | 2, 14 |
+| Text control typing and form submission, `contenteditable` typing at a caret, a range selection inside the host with its painting, IME composition (tests above) | Spellcheck, autocorrect, drag-and-drop of text, autofill, Enter as a paragraph inside `contenteditable`, a script that moves its caret | 2, 14 |
 
 ### 3.12 Browser product and tooling
 

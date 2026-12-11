@@ -499,6 +499,17 @@ final class Page {
         return SFEngineThread.sync { key.withCString { sf_page_key(handle, $0) } }
     }
 
+    /// Write one IME composition update into the focused element: marked text
+    /// replaces what the input method wrote before, and a commit ends the
+    /// composition. True means an editable element took it.
+    @discardableResult
+    func compose(_ text: String, commit: Bool) -> Bool {
+        guard let handle else { return false }
+        return SFEngineThread.sync {
+            text.withCString { sf_page_composition(handle, $0, commit) }
+        }
+    }
+
 
     /// Re-run the full pipeline (style, layout, raster) to advance time-based
     /// CSS animations. Costs tens of milliseconds on a real page.

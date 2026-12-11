@@ -23,15 +23,11 @@ use crate::context::WebContext;
 use crate::dom::wrap_node_keyed;
 
 /// The element that holds picture-in-picture in this document, if any.
-pub(crate) fn held(ctx: &WebContext, doc_key: usize) -> Option<NodeId> {
-    match *ctx.state.dom.borrow().root() {
-        _ if doc_key != ctx.state.doc_key.get() => None,
-        _ => ctx
-            .media_elements()
-            .into_iter()
-            .find(|m| m.picture_in_picture)
-            .map(|m| m.node),
-    }
+pub(crate) fn held(ctx: &WebContext, _doc_key: usize) -> Option<NodeId> {
+    ctx.media_elements()
+        .into_iter()
+        .find(|m| m.picture_in_picture)
+        .map(|m| m.node)
 }
 
 /// `document.pictureInPictureElement`: the element in picture-in-picture, or

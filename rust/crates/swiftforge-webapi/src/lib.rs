@@ -16,6 +16,7 @@ mod indexed_db_host;
 mod media_host;
 mod messaging;
 mod notifications;
+mod picture_in_picture;
 mod observers;
 pub mod editing;
 pub mod permissions;

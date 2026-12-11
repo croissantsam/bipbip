@@ -49,8 +49,11 @@ and resolves `./name_FIXTURE.js` to the file next to the test.
 | `negative:` threw in the wrong phase or of the wrong type | 3 305 |
 | `$DONE` never called (`flags: [async]`) | 733 |
 
-The largest single parse cause is the BigInt literal: 4 238 failures end with
-`token Identifier("n")`, and 924 with `unexpected char: #`, a private class
+The largest single parse cause was the BigInt literal: 4 238 failures ended
+with `token Identifier("n")`. **BigInt landed after that run** (2026-12-11,
+ADR 0067, `tests/bigint.rs`), so those files parse and the percentage above is
+the one taken before it; no new run is claimed here. The other large parse
+cause is unchanged: 924 failures ended on `unexpected char: #`, a private class
 field. The largest declared features among the failures are `Temporal` 6 774
 (not implemented), `async-iteration` 4 593, `destructuring-binding` 4 580,
 `class` 3 823, `generators` 2 974, `TypedArray` 2 343, `class-fields-public`

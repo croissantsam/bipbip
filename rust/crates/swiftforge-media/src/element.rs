@@ -944,7 +944,10 @@ pub fn transport(dom: &SharedDom, node: NodeId, command: &str, value: f64) -> Op
         // and fires the event a player listens for.
         "pip-exit" => {
             let was = {
-                let mut e = element_for(dom, node).borrow_mut();
+                // The `Rc` is bound first: a temporary would be dropped while
+                // its `RefMut` is still alive.
+                let element = element_for(dom, node);
+                let mut e = element.borrow_mut();
                 let was = e.picture_in_picture;
                 e.picture_in_picture = false;
                 was

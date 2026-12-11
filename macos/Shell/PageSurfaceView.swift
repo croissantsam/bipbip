@@ -19,6 +19,14 @@ final class PageSurfaceView: NSView {
     private var runs: [TextRun] = []
     private var engineSize = (w: 1, h: 1)
     var onKey: ((NSEvent) -> ())?
+    /// Text the input context produced without a composition: a plain
+    /// keystroke, a dead key's result, a composed character.
+    var onInsertText: ((String) -> Void)?
+    /// One IME update: `text` replaces the marked text written before, and
+    /// `commit` ends the composition.
+    var onComposition: ((String, Bool) -> Void)?
+    /// The marked text an IME is composing, empty when none is.
+    private var markedText = ""
     /// Called with the scroll wheel event: pixel deltas for trackpads, line
     /// counts for classic wheels (see `hasPreciseScrollingDeltas`).
     var onScroll: ((NSEvent) -> ())?
@@ -48,7 +56,26 @@ final class PageSurfaceView: NSView {
     private var trackingArea: NSTrackingArea?
 
     override var acceptsFirstResponder: Bool { true }
-    override func keyDown(with event: NSEvent) { onKey?(event) }
+
+    /// A key the editing model owns (`Backspace`, arrows, `Tab`, `Enter`,
+    /// `Escape`) goes straight to the engine, unless an IME is composing: then
+    /// the input method needs it to edit or pick from its marked text.
+    /// Everything else goes through the input context, which lets an IME build
+    /// Japanese or Chinese text and hands the result back as `insertText`.
+    override func keyDown(with event: NSEvent) {
+        let shift = event.modifierFlags.contains(.shift)
+        if !hasMarkedText(), ShellInput.namedKey(keyCode: event.keyCode, shift: shift) != nil {
+            onKey?(event)
+            return
+        }
+        if let context = inputContext {
+            if !context.handleEvent(event) {
+                onKey?(event)
+            }
+        } else {
+            onKey?(event)
+        }
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -578,4 +605,67 @@ private enum TextRunAttrs {
         }
         return attr
     }
+}
+// MARK: - Input method (IME)
+
+extension PageSurfaceView: NSTextInputClient {
+    /// Text the input method produced. While it was composing, this is the
+    /// commit of the marked text and arrives once; otherwise it is plain typed
+    /// input.
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        let text = string as? String ?? ""
+        guard !text.isEmpty else { return }
+        if hasMarkedText() {
+            markedText = ""
+            onComposition?(text, true)
+        } else {
+            onInsertText?(text)
+        }
+    }
+
+    /// Marked (uncommitted) text: the candidate the input method is building.
+    /// Each update replaces the previous one, and an empty string cancels the
+    /// composition.
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        let text = string as? String ?? ""
+        markedText = text
+        onComposition?(text, text.isEmpty)
+    }
+
+    /// The input method asked for the marked text to become real text.
+    func unmarkText() {
+        let text = markedText
+        markedText = ""
+        onComposition?(text, true)
+    }
+
+    func hasMarkedText() -> Bool { !markedText.isEmpty }
+
+    func markedRange() -> NSRange {
+        guard hasMarkedText() else { return NSRange(location: NSNotFound, length: 0) }
+        return NSRange(location: 0, length: markedText.utf16.count)
+    }
+
+    func selectedRange() -> NSRange {
+        guard hasMarkedText() else { return NSRange(location: NSNotFound, length: 0) }
+        return NSRange(location: markedText.utf16.count, length: 0)
+    }
+
+    func attributedSubstring(
+        forProposedRange range: NSRange, actualRange: NSRangePointer?
+    ) -> NSAttributedString? {
+        nil
+    }
+
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+
+    /// Where the candidate list points. The engine does not hand the caret's
+    /// view rectangle back yet, so the list opens at the middle of the surface.
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        let rect = NSRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1)
+        guard let window else { return rect }
+        return window.convertToScreen(convert(rect, to: nil))
+    }
+
+    func characterIndex(for point: NSPoint) -> Int { 0 }
 }

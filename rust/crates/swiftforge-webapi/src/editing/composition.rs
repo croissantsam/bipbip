@@ -105,6 +105,12 @@ pub fn compose(
     };
 
     let session = composing_map(|map| map.get(&(doc_key, node)).cloned());
+    if session.is_none() && commit {
+        // No input method began: the host produced plain text (a keystroke
+        // through the input context, a dead key), so it is one `insertText`
+        // edit with no composition around it.
+        return insert_text(dom, doc_key, node, text, dispatch);
+    }
     if session.is_none() && text.is_empty() {
         // A method that cancelled before it wrote anything: no event, no edit.
         return true;

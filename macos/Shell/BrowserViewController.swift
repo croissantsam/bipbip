@@ -735,6 +735,27 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation {
         }
     }
 
+    /// Text the input context produced without a composition (a keystroke, a
+    /// dead key's result, a composed character): the page inserts it at the
+    /// caret as one `insertText` edit.
+    func insertTypedText(_ text: String) {
+        guard !loading, let page else { return }
+        page.composeAsync(text, commit: true) { [weak self] taken in
+            guard let self, taken else { return }
+            self.presentCurrentFrame()
+        }
+    }
+
+    /// One IME update. Marked text replaces the text before it and a commit
+    /// ends the composition; the engine writes it at the caret and repaints.
+    func composeText(_ text: String, commit: Bool) {
+        guard !loading, let page else { return }
+        page.composeAsync(text, commit: commit) { [weak self] taken in
+            guard let self, taken else { return }
+            self.presentCurrentFrame()
+        }
+    }
+
     /// Whether this window gives the user nothing to look at: covered, hidden or
     /// minimised. A page that is off screen is not drawn, and its timers keep
     /// firing at the clock's throttled pace (ADR 0055 D1).

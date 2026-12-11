@@ -228,6 +228,34 @@ fn a_composition_writes_into_a_contenteditable_host() {
 }
 
 #[test]
+fn text_without_a_composition_is_one_insert_text_edit() {
+    let (ctx, mut interp) = setup("<input id='i' value='ab'>");
+    let node = {
+        let d = ctx.state.dom.borrow();
+        d.get_element_by_id(d.root(), "i").expect("field")
+    };
+    record_edits(&ctx, &mut interp);
+    let mut dispatch = |event: &str, fields: &[(&str, &str)]| {
+        EventLoop::dispatch_with(&mut interp, &ctx, node, event, fields);
+    };
+    // The shell sends plain input as a commit with no marked text before it.
+    assert!(swiftforge_webapi::editing::compose(
+        &ctx.state.dom,
+        0,
+        node,
+        "X",
+        true,
+        &mut dispatch
+    ));
+    assert_eq!(
+        run(&ctx, &mut interp, "window.log"),
+        "beforeinput:X:false input:X:false ",
+        "plain text is one insertText edit, with no composition around it"
+    );
+    assert_eq!(run(&ctx, &mut interp, "document.getElementById('i').value"), "abX");
+}
+
+#[test]
 fn contenteditable_is_inherited_and_a_false_child_stops_it() {
     let (ctx, mut interp) = setup(
         "<div id='e' contenteditable><span id='i'></span>\

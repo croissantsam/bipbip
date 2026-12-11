@@ -63,6 +63,14 @@ extension BrowserViewController {
 
         // Keys go to whatever the page focused, through the engine.
         contentView.onKey = { [weak self] event in self?.handleKey(event) }
+
+        // Text an input method produced arrives as a commit; the candidate it
+        // is still composing arrives first as marked text. Both reach the
+        // engine, which writes them at the caret.
+        contentView.onInsertText = { [weak self] text in self?.insertTypedText(text) }
+        contentView.onComposition = { [weak self] text, commit in
+            self?.composeText(text, commit: commit)
+        }
     }
 
     // MARK: - Actions
