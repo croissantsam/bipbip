@@ -32,7 +32,9 @@ mod gradient;
 mod image;
 mod pattern;
 mod registry;
-mod shading;
+// The software rasterizer is public: a renderer that is not WebGL (the WebGPU
+// crate) paints through the same triangle filler, so one page looks consistent.
+pub mod shading;
 mod state;
 mod text;
 mod webgl;
@@ -99,7 +101,11 @@ pub struct CanvasSurface {
 }
 
 impl CanvasSurface {
-    pub(crate) fn new(width: u32, height: u32) -> CanvasSurface {
+    /// An empty drawing buffer of `width` × `height` pixels, outside the DOM.
+    /// The canvas registry builds the buffer of a `<canvas>` with it, and a
+    /// renderer that paints without an element (a WebGPU render target) uses it
+    /// too.
+    pub fn new(width: u32, height: u32) -> CanvasSurface {
         let (w, h) = canvas_size(width, height);
         let pixmap = Pixmap::new(w, h).unwrap_or_else(|| {
             // A 1x1 surface keeps the context usable when the allocator refuses

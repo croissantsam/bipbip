@@ -1,8 +1,12 @@
 # 0065 — WebGPU is its own crate, and its first slice paints a mesh
 
-Status: accepted (2026-12-11). Implemented: nothing of WebGPU. `navigator.gpu`
-is absent and `getContext("webgpu")` answers `null`, and both matrices say so.
-Next: the first slice named below.
+Status: accepted (2026-12-11). Implemented: the engine half of slice 1 in
+`swiftforge-webgpu` (WGSL subset and its info log, render pipeline, command
+encoder, render pass, clear and triangles through the shared rasterizer;
+`swiftforge-webgpu/tests/paint.rs` and `tests/wgsl.rs`). Not implemented:
+`navigator.gpu`, the two Promises and `getContext("webgpu")`, so no page can
+reach it and both matrices still list WebGPU as absent. Next: that JS
+boundary, then `createBuffer`/`writeBuffer` and `queue.submit` in the pass.
 
 ## Context
 

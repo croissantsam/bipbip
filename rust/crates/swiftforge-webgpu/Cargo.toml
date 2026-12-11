@@ -1,0 +1,17 @@
+[package]
+name = "swiftforge-webgpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_webgpu"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The shared software rasterizer: a WebGPU render pass paints through the same
+# triangle filler WebGL uses, so both APIs look consistent on one page.
+swiftforge-canvas = { path = "../swiftforge-canvas" }
