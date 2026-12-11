@@ -13,8 +13,8 @@ use swiftforge_canvas::shading::{DrawState, ShadedVertex, ALWAYS, EQUAL, GEQUAL,
 use swiftforge_canvas::CanvasSurface;
 
 use super::wgsl;
-use super::{Buffer, BufferId, EncoderId, PipelineId};
-use crate::wgsl::{Kind, Output, Position};
+use super::{BindGroup, BindGroupId, Buffer, BufferId, EncoderId, Image, PipelineId, Texture, TextureView};
+use crate::wgsl::{Kind, Output, Position, Varying};
 
 /// One attribute of the vertex buffer: a `@location`, where it sits in a
 /// vertex, and the components it carries.
@@ -123,6 +123,11 @@ pub struct RenderPipeline {
     attributes: Vec<Attribute>,
     depth: Option<DepthState>,
     samples: u32,
+    /// What travels from the vertex to the fragment, when the shader carries
+    /// one.
+    varying: Option<Varying>,
+    /// Whether the fragment samples the bound texture.
+    sample: bool,
 }
 
 impl RenderPipeline {
@@ -156,8 +161,18 @@ impl RenderPipeline {
             .ok_or_else(|| {
                 format!("the shader has no `@fragment` entry point named `{fragment_entry}`")
             })?;
+        let sample = matches!(fragment.output, Output::Sampled);
+        if sample && vertex.varying.is_none() {
+            return Err(
+                "the fragment samples a texture and the vertex stage hands over no coordinate; declare a varying struct with a `vec2f`"
+                    .to_string(),
+            );
+        }
         let colour = match fragment.output {
             Output::Colour(colour) => colour,
+            // `textureSample`: the fragment reads the bound texture, so its
+            // colour comes from the pass, not from a constant.
+            Output::Sampled => [0.0; 4],
             Output::Position(_) => {
                 return Err("a fragment entry point cannot return a position".to_string())
             }
@@ -213,6 +228,7 @@ impl RenderPipeline {
                 attribute.location
             ));
         }
+        let varying = vertex.varying;
         Ok(RenderPipeline {
             vertex,
             colour,
@@ -220,6 +236,8 @@ impl RenderPipeline {
             attributes,
             depth,
             samples,
+            varying,
+            sample,
         })
     }
 
@@ -244,6 +262,8 @@ pub(crate) struct Draw {
     pub(crate) range: (u32, u32),
     /// How many copies of the range the draw paints, one per instance index.
     pub(crate) instances: u32,
+    /// The bind group it read, if the pass had set one.
+    pub(crate) bind: Option<BindGroupId>,
 }
 
 /// One render pass a page has opened and not yet ended.
@@ -254,6 +274,8 @@ pub(crate) struct OpenPass {
     pub(crate) pipeline: Option<PipelineId>,
     pub(crate) buffer: Option<BufferId>,
     pub(crate) indices: Option<(BufferId, u32)>,
+    /// The bind group the pass reads, if it set one.
+    pub(crate) bind: Option<BindGroupId>,
     pub(crate) draws: Vec<Draw>,
 }
 
@@ -272,6 +294,9 @@ pub(crate) fn paint(
     command: &Command,
     pipelines: &HashMap<PipelineId, RenderPipeline>,
     buffers: &HashMap<BufferId, Buffer>,
+    bind_groups: &HashMap<BindGroupId, BindGroup>,
+    views: &HashMap<super::ViewId, TextureView>,
+    textures: &HashMap<super::TextureId, Texture>,
 ) -> Result<(), String> {
     let mut surface = command.surface.borrow_mut();
     surface.clear(command.desc.clear);
@@ -280,7 +305,7 @@ pub(crate) fn paint(
     }
     // A pass with no draw is a clear, which WebGPU allows.
     for draw in &command.draws {
-        paint_draw(&mut surface, draw, pipelines, buffers)?;
+        paint_draw(&mut surface, draw, pipelines, buffers, bind_groups, views, textures)?;
     }
     Ok(())
 }
@@ -291,6 +316,9 @@ fn paint_draw(
     draw: &Draw,
     pipelines: &HashMap<PipelineId, RenderPipeline>,
     buffers: &HashMap<BufferId, Buffer>,
+    bind_groups: &HashMap<BindGroupId, BindGroup>,
+    views: &HashMap<super::ViewId, TextureView>,
+    textures: &HashMap<super::TextureId, Texture>,
 ) -> Result<(), String> {
     let (first, count) = draw.range;
     let pipeline_id = draw.pipeline;
@@ -352,6 +380,32 @@ fn paint_draw(
         state.depth_write = depth.write;
         state.depth_func = depth.compare.func();
     }
+    // A sampling pipeline reads the image its bind group names; every other
+    // pipeline paints its constant colour.
+    let image = if pipeline.sample {
+        let Some(bind) = draw.bind else {
+            return Err(
+                "a `textureSample` draw needs `setBindGroup` before it".to_string(),
+            );
+        };
+        let Some(group) = bind_groups.get(&bind) else {
+            return Err(format!("there is no bind group {bind}"));
+        };
+        let Some(view) = views.get(&group.view) else {
+            return Err(format!("there is no texture view {}", group.view));
+        };
+        match textures.get(&view.texture) {
+            Some(Texture::Image(image)) => Some(image),
+            Some(Texture::Present(_)) => {
+                return Err(
+                    "the bind group names the canvas buffer, which cannot be sampled".to_string(),
+                )
+            }
+            None => return Err("the texture of this view is gone".to_string()),
+        }
+    } else {
+        None
+    };
     if state.antialias {
         surface.begin_draw();
     }
@@ -378,7 +432,11 @@ fn paint_draw(
                 }
             }
             if kept {
-                surface.shade_triangle(&corners, &state, &mut |_| pipeline.colour);
+                let colour = pipeline.colour;
+                surface.shade_triangle(&corners, &state, &mut |varyings| match image {
+                    Some(image) => sample_texture(image, varyings),
+                    None => colour,
+                });
             }
         }
     }
@@ -386,6 +444,23 @@ fn paint_draw(
         surface.end_draw();
     }
     Ok(())
+}
+
+/// The colour of an image at an interpolated coordinate. The sampler is
+/// nearest, so each fragment reads the texel its coordinate falls in, and the
+/// coordinate clamps at the edges.
+pub(crate) fn sample_texture(image: &Image, varyings: &[f32]) -> [f32; 4] {
+    let (u, v) = match varyings {
+        [u, v, ..] => (*u, *v),
+        _ => (0.0, 0.0),
+    };
+    let width = image.width.max(1);
+    let height = image.height.max(1);
+    let x = ((u.clamp(0.0, 1.0) * width as f32) as u32).min(width - 1);
+    let y = ((v.clamp(0.0, 1.0) * height as f32) as u32).min(height - 1);
+    let at = ((y * width + x) * 4) as usize;
+    let channel = |offset: usize| image.pixels.get(at + offset).copied().unwrap_or(0) as f32 / 255.0;
+    [channel(0), channel(1), channel(2), channel(3)]
 }
 
 /// One vertex: its clip-space position from the buffer, turned into a surface
@@ -443,6 +518,9 @@ fn vertex_at(
             ]
         }
         Output::Position(Position::Constant(value)) => value,
+        Output::Sampled => {
+            return Err("`textureSample` belongs to a fragment entry point".to_string())
+        }
         Output::Colour(_) => {
             return Err("a vertex entry point cannot return a colour".to_string())
         }
@@ -451,6 +529,15 @@ fn vertex_at(
         return Ok(None);
     }
     let ndc = [clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3]];
+    // The coordinate the fragment stage reads, interpolated by the rasterizer.
+    let varyings = match entry.varying {
+        Some(Varying::Input(input)) => {
+            let value = read(input)?;
+            vec![value[0], value[1]]
+        }
+        Some(Varying::Constant([u, v])) => vec![u, v],
+        None => Vec::new(),
+    };
     Ok(Some(ShadedVertex {
         pos: [
             (ndc[0] * 0.5 + 0.5) * width,
@@ -459,6 +546,6 @@ fn vertex_at(
         inv_w: 1.0 / clip[3],
         // WebGPU's clip-space z is already in `[0, 1]`.
         depth: ndc[2].clamp(0.0, 1.0),
-        varyings: Vec::new(),
+        varyings,
     }))
 }

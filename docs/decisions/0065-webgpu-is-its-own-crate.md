@@ -24,7 +24,16 @@ the range once per instance index, and the WGSL subset reads
 scope stack, so a fault goes to the open scope and the call answers
 `undefined` instead of throwing. What is left: textures and bind groups,
 compute, `onuncapturederror`, and the capture of the faults that
-`setPipeline`, `draw` and the buffer setters raise. The crate numbers
+`setPipeline`, `draw` and the buffer setters raise.
+
+Slice 4 adds varyings and textures. The WGSL subset reads one `struct`
+with a `@builtin(position) vec4f` and one `@location(n) vec2f`, one
+`texture_2d<f32>` at `@binding(0)` and one `sampler` at `@binding(1)`, and
+a fragment body of `return textureSample(t, s, in.uv)`. The vertex stage
+writes the coordinate into `ShadedVertex::varyings`, the rasterizer
+interpolates it, and the crate samples a nearest texel. A texture is
+`rgba8unorm` and starts transparent black. What is left: compute, and the
+`onuncapturederror` event. The crate numbers
 every object (`BufferId`, `PipelineId`, `TextureId`, `ViewId`, `EncoderId`,
 `PassId`, `CommandBufferId`), so a pass survives the separate calls a page
 makes, and it paints at `submit`, not at `end`: a recorded pass that is

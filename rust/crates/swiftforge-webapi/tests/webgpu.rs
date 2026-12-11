@@ -435,3 +435,94 @@ navigator.gpu.requestAdapter().then(function (adapter) {
         "if (clean !== 'clean') { throw new Error(String(clean)); }",
     );
 }
+
+#[test]
+fn a_texture_sample_reaches_the_canvas_pixels() {
+    let shader = r#"
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+
+struct V {
+    @builtin(position) pos: vec4f,
+    @location(0) uv: vec2f,
+}
+
+@vertex
+fn vs(@location(0) p: vec3f, @location(1) uv: vec2f) -> V {
+    return V(vec4f(p, 1.0), uv);
+}
+
+@fragment
+fn fs(in: V) -> @location(0) vec4f {
+    return textureSample(tex, samp, in.uv);
+}
+"#;
+    let (ctx, mut interp) = setup("<canvas id='c' width='8' height='8'></canvas>");
+    let script = format!(
+        r#"
+var outcome = 'pending';
+navigator.gpu.requestAdapter().then(function (adapter) {{
+  return adapter.requestDevice();
+}}).then(function (device) {{
+  var gpu = document.getElementById('c').getContext('webgpu');
+  gpu.configure({{ device: device, format: 'bgra8unorm' }});
+  var module = device.createShaderModule({{ code: {code} }});
+  var pipeline = device.createRenderPipeline({{
+    vertex: {{ module: module, entryPoint: 'vs', buffers: [{{ arrayStride: 20, attributes: [
+      {{ shaderLocation: 0, offset: 0, format: 'float32x3' }},
+      {{ shaderLocation: 1, offset: 12, format: 'float32x2' }}
+    ] }}] }},
+    fragment: {{ module: module, entryPoint: 'fs', targets: [{{ format: 'bgra8unorm' }}] }}
+  }});
+  // A 2x2 texture: red on the left column, blue on the right one.
+  var image = device.createTexture({{ size: {{ width: 2, height: 2 }}, format: 'rgba8unorm' }});
+  var texels = new Float32Array([
+    255, 0, 0, 255,  0, 0, 255, 255,
+    255, 0, 0, 255,  0, 0, 255, 255
+  ]);
+  device.queue.writeTexture(image, texels, {{ bytesPerRow: 8 }}, {{ width: 2, height: 2 }});
+  var sampler = device.createSampler({{}});
+  var group = device.createBindGroup({{ layout: 'auto', entries: [
+    {{ binding: 0, resource: image.createView() }},
+    {{ binding: 1, resource: sampler }}
+  ] }});
+  var vertices = new Float32Array([
+    -1.0, -1.0, 0.0, 0.0, 1.0,
+     1.0, -1.0, 0.0, 1.0, 1.0,
+     0.0,  1.0, 0.0, 0.5, 0.0
+  ]);
+  var buffer = device.createBuffer({{ size: vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }});
+  device.queue.writeBuffer(buffer, 0, vertices);
+  var encoder = device.createCommandEncoder();
+  var pass = encoder.beginRenderPass({{ colorAttachments: [{{
+    view: gpu.getCurrentTexture().createView(),
+    clearValue: {{ r: 0.0, g: 0.0, b: 0.0, a: 1.0 }},
+    loadOp: 'clear',
+    storeOp: 'store'
+  }}] }});
+  pass.setPipeline(pipeline);
+  pass.setBindGroup(0, group);
+  pass.setVertexBuffer(0, buffer);
+  pass.draw(3);
+  pass.end();
+  device.queue.submit([encoder.finish()]);
+  outcome = 'painted';
+}}).catch(function (e) {{ outcome = 'failed: ' + (e && e.message ? e.message : e); }});
+"#,
+        code = format!("{shader:?}"),
+    );
+    run(&ctx, &mut interp, &script);
+    run(
+        &ctx,
+        &mut interp,
+        "if (outcome !== 'painted') { throw new Error(String(outcome)); }",
+    );
+    let snapshots = ctx.canvas_snapshots();
+    let (_, _, _, _, pixels) = &snapshots[0];
+    let at = |x: usize, y: usize| {
+        let i = (y * 8 + x) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    };
+    assert_eq!(at(2, 6), [255, 0, 0, 255], "the left of the triangle reads the red texel");
+    assert_eq!(at(6, 6), [0, 0, 255, 255], "the right of the triangle reads the blue texel");
+}

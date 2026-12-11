@@ -288,6 +288,91 @@ fn device(shared: &Shared) -> Value {
         }),
     );
 
+    let texture_state = shared.clone();
+    b.set(
+        "createTexture",
+        method(move |_it, args| {
+            let desc = args.first().cloned().unwrap_or(Value::Undefined);
+            let size = match &desc {
+                Value::Object(o) => o.borrow().get("size").cloned(),
+                _ => None,
+            }
+            .ok_or_else(|| invalid("`createTexture` needs a `size`"))?;
+            let width = size
+                .as_object()
+                .borrow()
+                .get("width")
+                .map(|v| v.to_number() as u32)
+                .unwrap_or(0);
+            let height = size
+                .as_object()
+                .borrow()
+                .get("height")
+                .map(|v| v.to_number() as u32)
+                .unwrap_or(0);
+            let format = text(&desc, "format");
+            if !format.is_empty() && format != "rgba8unorm" {
+                return Err(invalid(format!(
+                    "this subset writes `rgba8unorm` textures; `{format}` is refused"
+                )));
+            }
+            let id = texture_state
+                .borrow_mut()
+                .device
+                .create_image_texture(width, height)
+                .map_err(invalid)?;
+            let texture = wrapper("GPUTexture", id);
+            let view_state = texture_state.clone();
+            texture.as_object().borrow_mut().set(
+                "createView",
+                method(move |_it, _args| {
+                    let view = view_state
+                        .borrow_mut()
+                        .device
+                        .create_view(id)
+                        .map_err(invalid)?;
+                    Ok(wrapper("GPUTextureView", view))
+                }),
+            );
+            Ok(texture)
+        }),
+    );
+
+    // The sampler is nearest, with clamped edges, so it carries no state.
+    b.set(
+        "createSampler",
+        method(|_it, _args| Ok(wrapper("GPUSampler", 0))),
+    );
+
+    let group_state = shared.clone();
+    b.set(
+        "createBindGroup",
+        method(move |_it, args| {
+            let desc = args.first().cloned().unwrap_or(Value::Undefined);
+            let entries = match &desc {
+                Value::Object(o) => o.borrow().get("entries").cloned(),
+                _ => None,
+            }
+            .ok_or_else(|| invalid("`createBindGroup` needs `entries`"))?;
+            let first = match &entries {
+                Value::Object(list) => list.borrow().elements.first().cloned(),
+                _ => None,
+            }
+            .ok_or_else(|| invalid("this subset reads binding 0: the texture view"))?;
+            let view = match &first {
+                Value::Object(entry) => entry.borrow().get("resource").and_then(|r| id_of(&r)),
+                _ => None,
+            }
+            .ok_or_else(|| invalid("`entries[0].resource` is not a texture view"))?;
+            let group = group_state
+                .borrow_mut()
+                .device
+                .create_bind_group(view)
+                .map_err(invalid)?;
+            Ok(wrapper("GPUBindGroup", group))
+        }),
+    );
+
     let encoder_state = shared.clone();
     b.set(
         "createCommandEncoder",
@@ -322,6 +407,44 @@ fn queue(shared: &Shared) -> Value {
                 .device
                 .write_buffer(buffer, offset, &values);
             guard(&write_state, written)
+        }),
+    );
+    let texture_write = shared.clone();
+    b.set(
+        "writeTexture",
+        method(move |_it, args| {
+            let Some(texture) = args.first().and_then(id_of) else {
+                return Err(invalid("`writeTexture` needs a texture"));
+            };
+            let Some(pixels) = args.get(1).and_then(numbers) else {
+                return Err(invalid("`writeTexture` needs a `Float32Array` of rgba8"));
+            };
+            let size = args.get(3).cloned().unwrap_or(Value::Undefined);
+            let width = match &size {
+                Value::Object(o) => o
+                    .borrow()
+                    .get("width")
+                    .map(|v| v.to_number() as u32)
+                    .unwrap_or(0),
+                _ => 0,
+            };
+            let height = match &size {
+                Value::Object(o) => o
+                    .borrow()
+                    .get("height")
+                    .map(|v| v.to_number() as u32)
+                    .unwrap_or(0),
+                _ => 0,
+            };
+            let bytes: Vec<u8> = pixels
+                .iter()
+                .map(|value| value.round().clamp(0.0, 255.0) as u8)
+                .collect();
+            let written = texture_write
+                .borrow_mut()
+                .device
+                .write_texture(texture, width, height, &bytes);
+            guard(&texture_write, written)
         }),
     );
     let submit_state = shared.clone();
@@ -659,6 +782,21 @@ fn pass_object(shared: &Shared, id: u32) -> Value {
                     .draw(id, first, count, instances)
                     .map_err(invalid)?;
                 Ok(Value::Undefined)
+            }),
+        );
+        let group_state = shared.clone();
+        b.set(
+            "setBindGroup",
+            method(move |_it, args| {
+                let group = args
+                    .get(1)
+                    .and_then(id_of)
+                    .ok_or_else(|| invalid("`setBindGroup` needs a bind group"))?;
+                let set = group_state
+                    .borrow_mut()
+                    .device
+                    .set_bind_group(id, group);
+                guard(&group_state, set)
             }),
         );
         let index_state = shared.clone();

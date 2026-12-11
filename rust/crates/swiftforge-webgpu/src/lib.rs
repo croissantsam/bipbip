@@ -24,9 +24,10 @@
 //! ```
 //!
 //! Clear, triangles, indexed draws, several draws in one pass, a depth test,
-//! `samples: 4` coverage anti-aliasing, instancing, and error scopes that
-//! capture a fault instead of throwing. A texture, a bind group and a compute
-//! pass are absent, and the matrix says so. Validation
+//! `samples: 4` coverage anti-aliasing, instancing, error scopes that capture a
+//! fault instead of throwing, and sampled `rgba8unorm` textures read through a
+//! bind group with a nearest sampler. A compute pass is absent, and the matrix
+//! says so. Validation
 //! is not trimmed away with them: a draw with no pipeline, a buffer that cannot
 //! feed it, or a count that is not whole triangles is an error that names the
 //! fault, and the surface keeps the pixels it had (AGENTS.md rule 2).
@@ -50,8 +51,7 @@ pub use wgsl::{Kind, Output, Position, Stage};
 pub type BufferId = u32;
 /// A render pipeline, as `createRenderPipeline` numbered it.
 pub type PipelineId = u32;
-/// A texture, as `getCurrentTexture` numbered it. Slice 1 has one kind: the
-/// canvas's drawing buffer, which a page presents.
+/// A texture, as `getCurrentTexture` or `createTexture` numbered it.
 pub type TextureId = u32;
 /// A view of a texture, which is what a render pass paints into.
 pub type ViewId = u32;
@@ -61,6 +61,8 @@ pub type EncoderId = u32;
 pub type PassId = u32;
 /// A finished list of commands, as `finish` numbered it.
 pub type CommandBufferId = u32;
+/// A bind group, as `createBindGroup` numbered it.
+pub type BindGroupId = u32;
 
 /// The floats of a vertex or uniform buffer.
 #[derive(Default)]
@@ -74,10 +76,26 @@ pub(crate) struct CommandList {
     pub(crate) commands: Vec<render::Command>,
 }
 
-/// A texture: the drawing buffer a page paints and presents. Slice 1 carries
-/// no other kind, and no sampling of one.
-pub(crate) struct Texture {
-    pub(crate) surface: Rc<RefCell<CanvasSurface>>,
+/// A texture: the drawing buffer a page paints and presents, or an image a
+/// page writes and samples.
+pub(crate) enum Texture {
+    Present(Rc<RefCell<CanvasSurface>>),
+    Image(Image),
+}
+
+/// An image a page writes with `queue.writeTexture` and samples with
+/// `textureSample`. The pixels are rgba8, row by row.
+pub(crate) struct Image {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) pixels: Vec<u8>,
+}
+
+/// A bind group: the texture a `textureSample` reads. The sampler is nearest,
+/// so it carries no state.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BindGroup {
+    pub(crate) view: ViewId,
 }
 
 /// A view of a texture. A pass names the view, as `colorAttachments` does.
@@ -96,6 +114,7 @@ pub struct Device {
     pub(crate) passes: HashMap<PassId, render::OpenPass>,
     pub(crate) commands: HashMap<CommandBufferId, CommandList>,
     pub(crate) textures: HashMap<TextureId, Texture>,
+    pub(crate) bind_groups: HashMap<BindGroupId, BindGroup>,
     /// The open error scopes, innermost last.
     pub(crate) scopes: Vec<Vec<String>>,
     /// The faults no scope captured, which `onuncapturederror` reports.
@@ -211,8 +230,72 @@ impl Device {
     /// texture WebGPU names.
     pub fn create_texture(&mut self, surface: Rc<RefCell<CanvasSurface>>) -> TextureId {
         let id = self.alloc();
-        self.textures.insert(id, Texture { surface });
+        self.textures.insert(id, Texture::Present(surface));
         id
+    }
+
+    /// `createTexture({ size, format: 'rgba8unorm' })`: an image a page writes
+    /// and a pass samples. The pixels start transparent black.
+    pub fn create_image_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<TextureId, String> {
+        if width == 0 || height == 0 {
+            return Err(format!(
+                "a texture needs a size; `{width}x{height}` is refused"
+            ));
+        }
+        let id = self.alloc();
+        self.textures.insert(
+            id,
+            Texture::Image(Image {
+                width,
+                height,
+                pixels: vec![0; (width * height * 4) as usize],
+            }),
+        );
+        Ok(id)
+    }
+
+    /// `queue.writeTexture`: the rgba8 pixels of an image texture, row by row.
+    pub fn write_texture(
+        &mut self,
+        texture: TextureId,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<(), String> {
+        let Some(Texture::Image(image)) = self.textures.get_mut(&texture) else {
+            return Err(format!(
+                "there is no image texture {texture}; the canvas buffer is not one"
+            ));
+        };
+        let needed = (width * height * 4) as usize;
+        if pixels.len() < needed {
+            return Err(format!(
+                "the write names {width}x{height} pixels and hands {} bytes",
+                pixels.len()
+            ));
+        }
+        let (tw, th) = (image.width, image.height);
+        if width > tw || height > th {
+            return Err(format!(
+                "the write paints {width}x{height} into a {tw}x{th} texture"
+            ));
+        }
+        image.pixels = pixels[..needed].to_vec();
+        Ok(())
+    }
+
+    /// `createBindGroup`: the texture a `textureSample` reads.
+    pub fn create_bind_group(&mut self, view: ViewId) -> Result<BindGroupId, String> {
+        if !self.views.contains_key(&view) {
+            return Err(format!("there is no texture view {view}"));
+        }
+        let id = self.alloc();
+        self.bind_groups.insert(id, BindGroup { view });
+        Ok(id)
     }
 
     /// `createView` on a texture. Slice 1 has no mip range and no format
@@ -240,10 +323,16 @@ impl Device {
         let Some(view) = self.views.get(&view) else {
             return Err(format!("there is no texture view {view}"));
         };
-        let Some(texture) = self.textures.get(&view.texture) else {
-            return Err(format!("the texture of this view is gone"));
+        let surface = match self.textures.get(&view.texture) {
+            Some(Texture::Present(surface)) => surface.clone(),
+            Some(Texture::Image(_)) => {
+                return Err(
+                    "a render pass paints the canvas; an image texture is a bind group resource"
+                        .to_string(),
+                )
+            }
+            None => return Err("the texture of this view is gone".to_string()),
         };
-        let surface = texture.surface.clone();
         let id = self.alloc();
         self.passes.insert(
             id,
@@ -254,6 +343,7 @@ impl Device {
                 pipeline: None,
                 buffer: None,
                 indices: None,
+                bind: None,
                 draws: Vec::new(),
             },
         );
@@ -272,6 +362,15 @@ impl Device {
             return Err(format!("there is no render pipeline {pipeline}"));
         }
         self.pass_mut(pass)?.pipeline = Some(pipeline);
+        Ok(())
+    }
+
+    /// `setBindGroup` on an open pass: the texture a `textureSample` reads.
+    pub fn set_bind_group(&mut self, pass: PassId, group: BindGroupId) -> Result<(), String> {
+        if !self.bind_groups.contains_key(&group) {
+            return Err(format!("there is no bind group {group}"));
+        }
+        self.pass_mut(pass)?.bind = Some(group);
         Ok(())
     }
 
@@ -361,6 +460,7 @@ impl Device {
             pipeline,
             buffer: pass.buffer,
             indices: Some((buffer, first_index)),
+            bind: pass.bind,
             range: (first_index, count),
             instances: 1,
         };
@@ -416,6 +516,7 @@ impl Device {
             pipeline,
             buffer: pass.buffer,
             indices: None,
+            bind: pass.bind,
             range: (first, count),
             instances,
         };
@@ -471,7 +572,14 @@ impl Device {
                 return Err(format!("there is no command buffer {id}"));
             };
             for command in &list.commands {
-                render::paint(command, &self.pipelines, &self.buffers)?;
+                render::paint(
+                    command,
+                    &self.pipelines,
+                    &self.buffers,
+                    &self.bind_groups,
+                    &self.views,
+                    &self.textures,
+                )?;
             }
         }
         Ok(())
