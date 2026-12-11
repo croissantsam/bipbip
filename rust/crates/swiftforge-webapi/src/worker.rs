@@ -10,7 +10,10 @@
 //! `a_looping_worker_does_not_block_the_page` pins exactly that.
 //!
 //! The realm is created **inside** the worker thread, so no `Rc`, no
-//! `Interpreter` and no JS value ever crosses a thread boundary.
+//! `Interpreter` and no JS value ever crosses a thread boundary. The script is
+//! fetched there too (with the engine's own transport — a thread cannot borrow
+//! the page's `Rc<dyn Fetcher>`), so `new Worker` returns before the network
+//! answers; `a_slow_worker_script_does_not_block_the_constructor` pins it.
 //!
 //! Messages are structured-cloned: primitives, arrays and plain objects are
 //! copied, and anything else (a function, a DOM node, a cyclic graph) is refused
@@ -18,15 +21,17 @@
 //! boundaries — [`poll`] on the page, the worker thread's own wait loop — so a
 //! handler never runs inside the call that posted it.
 //!
-//! Limits, named: the script itself is fetched on the page thread before the
-//! thread starts (a slow script URL delays the constructor, not the page's
-//! loop); no `importScripts`, no module workers, no timers inside a worker, no
-//! `SharedArrayBuffer` transfer, no nested workers, and at most [`MAX_WORKERS`]
-//! live workers per document.
+//! What a worker has, after this change: `self`, `postMessage`, `onmessage`,
+//! `close`, `console`, `setTimeout`/`setInterval`/`clearTimeout` (on the
+//! worker's own clock) and `importScripts`. What it does not have, named: module
+//! workers, shared workers, nested workers, Worklets, `SharedArrayBuffer`
+//! transfer, `fetch` inside a worker, and a process of its own — a fault in
+//! native code would still take the page with it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::time::Duration;
 
 use swiftforge_js::{Error, Function, Interpreter, Value};
 
@@ -103,7 +108,8 @@ impl WebContext {
 }
 
 /// Create a worker for `raw` (a URL resolved against the page), start its
-/// thread, and answer the page's handle at once.
+/// thread, and answer the page's handle at once. No request is made here: the
+/// thread loads the script.
 fn spawn(state: &Rc<WebState>, raw: &str) -> swiftforge_js::Result<Value> {
     if raw.trim().is_empty() {
         return Err(Error::new("TypeError: a worker script URL is required"));
@@ -181,21 +187,15 @@ fn spawn(state: &Rc<WebState>, raw: &str) -> swiftforge_js::Result<Value> {
         )))),
     );
 
-    // The script is loaded here (its bytes are the one thing the page thread
-    // still fetches), then run on the worker thread.
-    match load_script(state, &url) {
-        Ok(source) => {
-            let script_url = url.clone();
-            let page_url = page.clone();
-            std::thread::Builder::new()
-                .name("swiftforge-worker".to_string())
-                .spawn(move || realm_thread(source, script_url, page_url, page_tx, worker_rx))
-                .map_err(|e| Error::new(format!("Error: cannot start a worker thread: {e}")))?;
-        }
-        Err(why) => {
-            let _ = page_tx.send(ToPage::Error(why));
-        }
-    }
+    // Nothing is fetched here: the thread asks for the script, and its answer
+    // or its failure reaches the page as a task.
+    let script_url = url.clone();
+    let page_url = page.clone();
+    let file_root = state.mirror_root.borrow().clone();
+    std::thread::Builder::new()
+        .name("swiftforge-worker".to_string())
+        .spawn(move || realm_thread(script_url, page_url, file_root, page_tx, worker_rx))
+        .map_err(|e| Error::new(format!("Error: cannot start a worker thread: {e}")))?;
 
     state.workers.borrow_mut().push(WorkerBinding {
         to_page: page_rx,
@@ -206,56 +206,100 @@ fn spawn(state: &Rc<WebState>, raw: &str) -> swiftforge_js::Result<Value> {
     Ok(target)
 }
 
-/// The worker thread: build a realm, run the script, then answer messages until
-/// the page terminates the worker or drops it.
+/// The worker thread: build a realm, load and run the script, then answer
+/// messages and timers until the page terminates the worker or drops it.
 fn realm_thread(
-    source: String,
     script_url: String,
     page_url: String,
+    file_root: String,
     to_page: Sender<ToPage>,
     commands: Receiver<ToWorker>,
 ) {
     // Everything below lives on this thread: the context, the interpreter and
-    // every JS value it holds. None of it is reached from the page.
-    let (worker_ctx, _) = WebContext::new();
-    let ctx: &'static WebContext = Box::leak(Box::new(worker_ctx));
-    ctx.set_page_url(page_url);
-    let mut interp = Interpreter::new(&*ctx);
-    let global = install_worker_globals(&mut interp, to_page.clone());
+    // every JS value it holds. None of it is reached from the page, and none of
+    // it outlives the thread.
+    let worker_ctx = Box::new(WebContext::new().0);
+    worker_ctx.set_page_url(page_url);
+    let mut interp = Interpreter::new(&*worker_ctx);
+    let state = worker_ctx.state.clone();
+    let closed = Rc::new(Cell::new(false));
+    let global = install_worker_globals(
+        &mut interp,
+        &state,
+        &script_url,
+        &file_root,
+        to_page.clone(),
+        closed.clone(),
+    );
 
-    let program = match swiftforge_js::parse(&source) {
-        Ok(program) => Some(program),
-        Err(error) => {
-            let _ = to_page.send(ToPage::Error(format!(
-                "SyntaxError: the worker script did not parse: {error}"
-            )));
-            None
+    match fetch_source(&script_url, &file_root) {
+        Ok(source) => match swiftforge_js::parse(&source) {
+            Ok(program) => {
+                if let Err(error) = crate::EventLoop::run(&mut interp, &worker_ctx, &program) {
+                    let _ = to_page.send(ToPage::Error(error.to_string()));
+                }
+            }
+            Err(error) => {
+                let _ = to_page.send(ToPage::Error(format!(
+                    "SyntaxError: the worker script did not parse: {error}"
+                )));
+            }
+        },
+        Err(why) => {
+            let _ = to_page.send(ToPage::Error(why));
         }
-    };
-    if let Some(program) = &program {
-        if let Err(error) = crate::EventLoop::run(&mut interp, ctx, program) {
+    }
+
+    // The worker's own task loop: due timers, then the next message or the
+    // next timer's deadline.
+    while !closed.get() {
+        run_due_timers(&mut interp, &state, &to_page);
+        let wait = state
+            .timers
+            .borrow()
+            .next_due_in()
+            .unwrap_or(50.0)
+            .clamp(0.0, 50.0);
+        let timeout = Duration::from_millis(wait.ceil() as u64);
+        match commands.recv_timeout(timeout) {
+            Ok(ToWorker::Message(plain)) => {
+                if let Err(error) = deliver(&mut interp, &global, decode(&plain)) {
+                    let _ = to_page.send(ToPage::Error(error.to_string()));
+                }
+            }
+            Ok(ToWorker::Terminate) => break,
+            Err(RecvTimeoutError::Timeout) => state.timers.borrow_mut().advance_by(wait),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+/// Fire every timer whose deadline the worker's clock has reached.
+fn run_due_timers(interp: &mut Interpreter, state: &Rc<WebState>, to_page: &Sender<ToPage>) {
+    loop {
+        let callback = state.timers.borrow_mut().fire_due();
+        let Some(callback) = callback else {
+            return;
+        };
+        if let Err(error) = interp.invoke(Value::Undefined, callback, Vec::new()) {
+            let _ = to_page.send(ToPage::Error(error.to_string()));
+        }
+        if let Err(error) = interp.drain_microtasks() {
             let _ = to_page.send(ToPage::Error(error.to_string()));
         }
     }
-
-    loop {
-        match commands.recv() {
-            Ok(ToWorker::Message(plain)) => {
-                let _ = deliver(&mut interp, &global, decode(&plain));
-            }
-            // The page closed the handle, or the document ended.
-            Ok(ToWorker::Terminate) | Err(_) => break,
-        }
-    }
-    let _ = script_url;
 }
 
 /// The globals a worker's scope has: `self`, `postMessage`, `onmessage`,
-/// `close`, `console` and `globalThis`. It has no `document`, no `window` and no
-/// DOM, which is the point of a worker.
+/// `close`, `console`, the timer family and `importScripts`. It has no
+/// `document`, no `window` and no DOM, which is the point of a worker.
 fn install_worker_globals(
     interp: &mut Interpreter,
+    state: &Rc<WebState>,
+    script_url: &str,
+    file_root: &str,
     to_page: Sender<ToPage>,
+    closed: Rc<Cell<bool>>,
 ) -> Value {
     let global = interp.global();
     let self_object = Value::object();
@@ -279,13 +323,14 @@ fn install_worker_globals(
     global
         .borrow_mut()
         .define("onmessageerror".to_string(), Value::Null);
-    // `close()` ends this worker's own loop: the flag is read after the handler
-    // that called it returns.
-    global
-        .borrow_mut()
-        .define("close".to_string(), Value::Function(Rc::new(
-            Function::Native(Box::new(|_it, _this, _args| Ok(Value::Undefined))),
-        )));
+    // `close()` asks the thread's task loop to end after the handler returns.
+    global.borrow_mut().define(
+        "close".to_string(),
+        Value::Function(Rc::new(Function::Native(Box::new(move |_it, _this, _args| {
+            closed.set(true);
+            Ok(Value::Undefined)
+        })))),
+    );
     global
         .borrow_mut()
         .define("self".to_string(), self_object.clone());
@@ -293,8 +338,79 @@ fn install_worker_globals(
         .borrow_mut()
         .define("globalThis".to_string(), self_object.clone());
 
-    // `console.log` from a worker writes to its own realm's console: the host
-    // reads the page's console, not the worker's.
+    // A worker's clock is its own: `setTimeout` and `setInterval` schedule on
+    // the worker's timer queue, and the task loop above fires them.
+    for (name, repeat) in [("setTimeout", false), ("setInterval", true)] {
+        let timer_state = state.clone();
+        global.borrow_mut().define(
+            name.to_string(),
+            Value::Function(Rc::new(Function::Native(Box::new(
+                move |_it, _this, args| {
+                    let callback = args.first().cloned().unwrap_or(Value::Undefined);
+                    let delay = args.get(1).map(|v| v.to_number()).unwrap_or(0.0);
+                    let interval = repeat.then(|| delay.max(1.0));
+                    let id = timer_state
+                        .timers
+                        .borrow_mut()
+                        .schedule(delay.max(0.0), interval, callback);
+                    Ok(Value::Number(id as f64))
+                },
+            )))),
+        );
+    }
+    for name in ["clearTimeout", "clearInterval"] {
+        let timer_state = state.clone();
+        global.borrow_mut().define(
+            name.to_string(),
+            Value::Function(Rc::new(Function::Native(Box::new(
+                move |_it, _this, args| {
+                    let id = args.first().map(|v| v.to_number()).unwrap_or(0.0) as u64;
+                    timer_state.timers.borrow_mut().clear(id);
+                    Ok(Value::Undefined)
+                },
+            )))),
+        );
+    }
+    let micro_state = state.clone();
+    global.borrow_mut().define(
+        "queueMicrotask".to_string(),
+        Value::Function(Rc::new(Function::Native(Box::new(
+            move |_it, _this, args| {
+                let callback = args.first().cloned().unwrap_or(Value::Undefined);
+                micro_state.timers.borrow_mut().schedule(0.0, None, callback);
+                Ok(Value::Undefined)
+            },
+        )))),
+    );
+
+    // `importScripts`: load the named scripts, in order, in this very realm —
+    // which is what makes their globals visible to the worker's own script.
+    let imports = to_page.clone();
+    let base = script_url.to_string();
+    let root = file_root.to_string();
+    let import_global = self_object.clone();
+    global.borrow_mut().define(
+        "importScripts".to_string(),
+        Value::Function(Rc::new(Function::Native(Box::new(
+            move |it, _this, args| {
+                for arg in &args {
+                    let url = resolve_against(&base, &arg.to_string());
+                    let source = fetch_source(&url, &root)
+                        .map_err(|why| Error::new(format!("NetworkError: {url}: {why}")))?;
+                    let program = swiftforge_js::parse(&source).map_err(|e| {
+                        Error::new(format!("SyntaxError: {url} did not parse: {e}"))
+                    })?;
+                    it.run_with_this(&program, import_global.clone())?;
+                }
+                Ok(Value::Undefined)
+            },
+        )))),
+    );
+    let _ = imports;
+
+    // `console.log` from a worker writes to the worker's own console. The page
+    // does not see it: a worker's output is the shell's business when it grows
+    // a worker inspector.
     let console = Value::object();
     for method in ["log", "warn", "error", "info", "debug"] {
         console.as_object().borrow_mut().set(
@@ -305,45 +421,37 @@ fn install_worker_globals(
         );
     }
     global.borrow_mut().define("console".to_string(), console);
-    // Not implemented yet, and said so: a worker that times a job or imports a
-    // second script gets an error rather than silence.
+    // `fetch` inside a worker is not wired yet; it says so rather than
+    // answering `undefined` and failing later.
     global.borrow_mut().define(
-        "setTimeout".to_string(),
+        "fetch".to_string(),
         Value::Function(Rc::new(Function::Native(Box::new(|_it, _this, _args| {
             Err(Error::new(
-                "NotSupportedError: timers inside a Worker are not implemented yet",
-            ))
-        })))),
-    );
-    global.borrow_mut().define(
-        "importScripts".to_string(),
-        Value::Function(Rc::new(Function::Native(Box::new(|_it, _this, _args| {
-            Err(Error::new(
-                "NotSupportedError: importScripts() is not implemented yet",
+                "NotSupportedError: fetch() inside a Worker is not implemented yet",
             ))
         })))),
     );
     self_object
 }
 
-/// Load a worker script: the page's fetcher for `http(s)`, the document mirror
-/// otherwise.
-fn load_script(state: &Rc<WebState>, url: &str) -> Result<String, String> {
+/// Load a script for the worker thread. The engine's own transport: the network
+/// fetcher for `http(s)`, the document mirror otherwise. A thread cannot borrow
+/// the page's `Rc<dyn Fetcher>`, so the page's injected fetcher is not used
+/// here.
+fn fetch_source(url: &str, file_root: &str) -> Result<String, String> {
     let lowered = url.to_ascii_lowercase();
     if lowered.starts_with("http://") || lowered.starts_with("https://") {
-        let fetcher: Rc<dyn swiftforge_net::Fetcher> = state
-            .fetcher
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| Rc::new(swiftforge_net::UreqFetcher::new()));
-        return fetcher
-            .fetch(url, swiftforge_net::RedirectPolicy::default())
-            .map(|response| response.into_resource().text())
-            .map_err(|error| error.to_string());
+        let fetcher = swiftforge_net::UreqFetcher::new();
+        return swiftforge_net::Fetcher::fetch(
+            &fetcher,
+            url,
+            swiftforge_net::RedirectPolicy::default(),
+        )
+        .map(|response| response.into_resource().text())
+        .map_err(|error| error.to_string());
     }
-    let root = state.mirror_root.borrow().clone();
     let path = url.trim_start_matches("file://");
-    let fetcher = swiftforge_net::FileFetcher::new(&root);
+    let fetcher = swiftforge_net::FileFetcher::new(file_root);
     swiftforge_net::Fetcher::fetch(&fetcher, path, swiftforge_net::RedirectPolicy::default())
         .map(|response| response.into_resource().text())
         .map_err(|error| error.to_string())

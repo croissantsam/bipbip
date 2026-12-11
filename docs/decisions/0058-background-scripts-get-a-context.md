@@ -1,6 +1,31 @@
 # 0058 — Background scripts get a context of their own
 
-Status: proposed (2026-12-11).
+Status: accepted (2026-12-11). D5 landed the same day: the registry is
+`swiftforge_origin::ServiceWorkerStore` (`Arc` + `Mutex`, one store per
+browser), a page reaches it through `swiftforge_webapi::service_worker::ServiceWorkerHost`,
+`swiftforge_browser::Session::set_service_worker_store` owns it, and the
+renderer asks over the pipe. The verbs are `RegisterWorker`, `GetRegistration`,
+`ControllerFor`, `ActivateWorker` and `UnregisterWorker`, answered by
+`WorkerRegistered { registration }`, `WorkerRefused { kind, message }` and
+`WorkerRemoved { removed }` — two more requests than the three below, because
+the controller check needs the document URL and the activation is a real state
+change in the browser. Tests:
+`swiftforge-webapi/tests/service_worker.rs::a_registration_made_in_one_tab_controls_a_later_document`
+and, across two real renderer processes,
+`swiftforge-renderer/tests/service_worker_tabs.rs::a_registration_made_in_one_tab_controls_a_later_document`.
+
+Two rules landed with it, because D5 is worthless without them. **A host that
+cannot answer is not an empty registry**: `ServiceWorkerHost` returns a
+`Result` for every read, `getRegistration()` rejects instead of answering
+`undefined`, `controller` stays `null` but writes the failure to the console,
+and a registration that the browser could not activate stays installing
+(`swiftforge-webapi/tests/service_worker.rs::a_browser_that_cannot_answer_is_not_an_empty_registry`,
+`swiftforge-renderer/src/service_worker.rs::tests::a_dead_pipe_is_not_an_empty_registry`).
+**The in-process backend asks the same store**: the engine's `ServiceWorkerStore`
+is installed on a `Backend::Local` page too, so the debug/test escape does not
+refuse what a renderer page is allowed to do
+(`swiftforge-ffi/src/backend.rs::tests::an_in_process_page_registers_into_the_engines_store`).
+D1 to D4 and D6 to D7 stay as written and are not started.
 
 ## Context
 

@@ -4,7 +4,7 @@ An independent browser engine and native macOS browser, built from scratch.
 No WebKit, Chromium, Gecko, or any other embedded browser engine is used.
 
 - **Engine:** Rust (`rust/crates/*`)
-- **Shell:** Swift / AppKit (`macos/`)
+- **Shell:** Swift / SwiftUI chrome over an AppKit page surface (`macos/`)
 - **GPU (future):** Metal
 
 Status: **M0–M10 complete, plus a sizeable post-M10 body of work.** The engine

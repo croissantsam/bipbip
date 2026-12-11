@@ -71,6 +71,21 @@ pub struct TextRun {
     pub rotation: Option<(f32, f32, f32)>,
 }
 
+/// One service worker registration, as the browser reports it (ADR 0058, D5).
+///
+/// The registry lives in the browser process: the renderer asks, and this is
+/// what comes back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerRegistration {
+    /// The worker script, absolute.
+    pub script_url: String,
+    /// The scope URL whose path the worker answers for.
+    pub scope: String,
+    /// The lifecycle state's token: `installing`, `installed`, `activating`,
+    /// `activated` or `redundant`.
+    pub state: String,
+}
+
 /// A question for the renderer, answered with `QueryResult`.
 ///
 /// These used to be synchronous FFI calls into the engine; out of process they
@@ -281,6 +296,21 @@ pub enum Message {
     },
     /// Report the last frames and hang up.
     Shutdown,
+    /// The answer to `RegisterWorker`, `GetRegistration`, `ControllerFor` or
+    /// `ActivateWorker`: one registration, or `None` when the origin has none.
+    WorkerRegistered {
+        request_id: RequestId,
+        registration: Option<WorkerRegistration>,
+    },
+    /// A registration was refused. `kind` is the spec's error name
+    /// (`SecurityError` or `TypeError`) and `message` the reason.
+    WorkerRefused {
+        request_id: RequestId,
+        kind: String,
+        message: String,
+    },
+    /// The answer to `UnregisterWorker`.
+    WorkerRemoved { request_id: RequestId, removed: bool },
     /// Address the rest of this message to one document inside a renderer
     /// process that hosts several (process-per-site). This lets one process
     /// serve two tabs of the same site without teaching every message a target
@@ -318,6 +348,29 @@ pub enum Message {
         detail: String,
     },
     Console { level: ConsoleLevel, text: String },
+    /// The page registered a worker. The browser owns the registry (ADR 0058,
+    /// D5), so the renderer asks instead of keeping one that would die with its
+    /// document.
+    RegisterWorker {
+        request_id: RequestId,
+        /// The document's origin, as its own load named it.
+        origin: String,
+        script_url: String,
+        /// Absolute scope; `None` means the script's own directory.
+        scope: Option<String>,
+    },
+    /// The origin's registration, whatever its state.
+    GetRegistration { request_id: RequestId, origin: String },
+    /// The worker that controls `url`, when one does.
+    ControllerFor {
+        request_id: RequestId,
+        origin: String,
+        url: String,
+    },
+    /// Move the origin's registration to activated.
+    ActivateWorker { request_id: RequestId, origin: String },
+    /// Drop the origin's registration.
+    UnregisterWorker { request_id: RequestId, origin: String },
     /// The renderer committed a new document at `url`.
     DidCommit {
         url: String,
@@ -412,12 +465,20 @@ impl Message {
             | Message::PermissionAnswer { .. }
             | Message::ToTarget { .. }
             | Message::CloseTarget { .. }
+            | Message::WorkerRegistered { .. }
+            | Message::WorkerRefused { .. }
+            | Message::WorkerRemoved { .. }
             | Message::Stop
             | Message::Shutdown => Direction::BrowserToRenderer,
 
             Message::RequestResource { .. }
             | Message::SetCookie { .. }
             | Message::NeedPermission { .. }
+            | Message::RegisterWorker { .. }
+            | Message::GetRegistration { .. }
+            | Message::ControllerFor { .. }
+            | Message::ActivateWorker { .. }
+            | Message::UnregisterWorker { .. }
             | Message::Console { .. }
             | Message::DidCommit { .. }
             | Message::NavigationRequested { .. }
@@ -466,6 +527,14 @@ impl Message {
             Message::ToTarget { .. } => "ToTarget",
             Message::FromTarget { .. } => "FromTarget",
             Message::CloseTarget { .. } => "CloseTarget",
+            Message::WorkerRegistered { .. } => "WorkerRegistered",
+            Message::WorkerRefused { .. } => "WorkerRefused",
+            Message::WorkerRemoved { .. } => "WorkerRemoved",
+            Message::RegisterWorker { .. } => "RegisterWorker",
+            Message::GetRegistration { .. } => "GetRegistration",
+            Message::ControllerFor { .. } => "ControllerFor",
+            Message::ActivateWorker { .. } => "ActivateWorker",
+            Message::UnregisterWorker { .. } => "UnregisterWorker",
             Message::RequestResource { .. } => "RequestResource",
             Message::SetCookie { .. } => "SetCookie",
             Message::Attach { .. } => "Attach",
@@ -671,6 +740,46 @@ pub fn sample_messages() -> Vec<Message> {
             resource: "js.heap".into(),
             limit: 64 * 1024 * 1024,
         },
+        Message::RegisterWorker {
+            request_id: 30,
+            origin: "https://a.example".into(),
+            script_url: "https://a.example/sw.js".into(),
+            scope: Some("https://a.example/app/".into()),
+        },
+        Message::GetRegistration {
+            request_id: 31,
+            origin: "https://a.example".into(),
+        },
+        Message::ControllerFor {
+            request_id: 32,
+            origin: "https://a.example".into(),
+            url: "https://a.example/app/page.html".into(),
+        },
+        Message::ActivateWorker {
+            request_id: 33,
+            origin: "https://a.example".into(),
+        },
+        Message::UnregisterWorker {
+            request_id: 34,
+            origin: "https://a.example".into(),
+        },
+        Message::WorkerRegistered {
+            request_id: 30,
+            registration: Some(WorkerRegistration {
+                script_url: "https://a.example/sw.js".into(),
+                scope: "https://a.example/app/".into(),
+                state: "activated".into(),
+            }),
+        },
+        Message::WorkerRefused {
+            request_id: 35,
+            kind: "SecurityError".into(),
+            message: "the worker script is cross-origin".into(),
+        },
+        Message::WorkerRemoved {
+            request_id: 34,
+            removed: true,
+        },
     ]
 }
 
@@ -685,7 +794,7 @@ mod tests {
                 "LoadDocument" | "Navigate" | "Commit" | "Resize" | "Input" | "ResourceReady"
                 | "ResourceFailed" | "Attach" | "Query" | "SetFrameIsolation"
                 | "SetColorScheme" | "PermissionAnswer" | "Stop" | "Shutdown" | "ToTarget"
-                | "CloseTarget" => {
+                | "CloseTarget" | "WorkerRegistered" | "WorkerRefused" | "WorkerRemoved" => {
                     Direction::BrowserToRenderer
                 }
                 _ => Direction::RendererToBrowser,

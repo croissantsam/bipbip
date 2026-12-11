@@ -10,6 +10,7 @@ use swiftforge_page::{InteractivePage, Viewport};
 
 use crate::brokered::BrokeredFetch;
 use crate::link::Link;
+use crate::service_worker::LinkServiceWorkers;
 use crate::{LinkPermissionHost, NoNetwork, Renderer};
 
 impl Renderer {
@@ -85,6 +86,26 @@ impl Renderer {
                 link,
                 origin: self.origin.clone(),
             }),
+        );
+    }
+
+    /// Install the service worker registry path: the browser owns the
+    /// registrations, so `navigator.serviceWorker` asks it over the pipe and
+    /// never keeps a copy that would die with this document (ADR 0058, D5).
+    ///
+    /// A renderer without a link gets no host, so a registration is refused
+    /// rather than answered by a local stand-in.
+    fn install_service_worker_host(&self, page: &mut InteractivePage) {
+        let Some(link) = self.link.clone() else {
+            return;
+        };
+        swiftforge_page::service_worker::set_host(
+            page,
+            Rc::new(LinkServiceWorkers::new(
+                link,
+                self.target,
+                self.origin.clone(),
+            )),
         );
     }
 
@@ -182,6 +203,7 @@ impl Renderer {
                 page.set_isolate_cross_site_frames(self.isolate_frames);
                 self.install_fetcher(&mut page);
                 self.install_permission_host(&mut page);
+                self.install_service_worker_host(&mut page);
                 self.page = Some(page);
                 self.html = Some(html);
                 // A new document shares nothing with the last one: the buffer
@@ -211,6 +233,7 @@ impl Renderer {
                     page.set_isolate_cross_site_frames(self.isolate_frames);
                     self.install_fetcher(&mut page);
                     self.install_permission_host(&mut page);
+                    self.install_service_worker_host(&mut page);
                     if !self.css.is_empty() {
                         page.add_author_css(&self.css);
                         self.css_applied = true;

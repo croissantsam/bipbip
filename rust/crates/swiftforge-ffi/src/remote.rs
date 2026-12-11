@@ -48,11 +48,28 @@ impl RemotePage {
     /// Spawn a renderer for this page. The renderer does the engine work; this
     /// side keeps the network.
     pub fn spawn(width: u32, height: u32) -> Result<Self, String> {
+        Self::spawn_with_service_workers(
+            width,
+            height,
+            swiftforge_browser::ServiceWorkerStore::new(),
+        )
+    }
+
+    /// Spawn a renderer whose page asks `store` (the browser's registry) about
+    /// service workers: two tabs given the same store share one registry, so a
+    /// registration made in one controls a document the other loads later
+    /// (ADR 0058, D5).
+    pub fn spawn_with_service_workers(
+        width: u32,
+        height: u32,
+        service_workers: std::sync::Arc<swiftforge_browser::ServiceWorkerStore>,
+    ) -> Result<Self, String> {
         let program = locate_renderer().ok_or_else(|| {
             "renderer binary not found; set SF_RENDERER_BIN or bundle swiftforge-renderer".to_string()
         })?;
         let mut session = Session::spawn(RendererCommand::new(program).with_viewport(width, height))
             .map_err(|e| e.to_string())?;
+        session.set_service_worker_store(service_workers);
         let broker = Rc::new(RefCell::new(FetcherBroker::new(UreqFetcher::new())));
         let handler_broker = broker.clone();
         session.set_resource_handler(Box::new(move |request| {

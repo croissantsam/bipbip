@@ -13,6 +13,9 @@ swiftforge-dom = { path = "../swiftforge-dom" }
 swiftforge-html = { path = "../swiftforge-html" }
 swiftforge-css = { path = "../swiftforge-css" }
 swiftforge-layout = { path = "../swiftforge-layout" }
+# A frame registers a document's `@font-face` before the cascade asks the shaper
+# whether the declared family is real.
+swiftforge-text = { path = "../swiftforge-text" }
 swiftforge-display = { path = "../swiftforge-display" }
 swiftforge-render = { path = "../swiftforge-render" }
 swiftforge-js = { path = "../swiftforge-js" }
@@ -24,5 +27,3 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 swiftforge-net = { path = "../swiftforge-net", default-features = false }
-# Text metrics tests compare what layout computes to what the shaper measures.
-swiftforge-text = { path = "../swiftforge-text" }

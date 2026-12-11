@@ -682,6 +682,15 @@ pub struct PermissionPrompt {
     pub detail: String,
 }
 
+/// The registrations a browser owns, one store per browser: a tab hands it to
+/// its `Session` with [`Session::set_service_worker_store`], so a registration
+/// outlives the tab that made it (ADR 0058, D5).
+pub use swiftforge_origin::service_worker::ServiceWorkerStore;
+
+/// The registry's verbs and the interception of a controlled request live in
+/// their own module (ADR 0058, D5 and D6).
+pub mod service_workers;
+
 pub struct Session {
     command: RendererCommand,
     /// The process this document lives in. Several sessions may share it.
@@ -754,6 +763,10 @@ pub struct Session {
     frame_depth: usize,
     /// The documents embedding this one, outermost first (empty for a tab).
     ancestors: Vec<String>,
+    /// The service worker registrations this browser owns, and the worker host
+    /// that answers a controlled request (ADR 0058, D5 and D6). Its logic lives
+    /// in `service_workers.rs`.
+    service_workers: service_workers::ServiceWorkers,
 }
 
 /// Whether a link target opens a tab in the embedder: `_blank` or a name (the

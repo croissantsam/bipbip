@@ -95,6 +95,14 @@ impl TimerQueue {
         }
     }
 
+    /// Milliseconds until the earliest timer is due, or `None` when no timer
+    /// waits. A loop of its own (a worker's) sleeps that long before it fires.
+    pub fn next_due_in(&self) -> Option<f64> {
+        let id = self.next_due()?;
+        let due = self.timers.get(&id)?.due;
+        Some((due - self.now).max(0.0))
+    }
+
     /// Whether a timer is due now, or within `ms` of the virtual clock.
     ///
     /// A host that draws in real time asks this before a frame. A timer due in

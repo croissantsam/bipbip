@@ -18,6 +18,7 @@ mod damage;
 mod link;
 mod renderer;
 mod resources;
+mod service_worker;
 pub mod sandbox;
 
 use std::collections::HashMap;

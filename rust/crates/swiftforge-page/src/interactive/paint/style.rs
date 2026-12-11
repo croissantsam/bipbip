@@ -54,6 +54,9 @@ impl InteractivePage {
             _ => {
                 let sheet = parse_stylesheet(&css);
                 self.sheet_revision += 1;
+                // A re-parsed sheet may declare different faces; each is
+                // attempted once for this text.
+                self.loaded_fonts.clear();
                 // A `:has()` rule reads descendants, which the style cache's
                 // fingerprints do not cover, so such a sheet keeps the full
                 // cascade. The scan is conservative: a `:has(` in a comment or
@@ -62,6 +65,9 @@ impl InteractivePage {
                 sheet
             }
         };
+        // The cascade drops a declared face it cannot paint, so a face this
+        // document declares must be registered before any style is computed.
+        self.register_font_faces(&sheet);
         let mut media =
             swiftforge_css::MediaContext::screen(self.viewport.width, self.viewport.height);
         media.prefers_dark = self.prefers_dark;

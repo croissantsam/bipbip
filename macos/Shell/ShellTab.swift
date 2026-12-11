@@ -15,6 +15,9 @@ struct LoadFailure {
 }
 
 final class ShellTab {
+    /// The tab's identity. The chrome names a tab by this, not by its position,
+    /// so a closing ahead of it cannot make a click land on its neighbour.
+    let id = UUID()
     let page: Page
     /// The URL the tab's address bar shows (the last one it was told).
     var url: String

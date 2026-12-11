@@ -143,25 +143,24 @@ fn cf_string(text: &str) -> CFStringRef {
 /// name) starts from the system UI font and asks for its bold/italic faces.
 fn font_for(spec: &FontSpec, size: f32) -> CTFontRef {
     unsafe {
+        // A family a `@font-face` loaded: CoreText registered the file under its
+        // PostScript name, and that name is what layout resolved. Asking for the
+        // PostScript name is what makes the shell draw the same face.
+        let loaded = crate::webfonts::registered_face(&spec.family).or_else(|| {
+            crate::webfonts::is_registered_postscript(&spec.family).then(|| spec.family.clone())
+        });
+        if let Some(face) = loaded {
+            let name = cf_string(&face);
+            if !name.is_null() {
+                let base = CTFontCreateWithName(name, size as CGFloat, ptr::null());
+                CFRelease(name);
+                if !base.is_null() {
+                    return with_traits(base, spec, size);
+                }
+            }
+        }
         if spec.family.is_empty() {
-            let base = system_font(size);
-            if base.is_null() || (!spec.is_bold() && !spec.italic) {
-                return base;
-            }
-            let traits = (if spec.is_bold() { SYMBOLIC_BOLD } else { 0 })
-                | (if spec.italic { SYMBOLIC_ITALIC } else { 0 });
-            let styled = CTFontCreateCopyWithSymbolicTraits(
-                base,
-                size as CGFloat,
-                ptr::null(),
-                traits,
-                traits,
-            );
-            if styled.is_null() {
-                return base;
-            }
-            CFRelease(base);
-            return styled;
+            return with_traits(system_font(size), spec, size);
         }
 
         let family = cf_string(&spec.family);
@@ -229,6 +228,31 @@ fn font_for(spec: &FontSpec, size: f32) -> CTFontRef {
             return system_font(size);
         }
         font
+    }
+}
+
+/// The bold/italic face of `base`, or `base` itself when the request needs no
+/// traits or the family has none. The caller's reference is consumed: a styled
+/// face replaces it.
+fn with_traits(base: CTFontRef, spec: &FontSpec, size: f32) -> CTFontRef {
+    unsafe {
+        if base.is_null() || (!spec.is_bold() && !spec.italic) {
+            return base;
+        }
+        let traits = (if spec.is_bold() { SYMBOLIC_BOLD } else { 0 })
+            | (if spec.italic { SYMBOLIC_ITALIC } else { 0 });
+        let styled = CTFontCreateCopyWithSymbolicTraits(
+            base,
+            size as CGFloat,
+            ptr::null(),
+            traits,
+            traits,
+        );
+        if styled.is_null() {
+            return base;
+        }
+        CFRelease(base);
+        styled
     }
 }
 

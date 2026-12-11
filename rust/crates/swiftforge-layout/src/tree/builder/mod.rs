@@ -196,6 +196,8 @@ impl<'a> Builder<'a> {
         layout.rect.width = ctx.metrics.sizing.width;
         layout.image_src = self.image_source(id);
         self.apply_chrome(ctx, &mut layout);
+        layout.object_fit = ctx.metrics.replaced.fit;
+        layout.object_position = ctx.metrics.replaced.position;
         self.apply_box_model(ctx, &mut layout);
         self.apply_flex_item(ctx, &mut layout);
         self.apply_text_style(ctx, &mut layout);

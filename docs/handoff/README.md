@@ -280,3 +280,95 @@ Payment Request et le glisser-déposer. Les lignes de `docs/standards/`
 (`networking.md`, `parity.md`, `compat.md`, `js/host-objects.md`) et
 `docs/plans/chrome-parity.md` disent lesquelles sont fermées et lesquelles ne le
 sont pas.
+
+## Worker sur son propre fil, WebSocket sans blocage (2026-12-11)
+
+Deux corrections de la passe précédente, chacune avec son test.
+
+- **Le worker ne partage plus le fil de la page.** Le realm est construit *dans*
+  le fil du worker (`swiftforge-webapi/src/worker.rs`) : contexte, interpréteur
+  et toutes les valeurs JS y vivent, et rien de tout cela ne traverse un fil.
+  Les deux côtés s'échangent uniquement des données simples (nombre, texte,
+  booléen, tableau, objet), par deux canaux `std::sync::mpsc`. Un worker qui
+  boucle ne coûte donc rien à la page. Test :
+  `swiftforge-webapi/tests/worker.rs::a_looping_worker_does_not_block_the_page` —
+  le worker tourne 700 ms, la page lance son minuteur avant qu'il réponde, puis
+  continue d'en lancer pendant qu'il tourne encore. Le script est encore
+  téléchargé sur le fil de la page avant que le fil du worker démarre.
+- **`new WebSocket` ne bloque plus.** La connexion, le handshake, la lecture et
+  l'envoi se font dans un fil propre à la socket ; le constructeur valide l'URL
+  et rend la main avec `readyState === 0` (CONNECTING). Un `send()` pendant
+  l'attente est mis en file et part après le handshake. Test :
+  `swiftforge-webapi/tests/websocket.rs::a_blocked_handshake_does_not_block_the_page`
+  — un serveur qui se tait 500 ms ne retient pas la page, puis la socket s'ouvre.
+
+Vérifié : `cargo test -p swiftforge-webapi --test worker --test websocket` → 8
+verts (5 worker, 3 websocket).
+
+## Worker : trois limites de plus levées (2026-12-11)
+
+La liste de limites de la passe précédente est plus courte. Chaque point a son
+test.
+
+- **Le script se charge sur le fil du worker.** `new Worker` ne fait plus de
+  requête : le fil du worker télécharge le script (transport du moteur : le
+  fetcher réseau ou le miroir du document) et démarre le realm quand les octets
+  arrivent. Un serveur lent ne retient plus le constructeur. Test :
+  `worker.rs::a_slow_worker_script_does_not_block_the_constructor`.
+- **Le realm n'est plus fuité.** Le contexte du worker vit sur la pile du fil et
+  est libéré avec lui ; l'`Interpreter` l'emprunte pour la durée du fil, sans
+  `Box::leak`.
+- **`setTimeout`/`setInterval`/`clearTimeout`/`queueMicrotask`** tournent sur
+  l'horloge et la file de timers du worker, avec une boucle de tâches qui dort
+  jusqu'à la prochaine échéance. Test : `a_timer_inside_a_worker_fires`.
+- **`importScripts`** télécharge et exécute un script dans le même realm, donc
+  ses fonctions sont visibles pour le script du worker. Test :
+  `a_worker_can_import_another_script`.
+
+Les tests du worker utilisent maintenant un vrai serveur HTTP local, pas un
+`MockFetcher` : le fil du worker ne peut pas emprunter le fetcher de la page, et
+un faux transport ne traverse pas un fil. Limites restantes, écrites : worker
+module ou partagé, worklets, transfert de `SharedArrayBuffer`, `fetch` dans un
+worker, et pas de processus par worker. Vérifié :
+`cargo test -p swiftforge-webapi --test worker --test websocket` → 11 verts
+(8 worker, 3 websocket).
+
+## Étape 3 de la parité : `object-fit` et polices web (2026-12-11)
+
+Deux éléments de l'étape 3, chacun avec son test écrit avant le code.
+
+- **`object-fit` / `object-position`** sur `<img>` et `<svg>` inline :
+  `fill`, `contain`, `cover`, `none`, `scale-down`, et la position en
+  mots-clés, pourcentages, px ou em. Le rect ajusté est calculé à la peinture,
+  quand le décodeur connaît la taille de l'image (`fitted_rect` dans
+  `swiftforge-page/src/interactive/images.rs`). `cover` est découpé à la boîte
+  de contenu. Le rasteriseur échantillonne maintenant depuis l'origine réelle
+  du rect, même négative : une image qui commence à gauche de la toile montrait
+  la mauvaise tranche (`swiftforge-render/src/software/fill.rs`). Tests :
+  `swiftforge-page/tests/object_fit.rs::a_contain_image_keeps_its_ratio_inside_the_box`,
+  `object_position_right_shows_the_right_edge_of_a_covered_image`.
+- **Polices web par `data:` URL** : un `@font-face` dont le `src` est un
+  `data:` URL est décodé et enregistré auprès de CoreText avant la cascade
+  (`swiftforge-page/src/interactive/fonts.rs`,
+  `swiftforge-text/src/webfonts.rs`). La famille déclarée reste alors dans
+  `font-family`, et le layout transporte le nom PostScript de la police, donc
+  la coquille peint la même face que celle que le layout mesure. Tests :
+  `swiftforge-text/tests/webfonts.rs::a_registered_face_is_used_for_its_family`,
+  `swiftforge-page/tests/webfonts.rs::a_face_from_a_data_url_is_used_for_its_family`,
+  `a_loaded_face_measures_the_same_on_the_next_frame`.
+- **Bug de parseur corrigé** : une déclaration était coupée au premier `;`, donc
+  `url(data:font/ttf;base64,…)` perdait son `;base64`. Le découpage respecte
+  maintenant la profondeur des parenthèses
+  (`swiftforge-css/src/parser.rs`, test
+  `swiftforge-css/tests/font_faces.rs::a_data_url_source_keeps_the_semicolon_inside_the_url`).
+
+Limites écrites : un `src` `http(s)` n'est pas encore récupéré ; un
+`@font-face` imbriqué dans `@media`/`@layer` n'est pas collecté ; `object-fit`
+ne s'applique pas encore à `<canvas>`, `<iframe>` ni à la vidéo. La fusion des
+marges, nommée par l'étape 3, était déjà faite et testée
+(`swiftforge-layout/tests/margin_collapsing.rs`, 4 verts).
+
+Vérifié : `cargo test -p swiftforge-css -p swiftforge-text -p swiftforge-layout
+--no-fail-fast` → vert ; `cargo test -p swiftforge-page --test webfonts --test
+object_fit --test images --test text_metrics --test inline_runs --no-fail-fast`
+→ 30 verts.

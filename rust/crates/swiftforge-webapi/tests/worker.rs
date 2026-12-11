@@ -1,31 +1,36 @@
-//! `Worker`: a script in its own realm, and messages both ways.
+//! `Worker`: a script on its own thread, and messages both ways.
 //!
 //! Why this exists: without a worker global, a page could not do work off its
-//! own scope at all — `postMessage` had nothing to talk to. The test drives the
-//! API the way a page does (`new Worker`, `onmessage`, `postMessage`) and pins
-//! that the worker's script ran in a separate realm, that the answer came back
-//! through the page's own listener, and that a worker failure reaches the page
-//! instead of vanishing.
+//! own scope at all. These tests drive the API the way a page does (`new
+//! Worker`, `onmessage`, `postMessage`), and pin the three properties that
+//! matter: the script runs in a realm of its own, a loop in the worker does not
+//! block the page, and the script's bytes are fetched on the worker's thread so
+//! `new Worker` returns at once.
+//!
+//! The scripts are served by a real loopback HTTP server, not a mock fetcher:
+//! the worker thread fetches them with the engine's own transport, and a mock
+//! cannot cross a thread boundary.
 
 use std::cell::RefCell;
+use std::io::{ErrorKind, Read, Write};
+use std::net::TcpListener;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use swiftforge_html::parse;
 use swiftforge_js::Interpreter;
-use swiftforge_net::MockFetcher;
 use swiftforge_webapi::{EventLoop, WebContext};
 
-const PAGE: &str = "https://site.test/app";
-
-fn setup() -> (WebContext, Interpreter<'static>) {
+fn setup(page_url: &str) -> (WebContext, Interpreter<'static>) {
     let parsed = parse("<div id='a'></div>");
     let dom = Rc::new(RefCell::new(parsed));
     let ctx = WebContext::new_with_dom(dom);
     let ctx = Box::leak(Box::new(ctx));
     let mut interp = Interpreter::new(ctx);
     ctx.install_globals(&mut interp);
-    ctx.set_page_url(PAGE.into());
+    ctx.set_page_url(page_url.into());
     (WebContext::from_state(ctx.state.clone()), interp)
 }
 
@@ -48,7 +53,7 @@ fn wait_for(
     check: impl Fn(&WebContext, &mut Interpreter<'static>) -> bool,
     limit: Duration,
 ) -> bool {
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     while started.elapsed() < limit {
         run(ctx, interp, "");
         if check(ctx, interp) {
@@ -59,23 +64,16 @@ fn wait_for(
     false
 }
 
-fn route_worker(fetcher: &mut MockFetcher, source: &str) {
-    fetcher.route(
-        "https://site.test/worker.js",
-        "text/javascript",
-        source,
-    );
-}
-
 #[test]
 fn a_worker_posts_a_message_back_to_the_page() {
-    let (ctx, mut interp) = setup();
-    let mut fetcher = MockFetcher::new();
-    route_worker(
-        &mut fetcher,
-        "onmessage = function (e) { postMessage('pong:' + e.data); };",
+    let scripts = Scripts::start(
+        vec![(
+            "/worker.js",
+            "onmessage = function (e) { postMessage('pong:' + e.data); };",
+        )],
+        Duration::ZERO,
     );
-    ctx.set_fetcher(Rc::new(fetcher));
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
 
     run(
         &ctx,
@@ -99,20 +97,20 @@ fn a_worker_posts_a_message_back_to_the_page() {
 
 #[test]
 fn the_worker_runs_in_a_scope_of_its_own() {
-    let (ctx, mut interp) = setup();
-    let mut fetcher = MockFetcher::new();
-    // The worker declares a global the page also declares; a shared realm would
-    // make one overwrite the other.
-    route_worker(
-        &mut fetcher,
-        "var shared = 'worker';\nonmessage = function () { postMessage(shared + ':' + typeof document); };",
+    let scripts = Scripts::start(
+        vec![(
+            "/worker.js",
+            "var shared = 'worker';\nonmessage = function () { postMessage(shared + ':' + typeof document); };",
+        )],
+        Duration::ZERO,
     );
-    ctx.set_fetcher(Rc::new(fetcher));
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
 
     run(
         &ctx,
         &mut interp,
         "var shared = 'page';\n\
+         globalThis.__got = '';\n\
          globalThis.__w = new Worker('worker.js');\n\
          globalThis.__w.onmessage = function (e) { globalThis.__got = e.data; };\n\
          globalThis.__w.postMessage(null);",
@@ -136,10 +134,8 @@ fn the_worker_runs_in_a_scope_of_its_own() {
 
 #[test]
 fn a_worker_that_throws_reaches_the_page_as_an_error() {
-    let (ctx, mut interp) = setup();
-    let mut fetcher = MockFetcher::new();
-    route_worker(&mut fetcher, "postMessage(notDefined);");
-    ctx.set_fetcher(Rc::new(fetcher));
+    let scripts = Scripts::start(vec![("/worker.js", "postMessage(notDefined);")], Duration::ZERO);
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
 
     run(
         &ctx,
@@ -171,15 +167,16 @@ fn a_looping_worker_does_not_block_the_page() {
     // its timer before the worker finishes answering, and must keep running it
     // while the worker is still busy. A worker on the page's thread would make
     // the first timer fire only after the loop ended.
-    let (ctx, mut interp) = setup();
-    let mut fetcher = MockFetcher::new();
-    route_worker(
-        &mut fetcher,
-        "var until = Date.now() + 700;\n\
-         while (Date.now() < until) {}\n\
-         postMessage('done');",
+    let scripts = Scripts::start(
+        vec![(
+            "/worker.js",
+            "var until = Date.now() + 700;\n\
+             while (Date.now() < until) {}\n\
+             postMessage('done');",
+        )],
+        Duration::ZERO,
     );
-    ctx.set_fetcher(Rc::new(fetcher));
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
 
     run(
         &ctx,
@@ -208,7 +205,7 @@ fn a_looping_worker_does_not_block_the_page() {
 
     // While the worker is still looping, the page keeps getting tasks.
     let mut extra_ticks = 0;
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     while started.elapsed() < Duration::from_millis(150)
         && eval(&ctx, &mut interp, "globalThis.__got").is_empty()
     {
@@ -238,8 +235,112 @@ fn a_looping_worker_does_not_block_the_page() {
 }
 
 #[test]
+fn a_slow_worker_script_does_not_block_the_constructor() {
+    // The server waits before it answers with the worker script. The page thread
+    // must not: `new Worker` returns while the request is still in flight, and
+    // the realm starts when the bytes arrive.
+    let scripts = Scripts::start(
+        vec![("/worker.js", "postMessage('ready');")],
+        Duration::from_millis(400),
+    );
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
+
+    let started = Instant::now();
+    run(
+        &ctx,
+        &mut interp,
+        "globalThis.__got = '';\n\
+         globalThis.__w = new Worker('worker.js');\n\
+         globalThis.__w.onmessage = function (e) { globalThis.__got = e.data; };",
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(200),
+        "the constructor must not wait for the script, took {elapsed:?}"
+    );
+    assert_eq!(
+        eval(&ctx, &mut interp, "globalThis.__got"),
+        "",
+        "nothing has run yet: the script is still loading"
+    );
+
+    assert!(
+        wait_for(
+            &ctx,
+            &mut interp,
+            |ctx, interp| eval(ctx, interp, "globalThis.__got") == "ready",
+            Duration::from_secs(5),
+        ),
+        "the worker starts once its script arrives"
+    );
+}
+
+#[test]
+fn a_worker_can_import_another_script() {
+    let scripts = Scripts::start(
+        vec![
+            (
+                "/worker.js",
+                "importScripts('helper.js');\npostMessage(twice(21));",
+            ),
+            ("/helper.js", "function twice(n) { return n * 2; }"),
+        ],
+        Duration::ZERO,
+    );
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
+
+    run(
+        &ctx,
+        &mut interp,
+        "globalThis.__got = '';\n\
+         globalThis.__w = new Worker('worker.js');\n\
+         globalThis.__w.onmessage = function (e) { globalThis.__got = String(e.data); };",
+    );
+
+    assert!(
+        wait_for(
+            &ctx,
+            &mut interp,
+            |ctx, interp| eval(ctx, interp, "globalThis.__got") == "42",
+            Duration::from_secs(5),
+        ),
+        "a function imported with importScripts is visible to the worker's script"
+    );
+}
+
+#[test]
+fn a_timer_inside_a_worker_fires() {
+    let scripts = Scripts::start(
+        vec![(
+            "/worker.js",
+            "setTimeout(function () { postMessage('late'); }, 30);",
+        )],
+        Duration::ZERO,
+    );
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
+
+    run(
+        &ctx,
+        &mut interp,
+        "globalThis.__got = '';\n\
+         globalThis.__w = new Worker('worker.js');\n\
+         globalThis.__w.onmessage = function (e) { globalThis.__got = e.data; };",
+    );
+
+    assert!(
+        wait_for(
+            &ctx,
+            &mut interp,
+            |ctx, interp| eval(ctx, interp, "globalThis.__got") == "late",
+            Duration::from_secs(5),
+        ),
+        "a worker's setTimeout fires on the worker's own clock"
+    );
+}
+
+#[test]
 fn a_worker_script_from_another_origin_is_refused() {
-    let (ctx, mut interp) = setup();
+    let (ctx, mut interp) = setup("https://site.test/app");
     run(
         &ctx,
         &mut interp,
@@ -251,4 +352,97 @@ fn a_worker_script_from_another_origin_is_refused() {
         why.contains("same origin") || why.contains("own origin"),
         "a cross-origin worker script must be refused, got {why}"
     );
+}
+
+/// A loopback HTTP server that serves the worker scripts of one test.
+struct Scripts {
+    base: String,
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Scripts {
+    /// Serve each `(path, body)`, answering after `delay`.
+    fn start(routes: Vec<(&str, &str)>, delay: Duration) -> Scripts {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        listener
+            .set_nonblocking(true)
+            .expect("a non-blocking listener");
+        let address = listener.local_addr().expect("local addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let routes: Vec<(String, String)> = routes
+            .into_iter()
+            .map(|(path, body)| (path.to_string(), body.to_string()))
+            .collect();
+        let handle = std::thread::spawn(move || {
+            while !stopping.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        let _ = socket.set_nonblocking(false);
+                        let head = read_head(&mut socket);
+                        let path = head
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/")
+                            .to_string();
+                        match routes.iter().find(|(route, _)| *route == path) {
+                            Some((_, body)) => {
+                                if !delay.is_zero() {
+                                    std::thread::sleep(delay);
+                                }
+                                let answer = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\n\
+                                     Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                                let _ = socket.write_all(answer.as_bytes());
+                            }
+                            None => {
+                                let _ = socket.write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\
+                                      Connection: close\r\n\r\n",
+                                );
+                            }
+                        }
+                    }
+                    Err(ref error) if error.kind() == ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Scripts {
+            base: format!("http://{address}"),
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+}
+
+impl Drop for Scripts {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn read_head(socket: &mut impl Read) -> String {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if socket.read_exact(&mut byte).is_err() {
+            break;
+        }
+        head.push(byte[0]);
+    }
+    String::from_utf8_lossy(&head).into_owned()
 }

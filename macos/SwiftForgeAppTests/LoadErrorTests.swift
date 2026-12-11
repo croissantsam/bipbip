@@ -58,7 +58,7 @@ final class LoadErrorTests: XCTestCase {
             encoding: .utf8
         )
 
-        controller.overlay.retryButton.performClick(nil)
+        controller.overlay.retry()
 
         await Waiting.until { (controller.page?.nodeCount ?? 0) > 0 && !controller.overlay.isShowing }
         XCTAssertFalse(controller.overlay.isShowing, "the retry succeeded, so the failure is gone")

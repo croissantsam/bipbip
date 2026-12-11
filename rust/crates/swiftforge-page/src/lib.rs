@@ -10,6 +10,7 @@ pub mod loaders;
 pub mod load;
 mod navigation;
 pub mod permissions;
+pub mod service_worker;
 mod pipeline;
 mod scroll;
 pub use swiftforge_webapi::sourcemap;

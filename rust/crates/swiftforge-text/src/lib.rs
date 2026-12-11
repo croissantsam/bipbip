@@ -7,9 +7,12 @@
 //! fixed-advance shaper keeps the engine headless and reproducible.
 
 mod shaper;
+mod webfonts;
 
 #[cfg(target_os = "macos")]
 mod coretext;
+
+pub use webfonts::{bind_face, has_font_face, is_registered_postscript, registered_face};
 
 pub use shaper::{
     parse_font_family, parse_font_style, parse_font_weight, BuiltInShaper, FontSpec, ShapedText,

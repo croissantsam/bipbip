@@ -40,6 +40,10 @@ use remote::RemotePage;
 /// Opaque engine handle.
 pub struct SFEngine {
     browser: Browser,
+    /// The service worker registrations this browser owns: one store for every
+    /// tab it creates, so a registration outlives the tab that made it
+    /// (ADR 0058, D5).
+    service_workers: std::sync::Arc<swiftforge_browser::ServiceWorkerStore>,
     /// Whether this engine may honor the in-process test escape. Development
     /// and test shells set it; a production binary leaves it false.
     allow_in_process: bool,
@@ -52,6 +56,10 @@ pub struct SFEngine {
 /// Opaque page handle. Owns the page's document, wherever it runs.
 pub struct SFPage {
     id: PageId,
+    /// The service worker registrations this page may see: the engine's store,
+    /// shared by every tab of this browser, and also installed on an in-process
+    /// page so `navigator.serviceWorker` works there (ADR 0058, D5).
+    service_workers: std::sync::Arc<swiftforge_browser::ServiceWorkerStore>,
     /// The document, on one side of the process split or the other (ADR 0046).
     /// `None` before a document loads, and on a page whose renderer could not
     /// start (see `failure`).
@@ -191,6 +199,7 @@ pub extern "C" fn sf_engine_create(config: *const SFEngineConfig) -> *mut SFEngi
     });
     Box::into_raw(Box::new(SFEngine {
         browser,
+        service_workers: swiftforge_browser::ServiceWorkerStore::new(),
         allow_in_process: false,
         owner: std::thread::current().id(),
     }))
@@ -312,7 +321,7 @@ pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
     let backend = if in_process_requested(engine) {
         None
     } else {
-        match RemotePage::spawn(1280, 800) {
+        match RemotePage::spawn_with_service_workers(1280, 800, engine.service_workers.clone()) {
             Ok(page) => Some(Backend::Remote(page)),
             Err(e) => {
                 let message = format!("renderer unavailable: {e}");
@@ -324,6 +333,7 @@ pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
     };
     Box::into_raw(Box::new(SFPage {
         id,
+        service_workers: engine.service_workers.clone(),
         backend,
         source: None,
         history: Vec::new(),

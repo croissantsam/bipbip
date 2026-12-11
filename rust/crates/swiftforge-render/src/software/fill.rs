@@ -320,16 +320,20 @@ impl Canvas {
         if pixels.len() < iw * ih * 4 {
             return;
         }
-        let dst_x0 = rect.x.max(0.0) as usize;
-        let dst_y0 = rect.y.max(0.0) as usize;
+        // The destination may start left of or above the canvas (`object-fit:
+        // cover` on a clipped box, a partly scrolled picture). Sampling uses
+        // the true origin, so the visible part is the slice that belongs there;
+        // only the loop bounds clamp to the canvas.
+        let origin_x = rect.x;
+        let origin_y = rect.y;
         let dst_w = rect.width.max(0.0);
         let dst_h = rect.height.max(0.0);
         if dst_w < 1.0 || dst_h < 1.0 {
             return;
         }
-        let (mut x0, mut y0) = (dst_x0, dst_y0);
-        let mut x1 = (dst_x0 + dst_w as usize).min(self.width);
-        let mut y1 = (dst_y0 + dst_h as usize).min(self.origin_y + self.height);
+        let (mut x0, mut y0) = (origin_x.max(0.0) as usize, origin_y.max(0.0) as usize);
+        let mut x1 = ((origin_x + dst_w).max(0.0) as usize).min(self.width);
+        let mut y1 = ((origin_y + dst_h).max(0.0) as usize).min(self.origin_y + self.height);
         if let Some(c) = self.clip {
             x0 = x0.max(c.rect.x.max(0.0) as usize);
             y0 = y0.max(c.rect.y.max(0.0) as usize);
@@ -352,6 +356,8 @@ impl Canvas {
             return;
         }
         let exact = dst_w as usize == iw && dst_h as usize == ih;
+        let dst_x0 = origin_x as i32;
+        let dst_y0 = origin_y as i32;
         // Source pixels per destination pixel, so the sample follows the
         // destination's own pixel grid instead of a truncated integer ratio.
         let step_x = iw as f32 / dst_w;
@@ -364,8 +370,10 @@ impl Canvas {
                 }
                 let idx = self.index(dx, dy);
                 if exact {
-                    let sx = (dx - dst_x0).min(iw - 1);
-                    let sy = (dy - dst_y0).min(ih - 1);
+                    let sx = (dx as i32 - dst_x0).max(0) as usize;
+                    let sy = (dy as i32 - dst_y0).max(0) as usize;
+                    let sx = sx.min(iw - 1);
+                    let sy = sy.min(ih - 1);
                     let src = (sy * iw + sx) * 4;
                     let a = (pixels[src + 3] as f32 / 255.0) * cov;
                     self.blend(
@@ -380,8 +388,8 @@ impl Canvas {
                     continue;
                 }
                 // The destination pixel's centre, in source-pixel space.
-                let u = (dx as f32 + 0.5 - dst_x0 as f32) * step_x - 0.5;
-                let v = (dy as f32 + 0.5 - dst_y0 as f32) * step_y - 0.5;
+                let u = (dx as f32 + 0.5 - origin_x) * step_x - 0.5;
+                let v = (dy as f32 + 0.5 - origin_y) * step_y - 0.5;
                 let ua = u.floor().max(0.0);
                 let va = v.floor().max(0.0);
                 let sx0 = (ua as usize).min(iw - 1);

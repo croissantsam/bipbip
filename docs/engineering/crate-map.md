@@ -38,7 +38,7 @@ crate holds one family; the row for a crate names it in one line.
 | `swiftforge-oracle` | Differential raster oracle (tiny-skia). |
 | `swiftforge-bench` | Microbenchmarks, Speedometer harness, real-site probes. |
 | `swiftforge-test-support` | Shared capability probes. |
-| `macos/Shell` | AppKit UI: windows, tabs, menus, bookmarks store, engine bridge. |
+| `macos/Shell` | SwiftUI chrome over an AppKit page surface (ADR 0060): windows, tabs, menus, bookmarks store, engine bridge. |
 | `macos/SwiftForgeAppTests` | Swift unit tests. |
 | `scripts/` | Build, run, fetch fixtures, release smoke. |
 | `fixtures/` | Static HTML/CSS/JS inputs for tests. |

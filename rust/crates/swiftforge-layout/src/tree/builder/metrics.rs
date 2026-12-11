@@ -20,6 +20,15 @@ pub(crate) struct Metrics {
     pub placement: Placement,
     pub text: TextStyle,
     pub grid: Grid,
+    pub replaced: Replaced,
+}
+
+/// How a replaced box fits its picture inside its content box.
+pub(crate) struct Replaced {
+    /// 0 fill, 1 contain, 2 cover, 3 none, 4 scale-down.
+    pub fit: u8,
+    /// `object-position` on each axis.
+    pub position: (crate::Origin, crate::Origin),
 }
 
 /// The box model of one box: its edges, its border, its outline and its corners.
@@ -126,6 +135,7 @@ impl<'a> Builder<'a> {
             placement: placement(style, font_size, avail_width),
             text: text_style(style, font_size),
             grid: grid(style, font_size, avail_width),
+            replaced: replaced(style, font_size),
             edges,
         }
     }
@@ -446,6 +456,76 @@ fn text_decoration(style: &ComputedStyle) -> bool {
             _ => false,
         })
         .unwrap_or(false)
+}
+
+/// `object-fit` and `object-position` of a replaced box.
+///
+/// The picture is fitted when it paints, not when it lays out: its intrinsic
+/// size comes from the decoder, which runs before the first frame.
+fn replaced(style: &ComputedStyle, font_size: f32) -> Replaced {
+    let fit = match style_text(style, "object-fit").as_deref() {
+        Some("contain") => 1,
+        Some("cover") => 2,
+        Some("none") => 3,
+        Some("scale-down") => 4,
+        _ => 0,
+    };
+    let tokens: Vec<String> = style_text(style, "object-position")
+        .map(|text| text.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default();
+    let x = tokens.first().map(String::as_str).unwrap_or("50%");
+    let y = tokens.get(1).map(String::as_str).unwrap_or("50%");
+    Replaced {
+        fit,
+        position: (
+            axis_position(x, font_size),
+            axis_position(y, font_size),
+        ),
+    }
+}
+
+/// One `object-position` token: a keyword, a percentage of the free space, or
+/// a length from the box's start edge.
+fn axis_position(token: &str, font_size: f32) -> crate::Origin {
+    let center = crate::Origin::Fraction(0.5);
+    match token.trim() {
+        "left" | "top" => crate::Origin::Fraction(0.0),
+        "center" => center,
+        "right" | "bottom" => crate::Origin::Fraction(1.0),
+        text => {
+            if let Some(percent) = text.strip_suffix('%') {
+                percent
+                    .trim()
+                    .parse::<f32>()
+                    .map(|p| crate::Origin::Fraction(p / 100.0))
+                    .unwrap_or(center)
+            } else if let Some(px) = text.strip_suffix("px") {
+                px.trim()
+                    .parse::<f32>()
+                    .map(crate::Origin::Px)
+                    .unwrap_or(center)
+            } else if let Some(em) = text.strip_suffix("em") {
+                em.trim()
+                    .parse::<f32>()
+                    .map(|n| crate::Origin::Px(n * font_size))
+                    .unwrap_or(center)
+            } else {
+                center
+            }
+        }
+    }
+}
+
+/// A property as text, whether the cache kept it typed or raw. A value that
+/// came through a custom property is `Raw`, and dropping it would silently
+/// ignore the author's choice.
+fn style_text(style: &ComputedStyle, name: &str) -> Option<String> {
+    use swiftforge_css::Value;
+    match style.get(name)? {
+        Value::Ident(text) | Value::Raw(text) => Some(text.trim().to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
 }
 
 /// The grid tracks, the gap and this item's span.

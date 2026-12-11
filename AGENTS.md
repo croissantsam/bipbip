@@ -7,8 +7,8 @@ it.
 
 ## What this is
 
-An independent browser engine (Rust) and a native macOS browser shell
-(Swift/AppKit). No WebKit, Chromium, Gecko, CEF or any other browser engine is
+An independent browser engine (Rust) and a native macOS browser shell (a SwiftUI
+chrome over an AppKit page surface, ADR 0060). No WebKit, Chromium, Gecko, CEF or any other browser engine is
 embedded or linked. Speedometer 3.1 is a target, not a source of shortcuts.
 
 - Engine: one crate per directory under `rust/crates/` (Cargo workspace; edition

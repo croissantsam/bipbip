@@ -7,6 +7,8 @@
 
 use super::*;
 
+use crate::service_workers::FetchAnswer;
+
 impl Session {
     /// Process incoming messages for up to `timeout`, returning the frame when
     /// the renderer reports one. A dead renderer sets [`Self::state`] to
@@ -458,4 +460,27 @@ impl Session {
         }
     }
 
+}
+
+/// The wire form of one registration, as the browser hands it to a renderer.
+fn worker_registration(
+    registration: &swiftforge_origin::service_worker::Registration,
+) -> swiftforge_ipc::WorkerRegistration {
+    swiftforge_ipc::WorkerRegistration {
+        script_url: registration.script_url.clone(),
+        scope: registration.scope.clone(),
+        state: registration.state().token().to_string(),
+    }
+}
+
+/// The error name a refused registration reads as in script.
+fn refusal_kind(
+    error: &swiftforge_origin::service_worker::RegisterError,
+) -> &'static str {
+    match error {
+        swiftforge_origin::service_worker::RegisterError::ScopeOutsideScriptDirectory {
+            ..
+        } => "TypeError",
+        _ => "SecurityError",
+    }
 }

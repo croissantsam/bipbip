@@ -23,3 +23,5 @@ swiftforge-product = { path = "../swiftforge-product" }
 swiftforge-browser = { path = "../swiftforge-browser" }
 swiftforge-ipc = { path = "../swiftforge-ipc" }
 swiftforge-net = { path = "../swiftforge-net" }
+[dev-dependencies]
+swiftforge-origin = { path = "../swiftforge-origin" }

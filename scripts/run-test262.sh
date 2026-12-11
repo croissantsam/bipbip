@@ -4,15 +4,23 @@
 #
 # Why: "conformance" needs a number that a reader can reproduce, and the plan
 # forbids a hand-picked subset. So this runs every `.js` file under the
-# checkout's `test/` directory, one process per file, and reports what happened
-# to each. Nothing is skipped because the engine is expected to fail it, and a
-# suite that is absent produces *no* score and exit 2 — a skip is not a pass.
+# checkout's `test/` directory and reports what happened to each. Nothing is
+# skipped because the engine is expected to fail it, and a suite that is absent
+# produces *no* score and exit 2 — a skip is not a pass.
+#
+# The verdict is the runner's, not this script's: `examples/test262_run.rs`
+# loads the Test262-defined bindings and the declared `includes`, supplies
+# `print` (`$DONE` lives in `harness/doneprintHandle.js`), runs modules by URL,
+# settles the job queue and compares the ending with the file's own
+# frontmatter. This script starts one process per file, counts the `RESULT`
+# lines and writes the record. It never inspects a test body.
 #
 # Usage:
-#   scripts/run-test262.sh [--suite DIR] [--out FILE]
+#   scripts/run-test262.sh [--suite DIR] [--out FILE] [--jobs N]
 #
 # Environment:
-#   SF_TEST262_DIR  the checkout (default /tmp/test262)
+#   SF_TEST262_DIR   the checkout (default /tmp/test262)
+#   SF_TEST262_JOBS  parallel processes (default 8)
 #
 # Exit codes: 0 every file that should pass passed, 1 at least one failure,
 # 2 no checkout or no runner was available (no score written).
@@ -24,6 +32,7 @@ set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SUITE=${SF_TEST262_DIR:-/tmp/test262}
+JOBS=${SF_TEST262_JOBS:-8}
 DATE=$(date +%Y-%m-%d)
 OUT=""
 
@@ -31,9 +40,10 @@ usage() {
     cat <<'USAGE'
 Run every test262 file against swiftforge-js and write a dated score.
 
-  scripts/run-test262.sh [--suite DIR] [--out FILE]
+  scripts/run-test262.sh [--suite DIR] [--out FILE] [--jobs N]
 
   SF_TEST262_DIR   the checkout (default /tmp/test262)
+  SF_TEST262_JOBS  parallel processes (default 8)
 
 Exit codes: 0 all pass, 1 at least one failure, 2 no checkout or runner
 (and then no score is written).
@@ -49,6 +59,8 @@ while [ $# -gt 0 ]; do
         --suite=*) SUITE=${1#*=}; shift ;;
         --out) OUT=$2; shift 2 ;;
         --out=*) OUT=${1#*=}; shift ;;
+        --jobs) JOBS=$2; shift 2 ;;
+        --jobs=*) JOBS=${1#*=}; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -61,6 +73,7 @@ if [ ! -d "$SUITE/test" ]; then
     echo "Fetch it with: git clone --depth 1 https://github.com/tc39/test262 $SUITE" >&2
     exit 2
 fi
+COMMIT=$(git -C "$SUITE" rev-parse --short HEAD 2>/dev/null || echo unknown)
 
 echo "building the runner..." >&2
 if ! cargo build --quiet -p swiftforge-js --example test262_run \
@@ -77,13 +90,9 @@ if [ ! -x "$RUNNER" ]; then
     exit 2
 fi
 
-# `timeout` is GNU coreutils; macOS ships neither it nor `gtimeout` by default.
-# Without one, a hung test stops the run, so the report says which case applied.
-TIMEOUT=$(command -v timeout || command -v gtimeout || true)
-
 LIST=$(mktemp "${TMPDIR:-/tmp}/test262-list.XXXXXX")
-FAILLIST=$(mktemp "${TMPDIR:-/tmp}/test262-fail.XXXXXX")
-trap 'rm -f "$LIST" "$FAILLIST"' EXIT
+RESULTS=$(mktemp "${TMPDIR:-/tmp}/test262-results.XXXXXX")
+trap 'rm -f "$LIST" "$RESULTS"' EXIT
 
 find "$SUITE/test" -type f -name '*.js' ! -name '*_FIXTURE.js' | sort > "$LIST"
 TOTAL=$(wc -l < "$LIST" | tr -d ' ')
@@ -92,109 +101,113 @@ if [ "$TOTAL" -eq 0 ]; then
     exit 2
 fi
 
-# The frontmatter is the file's own declaration: `flags` and `negative` are
-# read here instead of in the runner, so the runner cannot disagree with it.
-frontmatter() {
-    awk '/\/\*---/{inside=1; next} /---\*\//{if (inside) exit} inside {print}' "$1"
+echo "running $TOTAL files with $JOBS processes..." >&2
+
+# One process per file, so a hang or an abort is that file's verdict and not
+# the run's. `RESULT` is the runner's one-line answer; a process that dies
+# without one has still not passed.
+run_one() {
+    file=$1
+    rel=${file#"$SUITE"/}
+    out=$("$RUNNER" "$file" 2>/dev/null | grep '^RESULT' | tail -1)
+    if [ -z "$out" ]; then
+        printf '%s\tRESULT\tFAIL\tno result (crash or killed)\n' "$rel"
+    else
+        printf '%s\t%s\n' "$rel" "$out"
+    fi
 }
+export -f run_one
+export RUNNER SUITE
 
-pass=0
-fail=0
-unsupported=0
-seen=0
+# macOS ships xargs without `-P`? It has it. `-n 1` keeps one file per call so
+# a worker spends its time in one process.
+xargs -P "$JOBS" -n 1 bash -c 'run_one "$0"' < "$LIST" > "$RESULTS" 2>/dev/null
 
-while IFS= read -r file; do
-    rel=${file#"$SUITE/"}
-    fm=$(frontmatter "$file")
-    flags=$(printf '%s\n' "$fm" | sed -n 's/^flags:[[:space:]]*\[\(.*\)\].*/\1/p' | head -1)
+sum_field() {
+    awk -F'\t' -v want="$1" '$2 == "RESULT" && $3 == want { n++ } END { print n + 0 }' "$RESULTS"
+}
+pass=$(sum_field PASS)
+fail=$(sum_field FAIL)
+unsupported=$(sum_field UNSUPPORTED)
+seen=$((pass + fail + unsupported))
 
-    # `raw` needs the $262 harness object and `async` needs $DONE: both are a
-    # host the engine does not have, so these are counted apart, never as a
-    # pass. A feature list is *not* a reason to skip: the file runs and fails.
-    case "$flags" in
-        *raw*|*async*)
-            unsupported=$((unsupported + 1))
-            printf 'unsupported\t%s\tflags=%s\n' "$rel" "$flags" >> "$FAILLIST"
-            continue
-            ;;
-    esac
-
-    module=""
-    case "$flags" in *module*) module="--module" ;; esac
-
-    phase=$(printf '%s\n' "$fm" \
-        | sed -n 's/^[[:space:]]*phase:[[:space:]]*\([a-z]*\).*/\1/p' | head -1)
-    expect_fail=0
-    if printf '%s\n' "$fm" | grep -q '^negative:'; then
-        expect_fail=1
-    fi
-
-    if [ -n "$TIMEOUT" ]; then
-        out=$("$TIMEOUT" 20 "$RUNNER" "$file" $module 2>&1)
-        code=$?
-    else
-        out=$("$RUNNER" "$file" $module 2>&1)
-        code=$?
-    fi
-
-    if [ "$code" -eq 124 ]; then
-        fail=$((fail + 1))
-        printf 'timeout\t%s\t%s\n' "$rel" "$out" >> "$FAILLIST"
-    elif [ "$expect_fail" -eq 1 ]; then
-        case "$phase" in
-            parse)
-                if [ "$code" -eq 2 ]; then pass=$((pass + 1)); else
-                    fail=$((fail + 1))
-                    printf 'negative-parse-expected\t%s\texit=%s %s\n' "$rel" "$code" "$out" >> "$FAILLIST"
-                fi ;;
-            *)
-                if [ "$code" -eq 3 ]; then pass=$((pass + 1)); else
-                    fail=$((fail + 1))
-                    printf 'negative-%s-expected\t%s\texit=%s %s\n' "${phase:-runtime}" "$rel" "$code" "$out" >> "$FAILLIST"
-                fi ;;
-        esac
-    else
-        if [ "$code" -eq 0 ]; then
-            pass=$((pass + 1))
-        else
-            fail=$((fail + 1))
-            printf 'fail\t%s\texit=%s %s\n' "$rel" "$code" "$out" >> "$FAILLIST"
-        fi
-    fi
-
-    seen=$((seen + 1))
-    if [ $((seen % 500)) -eq 0 ]; then
-        printf '\r%d/%d files: %d pass, %d fail\n' "$seen" "$TOTAL" "$pass" "$fail" >&2
-    fi
-done < "$LIST"
-
+# A file the driver never got an answer for is a gap, not a silence.
+sed "s|^$SUITE/||" "$LIST" | sort > "$RESULTS.paths"
+comm -23 "$RESULTS.paths" <(cut -f1 "$RESULTS" | sort -u) > "$RESULTS.missing"
+missing=$(wc -l < "$RESULTS.missing" | tr -d ' ')
+trap 'rm -f "$LIST" "$RESULTS" "$RESULTS.paths" "$RESULTS.missing"' EXIT
 pct=$(awk -v p="$pass" -v t="$TOTAL" 'BEGIN { if (t == 0) print "0.0"; else printf "%.1f", 100 * p / t }')
-gaps=$((fail + unsupported))
 
 {
     printf '# test262 — %s\n\n' "$DATE"
     printf 'Command: `scripts/run-test262.sh`  \n'
-    printf 'Checkout: `%s`  \n' "$SUITE"
-    printf 'Engine: `swiftforge-js`, tree-walking interpreter; one run per file, sloppy mode  \n'
-    if [ -n "$TIMEOUT" ]; then
-        printf 'Timeout: 20 s per file (`%s`)  \n' "$TIMEOUT"
-    else
-        printf 'Timeout: none — a hung test stops the run  \n'
-    fi
+    printf 'Checkout: `%s` at `%s`  \n' "$SUITE" "$COMMIT"
+    printf 'Engine: `swiftforge-js`, debug build; one process per file  \n'
+    printf 'Modes: one run per file, or two when the file allows both — sloppy then `"use strict";`; `onlyStrict` strict only, `noStrict` sloppy only, `flags: [module]` as a module  \n'
+    printf 'Harness: `harness/assert.js` + `harness/sta.js`, then `doneprintHandle.js` for `flags: [async]`, then its own `includes`; `print` feeds `$DONE`  \n'
+    printf 'Modules: `./name_FIXTURE.js` resolves to the file next to the test; imports are real files  \n'
+    printf 'Timeout: 10 s per file, inside the runner (`RESULT FAIL timeout`)  \n'
     printf '\n| Result | Files |\n|---|---|\n'
-    printf '| pass | %d |\n| fail | %d |\n| unsupported (`flags: async`/`raw`) | %d |\n' "$pass" "$fail" "$unsupported"
-    printf '| total | %d |\n\n' "$TOTAL"
-    printf '**Score: %d/%d passed (%s%%)**, gaps: %d.\n\n' "$pass" "$TOTAL" "$pct" "$gaps"
-    printf 'A file is a pass only when the run ended the way the file declares:\n'
-    printf '`ok` for a positive test, or the declared error phase for a `negative:`\n'
-    printf 'one. `unsupported` is not a pass and is not counted as one.\n\n'
-    printf '## Gaps\n\n```\n'
-    cat "$FAILLIST"
+    printf '| pass | %d |\n| fail | %d |\n| unsupported (`flags: [raw]`, needs `$262`) | %d |\n' "$pass" "$fail" "$unsupported"
+    printf '| counted | %d of %d |\n\n' "$seen" "$TOTAL"
+    printf '**Score: %d/%d passed (%s%%)**, gaps: %d, not run: %d.\n\n' "$pass" "$TOTAL" "$pct" "$((fail + unsupported))" "$missing"
+    printf 'A file is a pass only when every mode it allows ended the way the file\n'
+    printf 'declares: `ok` for a positive test, or the declared error phase and type\n'
+    printf 'for a `negative:` one. `unsupported` is not a pass and is not counted as\n'
+    printf 'one. A `negative` test whose error text names no constructor passes on its\n'
+    printf 'phase alone, because the engine does not name a constructor for every\n'
+    printf 'throw; the count below is what that costs.\n\n'
+
+    printf '## By directory\n\n| Directory | Files | Pass |\n|---|---|---|\n'
+    awk -F'\t' '
+        { split($1, parts, "/"); group = parts[1] "/" parts[2]; total[group]++ }
+        $2 == "RESULT" && $3 == "PASS" { ok[group]++ }
+        END { for (g in total) printf "| `%s` | %d | %d |\n", g, total[g], ok[g] + 0 }
+    ' "$RESULTS" | sort
+    printf '\n'
+
+    printf '## Failures by error kind\n\n| Kind | Files |\n|---|---|\n'
+    awk -F'\t' '
+        $2 == "RESULT" && $3 == "FAIL" {
+            d = $4
+            if (match(d, /threw: [A-Za-z]+Error/)) k = substr(d, RSTART + 7, RLENGTH - 7)
+            else if (d ~ /parse: SyntaxError/) k = "SyntaxError (parse)"
+            else if (d ~ /async:/) k = "async / $DONE"
+            else if (d ~ /negative/) k = "negative: wrong phase or type"
+            else k = "other"
+            count[k]++
+        }
+        END { if (length(count) == 0) print "| (none) | 0 |"; for (k in count) printf "| `%s` | %d |\n", k, count[k] }
+    ' "$RESULTS" | sort -t'|' -k3 -rn
+    printf '\n'
+
+    printf '## Failures by feature declared\n\n| Feature | Files |\n|---|---|\n'
+    awk -F'\t' '
+        $2 == "RESULT" && $3 == "FAIL" {
+            n = split($4, w, " ")
+            for (i = 1; i <= n; i++) if (w[i] ~ /^features=/) {
+                split(substr(w[i], 10), f, ",")
+                for (j in f) if (f[j] != "") count[f[j]]++
+            }
+        }
+        END { if (length(count) == 0) print "| (none) | 0 |"; for (k in count) printf "| `%s` | %d |\n", k, count[k] }
+    ' "$RESULTS" | sort -t'|' -k3 -rn
+    printf '\n'
+
+    if [ "$missing" -gt 0 ]; then
+        printf '## Not run\n\nThe driver produced no verdict for these files:\n\n```\n'
+        cat "$RESULTS.missing"
+        printf '```\n\n'
+    fi
+
+    printf '## Gaps\n\n'
+    printf '```\n'
+    awk -F'\t' '$2 == "RESULT" && $3 == "FAIL" { printf "fail\t%s\t%s\n", $1, $4 }
+                $2 == "RESULT" && $3 == "UNSUPPORTED" { printf "unsupported\t%s\t%s\n", $1, $4 }' "$RESULTS" | sort
     printf '```\n'
 } > "$OUT"
 
-# The file is the record; the terminal gets the summary and the first gaps.
-head -n 40 "$OUT" | grep -v '^```$'
+head -n 40 "$OUT"
 echo
 echo "gaps listed in $OUT"
 if [ "$fail" -gt 0 ]; then

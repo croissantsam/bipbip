@@ -101,10 +101,13 @@ pub(crate) fn load_http(
     // A renderer process runs its document in another process, and stepping
     // that load over the wire is ADR 0054 step 3: until it lands, the remote arm
     // keeps the one blocking call.
-    if Backend::for_load(&mut page.backend).is_remote() {
+    if Backend::for_load(&mut page.backend, &page.service_workers).is_remote() {
         let prefers_dark = page.prefers_dark;
-        let result =
-            Backend::for_load(&mut page.backend).load_url(url, referrer_policy, prefers_dark);
+        let result = Backend::for_load(&mut page.backend, &page.service_workers).load_url(
+            url,
+            referrer_policy,
+            prefers_dark,
+        );
         return match result {
             Ok(()) => {
                 page.source = Some(Source::Url(url.to_string()));
@@ -158,7 +161,12 @@ pub(crate) fn load_file(page: &mut SFPage, path: &str) -> SFStatus {
     // as it stands.
     let url = format!("file://{path}");
     let prefers_dark = page.prefers_dark;
-    let result = Backend::for_load(&mut page.backend).load_document(&url, &html, prefers_dark);
+    let result = Backend::for_load(&mut page.backend, &page.service_workers).load_document(
+        &url,
+        &html,
+        prefers_dark,
+        &page.service_workers,
+    );
     match result {
         Ok(()) => {
             page.source = Some(Source::Html(html));

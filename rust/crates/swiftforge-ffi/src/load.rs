@@ -219,7 +219,7 @@ pub(crate) fn begin(
             "only http:// and https:// loads can be stepped",
         ));
     }
-    let backend = Backend::for_load(&mut page.backend);
+    let backend = Backend::for_load(&mut page.backend, &page.service_workers);
     let id = NEXT_LOAD.fetch_add(1, Ordering::Relaxed);
     let prefers_dark = page.prefers_dark;
     match backend.begin_load(id, url, policy, prefers_dark) {

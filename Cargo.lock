@@ -2049,6 +2049,7 @@ dependencies = [
  "swiftforge-dom",
  "swiftforge-html",
  "swiftforge-layout",
+ "swiftforge-text",
 ]
 
 [[package]]
@@ -2073,6 +2074,7 @@ dependencies = [
  "swiftforge-core",
  "swiftforge-ipc",
  "swiftforge-net",
+ "swiftforge-origin",
  "swiftforge-page",
  "swiftforge-product",
 ]

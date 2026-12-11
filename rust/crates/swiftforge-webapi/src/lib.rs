@@ -19,7 +19,7 @@ mod observers;
 pub mod editing;
 pub mod permissions;
 mod selection_host;
-mod service_worker;
+pub mod service_worker;
 pub mod forms;
 pub mod sourcemap;
 mod storage_host;

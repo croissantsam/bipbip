@@ -266,9 +266,10 @@ pub struct Rule {
 
 /// One `@font-face`: the family it declares and the source it names.
 ///
-/// The engine fetches no web font yet, so a declared face is never the one used:
-/// the cascade drops its family from `font-family`, and the next family in the
-/// list takes over (see `docs/standards/css.md`).
+/// A `data:` source is decoded and registered before the cascade runs, and its
+/// family then stays in `font-family`. A source that did not load (an `http(s)`
+/// URL, which the engine does not fetch yet) is dropped by the cascade, and the
+/// next family in the list takes over (see `docs/standards/css.md`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FontFace {
     /// The `font-family` descriptor as written, without its quotes.

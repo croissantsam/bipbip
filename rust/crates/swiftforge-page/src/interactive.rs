@@ -28,6 +28,7 @@ mod clock;
 mod damage;
 mod editing;
 mod events;
+mod fonts;
 mod frames;
 mod images;
 mod paint;
@@ -158,6 +159,9 @@ pub struct InteractivePage {
     stage_totals: FrameStages,
     /// Computed styles kept across frames; an unchanged subtree reuses them.
     style_cache: swiftforge_css::StyleCache,
+    /// `@font-face` families this page has already tried to register since its
+    /// sheet was last parsed, so a large inline font is decoded once.
+    loaded_fonts: std::collections::HashSet<String>,
     /// Bumped whenever the stylesheet is re-parsed: part of the cache context.
     sheet_revision: u64,
     /// False when a style can depend on something the fingerprints miss
@@ -348,6 +352,7 @@ impl InteractivePage {
             script_ms: 0.0,
             stage_totals: FrameStages::default(),
             style_cache: swiftforge_css::StyleCache::default(),
+            loaded_fonts: std::collections::HashSet::new(),
             sheet_revision: 0,
             styles_reusable: true,
             frame_damage: Vec::new(),

@@ -100,8 +100,7 @@ extension BrowserViewController {
             view.window?.title = caption
         }
         if changed {
-            rebuildTabStrip()
-            revealActiveTab()
+            syncTabs()
         }
     }
 
@@ -116,8 +115,7 @@ extension BrowserViewController {
         }
         // Every tab's label comes from its title, so the strip follows a load
         // even when the tab it belongs to is not the one on screen.
-        rebuildTabStrip()
-        revealActiveTab()
+        syncTabs()
     }
 
     /// `SF_DUMP`: write what this frame holds to `/tmp/sf_dump.txt`, from the

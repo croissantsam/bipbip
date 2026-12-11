@@ -47,6 +47,7 @@ impl Session {
             color_scheme: None,
             frame_depth: 0,
             ancestors: Vec::new(),
+            service_workers: crate::service_workers::ServiceWorkers::default(),
         })
     }
 
@@ -85,6 +86,32 @@ impl Session {
     pub fn set_color_scheme(&mut self, dark: bool) -> Result<(), SessionError> {
         self.color_scheme = Some(dark);
         self.send(Message::SetColorScheme { dark })
+    }
+
+    /// Give this browser its service worker registry. Every tab of the browser
+    /// gets the same store, so a registration made in one tab controls a
+    /// document another tab loads later (ADR 0058, D5).
+    pub fn set_service_worker_store(
+        &mut self,
+        store: std::sync::Arc<swiftforge_origin::service_worker::ServiceWorkerStore>,
+    ) {
+        self.service_workers.set_store(store);
+    }
+
+    /// The registry this browser owns, when one was installed.
+    pub fn service_worker_store(
+        &self,
+    ) -> Option<std::sync::Arc<swiftforge_origin::service_worker::ServiceWorkerStore>> {
+        self.service_workers.store()
+    }
+
+    /// Install the worker host that answers a controlled request (ADR 0058,
+    /// D6). Without one, every request reaches the network.
+    pub fn set_fetch_interceptor(
+        &mut self,
+        interceptor: std::rc::Rc<dyn crate::service_workers::FetchInterceptor>,
+    ) {
+        self.service_workers.set_interceptor(interceptor);
     }
 
     /// The processes rendering this document's isolated frames, so a test (or a

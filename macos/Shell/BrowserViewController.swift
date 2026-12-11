@@ -6,8 +6,9 @@
 // page's layout and pixels.
 
 import AppKit
+import SwiftUI
 
-final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTextFieldDelegate {
+final class BrowserViewController: NSViewController, NSMenuItemValidation {
     /// What the tab shortcuts ask for; kept while a load runs. `close` carries
     /// the tab a × or a middle click pointed at (nil for ⌘W, which closes
     /// whichever tab is active when it runs): a tab is held by identity because
@@ -69,16 +70,13 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     /// browser does; nil when the pointer is not on a link.
     var hoverURL: String?
     /// The URL the address bar shows.
-    var currentAddress: String { addressBar.stringValue }
+    var currentAddress: String { chrome.addressDraft }
 
-    let addressBar = NSTextField()
-    let goButton = NSButton(title: "Go", target: nil, action: nil)
-    let backButton = NSButton(title: "◀", target: nil, action: nil)
-    let forwardButton = NSButton(title: "▶", target: nil, action: nil)
-    let reloadButton = NSButton(title: "⟳", target: nil, action: nil)
-    let statusLabel = NSTextField(labelWithString: "Ready")
-    let tabScroll = NSScrollView()
-    let tabStrip = NSStackView()
+    /// Everything the SwiftUI chrome draws. The controller writes into it; the
+    /// chrome never reads the engine (ADR 0059).
+    let chrome = ChromeModel()
+    /// The view that hosts the chrome, once the window layout has been built.
+    var hostingView: NSHostingView<ChromeView>?
     /// The tab commands that arrived while a load owned the engine, in order;
     /// ⌘T and ⌘W are never lost, they run when the load ends.
     var pendingTabCommands: [TabCommand] = []
@@ -109,12 +107,6 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
             }
         }
     }
-    /// The title button and the × that make one tab, with the position they
-    /// stand for so a middle click can name it.
-    final class TabItemView: NSStackView {
-        var tabIndex = 0
-    }
-    let newTabButton = NSButton(title: "+", target: nil, action: nil)
     let contentView = PageSurfaceView(frame: .zero)
     /// The window's display link (ADR 0055 D1). One per window, not one timer
     /// per page: it answers the display's real period.
@@ -156,11 +148,9 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     var loading = false
     /// The surface shown while a load runs and when it fails. Its retry button
     /// carries the current load's request, so there is no second copy of it.
-    lazy var overlay = LoadOverlayView()
-    /// The find bar over the page, created when ⌘F first asks for it.
-    lazy var findBar = FindBar(frame: .zero)
-    /// The box drawn over the active match; it takes no input.
-    lazy var findHighlight = FindHighlightView(frame: .zero)
+    /// It is the chrome's own object, so the SwiftUI overlay reads the mode the
+    /// controller writes here.
+    var overlay: ChromeOverlay { chrome.overlay }
     /// The search the bar is showing, and which of its matches is current.
     var findResults: FindResults?
     /// The engine's accessibility tree as last read. Kept so a redraw does not
@@ -169,10 +159,6 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     var accessibilityTree: AccessibilityNode?
     /// The downloads this session started, newest last. The sheet shows them.
     var downloads: [DownloadItem] = []
-    /// The history sheet, created when the menu first asks for it.
-    lazy var historySheet = HistorySheet()
-    /// The downloads sheet, created when the menu first asks for it.
-    lazy var downloadsSheet = DownloadsSheet()
 
     /// The document a new tab opens when nothing else names one.
     static let homeURL = "https://browserbench.org/Speedometer3.1/"
@@ -205,8 +191,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        buildToolbar()
-        buildContent()
+        installChrome()
         startIdleChecks()
         addTab(loading: home)
         refreshBookmarksMenu()
@@ -214,9 +199,6 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        if tabStrip.frame.height != tabScroll.contentSize.height {
-            tabStrip.frame.size.height = tabScroll.contentSize.height
-        }
         renderCurrentPage()
     }
 
@@ -238,8 +220,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         tabs.insert(tab, at: at)
         activeIndex = at
         isolateFrames(in: tab)
-        rebuildTabStrip()
-        revealActiveTab()
+        syncTabs()
         load(url, referrerPolicy: referrerPolicy)
     }
 
@@ -250,22 +231,23 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     /// window instead (with no window, as in tests, the tab stays).
     @objc func closeTab() { request(.close(nil)) }
 
-    /// The × on a tab: close that tab, whether or not it is the active one.
-    @objc func closeTabButton(_ sender: NSButton) {
-        closeTabAt(sender.tag)
-    }
-
-    /// A middle click on a tab closes it, as in every other browser.
-    @objc func middleClickTab(_ sender: NSClickGestureRecognizer) {
-        guard let row = sender.view as? TabItemView else { return }
-        closeTabAt(row.tabIndex)
-    }
-
     /// Close one tab by position; during a load this waits like ⌘W does. The
     /// tab itself is queued, so a closing ahead of it cannot renumber it.
     func closeTabAt(_ index: Int) {
         guard tabs.indices.contains(index) else { return }
         request(.close(tabs[index]))
+    }
+
+    /// The chrome's ×: close the tab with this identity, wherever it sits now.
+    func requestCloseTab(id: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        closeTabAt(index)
+    }
+
+    /// The chrome's tab button: show the tab with this identity.
+    func selectTab(id: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        selectTab(at: index)
     }
 
     /// ⇧⌘T: bring back the last tab closed, at the place it had.
@@ -380,10 +362,6 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         view.window?.makeFirstResponder(contentView)
     }
 
-    @objc func selectTabButton(_ sender: NSButton) {
-        selectTab(at: sender.tag)
-    }
-
     /// ⌘1…⌘9: show that tab, with ⌘9 meaning the last one whatever the count.
     @objc func selectTabNumber(_ sender: NSMenuItem) {
         let index = sender.tag == 9 ? tabs.count - 1 : sender.tag - 1
@@ -428,21 +406,16 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         updateStatus()
         renderCurrentPage()
         if let tab = activeTab { showOverlay(for: tab) }
-        revealActiveTab()
+        syncTabs()
     }
 
-    /// Scroll the strip so the active tab is fully visible: a tab opened at the
-    /// end can sit past the right edge.
-    func revealActiveTab() {
-        guard tabStrip.arrangedSubviews.indices.contains(activeIndex) else { return }
-        // The strip may have been rebuilt (a title arrived), so its geometry is
-        // laid out again before anything is scrolled against it.
-        layoutTabStrip()
-        let button = tabStrip.arrangedSubviews[activeIndex]
-        // Scroll just enough to show the button, using the clip view's own
-        // geometry: a hand-computed offset drifts when the strip is relaid out.
-        tabScroll.contentView.scrollToVisible(button.frame.insetBy(dx: -8, dy: 0))
-        tabScroll.reflectScrolledClipView(tabScroll.contentView)
+    /// Put the tabs, and which one is active, in the chrome. The strip keeps the
+    /// active tab in view itself (`TabStripView`), so nothing is laid out here.
+    func syncTabs() {
+        chrome.tabs = tabs.enumerated().map { index, tab in
+            ChromeTab(id: tab.id, label: tab.stripLabel, isActive: index == activeIndex)
+        }
+        chrome.activeTabID = activeTab?.id
     }
 
     /// The overlay carries the active tab's own load: its spinner while one
@@ -458,66 +431,6 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         } else {
             overlay.mode = nil
         }
-    }
-
-    func rebuildTabStrip() {
-        for view in tabStrip.arrangedSubviews {
-            tabStrip.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-        for (index, tab) in tabs.enumerated() {
-            tabStrip.addArrangedSubview(tabItem(tab, index: index))
-        }
-        tabStrip.addArrangedSubview(newTabButton)
-        layoutTabStrip()
-    }
-
-    /// One tab in the strip: the title button that selects it, the × that
-    /// closes it, and a middle-click target over the pair.
-    func tabItem(_ tab: ShellTab, index: Int) -> TabItemView {
-        let select = NSButton(
-            title: tab.stripLabel,
-            target: self,
-            action: #selector(selectTabButton(_:))
-        )
-        select.identifier = .init("tab-\(index)")
-        select.tag = index
-        select.bezelStyle = .rounded
-        select.controlSize = .small
-        select.font = .systemFont(ofSize: 11)
-        select.setButtonType(.pushOnPushOff)
-        select.state = index == activeIndex ? .on : .off
-
-        let close = NSButton(title: "×", target: self, action: #selector(closeTabButton(_:)))
-        close.identifier = .init("close-tab-\(index)")
-        close.tag = index
-        close.bezelStyle = .inline
-        close.controlSize = .small
-        close.font = .systemFont(ofSize: 11)
-        close.toolTip = "Close Tab"
-        close.setAccessibilityLabel("Close Tab")
-
-        let row = TabItemView(views: [select, close])
-        row.orientation = .horizontal
-        row.spacing = 0
-        row.tabIndex = index
-        let middle = NSClickGestureRecognizer(target: self, action: #selector(middleClickTab(_:)))
-        // Button mask bit 2 is the middle button (bit 0 is the left one).
-        middle.buttonMask = 1 << 2
-        row.addGestureRecognizer(middle)
-        return row
-    }
-
-    /// Size the strip to its buttons, at the height it is shown, so the scroll
-    /// view scrolls sideways instead of clipping the tabs that overflow.
-    func layoutTabStrip() {
-        tabStrip.layoutSubtreeIfNeeded()
-        tabStrip.frame = NSRect(
-            x: 0,
-            y: 0,
-            width: tabStrip.fittingSize.width,
-            height: max(1, tabScroll.contentSize.height)
-        )
     }
 
     // MARK: - Loading
@@ -640,18 +553,8 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     /// text. Every display update goes through here, so a waiting address
     /// survives a tab switch or another tab's load.
     func refreshAddress() {
-        guard addressBar.currentEditor() == nil else { return }
-        addressBar.stringValue = addressShown
-    }
-
-    /// Leaving the bar abandons what was typed — Return submits it instead (the
-    /// cell sends the action) — so the field goes back to the URL on screen.
-    /// Written directly: the field editor is still attached while editing ends,
-    /// so `refreshAddress` would take the user for a typist and stay out.
-    func controlTextDidEndEditing(_ notification: Notification) {
-        let movement = notification.userInfo?["NSTextMovement"] as? Int
-        guard movement != NSTextMovement.return.rawValue else { return }
-        addressBar.stringValue = addressShown
+        guard !chrome.addressEditing else { return }
+        chrome.addressDraft = addressShown
     }
 
     /// The URL the bar shows when nobody is typing. An address waiting for a
@@ -754,7 +657,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
         ) { FileManager.default.fileExists(atPath: $0.path) }
         let item = DownloadList.item(url: url, path: target)
         downloads.append(item)
-        downloadsSheet.show(items: downloads)
+        syncDownloads()
         guard let page else {
             updateDownload(item.id, state: .failed("no page to download through"))
             return
@@ -780,7 +683,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     func updateDownload(_ id: UUID, state: DownloadItem.State) {
         guard let index = downloads.firstIndex(where: { $0.id == id }) else { return }
         downloads[index].state = state
-        downloadsSheet.update(downloads[index])
+        syncDownloads()
     }
 
     /// Re-apply the system theme after it changed, then show the pixels the new
@@ -811,7 +714,7 @@ final class BrowserViewController: NSViewController, NSMenuItemValidation, NSTex
     func handleKey(_ event: NSEvent) {
         // Escape closes the find bar, as it does in every browser; the page gets
         // the key only when no search is open.
-        if event.keyCode == 53, !findBar.isHidden {
+        if event.keyCode == 53, chrome.findOpen {
             hideFindBar()
             return
         }

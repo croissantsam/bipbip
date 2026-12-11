@@ -22,27 +22,36 @@ Do not touch: `swiftforge-js` (stream 03), `swiftforge-net` (stream 05),
 | OPFS: a file survives into a later document, per origin, path climbing refused | `opfs.rs::a_written_file_is_read_back_in_a_later_document`, `another_origin_never_sees_the_file`, `a_path_that_climbs_out_of_the_tree_is_refused` |
 | Quota: a write past the budget is refused and changes nothing; an opaque origin gets nothing; the budget is `SF_STORAGE_QUOTA_BYTES` | `opfs.rs::a_write_past_the_quota_is_refused_and_changes_nothing`, `an_opaque_origin_gets_no_files`, `cache_storage.rs::a_write_past_the_quota_is_refused_and_changes_nothing`, `an_opaque_origin_gets_no_cache_storage`, `swiftforge-origin/src/storage.rs::origin_limit_from_environment` |
 | COOP/COEP: both headers make `crossOriginIsolated` true and only then does the page get `SharedArrayBuffer`; one header alone is not isolation | `swiftforge-page/tests/coop.rs::a_cross_origin_isolated_document_gets_shared_memory_and_one_that_is_not_does_not`, `one_header_alone_is_not_isolation` |
+| **The registry belongs to the browser process** (ADR 0058, D5): `swiftforge_origin::ServiceWorkerStore` is the store, `swiftforge_webapi::service_worker::ServiceWorkerHost` is what a page reaches, `swiftforge-browser::Session` owns one store and answers `RegisterWorker`/`GetRegistration`/`ControllerFor`/`ActivateWorker`/`UnregisterWorker`, and the renderer asks over its pipe. A host that cannot answer rejects instead of reading as an empty registry, and the in-process backend installs the same store | `swiftforge-webapi/tests/service_worker.rs::a_registration_made_in_one_tab_controls_a_later_document`, `swiftforge-renderer/tests/service_worker_tabs.rs::a_registration_made_in_one_tab_controls_a_later_document`, `swiftforge-webapi/tests/service_worker.rs::a_browser_that_cannot_answer_is_not_an_empty_registry`, `swiftforge-renderer/src/service_worker.rs::tests::a_dead_pipe_is_not_an_empty_registry`, `swiftforge-ffi/src/backend.rs::tests::an_in_process_page_registers_into_the_engines_store` |
 | `swiftforge-webapi/src/context/install.rs` split (2029 → 806 + eleven `install/` modules) | `cargo test -p swiftforge-webapi` unchanged and green |
 
 A new global set goes in a new `install/<name>.rs` module, one file plus one call
 in `install_globals` (`install.rs`); `install/isolation.rs` is the last one added.
 
 A dedicated `Worker` landed on 2026-12-11 in `swiftforge-webapi/src/worker.rs`:
-a second realm with `postMessage`, `onmessage`, `terminate` and a structured
-clone (`swiftforge-webapi/tests/worker.rs`, 4 tests). It shares the page's
-thread, has no timers and no `importScripts`; the matrix in `compat.md` says so.
+a second realm with `postMessage`, `onmessage`, `terminate`, a structured clone,
+`setTimeout`/`setInterval` on its own clock and `importScripts`
+(`swiftforge-webapi/tests/worker.rs`, 8 tests). The realm runs on a thread of
+its own and fetches its script there, so neither a loop nor a slow server
+blocks the page (`a_looping_worker_does_not_block_the_page`,
+`a_slow_worker_script_does_not_block_the_constructor`). Limits: no module or
+shared worker, no Worklets, no `SharedArrayBuffer` transfer, no `fetch` inside a
+worker, and the worker's scripts use the engine transport rather than the page's
+injected fetcher. The matrix in `compat.md` says so.
 It is **not** the service worker below: intercepting a `fetch` still needs a
 worker global inside the fetch path.
 
 ## Work, in this order
 
-1. **A worker script that runs, and `fetch` interception.** This is the honest
-   gap: `register()` installs and activates with no worker global scope, so
-   nothing can `respondWith` and `postMessage` is absent. Four pieces, in order:
-   a `NeedWorker`/`FetchIntercepted` message with an id in `swiftforge-ipc`; a
-   worker global scope in the renderer that loads the script through the broker;
-   `swiftforge-browser/src/*` to route it (now split, so cheap); the hook in
-   `install/fetch.rs` that asks the worker first.
+1. **A worker script that runs, and `fetch` interception.** D5 is done
+   (2026-12-11): the registry is the browser's, and a registration survives the
+   tab that made it. The honest gap that remains: `register()` still installs
+   and activates with no worker global scope, so nothing can `respondWith` and
+   `postMessage` is absent. Three pieces, in order: a worker global scope in the
+   renderer that loads the script through the broker (ADR 0058 D1/D2, the new
+   `swiftforge-workers` crate); `swiftforge-browser/src/*` to own a worker host
+   per origin; the review of the request in the broker, with the 5 s deadline
+   (D6).
    Test: `service_worker.rs::a_cached_response_answers_the_fetch_with_the_network_off`.
 2. **Storage eviction policy**, and the persistent-storage permission (the
    permission path is stream 07's and now works for a renderer page).

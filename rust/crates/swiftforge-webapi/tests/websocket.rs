@@ -149,6 +149,8 @@ fn a_blocked_handshake_does_not_block_the_page() {
         Duration::from_secs(5),
     );
     assert!(opened, "the socket opens when the handshake finally answers");
+    // Close it so the server thread, which waits for the frame, can end.
+    run(&ctx, &mut interp, "globalThis.__ws.close();");
     server.finish();
 }
 

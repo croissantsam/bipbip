@@ -171,6 +171,13 @@ pub struct LayoutBox {
     pub grid_row_gap: f32,
     /// For image elements: source URL.
     pub image_src: String,
+    /// `object-fit` of a replaced box: 0 fill, 1 contain, 2 cover, 3 none,
+    /// 4 scale-down. The size inside the content box is decided when the box
+    /// paints, because the picture's own size is only known after decoding.
+    pub object_fit: u8,
+    /// `object-position` on each axis, as a fraction of the free space or a px
+    /// offset from the box's start edge. Defaults to 50% 50%.
+    pub object_position: (Origin, Origin),
     /// For `<iframe>` elements: the `src` as written (empty when absent).
     pub frame_src: String,
     /// Position mode: 0=static,1=relative,2=absolute,3=fixed,4=sticky.
@@ -285,6 +292,8 @@ impl LayoutBox {
             grid_col_gap: 0.0,
             grid_row_gap: 0.0,
             image_src: String::new(),
+            object_fit: 0,
+            object_position: (Origin::Fraction(0.5), Origin::Fraction(0.5)),
             frame_src: String::new(),
             position: 0,
             z_index: None,

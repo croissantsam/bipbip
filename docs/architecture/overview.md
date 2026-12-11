@@ -1,11 +1,12 @@
 # Architecture overview
 
-SwiftForge is split into a Rust engine and a Swift/AppKit shell that communicate
-over a narrow C ABI. The shell contains no engine logic; the engine depends on
+SwiftForge is split into a Rust engine and a Swift shell that communicate over a
+narrow C ABI. The shell's chrome is SwiftUI; the page surface is an AppKit view
+that draws the engine's pixels (ADR 0060). The shell contains no engine logic; the engine depends on
 no UI state.
 
 ```text
-SwiftForge macOS App (Swift / AppKit)
+SwiftForge macOS App (SwiftUI chrome + AppKit page surface)
   └── EngineBridge (Engine, Page wrappers over the C ABI)
           │ C ABI (opaque handles, status codes)
           ▼

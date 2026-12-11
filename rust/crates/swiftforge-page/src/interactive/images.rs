@@ -115,6 +115,74 @@ pub(super) fn add_canvas_paints(
     }
 }
 
+/// Where an image's pixels go inside its content box, from `object-fit` and
+/// `object-position`.
+///
+/// `object-fit: fill` (the default) stretches the picture to the box, so it
+/// returns the box itself. The others keep the picture's own ratio:
+/// `contain` shrinks it to fit, `cover` grows it until the box is full, `none`
+/// keeps one source pixel per CSS pixel, and `scale-down` is `none` unless the
+/// picture is larger than the box. The offset comes from the free space around
+/// the picture, which is negative under `cover` — a percentage there still
+/// means "centre it", and a px offset still means "from the start edge".
+fn fitted_rect(b: &swiftforge_layout::LayoutBox, iw: u32, ih: u32) -> swiftforge_display::Rect {
+    let rect = swiftforge_display::Rect {
+        x: b.rect.x,
+        y: b.rect.y,
+        width: b.rect.width,
+        height: b.rect.height,
+    };
+    let (iw, ih) = (iw as f32, ih as f32);
+    if iw <= 0.0 || ih <= 0.0 || rect.width <= 0.0 || rect.height <= 0.0 {
+        return rect;
+    }
+    let fit = match b.object_fit {
+        0 => return rect,
+        1 => (rect.width / iw).min(rect.height / ih),
+        2 => (rect.width / iw).max(rect.height / ih),
+        3 => 1.0,
+        _ => (rect.width / iw).min(rect.height / ih).min(1.0),
+    };
+    if !fit.is_finite() || fit <= 0.0 {
+        return rect;
+    }
+    let width = iw * fit;
+    let height = ih * fit;
+    let free_x = rect.width - width;
+    let free_y = rect.height - height;
+    swiftforge_display::Rect {
+        x: rect.x + b.object_position.0.resolve(free_x),
+        y: rect.y + b.object_position.1.resolve(free_y),
+        width,
+        height,
+    }
+}
+
+/// The content box an image is clipped to, so `cover` and `none` cannot paint
+/// over the box's neighbours. Rounded corners keep their radius, reduced by the
+/// border so the clip follows the box's inner edge.
+fn image_clip(b: &swiftforge_layout::LayoutBox) -> Option<swiftforge_display::Clip> {
+    if b.object_fit == 0 {
+        return None;
+    }
+    let border = b
+        .border
+        .top
+        .max(b.border.right)
+        .max(b.border.bottom)
+        .max(b.border.left);
+    let radius = (b.border_radius - border).max(0.0);
+    Some(swiftforge_display::Clip {
+        rect: swiftforge_display::Rect {
+            x: b.rect.x,
+            y: b.rect.y,
+            width: b.rect.width,
+            height: b.rect.height,
+        },
+        radius,
+    })
+}
+
 pub(super) fn add_image_paints(
     root: &swiftforge_layout::LayoutBox,
     list: &mut swiftforge_display::DisplayList,
@@ -133,14 +201,9 @@ pub(super) fn add_image_paints(
                     keys.push(image_key(&b.image_src, *w, *h, px.len()));
                     list.items.push(swiftforge_display::DisplayItem {
                         node: b.node.0,
-                        clip: None,
+                        clip: image_clip(b),
                         paint: swiftforge_display::Paint::Image {
-                            rect: swiftforge_display::Rect {
-                                x: b.rect.x,
-                                y: b.rect.y,
-                                width: b.rect.width,
-                                height: b.rect.height,
-                            },
+                            rect: fitted_rect(b, *w, *h),
                             pixels: px.clone(),
                             img_width: *w,
                             img_height: *h,

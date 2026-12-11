@@ -339,6 +339,11 @@ pub struct WebState {
     pub(crate) fullscreen: RefCell<Option<(usize, NodeId)>>,
     /// The document's live workers, each with its own realm (`worker.rs`).
     pub(crate) workers: RefCell<Vec<crate::worker::WorkerBinding>>,
+    /// The service worker registrations this page may see, installed by the
+    /// process that owns them (a browser, or an embedder that stands in for
+    /// one). `None` refuses registration: nothing could answer for a scope
+    /// (ADR 0058, D5).
+    pub(crate) service_workers: RefCell<Option<Rc<dyn crate::service_worker::ServiceWorkerHost>>>,
 }
 
 /// Record the document's URL: the origin it belongs to, and the `location`

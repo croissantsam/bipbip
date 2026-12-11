@@ -39,15 +39,23 @@ impl Backend {
     /// load creates the local one, at the default viewport the engine has always
     /// used before a document set it. A page whose renderer failed never reaches
     /// here, because every load reports its `failure` first.
-    pub(crate) fn for_load(slot: &mut Option<Backend>) -> &mut Backend {
+    pub(crate) fn for_load<'a>(
+        slot: &'a mut Option<Backend>,
+        service_workers: &std::sync::Arc<swiftforge_browser::ServiceWorkerStore>,
+    ) -> &'a mut Backend {
         slot.get_or_insert_with(|| {
-            Backend::Local(Box::new(InteractivePage::new(
+            let page = InteractivePage::new(
                 "",
                 Viewport {
                     width: 1280.0,
                     height: 800.0,
                 },
-            )))
+            );
+            // A page in this process still asks a registry, and it is the
+            // engine's: the same store every tab of this browser shares
+            // (ADR 0058, D5).
+            swiftforge_page::service_worker::set_store(&page, service_workers.clone());
+            Backend::Local(Box::new(page))
         })
     }
 
@@ -570,6 +578,7 @@ impl Backend {
         url: &str,
         html: &str,
         prefers_dark: bool,
+        service_workers: &std::sync::Arc<swiftforge_browser::ServiceWorkerStore>,
     ) -> Result<(), String> {
         match self {
             Backend::Remote(page) => page.load(url, html.as_bytes()),
@@ -577,6 +586,9 @@ impl Backend {
                 let viewport = page.viewport();
                 let scale = page.device_scale();
                 let mut next = InteractivePage::new(html, viewport);
+                // The new document is a new page object, so the registry is
+                // installed again; it is the browser's store, not a copy.
+                swiftforge_page::service_worker::set_store(&next, service_workers.clone());
                 next.set_prefers_dark(prefers_dark);
                 // A new document keeps the display's pixel ratio: it is
                 // rasterized at the same resolution as the one it replaces.
@@ -615,5 +627,31 @@ impl Backend {
                 swiftforge_page::permissions::resolve_host_answer(page, request_id, granted, payload)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The in-process backend is this browser too: its page asks the engine's
+    /// store, so `navigator.serviceWorker.register` is not refused for lack of
+    /// a host (ADR 0058, D5).
+    #[test]
+    fn an_in_process_page_registers_into_the_engines_store() {
+        let store = swiftforge_browser::ServiceWorkerStore::new();
+        let mut slot = None;
+        let page = match Backend::for_load(&mut slot, &store) {
+            Backend::Local(page) => page,
+            Backend::Remote(_) => panic!("a page with no backend starts in this process"),
+        };
+        page.set_page_url("https://app.test/page.html".to_string());
+        page.run_script("navigator.serviceWorker.register('/sw.js');")
+            .expect("the registering script runs");
+        let origin = swiftforge_origin::Origin::from_page_url("https://app.test/page.html");
+        let registration = store
+            .registration(&origin)
+            .expect("the in-process page must register into the engine's store");
+        assert_eq!(registration.script_url, "https://app.test/sw.js");
     }
 }

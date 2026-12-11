@@ -26,7 +26,7 @@ pub use codec::{decode_frame, encode_frame, FrameReader, FrameWriter, IpcError, 
 pub use message::{
     ConsoleLevel, Credentials, Direction, FrameBox, InputEvent, LinkInfo, Message, NavMethod,
     QueryKind, QueryValue,
-    Rect, RequestId, ResourceKind, TextRun,
+    Rect, RequestId, ResourceKind, TextRun, WorkerRegistration,
 };
 pub use pipe::{PipeTransport, WriteEnd};
 pub use transport::{pair, Loopback, Transport};

@@ -861,6 +861,12 @@ pub(crate) fn resolve_font(style: &swiftforge_css::ComputedStyle) -> swiftforge_
     let mut font = swiftforge_text::FontSpec::default();
     if let Some(family) = style.get("font-family").and_then(value_text) {
         font.family = swiftforge_text::parse_font_family(&family);
+        // A family a `@font-face` loaded is known to the platform text system
+        // under the file's PostScript name. Carry that name in the run so the
+        // shell draws the face layout measured, not a namesake it falls back to.
+        if let Some(face) = swiftforge_text::registered_face(&font.family) {
+            font.family = face;
+        }
     }
     if let Some(weight) = style.get("font-weight").and_then(value_text) {
         font.weight = swiftforge_text::parse_font_weight(&weight);
@@ -932,6 +938,8 @@ pub(crate) fn make_text_box(
         grid_col_gap: 0.0,
         grid_row_gap: 0.0,
         image_src: String::new(),
+        object_fit: 0,
+        object_position: (crate::Origin::Fraction(0.5), crate::Origin::Fraction(0.5)),
         frame_src: String::new(),
         position: 0,
         z_index: None,

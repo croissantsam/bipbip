@@ -49,7 +49,7 @@ the one for the layer you touch, then keep it true.
 
 ## Decisions (ADRs)
 
-`docs/decisions/`, files `0001` to `0059`, numbered, oldest first. An accepted
+`docs/decisions/`, files `0001` to `0060`, numbered, oldest first. An accepted
 ADR is history: to change a decision, add a new ADR and a "Superseded by" line.
 `0010` (process isolation and origin model) is the longest; read its phase table
 first.

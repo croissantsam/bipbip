@@ -1,8 +1,10 @@
 # Plan — Parité fonctionnelle avec Chrome (priorisé, tests d'abord)
 
 Date : 2026-12-09. Statut : **étapes 1 et 2 faites** (2026-12-09, 2026-12-11) ;
-**étape 5 partielle** (WebSocket et Worker dédié) et **étape 12 partielle**
-(plein écran) depuis le 2026-12-11 ; les autres étapes ne sont pas commencées.
+**étape 3 partielle** (`object-fit`/`object-position` faits le 2026-12-11 ; la
+fusion des marges était déjà faite et testée) ; **étape 5 partielle**
+(WebSocket et Worker dédié) et **étape 12 partielle** (plein écran) depuis le
+2026-12-11 ; les autres étapes ne sont pas commencées.
 
 Objectif : **parité complète avec Chrome** sur trois axes mesurables —
 couverture, vitesse, sûreté. Toute capacité que Chrome possède et que SwiftForge
@@ -222,6 +224,34 @@ Tests de preuve :
 Critère de fin : tous verts ; `css.md` « Not supported » perd cinq entrées ;
 `layout.md` perd `float` et « Margin collapsing ».
 
+**Fait le 2026-12-11 (partiel).** `object-fit` (`fill`, `contain`, `cover`,
+`none`, `scale-down`) et `object-position` (mots-clés, pourcentages, px/em)
+s'appliquent à `<img>` et au `<svg>` inline : la photo garde son rapport dans la
+boîte, la position se règle sur l'espace libre, et `cover` est découpé à la boîte
+de contenu. Tests :
+`swiftforge-page/tests/object_fit.rs::a_contain_image_keeps_its_ratio_inside_the_box`,
+`object_position_right_shows_the_right_edge_of_a_covered_image`. Le rect ajusté
+est calculé à la peinture (`fitted_rect` dans
+`swiftforge-page/src/interactive/images.rs`) et le rasteriseur échantillonne
+depuis l'origine réelle du rect, y compris négative
+(`swiftforge-render/src/software/fill.rs`).
+
+**Polices web (2026-12-11).** Un `@font-face` dont le `src` est un `data:` URL
+est décodé et enregistré auprès de CoreText avant la cascade
+(`swiftforge-page/src/interactive/fonts.rs`, `swiftforge-text/src/webfonts.rs`) :
+la famille déclarée est celle que le layout mesure et que la coquille peint.
+Tests : `swiftforge-text/tests/webfonts.rs::a_registered_face_is_used_for_its_family`,
+`swiftforge-page/tests/webfonts.rs::a_face_from_a_data_url_is_used_for_its_family`.
+Un parseur de déclarations coupait le `;` de `;base64` : corrigé
+(`swiftforge-css/tests/font_faces.rs::a_data_url_source_keeps_the_semicolon_inside_the_url`).
+Un `src` `http(s)` n'est pas encore récupéré.
+
+**Reste ouvert dans cette étape** : rayons par coin et elliptiques, `filter` et
+`backdrop-filter`, `::placeholder`/`::marker`/`::selection` peints,
+polices web par `http(s)`, transitions, `float`. La fusion des marges, nommée par
+l'étape, était déjà en place et testée
+(`swiftforge-layout/tests/margin_collapsing.rs`).
+
 ## Étape 4 — Réseau : HTTP/2, parallélisme, cache disque
 
 Pourquoi : le chargement est séquentiel et en HTTP/1.1. Une page avec vingt
@@ -321,17 +351,27 @@ et la composition GPU.
   socket dépose les messages qu'un pompage de la boucle de la page livre.
   Tests : `swiftforge-webapi/tests/websocket.rs::a_sent_message_comes_back_through_the_socket`
   (serveur d'écho local), `a_url_that_is_not_a_socket_throws_a_syntax_error`.
-  Limites : texte seulement, connexion synchrone dans le constructeur, pas de
-  reconnexion ni de proxy.
-- **Worker dédié** : `new Worker`, `postMessage` dans les deux sens, `onmessage`,
-  `terminate`, un clone structuré entre les deux realms et une erreur de script
-  livrée comme événement `error`. Tests : `swiftforge-webapi/tests/worker.rs::a_worker_posts_a_message_back_to_the_page`,
+  La connexion et le handshake se font sur un fil propre à la socket : le
+  constructeur rend la main tout de suite, même si le serveur se tait
+  (`a_blocked_handshake_does_not_block_the_page`). Limites : texte seulement,
+  pas de reconnexion ni de proxy.
+- **Worker dédié sur son propre fil** : `new Worker`, `postMessage` dans les deux
+  sens, `onmessage`, `terminate`, des messages en données simples entre les deux
+  realms et une erreur de script livrée comme événement `error`. Tests :
+  `swiftforge-webapi/tests/worker.rs::a_worker_posts_a_message_back_to_the_page`,
   `the_worker_runs_in_a_scope_of_its_own`, `a_worker_that_throws_reaches_the_page_as_an_error`,
-  `a_worker_script_from_another_origin_is_refused`.
-  Limite majeure, écrite : le realm partage le fil de la page. Un worker qui
-  attend un message ne coûte rien ; un worker qui boucle bloque la page. Ni
-  `importScripts`, ni worker module ou partagé, ni minuteur dans le worker, ni
-  transfert de `SharedArrayBuffer`.
+  `a_worker_script_from_another_origin_is_refused`. Un worker qui boucle ne
+  bloque plus la page : `a_looping_worker_does_not_block_the_page` (la page lance
+  son minuteur pendant que le worker tourne, puis continue). Le script est
+  téléchargé sur le fil du worker, donc un serveur lent ne retient plus le
+  constructeur (`a_slow_worker_script_does_not_block_the_constructor`) ;
+  `importScripts` exécute un script importé dans le même realm
+  (`a_worker_can_import_another_script`) et `setTimeout`/`setInterval`
+  fonctionnent sur l'horloge du worker (`a_timer_inside_a_worker_fires`).
+  Limites : le script et ses imports passent par le transport du moteur, pas par
+  le fetcher injecté par la page ; ni worker module ou partagé, ni worklet, ni
+  transfert de `SharedArrayBuffer`, ni `fetch` dans le worker, ni processus
+  séparé (une faute native emporte la page).
 - `IndexedDB` était déjà fait (étape 5, item 3) : rien n'a changé.
 
 ## Étape 6 — Performance : bytecode, puis composition GPU

@@ -1,10 +1,11 @@
 //! `navigator.serviceWorker`: registrations, their scope, and what controls the
 //! document.
 //!
-//! The registry is [`swiftforge_origin::service_worker::ServiceWorkerRegistry`]:
-//! one worker per origin, the scope check at a path boundary, and the state
-//! machine all live there. This module only builds the objects a page holds, so
-//! a page can never register a worker for another origin by writing a URL.
+//! The registry is not this module's (ADR 0058, D5): the process that hosts the
+//! page owns it. This module is the page's proxy over the host installed for it
+//! — a browser passes the store it owns, a renderer a host that asks the browser
+//! over its pipe — so a registration outlives the document that made it. A page
+//! with no host is refused, because nothing could answer for the scope.
 //!
 //! Two limits are real and are not hidden:
 //!
@@ -15,52 +16,30 @@
 //!   than a no-op.
 //! - `controller` is computed when it is read (the document URL is not known
 //!   when the globals are installed), so two reads build two wrapper objects.
-//!   The state behind them is the registry's, one per origin.
+//!   The state behind them is the host's, one per origin.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use swiftforge_js::{Function, Interpreter, Value};
-use swiftforge_origin::service_worker::{
-    RegisterError, ServiceWorkerRegistry, WorkerState,
-};
 use swiftforge_origin::Origin;
 
 use crate::context::{resolve_against, WebState};
 
-thread_local! {
-    /// The registrations of this process, keyed by origin inside the registry.
-    static REGISTRY: RefCell<Option<ServiceWorkerRegistry>> = RefCell::new(None);
-}
+mod host;
+pub use host::{
+    clear_host, set_host, ServiceWorkerHost, ServiceWorkerStore, WorkerRecord,
+};
+use host::{installed, page_message};
 
-fn with_registry<R>(f: impl FnOnce(&mut ServiceWorkerRegistry) -> R) -> R {
-    REGISTRY.with(|slot| {
-        let missing = slot.borrow().is_none();
-        if missing {
-            *slot.borrow_mut() = Some(ServiceWorkerRegistry::new());
-        }
-        let mut guard = slot.borrow_mut();
-        f(guard.as_mut().expect("the registry was just created"))
-    })
-}
+/// What a page reads when nothing owns its registrations.
+const NO_HOST: &str =
+    "SecurityError: this page has no service worker host, so no registration can be answered";
 
 fn require_origin(state: &Rc<WebState>) -> Result<Origin, String> {
     match state.document_origin.borrow().clone() {
         Some(origin) if !origin.is_opaque() => Ok(origin),
         Some(_) => Err("SecurityError: an opaque origin cannot register a worker".to_string()),
         None => Err("SecurityError: no document origin".to_string()),
-    }
-}
-
-/// What a refused registration reads as in script: a cross-origin script or
-/// scope is the spec's `SecurityError`, a scope outside the script's directory
-/// its `TypeError`.
-fn message(error: &RegisterError) -> String {
-    match error {
-        RegisterError::OpaqueOrigin
-        | RegisterError::ScriptNotSameOrigin { .. }
-        | RegisterError::ScopeNotSameOrigin { .. } => format!("SecurityError: {error}"),
-        RegisterError::ScopeOutsideScriptDirectory { .. } => format!("TypeError: {error}"),
     }
 }
 
@@ -121,29 +100,38 @@ fn make_registration(
     registration.as_object().borrow_mut().set(
         "unregister",
         Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, _a| {
+            let Some(host) = installed(&st) else {
+                return reject(it, NO_HOST.to_string());
+            };
             let origin = match require_origin(&st) {
                 Ok(origin) => origin,
                 Err(why) => return reject(it, why),
             };
-            let removed = with_registry(|registry| registry.unregister(&origin));
-            resolve(it, Value::Bool(removed))
+            // A host that cannot answer is not a removal that failed: the page
+            // must see the failure, not `false`.
+            match host.unregister(&origin) {
+                Ok(removed) => resolve(it, Value::Bool(removed)),
+                Err(why) => reject(it, why),
+            }
         })))),
     );
     registration
 }
 
 /// The registration this origin already has, for `getRegistration()`.
-fn existing_registration(state: &Rc<WebState>) -> Option<(String, String, bool)> {
-    let origin = require_origin(state).ok()?;
-    with_registry(|registry| {
-        registry.registration(&origin).map(|registration| {
-            (
-                registration.script_url.clone(),
-                registration.scope.clone(),
-                registration.state() == WorkerState::Activated,
-            )
-        })
-    })
+///
+/// An `Err` is the host's failure, not an empty registry: the page rejects
+/// instead of being told it has no registration.
+fn existing_registration(state: &Rc<WebState>) -> Result<Option<(String, String, bool)>, String> {
+    let origin = require_origin(state)?;
+    let Some(host) = installed(state) else {
+        return Err(NO_HOST.to_string());
+    };
+    let registration = host.registration(&origin)?;
+    Ok(registration.map(|record| {
+        let active = record.activated();
+        (record.script_url, record.scope, active)
+    }))
 }
 
 /// Install `navigator.serviceWorker` on `navigator`.
@@ -175,29 +163,37 @@ pub fn install(interp: &mut Interpreter, state: &Rc<WebState>, navigator: &Value
                 Ok(origin) => origin,
                 Err(why) => return reject(it, why),
             };
-            let registered = with_registry(|registry| {
-                registry
-                    .register(&origin, &script, scope.as_deref())
-                    .map(|registration| (registration.script_url.clone(), registration.scope.clone()))
-            });
+            // The registry is the host's, so the answer here is the one a
+            // browser gave; this module never decides a scope itself.
+            let Some(host) = installed(&st) else {
+                return reject(it, NO_HOST.to_string());
+            };
+            let registered = host.register(&origin, &script, scope.as_deref());
             let (script_url, scope_url) = match registered {
-                Ok(pair) => pair,
-                Err(error) => return reject(it, message(&error)),
+                Ok(record) => (record.script_url, record.scope),
+                Err(why) => return reject(it, why),
             };
             let registration = make_registration(&st, &script_url, &scope_url, false);
             // The install has nothing to run, so it completes as the next
-            // task: this is a real state change in the registry, not a flag
-            // that says a worker exists.
+            // task: this is a real state change in the host, not a flag that
+            // says a worker exists.
             let target = registration.clone();
             let script_for_task = script_url.clone();
             let scope_for_task = scope_url.clone();
             let registered_origin = origin.clone();
+            let host_for_task = host.clone();
+            let state_for_task = st.clone();
             let ready = ready_for_register.clone();
             let task = Value::Function(Rc::new(Function::Native(Box::new(
                 move |it, _t, _a| {
-                    with_registry(|registry| {
-                        registry.advance(&registered_origin, WorkerState::Activated)
-                    });
+                    // A host that cannot activate leaves the registration where
+                    // it was and says so; calling it active would be a lie.
+                    if let Err(why) = host_for_task.activate(&registered_origin) {
+                        state_for_task.console.borrow_mut().push(format!(
+                            "ServiceWorker: the registration was not activated ({why})"
+                        ));
+                        return Ok(Value::Undefined);
+                    }
                     let worker = worker_object(&script_for_task, &scope_for_task);
                     {
                         let mut b = target.as_object().borrow_mut();
@@ -221,10 +217,11 @@ pub fn install(interp: &mut Interpreter, state: &Rc<WebState>, navigator: &Value
         "getRegistration",
         Value::Function(Rc::new(Function::Native(Box::new(move |it, _t, _a| {
             match existing_registration(&st) {
-                Some((script, scope, active)) => {
+                Ok(Some((script, scope, active))) => {
                     resolve(it, make_registration(&st, &script, &scope, active))
                 }
-                None => resolve(it, Value::Undefined),
+                Ok(None) => resolve(it, Value::Undefined),
+                Err(why) => reject(it, why),
             }
         })))),
     );
@@ -237,15 +234,21 @@ pub fn install(interp: &mut Interpreter, state: &Rc<WebState>, navigator: &Value
         let Ok(origin) = require_origin(&st) else {
             return Ok(Value::Null);
         };
+        let Some(host) = installed(&st) else {
+            return Ok(Value::Null);
+        };
         let page = st.page_url.borrow().clone();
-        let controls = with_registry(|registry| {
-            registry
-                .controller_for(&origin, &page)
-                .map(|registration| (registration.script_url.clone(), registration.scope.clone()))
-        });
-        Ok(match controls {
-            Some((script, scope)) => worker_object(&script, &scope),
-            None => Value::Null,
+        Ok(match host.controller_for(&origin, &page) {
+            Ok(Some(record)) => worker_object(&record.script_url, &record.scope),
+            Ok(None) => Value::Null,
+            // The property cannot throw, so the failure goes to the console: a
+            // browser that never answered must not read as `no controller`.
+            Err(why) => {
+                st.console.borrow_mut().push(format!(
+                    "ServiceWorker: the controller could not be read ({why})"
+                ));
+                Value::Null
+            }
         })
     }))));
     service_worker

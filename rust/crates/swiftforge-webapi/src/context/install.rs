@@ -127,6 +127,7 @@ impl WebContext {
             sockets: RefCell::new(Vec::new()),
             fullscreen: RefCell::new(None),
             workers: RefCell::new(Vec::new()),
+            service_workers: RefCell::new(None),
         });
         // A new page starts with nothing focused: focus is per thread, so a
         // previous page's element must not answer `document.activeElement`.

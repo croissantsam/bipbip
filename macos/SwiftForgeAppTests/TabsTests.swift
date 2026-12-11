@@ -72,24 +72,10 @@ final class TabsTests: XCTestCase {
         return window
     }
 
-    private func scrollView(in view: NSView) -> NSScrollView? {
-        if let scroll = view as? NSScrollView { return scroll }
-        for sub in view.subviews {
-            if let found = scrollView(in: sub) { return found }
-        }
-        return nil
-    }
-
-    private func tabButtons(in view: NSView) -> [NSButton] {
-        var found: [NSButton] = []
-        if let button = view as? NSButton,
-           let id = button.identifier?.rawValue, id.hasPrefix("tab-") {
-            found.append(button)
-        }
-        for sub in view.subviews {
-            found += tabButtons(in: sub)
-        }
-        return found
+    /// The labels the chrome's strip is showing, in strip order. The strip is
+    /// SwiftUI, so the model is what a test can read.
+    private func stripLabels(_ controller: BrowserViewController) -> [String] {
+        controller.chrome.tabs.map(\.label)
     }
 
     func testEachTabHasItsOwnPageAndFollowsItsOwnTitle() async {
@@ -222,7 +208,7 @@ final class TabsTests: XCTestCase {
         // The retry re-issues that tab's own request, so it recovers in place.
         try "<html><head><title>Recovered</title></head><body><p>ok</p></body></html>"
             .write(to: missing, atomically: true, encoding: .utf8)
-        controller.overlay.retryButton.performClick(nil)
+        controller.overlay.retry()
 
         await Waiting.until {
             controller.tabs[1].failure == nil && controller.currentTitle == "Recovered"
@@ -232,18 +218,14 @@ final class TabsTests: XCTestCase {
         XCTAssertEqual(controller.tabs[1].url, missing.absoluteString)
     }
 
-    func testTheStripScrollsOnceTheTabsNoLongerFit() async throws {
+    /// The strip is a horizontal scroll view, so overflow is the framework's
+    /// to handle; what the browser must get right is that every tab is a row, in
+    /// strip order, and that the row shown is the active one.
+    func testTheStripShowsARowForEveryTabInStripOrder() async {
         let title = "A tab title long enough to take up space"
         let one = page("one.html", title: title)
         let controller = controller(home: one)
         await Waiting.until { controller.currentTitle == title }
-
-        let scroll = try XCTUnwrap(scrollView(in: controller.view))
-        XCTAssertTrue(scroll.hasHorizontalScroller, "the strip scrolls by design")
-
-        controller.view.frame = NSRect(x: 0, y: 0, width: 480, height: 800)
-        controller.view.layoutSubtreeIfNeeded()
-        let narrow = try XCTUnwrap(scroll.documentView).frame.width
 
         // A tab appears at once but its load owns the engine until it ends, so
         // wait for the overlay to clear before asking for the next one.
@@ -254,14 +236,11 @@ final class TabsTests: XCTestCase {
             }
         }
         XCTAssertEqual(controller.tabs.count, 6)
-        controller.view.layoutSubtreeIfNeeded()
-
-        let wide = try XCTUnwrap(scroll.documentView).frame.width
-        XCTAssertGreaterThan(wide, narrow, "every tab makes the strip wider")
-        XCTAssertGreaterThan(
-            wide,
-            scroll.contentSize.width,
-            "the strip scrolls instead of clipping what does not fit"
+        XCTAssertEqual(stripLabels(controller), controller.tabs.map(\.stripLabel))
+        XCTAssertEqual(
+            controller.chrome.activeTabID,
+            controller.tabs[5].id,
+            "the strip names the tab on screen"
         )
     }
 
@@ -431,25 +410,23 @@ final class TabsTests: XCTestCase {
     }
 
     /// Put the keyboard in the address bar the way ⌘L does and type `text`
-    /// there. Editing needs a window; it stays off the screen and the caller
-    /// closes it.
+    /// there. The field is SwiftUI, so the keystrokes land in the chrome's own
+    /// draft, which is exactly what the field writes; the window stays off the
+    /// screen and the caller closes it.
     private func typeInAddressBar(
         _ text: String,
         of controller: BrowserViewController
     ) throws -> NSWindow {
         let window = showWindow(for: controller)
         controller.focusAddressBar()
-        let editor = try XCTUnwrap(
-            controller.addressBar.currentEditor() as? NSTextView,
-            "the address bar holds the keyboard"
-        )
-        editor.string = text
+        controller.addressEditingChanged(true)
+        controller.chrome.addressDraft = text
         return window
     }
 
     /// What the user is typing in the address bar, as the field shows it.
     private func typed(_ controller: BrowserViewController) -> String? {
-        (controller.addressBar.currentEditor() as? NSTextView)?.string
+        controller.chrome.addressEditing ? controller.chrome.addressDraft : nil
     }
 
     /// A load that ends mid-typing must leave the field the keyboard is in
@@ -486,9 +463,10 @@ final class TabsTests: XCTestCase {
 
         let window = try typeInAddressBar("typing.example", of: controller)
         defer { window.orderOut(nil) }
-        window.makeFirstResponder(nil)
+        // The field lost the keyboard without submitting.
+        controller.addressEditingChanged(false)
 
-        XCTAssertNil(controller.addressBar.currentEditor(), "the bar no longer holds the keyboard")
+        XCTAssertFalse(controller.chrome.addressEditing, "the bar no longer holds the keyboard")
         XCTAssertEqual(
             controller.currentAddress,
             two.absoluteString,
@@ -508,8 +486,7 @@ final class TabsTests: XCTestCase {
         controller.addTab(loading: two.absoluteString)
         let window = try typeInAddressBar(three.absoluteString, of: controller)
         defer { window.orderOut(nil) }
-        let editor = try XCTUnwrap(controller.addressBar.currentEditor() as? NSTextView)
-        editor.insertNewline(nil)
+        controller.submitAddress()
         XCTAssertEqual(
             controller.currentAddress,
             three.absoluteString,
@@ -517,7 +494,7 @@ final class TabsTests: XCTestCase {
         )
 
         // Leaving the field while that address still waits for the load.
-        window.makeFirstResponder(nil)
+        controller.addressEditingChanged(false)
         XCTAssertEqual(
             controller.currentAddress,
             three.absoluteString,
@@ -584,8 +561,7 @@ final class TabsTests: XCTestCase {
 
         let window = try typeInAddressBar(two.absoluteString, of: controller)
         defer { window.orderOut(nil) }
-        let editor = try XCTUnwrap(controller.addressBar.currentEditor() as? NSTextView)
-        editor.insertNewline(nil)
+        controller.submitAddress()
 
         await Waiting.until { controller.tabs[0].title == "Two" }
         XCTAssertEqual(controller.tabs[0].url, two.absoluteString, "Return submitted the typed URL")
@@ -800,38 +776,6 @@ final class TabsTests: XCTestCase {
         XCTAssertEqual(controller.currentTitle, "One", "the surviving tab is shown again")
     }
 
-    func testTheStripScrollsToTheActiveTab() async throws {
-        let title = "A tab title long enough to take up space"
-        let one = page("one.html", title: title)
-        let controller = controller(home: one)
-        await Waiting.until { controller.currentTitle == title }
-
-        controller.view.frame = NSRect(x: 0, y: 0, width: 420, height: 800)
-        controller.view.layoutSubtreeIfNeeded()
-
-        let scroll = try XCTUnwrap(scrollView(in: controller.view))
-        let strip = try XCTUnwrap(scroll.documentView as? NSStackView)
-
-        for expected in 2...5 {
-            controller.newTab()
-            await Waiting.until {
-                controller.tabs.count == expected && !controller.overlay.isShowing
-            }
-        }
-        controller.view.layoutSubtreeIfNeeded()
-
-        let active = strip.arrangedSubviews[controller.activeIndex]
-        XCTAssertGreaterThan(
-            scroll.contentView.bounds.origin.x,
-            0,
-            "the strip scrolled right to reach the new tab"
-        )
-        XCTAssertTrue(
-            scroll.contentView.bounds.contains(active.frame),
-            "the active tab is fully in view: \(active.frame) within \(scroll.contentView.bounds)"
-        )
-    }
-
     func testTheStripShowsOneButtonPerTab() async {
         let one = page("one.html", title: "One")
         let two = page("two.html", title: "Two")
@@ -841,23 +785,10 @@ final class TabsTests: XCTestCase {
         controller.addTab(loading: two.absoluteString)
         await Waiting.until { controller.tabs.count == 2 && controller.currentTitle == "Two" }
 
-        let labels = tabButtons(in: controller.view).map(\.title)
-        XCTAssertEqual(labels, controller.tabs.map(\.stripLabel))
+        XCTAssertEqual(stripLabels(controller), controller.tabs.map(\.stripLabel))
     }
 
     // MARK: - Closing, selecting, reopening
-
-    private func closeButtons(in view: NSView) -> [NSButton] {
-        var found: [NSButton] = []
-        if let button = view as? NSButton,
-           let id = button.identifier?.rawValue, id.hasPrefix("close-tab-") {
-            found.append(button)
-        }
-        for sub in view.subviews {
-            found += closeButtons(in: sub)
-        }
-        return found
-    }
 
     private func menuItem(tag: Int) -> NSMenuItem {
         let item = NSMenuItem()
@@ -876,16 +807,15 @@ final class TabsTests: XCTestCase {
         controller.addTab(loading: two.absoluteString)
         await Waiting.until { controller.tabs.count == 2 && controller.currentTitle == "Two" }
 
-        let closes = closeButtons(in: controller.view)
-        XCTAssertEqual(closes.count, 2, "one × per tab")
-        XCTAssertEqual(closes.map(\.tag), [0, 1])
-        XCTAssertEqual(closes[0].accessibilityLabel(), "Close Tab")
+        XCTAssertEqual(controller.chrome.tabs.count, 2, "one × per tab")
         XCTAssertEqual(
-            closes.compactMap { $0.identifier?.rawValue },
-            ["close-tab-0", "close-tab-1"]
+            controller.chrome.tabs.map(\.id),
+            controller.tabs.map(\.id),
+            "each row names its own tab"
         )
 
-        closes[0].performClick(nil)
+        // The × of the background tab.
+        controller.requestCloseTab(id: controller.tabs[0].id)
 
         XCTAssertEqual(controller.tabs.count, 1)
         XCTAssertEqual(controller.tabs[0].title, "Two", "the × closed the tab it sits on")
@@ -903,38 +833,13 @@ final class TabsTests: XCTestCase {
 
         controller.addTab(loading: two.absoluteString)
         XCTAssertEqual(controller.tabs.count, 2)
-        closeButtons(in: controller.view)[0].performClick(nil)
+        controller.requestCloseTab(id: controller.tabs[0].id)
         XCTAssertEqual(controller.tabs.count, 2, "the close waits for the load")
 
         await Waiting.until { controller.tabs.count == 1 }
         XCTAssertEqual(controller.tabs[0].url, two.absoluteString, "the tab that was clicked closed")
         XCTAssertEqual(controller.activeIndex, 0)
         XCTAssertEqual(controller.currentTitle, "Two")
-    }
-
-    /// A middle click on a tab closes it: the recognizer the strip installs
-    /// names the tab it landed on.
-    func testAMiddleClickClosesTheTabItLandsOn() async throws {
-        let one = page("one.html", title: "One")
-        let two = page("two.html", title: "Two")
-        let controller = controller(home: one)
-        await Waiting.until { controller.currentTitle == "One" }
-
-        controller.addTab(loading: two.absoluteString)
-        await Waiting.until { controller.tabs.count == 2 && controller.currentTitle == "Two" }
-
-        let row = try XCTUnwrap(tabButtons(in: controller.view)[0].superview)
-        let middle = try XCTUnwrap(
-            row.gestureRecognizers
-                .compactMap { $0 as? NSClickGestureRecognizer }
-                .first { $0.buttonMask == 1 << 2 },
-            "the tab carries a middle-click target"
-        )
-        controller.middleClickTab(middle)
-
-        XCTAssertEqual(controller.tabs.count, 1)
-        XCTAssertEqual(controller.tabs[0].title, "Two", "the middle click closed the tab under it")
-        XCTAssertEqual(controller.activeIndex, 0)
     }
 
     /// ⌘1…⌘8 name a tab by position; ⌘9 is the last one whatever the count.

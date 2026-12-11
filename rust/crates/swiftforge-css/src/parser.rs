@@ -491,6 +491,9 @@ pub fn parse_inline_style(text: &str) -> Vec<Declaration> {
 fn parse_declarations(tokens: &[CssToken]) -> Vec<Declaration> {
     let mut decls = Vec::new();
     let mut current: Vec<CssToken> = Vec::new();
+    /// A `;` separates declarations only outside parentheses: a `url(data:…;base64,…)`
+    /// carries one, and cutting there leaves a source the engine cannot load.
+    let mut depth = 0u32;
     let flush = |current: &mut Vec<CssToken>, decls: &mut Vec<Declaration>| {
         if let Some(d) = parse_one_declaration(current) {
             decls.push(d);
@@ -498,10 +501,17 @@ fn parse_declarations(tokens: &[CssToken]) -> Vec<Declaration> {
         current.clear();
     };
     for t in tokens {
-        if *t == CssToken::Delim(';') {
-            flush(&mut current, &mut decls);
-        } else {
-            current.push(t.clone());
+        match t {
+            CssToken::Delim(';') if depth == 0 => flush(&mut current, &mut decls),
+            CssToken::Delim('(') => {
+                depth += 1;
+                current.push(t.clone());
+            }
+            CssToken::Delim(')') => {
+                depth = depth.saturating_sub(1);
+                current.push(t.clone());
+            }
+            _ => current.push(t.clone()),
         }
     }
     flush(&mut current, &mut decls);
