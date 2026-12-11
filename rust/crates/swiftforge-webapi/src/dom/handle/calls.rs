@@ -319,20 +319,20 @@ fn set_selection_range(c: Call<'_>) -> swiftforge_js::Result<Value> {
     let Call {
         d, doc_key, node, args, ..
     } = c;
-    if !crate::editing::is_text_control(&d, node) {
+    if !swiftforge_editing::is_text_control(&d, node) {
         return missing_method("setSelectionRange");
     }
     let offset = |value: Option<&Value>| match value {
         Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 => *n as usize,
         _ => 0,
     };
-    let text = crate::editing::control_value(&d, node);
-    let len = crate::editing::utf16_len(&text);
+    let text = swiftforge_editing::control_value(&d, node);
+    let len = swiftforge_editing::utf16_len(&text);
     let direction = args
         .get(2)
         .map(|v| v.to_string())
         .unwrap_or_else(|| "none".to_string());
-    crate::editing::set_control_selection(
+    swiftforge_editing::set_control_selection(
         doc_key,
         node,
         offset(args.first()),

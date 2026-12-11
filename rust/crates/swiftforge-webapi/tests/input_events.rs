@@ -43,7 +43,7 @@ fn edit(ctx: &WebContext, interp: &mut Interpreter<'static>, key: &str) -> Strin
         EventLoop::dispatch_with(interp, ctx, node, event, fields);
     };
     assert!(
-        swiftforge_webapi::editing::apply_key(&ctx.state.dom, 0, node, key, &mut dispatch),
+        swiftforge_editing::apply_key(&ctx.state.dom, 0, node, key, &mut dispatch),
         "the field must take {key}"
     );
     let prog = swiftforge_js::parse("window.log").unwrap();

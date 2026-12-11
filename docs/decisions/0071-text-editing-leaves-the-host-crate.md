@@ -2,8 +2,10 @@
 
 Status: accepted (2026-12-11). Implemented: the map row, this queue, and move 1
 (2026-12-11) — `swiftforge-editing` exists at 1 036 lines and the host crate
-measured 29 996 lines after the move (`src/` 17 860 + `tests/` 12 136). Moves 2
-to 7 are not started. Each move is its own change with its own tests.
+measured 29 996 lines after the move (`src/` 17 860 + `tests/` 12 136); the
+figure keeps moving while other work lands in that crate. The host keeps no
+re-export of the old name: every caller names the new crate. Moves 2 to 7 are
+not started. Each move is its own change with its own tests.
 
 ## Context
 
@@ -105,18 +107,23 @@ pub fn compose(dom: &SharedDom, doc_key: usize, node: NodeId, text: &str, commit
 
 The crate depends on `swiftforge-dom` and nothing else. The per-thread selection
 caches stay inside it: they are keyed by document and node and are this
-family's state, not the host's. `swiftforge-webapi` re-exports the module
-(`pub use swiftforge_editing as editing;`) in the move, so the three binding
-files that call it (`dom/handle/get.rs`, `calls.rs`, `set.rs`) and the page
-crate do not change in the same change; the re-export is removed once its
-callers name the new crate.
+family's state, not the host's.
+
+**No re-export.** The host does not re-export the family under its old name.
+A page of code that reads `swiftforge_webapi::editing::apply_key` would claim
+the family still lives in the host, which is the thing this ADR moves. Its six
+callers in the host (`dom/handle/{call,calls,get,set}.rs`, `forms.rs`,
+`selection_host.rs`), the three tests and the two files in `swiftforge-page`
+name `swiftforge_editing` directly; the one place where the short name reads
+better (`page/src/interactive/editing.rs`, which calls it a dozen times) adds
+`use swiftforge_editing as editing;`. `swiftforge-page` takes its own one-way
+dependency on the crate rather than borrowing it through the host.
 
 ## Consequences
 
-- Move 1 kept every test name: `tests/contenteditable.rs` (6),
+- Move 1 kept every test name: `tests/contenteditable.rs` (9),
   `tests/input_events.rs` (2) and `tests/text_control_selection.rs` (2) drive
-  `swiftforge_webapi::editing`, which is now the re-export, and none of their
-  bodies changed. The three `pub(super)` helpers of the family became
+  `swiftforge_editing` now, and none of their bodies changed. The three `pub(super)` helpers of the family became
   `pub(crate)`, because the module is now a crate root and `super` has no
   meaning there; that is a visibility keyword, not a behaviour change.
 - The new crate depends on `swiftforge-dom` alone. It declares no `Host` trait,

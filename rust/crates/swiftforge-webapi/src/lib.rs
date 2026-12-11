@@ -20,11 +20,6 @@ mod messaging;
 mod notifications;
 mod picture_in_picture;
 mod observers;
-/// The edit model: a text control's own selection, a `contenteditable` caret,
-/// an IME composition, and the `beforeinput` → mutation → `input` order. The
-/// family lives in its own crate (ADR 0071); the name stays here because the
-/// bindings call it.
-pub use swiftforge_editing as editing;
 pub mod permissions;
 mod selection_host;
 pub mod service_worker;

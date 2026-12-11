@@ -48,8 +48,8 @@ impl swiftforge_selection::Host for WebState {
         let node = crate::dom::focus::focused_in(doc_key)?;
         let dom = self.document(doc_key);
         let d = dom.borrow();
-        let root = crate::editing::editable_root(&d, node)?;
-        let (anchor, focus) = crate::editing::selection_in(&d, doc_key, root)?;
+        let root = swiftforge_editing::editable_root(&d, node)?;
+        let (anchor, focus) = swiftforge_editing::selection_in(&d, doc_key, root)?;
         Some((anchor.text, anchor.offset, focus.text, focus.offset))
     }
 }

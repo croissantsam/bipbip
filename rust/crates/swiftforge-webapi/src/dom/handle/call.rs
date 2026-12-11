@@ -34,7 +34,7 @@ impl DOMHandle {
                     );
                 }
             };
-            let done = crate::editing::exec_command(
+            let done = swiftforge_editing::exec_command(
                 dom, doc_key, target, &command, &value, &mut dispatch,
             );
             return Ok(Value::Bool(done));

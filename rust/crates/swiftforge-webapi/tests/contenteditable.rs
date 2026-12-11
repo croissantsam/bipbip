@@ -39,7 +39,7 @@ fn key(
     let mut dispatch = |event: &str, fields: &[(&str, &str)]| {
         EventLoop::dispatch_with(interp, ctx, root, event, fields);
     };
-    swiftforge_webapi::editing::apply_key(&ctx.state.dom, 0, root, name, &mut dispatch)
+    swiftforge_editing::apply_key(&ctx.state.dom, 0, root, name, &mut dispatch)
 }
 
 /// Record every composition and edit event the field fires, with its data and
@@ -65,12 +65,12 @@ fn typing_into_a_contenteditable_inserts_a_character_at_the_caret() {
     let (ctx, mut interp) = setup("<div id='e' contenteditable>abcdef</div>");
     let (root, text) = host(&ctx, "e");
     // A caret in the middle of the text, which is what a click places.
-    swiftforge_webapi::editing::place_caret(0, root, text, 3);
+    swiftforge_editing::place_caret(0, root, text, 3);
     let mut dispatch = |event: &str, fields: &[(&str, &str)]| {
         EventLoop::dispatch_with(&mut interp, &ctx, root, event, fields);
     };
     assert!(
-        swiftforge_webapi::editing::apply_key(&ctx.state.dom, 0, root, "X", &mut dispatch),
+        swiftforge_editing::apply_key(&ctx.state.dom, 0, root, "X", &mut dispatch),
         "the editable host must take a printable key"
     );
     let d = ctx.state.dom.borrow();
@@ -85,11 +85,11 @@ fn typing_into_a_contenteditable_inserts_a_character_at_the_caret() {
 fn exec_insert_text_inserts_at_the_caret() {
     let (ctx, mut interp) = setup("<div id='e' contenteditable>ab</div>");
     let (root, text) = host(&ctx, "e");
-    swiftforge_webapi::editing::place_caret(0, root, text, 1);
+    swiftforge_editing::place_caret(0, root, text, 1);
     let mut dispatch = |event: &str, fields: &[(&str, &str)]| {
         EventLoop::dispatch_with(&mut interp, &ctx, root, event, fields);
     };
-    assert!(swiftforge_webapi::editing::exec_command(
+    assert!(swiftforge_editing::exec_command(
         &ctx.state.dom,
         0,
         root,
@@ -106,7 +106,7 @@ fn shift_arrow_selects_a_range_that_typing_replaces() {
     let (ctx, mut interp) = setup("<div id='e' contenteditable>abcdef</div>");
     let (root, text) = host(&ctx, "e");
     // A caret after `ab`; two shift+rights select `cd`.
-    swiftforge_webapi::editing::place_caret(0, root, text, 2);
+    swiftforge_editing::place_caret(0, root, text, 2);
     assert!(key(&ctx, &mut interp, root, "Shift+ArrowRight"));
     assert!(key(&ctx, &mut interp, root, "Shift+ArrowRight"));
     let seen = run(
@@ -137,7 +137,7 @@ fn backspace_deletes_a_range_across_two_text_nodes() {
     let (ctx, mut interp) = setup("<div id='e' contenteditable>ab<span>cd</span>ef</div>");
     let (root, first) = host(&ctx, "e");
     // Caret after `a`; three shift+rights select `bcd` across the span.
-    swiftforge_webapi::editing::place_caret(0, root, first, 1);
+    swiftforge_editing::place_caret(0, root, first, 1);
     for _ in 0..3 {
         assert!(key(&ctx, &mut interp, root, "Shift+ArrowRight"));
     }
@@ -165,7 +165,7 @@ fn a_composition_replaces_its_marked_text_and_ends_once() {
     let mut dispatch = |event: &str, fields: &[(&str, &str)]| {
         EventLoop::dispatch_with(&mut interp, &ctx, node, event, fields);
     };
-    assert!(swiftforge_webapi::editing::compose(
+    assert!(swiftforge_editing::compose(
         &ctx.state.dom,
         0,
         node,
@@ -173,7 +173,7 @@ fn a_composition_replaces_its_marked_text_and_ends_once() {
         false,
         &mut dispatch
     ));
-    assert!(swiftforge_webapi::editing::compose(
+    assert!(swiftforge_editing::compose(
         &ctx.state.dom,
         0,
         node,
@@ -181,7 +181,7 @@ fn a_composition_replaces_its_marked_text_and_ends_once() {
         false,
         &mut dispatch
     ));
-    assert!(swiftforge_webapi::editing::compose(
+    assert!(swiftforge_editing::compose(
         &ctx.state.dom,
         0,
         node,
@@ -206,12 +206,12 @@ compositionupdate:か beforeinput:か:true input:か:true compositionend:か ",
 fn a_composition_writes_into_a_contenteditable_host() {
     let (ctx, mut interp) = setup("<div id='e' contenteditable>ab</div>");
     let (root, text) = host(&ctx, "e");
-    swiftforge_webapi::editing::place_caret(0, root, text, 1);
+    swiftforge_editing::place_caret(0, root, text, 1);
     let mut dispatch = |event: &str, fields: &[(&str, &str)]| {
         EventLoop::dispatch_with(&mut interp, &ctx, root, event, fields);
     };
     for (marked, commit) in [("に", false), ("にほ", false), ("にほ", true)] {
-        assert!(swiftforge_webapi::editing::compose(
+        assert!(swiftforge_editing::compose(
             &ctx.state.dom,
             0,
             root,
@@ -222,8 +222,8 @@ fn a_composition_writes_into_a_contenteditable_host() {
     }
     let d = ctx.state.dom.borrow();
     assert_eq!(d.text_content(root), "aにほb");
-    let (_, focus) = swiftforge_webapi::editing::selection_in(&d, 0, root).expect("selection");
-    let at = swiftforge_webapi::editing::absolute(&d, root, focus).expect("offset");
+    let (_, focus) = swiftforge_editing::selection_in(&d, 0, root).expect("selection");
+    let at = swiftforge_editing::absolute(&d, root, focus).expect("offset");
     assert_eq!(at, 3, "the caret sits after the committed text");
 }
 
@@ -231,11 +231,11 @@ fn a_composition_writes_into_a_contenteditable_host() {
 fn an_empty_update_cancels_the_composition_and_removes_its_text() {
     let (ctx, mut interp) = setup("<div id='e' contenteditable>ab</div>");
     let (root, text) = host(&ctx, "e");
-    swiftforge_webapi::editing::place_caret(0, root, text, 1);
+    swiftforge_editing::place_caret(0, root, text, 1);
     let mut dispatch = |event: &str, fields: &[(&str, &str)]| {
         EventLoop::dispatch_with(&mut interp, &ctx, root, event, fields);
     };
-    assert!(swiftforge_webapi::editing::compose(
+    assert!(swiftforge_editing::compose(
         &ctx.state.dom,
         0,
         root,
@@ -244,7 +244,7 @@ fn an_empty_update_cancels_the_composition_and_removes_its_text() {
         &mut dispatch
     ));
     // The method cancels its candidate: the marked text goes, nothing stays.
-    assert!(swiftforge_webapi::editing::compose(
+    assert!(swiftforge_editing::compose(
         &ctx.state.dom,
         0,
         root,
@@ -268,7 +268,7 @@ fn text_without_a_composition_is_one_insert_text_edit() {
         EventLoop::dispatch_with(&mut interp, &ctx, node, event, fields);
     };
     // The shell sends plain input as a commit with no marked text before it.
-    assert!(swiftforge_webapi::editing::compose(
+    assert!(swiftforge_editing::compose(
         &ctx.state.dom,
         0,
         node,

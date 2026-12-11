@@ -348,10 +348,10 @@ fn mirror_facet(
 ) -> Option<Value> {
     // A text control answers its own value and its own selection, which is the
     // selection of its text, not the document's `Selection`.
-    if crate::editing::is_text_control(d, node) {
-        let value = crate::editing::control_value(d, node);
-        let len = crate::editing::utf16_len(&value);
-        let (start, end, direction) = crate::editing::control_selection(doc_key, node, len);
+    if swiftforge_editing::is_text_control(d, node) {
+        let value = swiftforge_editing::control_value(d, node);
+        let len = swiftforge_editing::utf16_len(&value);
+        let (start, end, direction) = swiftforge_editing::control_selection(doc_key, node, len);
         match key {
             "value" => return Some(Value::string(value)),
             "selectionStart" => return Some(Value::Number(start as f64)),
@@ -363,13 +363,13 @@ fn mirror_facet(
     // `contenteditable` is inherited through the tree; the property reports the
     // attribute, `isContentEditable` the computed answer.
     if key == "contentEditable" && d.node(node).kind() == NodeKind::Element {
-        return Some(Value::string(crate::editing::contenteditable_value(
+        return Some(Value::string(swiftforge_editing::contenteditable_value(
             d, node,
         )));
     }
     if key == "isContentEditable" && d.node(node).kind() == NodeKind::Element {
         return Some(Value::Bool(
-            crate::editing::editable_root(d, node).is_some(),
+            swiftforge_editing::editable_root(d, node).is_some(),
         ));
     }
     match key {

@@ -44,22 +44,22 @@ impl DOMHandle {
                 true
             }
             "value" => {
-                crate::editing::set_control_value(&mut d, node, &value.to_string());
-                if crate::editing::is_text_control(&d, node) {
-                    let len = crate::editing::utf16_len(&crate::editing::control_value(&d, node));
-                    crate::editing::value_replaced(doc_key, node, len);
+                swiftforge_editing::set_control_value(&mut d, node, &value.to_string());
+                if swiftforge_editing::is_text_control(&d, node) {
+                    let len = swiftforge_editing::utf16_len(&swiftforge_editing::control_value(&d, node));
+                    swiftforge_editing::value_replaced(doc_key, node, len);
                 }
                 true
             }
             // A text control's own selection: two UTF-16 offsets into its value.
             "selectionStart" | "selectionEnd" => {
-                if !crate::editing::is_text_control(&d, node) {
+                if !swiftforge_editing::is_text_control(&d, node) {
                     return false;
                 }
-                let text = crate::editing::control_value(&d, node);
-                let len = crate::editing::utf16_len(&text);
+                let text = swiftforge_editing::control_value(&d, node);
+                let len = swiftforge_editing::utf16_len(&text);
                 let (mut start, mut end, direction) =
-                    crate::editing::control_selection(doc_key, node, len);
+                    swiftforge_editing::control_selection(doc_key, node, len);
                 let Some(asked) = offset_number(&value) else {
                     return true;
                 };
@@ -74,19 +74,19 @@ impl DOMHandle {
                         start = end;
                     }
                 }
-                crate::editing::set_control_selection(
+                swiftforge_editing::set_control_selection(
                     doc_key, node, start, end, direction, len,
                 );
                 true
             }
             "selectionDirection" => {
-                if !crate::editing::is_text_control(&d, node) {
+                if !swiftforge_editing::is_text_control(&d, node) {
                     return false;
                 }
-                let text = crate::editing::control_value(&d, node);
-                let len = crate::editing::utf16_len(&text);
-                let (start, end, _) = crate::editing::control_selection(doc_key, node, len);
-                crate::editing::set_control_selection(
+                let text = swiftforge_editing::control_value(&d, node);
+                let len = swiftforge_editing::utf16_len(&text);
+                let (start, end, _) = swiftforge_editing::control_selection(doc_key, node, len);
+                swiftforge_editing::set_control_selection(
                     doc_key,
                     node,
                     start,

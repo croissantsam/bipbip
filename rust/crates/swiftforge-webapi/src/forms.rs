@@ -136,7 +136,7 @@ fn control(d: &Document, id: NodeId, submitter: Option<NodeId>) -> Option<(Strin
             // A textarea's value is its text content, the same string `.value`
             // reads. The `value` attribute is only its initial value, so a
             // script or an edit that replaced the text must win here too.
-            Some((name, crate::editing::control_value(d, id)))
+            Some((name, swiftforge_editing::control_value(d, id)))
         }
         "select" => {
             let options: Vec<NodeId> = d

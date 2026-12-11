@@ -85,7 +85,7 @@ impl InteractivePage {
             let d = self.dom.borrow();
             (
                 d.node(node).tag().map(|t| t.to_string()),
-                swiftforge_webapi::editing::editable_root(&d, node),
+                swiftforge_editing::editable_root(&d, node),
             )
         };
         let focus = editable.or_else(|| {
@@ -207,7 +207,7 @@ impl InteractivePage {
             let mut dispatch = |event: &str, fields: &[(&str, &str)]| {
                 self.dispatch_with(node.0, event, fields);
             };
-            swiftforge_webapi::editing::apply_key(&dom, 0, node, key, &mut dispatch)
+            swiftforge_editing::apply_key(&dom, 0, node, key, &mut dispatch)
         };
         if applied {
             return true;
@@ -219,7 +219,7 @@ impl InteractivePage {
             }
             return true;
         }
-        let editable = swiftforge_webapi::editing::editable_root(&self.dom.borrow(), node).is_some();
+        let editable = swiftforge_editing::editable_root(&self.dom.borrow(), node).is_some();
         matches!(tag.as_deref(), Some("input") | Some("textarea")) || editable
     }
     /// The URL the document's script asked to navigate to (`location.assign`,

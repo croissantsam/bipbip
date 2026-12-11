@@ -85,7 +85,7 @@ fn a_textarea_submits_the_value_that_value_reads() {
     };
     let mut dispatch = |_event: &str, _fields: &[(&str, &str)]| {};
     assert!(
-        swiftforge_webapi::editing::apply_key(&ctx.state.dom, 0, node, "X", &mut dispatch),
+        swiftforge_editing::apply_key(&ctx.state.dom, 0, node, "X", &mut dispatch),
         "the textarea must take the key"
     );
     let read = submit(ctx, "document.getElementById('t').value").to_string();

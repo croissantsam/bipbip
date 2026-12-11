@@ -1,7 +1,7 @@
 //! Editing geometry and the Tab order: where the caret sits, the bands a
 //! selection paints, and which element Tab reaches next.
 //!
-//! The edit model itself is `swiftforge_webapi::editing` (a control's UTF-16
+//! The edit model itself is `swiftforge_editing` (a control's UTF-16
 //! selection, a `contenteditable` anchor and focus). This module only reads
 //! that state and turns it into places on the page: the advance of the text
 //! before the caret, measured with the same shaper that laid the line out, so a
@@ -10,7 +10,7 @@
 use swiftforge_display::{DisplayItem, DisplayList, Paint, Rect};
 use swiftforge_dom::{Document, NodeId, NodeKind};
 use swiftforge_layout::LayoutBox;
-use swiftforge_webapi::editing;
+use swiftforge_editing as editing;
 
 use super::*;
 
