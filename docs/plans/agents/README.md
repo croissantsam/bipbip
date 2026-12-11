@@ -56,6 +56,27 @@ files over the limit have since been split by responsibility:
 `src/` is over the limit now; a new file must stay inside it (AGENTS.md rule 6,
 `docs/engineering/rust-guidelines.md`).
 
+## Round of 2026-12-11
+
+Four streams ran in parallel worktrees from `a0c8795` (the last commit that
+builds; the later tip does not compile). Each one is a branch, merged into
+`parity-integration`, with its own tests and its matrix row:
+
+- `parity-grid` — `grid-template-areas`/`grid-area`, explicit rows and
+  `minmax()` (`grid_areas.rs`, `grid_rows.rs`, `grid_minmax.rs`);
+  `docs/standards/layout.md`.
+- `parity-html` — the standard's character-reference table and
+  `parse_fragment_in_context` (`char_refs.rs`, `fragment.rs`);
+  `docs/standards/html.md`.
+- `parity-canvas` — `createPattern` and a radial gradient's inner radius
+  (`canvas_context.rs`, `page/tests/canvas.rs`); `compat.md` row text was sent
+  to the lead.
+- `parity-device` — a granted notification on a renderer page reaches the
+  browser once (`rendered_notification.rs`); `compat.md` gap row removed.
+
+The lead updated `compat.md` and `parity.md` from the four reports. No stream
+touched a shared file.
+
 ## Shared files and who touches them
 
 These are **not** owned by any stream. Do not edit them; report the change a

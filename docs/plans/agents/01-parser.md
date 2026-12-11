@@ -24,6 +24,8 @@ Second round, all green in `swiftforge-css`:
 | `:target` and `:scope` | `a_target_rule_matches_only_the_element_the_url_names`, `a_scope_rule_matches_the_element_the_caller_named` |
 | `@font-face` parsed; a family with no loadable face is dropped, so the next family applies | `a_font_face_that_never_loads_falls_back_to_the_next_family`, `a_family_no_font_face_declares_is_left_alone` |
 | `@media (prefers-contrast)` and `(forced-colors)` | `a_prefers_contrast_query_follows_the_host_preference`, `a_forced_colors_query_follows_the_host_flag` |
+| Character references: the standard's full name table, numeric and legacy forms, C1 mapping | `tests/char_refs.rs` (4 tests) |
+| Fragment parsing in context (`parse_fragment_in_context`) | `tests/fragment.rs::a_fragment_parsed_in_a_table_context_keeps_its_rows`, `the_body_context_still_returns_the_nodes_without_a_wrapper` |
 
 ## Work, in this order
 
@@ -35,9 +37,9 @@ Second round, all green in `swiftforge-css`:
 2. **`@font-face` loading.** The rule is parsed and a face that cannot load is
    dropped; nothing fetches a face yet. Fetching one needs the broker (stream
    05) and a decision on which font formats to accept.
-3. **Parser gaps that still break pages**: fragment parsing
-   (`DOMParser`/`innerHTML` on a template), complete character references, and
-   `application/xhtml+xml`. One test each.
+3. **Parser gaps that still break pages**: `application/xhtml+xml`, and moving
+   the `innerHTML` call sites to `parse_fragment_in_context` for table/template
+   contexts (those files belong to `swiftforge-webapi`). One test each.
 4. Painting `::first-line` and friends is stream 02's job, not this one's.
 
 ## Commands

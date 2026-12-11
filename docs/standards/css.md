@@ -133,9 +133,10 @@ are the evidence for the row.
 
 | Property | Status | Notes |
 |---|---|---|
-| `display: grid` / `grid-template-columns` | ✅ | `layout.rs::grid_template_columns_fr` (`1fr 2fr` of 300 px); explicit tracks only, no rows |
+| `display: grid` / `grid-template-columns` | ✅ | `layout.rs::grid_template_columns_fr` (`1fr 2fr` of 300 px); explicit tracks, rows and `minmax()` (`grid_rows.rs::an_explicit_row_height_sets_the_second_rows_y`, `grid_minmax.rs::minmax_takes_at_least_its_minimum_and_at_most_its_maximum`) |
 | `grid-column` with `span` | ✅ | `grid_span.rs::a_spanning_item_covers_its_tracks_and_the_column_gaps_between_them`, `a_single_keyword_span_is_a_span_of_one`, `a_span_wider_than_the_grid_is_clamped_to_it`, `a_bare_line_number_is_not_a_span`, `a_spanning_item_that_does_not_fit_wraps_and_is_measured_across_its_tracks` (parsed into the item's span by `tree/grid.rs::parse_grid_span`, used for placement and width); the start line of a `grid-column: 1 / 3` range is not honoured |
-| `grid-template-areas`, `auto-flow`, explicit rows, `minmax()` | ❌ | |
+| `grid-template-areas` / `grid-area`, explicit rows, `minmax()` | ✅ | `grid_areas.rs::a_named_area_places_its_item_in_the_named_cells`, `a_dot_in_the_template_is_an_empty_cell_that_auto_placement_skips`, `grid_rows.rs::an_explicit_row_height_sets_the_second_rows_y`, `grid_minmax.rs::minmax_takes_at_least_its_minimum_and_at_most_its_maximum`; limits in `layout.md` |
+| `grid-auto-flow` | ❌ | Auto-placement is always row-major |
 | `display: table` + `border-collapse`, `colspan`, `rowspan` | ✅ | `tables.rs::the_thicker_border_wins_the_shared_line`, `a_colspan_cell_covers_its_columns`, `a_rowspan_cell_covers_its_rows`, `rowspan_zero_runs_to_the_end_of_the_table`; table layout in `swiftforge-layout/src/tree/table.rs` |
 
 ### Animation and transforms
@@ -178,7 +179,7 @@ are the evidence for the row.
 `float`, transitions,
 per-corner and elliptical radii, `object-fit`,
 `filter`/`backdrop-filter`, blend modes, masks,
-`grid-template-areas`, bidi and writing modes. `@font-face` is parsed and its
+bidi and writing modes. `@font-face` is parsed and its
 downloaded faces are never loaded; the `::first-line`/`::first-letter`/`::selection`
 boxes are styled but not painted (see the selector table). A `@container` query
 still needs the layout stage to report container sizes (see the at-rules table).

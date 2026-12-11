@@ -1,7 +1,8 @@
 # Plan — Parité fonctionnelle avec Chrome (priorisé, tests d'abord)
 
-Date : 2026-12-09. Statut : **étape 1 faite** (2026-12-09) ; les étapes 2 à 15 ne
-sont pas commencées.
+Date : 2026-12-09. Statut : **étape 1 faite** (2026-12-09) ; les étapes 2 à 15
+sont ouvertes et avancent par lignes, l'état réel est dans
+`docs/standards/parity.md` (dernier passage : 2026-12-11).
 
 Objectif : **parité complète avec Chrome** sur trois axes mesurables —
 couverture, vitesse, sûreté. Toute capacité que Chrome possède et que SwiftForge

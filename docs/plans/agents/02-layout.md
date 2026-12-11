@@ -19,6 +19,7 @@ Do not touch: `swiftforge-css` (stream 01), `swiftforge-js`, `swiftforge-text`
 | One wheel routing rule: over a container it scrolls that container, at its end it scrolls the page | `scroll_containers.rs::a_wheel_over_a_container_scrolls_only_the_container`, `a_wheel_at_the_end_of_a_container_scrolls_the_page` |
 | Multi-column: a long paragraph splits into balanced columns, `column-width` chooses the count | `swiftforge-page/tests/multicol.rs::a_long_paragraph_splits_into_two_balanced_columns`, `one_column_keeps_the_paragraph_its_full_height`, `column_width_chooses_the_count_the_box_has_room_for`; `swiftforge-layout/tests/multicol.rs` (4 tests) |
 | Logical properties (in the tree before this round) | `swiftforge-layout/tests/logical_properties.rs` (7 tests) |
+| `grid-template-areas`/`grid-area`, explicit rows, `minmax()` | `tests/grid_areas.rs` (2), `tests/grid_rows.rs` (2), `tests/grid_minmax.rs` (2) |
 
 Two fixes came with it: a child overflowing a clipped box no longer wins a click
 outside it, and a clipped overflow no longer grows the document's scroll range.
@@ -30,8 +31,8 @@ outside it, and a clipped overflow no longer grows the document's scroll range.
    base_direction)`), a vertical line-box mode, and a break-opportunity call.
    The lead must name an owner for the shaper before this starts; nothing was
    written rather than a private reordering pass.
-2. **Grid and tables**: template areas, explicit rows, `minmax()`,
-   `grid-column` start lines, subgrid. One test each in `swiftforge-layout`.
+2. **Grid and tables**: `grid-auto-flow`, `grid-column` start lines, `minmax()`
+   in row tracks and subgrid. One test each in `swiftforge-layout`.
 3. **Paint the new pseudo boxes** from stream 01: `::first-line`,
    `::first-letter`, `::selection` and `::marker` are cascaded but not painted.
 4. **`float`** stays out of scope until 1–3 are done.

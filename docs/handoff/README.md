@@ -56,3 +56,23 @@ sont faits par d'autres agents, crate par crate.
 - Découpages de fonctions en cours : `swiftforge-css`, `swiftforge-layout`,
   `swiftforge-webapi`, `swiftforge-canvas`, `swiftforge-js`. Comportement
   inchangé, tests inchangés.
+
+## Parité Chrome : grille, entités, canvas, notification (2026-12-11)
+
+Quatre flux parallèles, chacun dans son worktree et sa branche, ont avancé la
+parité. La base est `a0c8795`, le dernier commit qui compile : le sommet
+`823469b` déclare des modules de peinture et un dossier `methods/` absents de
+git, donc il ne construit pas. Les quatre branches sont fusionnées dans
+`parity-integration`, sans conflit.
+
+- `parity-grid` : `grid-template-areas`/`grid-area`, lignes explicites et
+  `minmax()` (`grid_areas.rs` 2, `grid_rows.rs` 2, `grid_minmax.rs` 2).
+- `parity-html` : table complète des références de caractères et
+  `parse_fragment_in_context` (`char_refs.rs` 4, `fragment.rs` 2).
+- `parity-canvas` : `createPattern` (`repeat`, `repeat-x`, `repeat-y`,
+  `no-repeat`) et rayon intérieur d'un dégradé radial concentrique
+  (`canvas_context.rs` 4, `page/tests/canvas.rs` 1).
+- `parity-device` : une notification accordée sur une page renderer traverse
+  l'IPC et atteint le shell une fois (`rendered_notification.rs`).
+- Le lead a mis à jour `compat.md`, `parity.md`, `css.md`, les briefs et
+  `chrome-parity.md`. Aucun `sf_*` nouveau, aucune ligne de `macos` changée.

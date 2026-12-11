@@ -22,6 +22,8 @@ Do not touch: `swiftforge-css`, `swiftforge-layout`, `swiftforge-js`,
 | Linear and radial gradients; a stop added after `fillStyle` was assigned still applies | `swiftforge-webapi/tests/canvas_context.rs::a_linear_gradient_paints_its_start_colour_and_its_end_colour`, `a_radial_gradient_is_bright_at_its_centre_and_dark_past_its_radius`, `a_stop_added_after_the_assignment_is_part_of_the_fill`, `a_gradient_with_no_stop_paints_nothing`, `an_out_of_range_stop_offset_is_refused` |
 | `toDataURL` answers a real PNG | `canvas_text.rs::to_data_url_returns_the_pixels_the_canvas_drew` |
 | Web Audio: oscillator → gain → analyser | `swiftforge-webapi/tests/webaudio.rs::an_oscillator_reaches_an_analyser_at_its_frequency`, `a_gain_at_zero_silences_the_analyser` |
+| `createPattern` (`repeat`, `repeat-x`, `repeat-y`, `no-repeat`) from a canvas, `<img>` or `ImageData` source | `swiftforge-webapi/tests/canvas_context.rs::a_repeated_pattern_tiles_its_source_across_the_fill`, `a_repeat_x_pattern_tiles_across_but_not_down`, `a_no_repeat_pattern_paints_the_tile_once`; `swiftforge-page/tests/canvas.rs::a_pattern_fill_reaches_the_page_pixels` |
+| A concentric radial gradient's inner radius | `canvas_context.rs::a_radial_gradient_with_an_inner_radius_is_hollow_at_its_centre` |
 
 The AVIF crates are pinned (`avif-decode =1.0.1`, `aom-decode =0.2.13`) to keep
 Rust 1.80, and `cmake` is a documented build requirement.
@@ -36,8 +38,8 @@ Rust 1.80, and `cmake` is a documented build requirement.
 2. **WebGL.** `getContext("webgl")` answers `null` today, as a browser without
    WebGL does.
    Test: `swiftforge-page/tests/webgl.rs::a_cleared_webgl_canvas_reaches_the_page_pixels`.
-3. **`createPattern`**, a radial gradient's inner radius, and glyph outlines
-   (text paints one block per advance).
+3. **Glyph outlines** (text paints one block per advance), a pattern's own
+   transform, and an eccentric radial gradient's inner radius.
 4. **WebCodecs** last: it needs the same codec decision as item 1.
 
 ## Traps
