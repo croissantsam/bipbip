@@ -15,6 +15,8 @@
 //! the last random access point at or before its target. [`Decoder::reset`]
 //! drops the reference pictures, which is what a seek needs.
 
+use std::sync::{Mutex, MutexGuard};
+
 use swiftforge_media_codec::mp4::{Codec, VideoTrack};
 
 #[cfg(target_os = "macos")]
@@ -61,34 +63,31 @@ pub fn is_supported(codec: Codec) -> bool {
     }
 }
 
-/// Pictures the output handler delivered during the decode call in flight.
+/// The picture the output handler delivered during the decode call in flight.
 ///
-/// A mutex rather than a thread-local: the platform may run the handler on a
-/// decoder thread even for a synchronous call, and the engine's page thread is
-/// the only one that reads it. The vector is cleared before every decode, so a
-/// picture is never mistaken for the next sample's.
-static DELIVERED: std::sync::Mutex<Vec<Frame>> = std::sync::Mutex::new(Vec::new());
+/// One slot in a mutex rather than a thread-local: the platform may run the
+/// handler on one of its own threads, where a thread-local would drop the
+/// picture. A decode delivers the one picture it completes, so the last arrival
+/// is the one to keep; the slot is emptied before the call, so nothing is
+/// mistaken for the next sample's.
+static PICTURE: Mutex<Option<Frame>> = Mutex::new(None);
 
-/// One decode at a time. The collector above is one vector, and a decoder is an
-/// OS object that the engine keeps on the page's thread; the lock makes that
-/// arrangement explicit instead of leaving two pages to share a picture by
-/// accident, and it costs nothing when one thread decodes.
-static DECODING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// One decode at a time, so two threads cannot empty or fill the slot above
+/// under each other. It costs nothing while one decoder runs.
+static DECODING: Mutex<()> = Mutex::new(());
 
-/// Take the collector's lock, ignoring a poisoned one: a panic elsewhere must
-/// not turn a decode into a crash here.
-fn delivered() -> std::sync::MutexGuard<'static, Vec<Frame>> {
-    DELIVERED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+/// The decoder's lock, ignoring a poisoned one: a panic elsewhere must not turn
+/// a decode into a crash here.
+fn lock<T>(mutex: &'static Mutex<T>) -> MutexGuard<'static, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// A decoder for one track: a decoder session plus the configuration it was
-/// built from.
+/// A decoder for one track: the platform session and the codec it was built
+/// from.
 pub struct Decoder {
     #[cfg(target_os = "macos")]
     inner: toolbox::Session,
     codec: Codec,
-    width: u32,
-    height: u32,
 }
 
 impl Decoder {
@@ -96,31 +95,15 @@ impl Decoder {
     pub fn new(track: &VideoTrack) -> Result<Decoder, String> {
         #[cfg(target_os = "macos")]
         {
-            let inner = toolbox::Session::new(track)?;
             Ok(Decoder {
-                inner,
+                inner: toolbox::Session::new(track)?,
                 codec: track.codec,
-                width: track.width,
-                height: track.height,
             })
         }
         #[cfg(not(target_os = "macos"))]
         {
-            Err(format!(
-                "{} decoding needs the macOS VideoToolbox decoder, which this build does not have",
-                track.codec.name()
-            ))
+            Err(no_decoder(track.codec))
         }
-    }
-
-    pub fn codec(&self) -> Codec {
-        self.codec
-    }
-
-    /// The size the container declared. A picture may be smaller when the
-    /// stream crops it, so the frame's own size is the one to paint.
-    pub fn declared_size(&self) -> (u32, u32) {
-        (self.width, self.height)
     }
 
     /// Decode one sample (one access unit, NAL-length prefixed). `Some` when
@@ -130,19 +113,17 @@ impl Decoder {
         if sample.is_empty() {
             return Err("an empty sample decodes to nothing".to_string());
         }
-        delivered().clear();
         #[cfg(target_os = "macos")]
         {
-            let _one_at_a_time = DECODING.lock().unwrap_or_else(|p| p.into_inner());
+            let _one_at_a_time = lock(&DECODING);
+            *lock(&PICTURE) = None;
             self.inner.decode(sample)?;
-            Ok(delivered().pop())
+            Ok(lock(&PICTURE).take())
         }
         #[cfg(not(target_os = "macos"))]
         {
-            Err(format!(
-                "{} decoding needs the macOS VideoToolbox decoder, which this build does not have",
-                self.codec.name()
-            ))
+            let _ = sample;
+            Err(no_decoder(self.codec))
         }
     }
 
@@ -160,13 +141,21 @@ impl std::fmt::Debug for Decoder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Decoder")
             .field("codec", &self.codec)
-            .field("size", &(self.width, self.height))
             .finish()
     }
 }
 
-/// Hand a picture to the collector. Called from the platform output handler;
-/// never panics, because it runs inside the decoder's call stack.
+/// Why a build without the platform decoder cannot decode `codec`.
+#[cfg(not(target_os = "macos"))]
+fn no_decoder(codec: Codec) -> String {
+    format!(
+        "{} decoding needs the macOS VideoToolbox decoder, which this build does not have",
+        codec.name()
+    )
+}
+
+/// Hand a picture to the slot. Called from the platform output handler; never
+/// panics, because it runs inside the decoder's call stack.
 pub(crate) fn deliver(frame: Frame) {
-    delivered().push(frame);
+    *lock(&PICTURE) = Some(frame);
 }

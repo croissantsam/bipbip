@@ -57,6 +57,14 @@ struct CMTime {
     epoch: i64,
 }
 
+/// `kCMTimeInvalid`: no duration, no decode time, no epoch.
+const INVALID_TIME: CMTime = CMTime {
+    value: 0,
+    timescale: 0,
+    flags: 0,
+    epoch: 0,
+};
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct CMSampleTimingInfo {
@@ -335,21 +343,15 @@ impl Session {
             unsafe { CFRelease(buffer as CFTypeRef) };
             return Err(format!("the sample's bytes did not fit its block (status {status})"));
         }
-        let invalid = CMTime {
-            value: 0,
-            timescale: 0,
-            flags: 0,
-            epoch: 0,
-        };
         let timing = CMSampleTimingInfo {
-            duration: invalid,
+            duration: INVALID_TIME,
             presentation: CMTime {
                 value: 0,
                 timescale: 1,
                 flags: TIME_VALID,
                 epoch: 0,
             },
-            decode: invalid,
+            decode: INVALID_TIME,
         };
         let sizes = [sample.len()];
         let mut sample_buffer: CMSampleBufferRef = std::ptr::null_mut();
@@ -373,14 +375,7 @@ impl Session {
         if status != 0 || sample_buffer.is_null() {
             return Err(format!("the sample buffer was refused (status {status})"));
         }
-        let handler = Block {
-            // SAFETY: reading an immutable runtime symbol.
-            isa: unsafe { _NSConcreteGlobalBlock },
-            flags: BLOCK_IS_GLOBAL,
-            reserved: 0,
-            invoke: output_handler as *const c_void,
-            descriptor: &BLOCK_DESCRIPTOR,
-        };
+        let handler = global_block();
         let mut info: u32 = 0;
         // SAFETY: the session and sample buffer are valid for the call, the
         // handler is a global block the runtime does not copy, and the
@@ -404,32 +399,44 @@ impl Session {
 
     /// Forget the reference pictures: the next sample must be a key frame.
     pub(super) fn reset(&mut self) {
-        if self.session.is_null() {
-            return;
-        }
-        // SAFETY: the session is ours and no handler is running: a decode is
-        // synchronous, so nothing of ours is in flight.
-        unsafe {
-            VTDecompressionSessionWaitForAsynchronousFrames(self.session);
-            VTDecompressionSessionInvalidate(self.session);
-            CFRelease(self.session as CFTypeRef);
-        }
-        self.session = std::ptr::null_mut();
+        close(&mut self.session);
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // SAFETY: both objects are ours; nothing is in flight because a decode
-        // is synchronous.
-        unsafe {
-            if !self.session.is_null() {
-                VTDecompressionSessionWaitForAsynchronousFrames(self.session);
-                VTDecompressionSessionInvalidate(self.session);
-                CFRelease(self.session as CFTypeRef);
-            }
-            CFRelease(self.format as CFTypeRef);
-        }
+        close(&mut self.session);
+        // SAFETY: the description was created retained by us.
+        unsafe { CFRelease(self.format as CFTypeRef) };
+    }
+}
+
+/// Invalidate and release a session, leaving the pointer empty so the next
+/// decode opens a fresh one.
+fn close(session: &mut VTDecompressionSessionRef) {
+    if session.is_null() {
+        return;
+    }
+    // SAFETY: the session is ours, and nothing is in flight: a decode is
+    // synchronous, so the handler has already returned.
+    unsafe {
+        VTDecompressionSessionWaitForAsynchronousFrames(*session);
+        VTDecompressionSessionInvalidate(*session);
+        CFRelease(*session as CFTypeRef);
+    }
+    *session = std::ptr::null_mut();
+}
+
+/// The block a decode hands to the session. It captures nothing, so it is a
+/// global block: the runtime never copies it and no descriptor size matters.
+fn global_block() -> Block {
+    Block {
+        // SAFETY: reading an immutable runtime symbol.
+        isa: unsafe { _NSConcreteGlobalBlock },
+        flags: BLOCK_IS_GLOBAL,
+        reserved: 0,
+        invoke: output_handler as *const c_void,
+        descriptor: &BLOCK_DESCRIPTOR,
     }
 }
 
@@ -441,7 +448,7 @@ fn open_session(
     let pixel = PIXEL_BGRA;
     // SAFETY: `pixel` outlives the call, and every CoreFoundation object is
     // released before returning.
-    let status = unsafe {
+    unsafe {
         let number = CFNumberCreate(
             std::ptr::null(),
             CF_NUMBER_S32,
@@ -467,8 +474,7 @@ fn open_session(
             ));
         }
         Ok(session)
-    };
-    status
+    }
 }
 
 /// The output handler: read the picture out of the decoder's own buffer and hand
