@@ -20,22 +20,20 @@ jobs:
     # coverage: tests gated on `#![cfg(target_os = "macos")]` do not run, so a
     # green run here does not prove the text path.
     #
-    runs-on: ubuntu-latest
+    # 24.04, not `latest`: `libaom-sys` (the AVIF decoder `swiftforge-render`
+    # uses) builds libaom with cmake, libaom refuses to configure on x86_64
+    # without an assembler, and its test rejects NASM 3.x, which is what the
+    # `latest` image (26.04) installs. 24.04 has NASM 2.16.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      # `libaom-sys` (the AVIF decoder `swiftforge-render` uses) builds libaom
-      # with cmake, and libaom refuses to configure on x86_64 without an
-      # assembler: "Unable to find assembler. Install 'yasm' or 'nasm.'".
+      # "Unable to find assembler. Install 'yasm' or 'nasm.'"
       - name: Install nasm for libaom
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y nasm
-          which -a nasm || true
-          nasm -v || true
+        run: sudo apt-get update && sudo apt-get install -y nasm
 
       - name: Cache cargo and target
         uses: Swatinem/rust-cache@v2
