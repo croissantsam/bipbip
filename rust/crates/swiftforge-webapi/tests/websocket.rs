@@ -77,11 +77,13 @@ fn a_sent_message_comes_back_through_the_socket() {
         ),
     );
 
-    assert_eq!(
-        eval(&ctx, &mut interp, "String(globalThis.__open)"),
-        "1",
-        "the socket opens and the open handler runs"
+    let opened = wait_for(
+        &ctx,
+        &mut interp,
+        |ctx, interp| eval(ctx, interp, "String(globalThis.__open)") == "1",
+        Duration::from_secs(5),
     );
+    assert!(opened, "the socket opens and the open handler runs");
     let received = wait_for(
         &ctx,
         &mut interp,
@@ -103,6 +105,51 @@ fn a_sent_message_comes_back_through_the_socket() {
     // Closing from the page sends a close frame and the object says so.
     run(&ctx, &mut interp, "globalThis.__ws.close();");
     assert!(server.finish());
+}
+
+#[test]
+fn a_blocked_handshake_does_not_block_the_page() {
+    // The server accepts the connection and then says nothing for a while. A
+    // constructor that connected on the page's thread would hold the page for
+    // that whole time; this one returns while the server is silent.
+    let server = Slow::start(Duration::from_millis(500));
+    let (ctx, mut interp) = setup(&format!("{}/page", server.origin()));
+
+    let started = std::time::Instant::now();
+    run(
+        &ctx,
+        &mut interp,
+        &format!(
+            "globalThis.__ws = new WebSocket('{}/slow');\n\
+             globalThis.__state = globalThis.__ws.readyState;",
+            server.origin()
+        ),
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(200),
+        "the constructor must not wait for the handshake, took {elapsed:?}"
+    );
+    assert_eq!(
+        eval(&ctx, &mut interp, "String(globalThis.__state)"),
+        "0",
+        "a socket whose handshake is still in flight is CONNECTING"
+    );
+    assert_eq!(
+        eval(&ctx, &mut interp, "String(globalThis.__ws.protocol)"),
+        "",
+        "nothing is negotiated before the answer arrives"
+    );
+
+    // And it does open once the server answers.
+    let opened = wait_for(
+        &ctx,
+        &mut interp,
+        |ctx, interp| eval(ctx, interp, "String(globalThis.__ws.readyState)") == "1",
+        Duration::from_secs(5),
+    );
+    assert!(opened, "the socket opens when the handshake finally answers");
+    server.finish();
 }
 
 #[test]
@@ -168,6 +215,46 @@ impl Echo {
             .expect("a server")
             .join()
             .expect("the server finished")
+    }
+}
+
+/// A server that answers the handshake after `delay`, then closes cleanly.
+struct Slow {
+    base: String,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Slow {
+    fn start(delay: Duration) -> Slow {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let address = listener.local_addr().expect("local addr");
+        let handle = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("one connection");
+            let head = read_head(&mut socket);
+            std::thread::sleep(delay);
+            let key = header(&head, "sec-websocket-key").expect("the client sends a key");
+            let answer = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\
+                 Connection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+                swiftforge_net::accept_for(&key)
+            );
+            socket.write_all(answer.as_bytes()).expect("the answer");
+            socket.flush().expect("flush");
+            // The page closes it at the end of the test.
+            let _ = read_client_frame(&mut socket);
+        });
+        Slow {
+            base: format!("ws://{address}"),
+            handle: Some(handle),
+        }
+    }
+
+    fn origin(&self) -> String {
+        self.base.clone()
+    }
+
+    fn finish(mut self) {
+        self.handle.take().expect("a server").join().expect("the server finished");
     }
 }
 

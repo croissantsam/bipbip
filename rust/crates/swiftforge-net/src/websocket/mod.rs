@@ -92,6 +92,10 @@ pub struct WebSocket {
     random: ring::rand::SystemRandom,
     subprotocol: Option<String>,
     closed: bool,
+    /// The fragments of a message that a control frame interrupted. It lives
+    /// on the socket, not in one [`WebSocket::recv`] call, so a pong between
+    /// fragments does not drop the message it interrupts.
+    partial: Option<(frame::Opcode, Vec<u8>)>,
 }
 
 impl WebSocket {
@@ -156,6 +160,7 @@ impl WebSocket {
             random,
             subprotocol,
             closed: false,
+            partial: None,
         })
     }
 
@@ -191,7 +196,6 @@ impl WebSocket {
 
     /// The next message, with fragments joined and control frames handled.
     pub fn recv(&mut self) -> Result<Message, FetchError> {
-        let mut partial: Option<(frame::Opcode, Vec<u8>)> = None;
         loop {
             let frame = frame::read(&mut self.socket)?;
             match frame.opcode {
@@ -199,31 +203,31 @@ impl WebSocket {
                 frame::Opcode::Pong => return Ok(Message::Pong(frame.payload)),
                 frame::Opcode::Close => {
                     let (code, reason) = close_details(&frame.payload);
+                    // An unfinished message does not survive the close.
+                    self.partial = None;
                     // A close is answered with a close, and it is the last
                     // frame either side sends.
-                    if !self.closed {
-                        let _ = self.close(code, &reason);
-                    }
+                    let _ = self.answer_close(&frame.payload);
                     return Ok(Message::Close { code, reason });
                 }
                 frame::Opcode::Text | frame::Opcode::Binary => {
-                    if partial.is_some() {
+                    if self.partial.is_some() {
                         return Err(protocol("a new message began before the last one ended"));
                     }
                     if frame.fin {
                         return message(frame.opcode, frame.payload);
                     }
-                    partial = Some((frame.opcode, frame.payload));
+                    self.partial = Some((frame.opcode, frame.payload));
                 }
                 frame::Opcode::Continuation => {
-                    let Some((opcode, mut bytes)) = partial.take() else {
+                    let Some((opcode, mut bytes)) = self.partial.take() else {
                         return Err(protocol("a continuation arrived with nothing to continue"));
                     };
                     bytes.extend_from_slice(&frame.payload);
                     if frame.fin {
                         return message(opcode, bytes);
                     }
-                    partial = Some((opcode, bytes));
+                    self.partial = Some((opcode, bytes));
                 }
             }
         }
@@ -240,10 +244,43 @@ impl WebSocket {
         if payload.len() > 125 {
             return Err(protocol("a close reason carries at most 123 bytes"));
         }
+        self.send_close(&payload)
+    }
+
+    /// Answer the server's close frame. The answer repeats a code that may go
+    /// on the wire, is empty when the server sent no code, and is 1002 for a
+    /// code that must never appear on it (§7.4.1).
+    fn answer_close(&mut self, received: &[u8]) -> Result<(), FetchError> {
+        if received.len() < 2 {
+            return self.send_close(&[]);
+        }
+        let code = u16::from_be_bytes([received[0], received[1]]);
+        if may_send(code) {
+            self.send_close(received)
+        } else {
+            self.send_close(&1002u16.to_be_bytes())
+        }
+    }
+
+    /// Write one close frame and mark the socket closed. This is the only
+    /// place a close frame is written, so the code check here covers every
+    /// caller. An empty payload is "closed, no status" (§5.5.1).
+    fn send_close(&mut self, payload: &[u8]) -> Result<(), FetchError> {
+        if self.closed {
+            return Ok(());
+        }
+        if payload.len() >= 2 {
+            let code = u16::from_be_bytes([payload[0], payload[1]]);
+            if !may_send(code) {
+                return Err(protocol(&format!(
+                    "close code {code} has no value on the wire"
+                )));
+            }
+        }
         self.closed = true;
         let mask = self.mask()?;
         self.socket
-            .write_all(&frame::encode(frame::Opcode::Close, &payload, true, mask))
+            .write_all(&frame::encode(frame::Opcode::Close, payload, true, mask))
             .map_err(io_error)?;
         self.socket.flush().map_err(io_error)
     }
@@ -302,6 +339,13 @@ fn message(opcode: frame::Opcode, payload: Vec<u8>) -> Result<Message, FetchErro
         },
         _ => Ok(Message::Binary(payload)),
     }
+}
+
+/// Whether `code` may be written in a close frame. 1005 and 1006 report a
+/// state a frame cannot carry, 1015 the same for TLS, 1004 is reserved, and the
+/// ranges below 1000 and from 5000 up are not assigned (§7.4).
+fn may_send(code: u16) -> bool {
+    (1000..5000).contains(&code) && !matches!(code, 1004 | 1005 | 1006 | 1015)
 }
 
 /// The code and reason a close frame carries. A frame with no payload means

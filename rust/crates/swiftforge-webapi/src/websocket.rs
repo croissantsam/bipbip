@@ -4,20 +4,19 @@
 //! binding: it turns a URL into a connection, `send()` into a frame, and an
 //! incoming message into a `MessageEvent` the page's own listeners receive.
 //!
-//! Threading, stated plainly (ADR 0010): the socket is opened on the page's
-//! thread — the connect and the handshake are a fetch, and the engine's fetches
-//! are synchronous — and then a reader thread of its own waits on it. Nothing
-//! from that thread touches the DOM or the interpreter: it pushes plain
-//! messages onto a queue, and [`poll`] (called from the page's event-loop pump)
-//! delivers them on the page's thread. A message a page has not read yet sits
-//! in that queue; the reader never calls into JS.
+//! Threading, stated plainly (ADR 0010): a thread of the socket's own dials, does
+//! the handshake, waits on the socket and sends what the page queued. Nothing
+//! from that thread touches the DOM or the interpreter: it pushes plain messages
+//! onto a queue, and [`poll`] (called from the page's event-loop pump) delivers
+//! them on the page's thread. The constructor only validates the URL and starts
+//! the thread, so `new WebSocket` returns at once and the page keeps running
+//! while the server answers; `a_blocked_handshake_does_not_block_the_page`
+//! pins that.
 //!
 //! Limits, named rather than implied: `send()` carries text (`Blob`,
 //! `ArrayBuffer` and `ArrayBufferView` are not accepted yet), no subprotocol is
 //! negotiated beyond what the page passes, and no proxy or auto-reconnect is
-//! attempted. Opening the socket happens inside the constructor, so a server
-//! that never answers holds the page for the handshake timeout (30 s); a real
-//! browser would open it in the background.
+//! attempted.
 
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -37,7 +36,8 @@ const READ_SLICE: Duration = Duration::from_millis(25);
 
 /// What the reader thread reports to the page.
 enum Incoming {
-    Open,
+    /// Connected: carries the subprotocol the server selected, if any.
+    Open(String),
     Text(String),
     Binary(Vec<u8>),
     Closed(u16, String),
@@ -169,36 +169,33 @@ fn build(
 
     let inbox = Arc::new(Mutex::new(VecDeque::new()));
     let (outbox, commands) = channel();
-    let connected = WebSocket::connect_with(&url, &options);
-    let mut protocol = String::new();
-    let mut binding_state = CLOSED;
-
-    match connected {
-        Ok(socket) => {
-            protocol = socket.subprotocol().unwrap_or("").to_string();
-            binding_state = OPEN;
-            inbox
-                .lock()
-                .expect("the socket queue is not poisoned")
-                .push_back(Incoming::Open);
-            let queue = inbox.clone();
-            std::thread::Builder::new()
-                .name("swiftforge-websocket".to_string())
-                .spawn(move || read(socket, commands, queue))
-                .map_err(|e| Error::new(format!("Error: cannot start the socket reader: {e}")))?;
-        }
-        Err(error) => {
-            inbox
-                .lock()
-                .expect("the socket queue is not poisoned")
-                .push_back(Incoming::Failed(error.to_string()));
-        }
-    }
+    // The connect and the handshake happen on the socket's own thread: the
+    // constructor returns while the server is still answering.
+    let thread_url = url.clone();
+    let thread_inbox = inbox.clone();
+    std::thread::Builder::new()
+        .name("swiftforge-websocket".to_string())
+        .spawn(move || {
+            match WebSocket::connect_with(&thread_url, &options) {
+                Ok(socket) => {
+                    let protocol = socket.subprotocol().unwrap_or("").to_string();
+                    thread_inbox
+                        .lock()
+                        .expect("the socket queue is not poisoned")
+                        .push_back(Incoming::Open(protocol));
+                    read(socket, commands, thread_inbox);
+                }
+                Err(error) => thread_inbox
+                    .lock()
+                    .expect("the socket queue is not poisoned")
+                    .push_back(Incoming::Failed(error.to_string())),
+            }
+        })
+        .map_err(|e| Error::new(format!("Error: cannot start the socket thread: {e}")))?;
 
     {
         let mut socket = target.as_object().borrow_mut();
-        socket.set("readyState", Value::Number(binding_state));
-        socket.set("protocol", Value::string(protocol));
+        socket.set("readyState", Value::Number(CONNECTING));
     }
 
     // send(data): text only, for now.
@@ -208,8 +205,10 @@ fn build(
         "send",
         Value::Function(Rc::new(Function::Native(Box::new(
             move |_it, _this, args| {
+                // A send while CONNECTING is queued, as a browser queues it:
+                // the thread sends it once the handshake has answered.
                 let ready = ready_state(&send_target);
-                if ready != OPEN {
+                if ready != CONNECTING && ready != OPEN {
                     return Err(Error::new(
                         "InvalidStateError: the socket is not open",
                     ));
@@ -363,8 +362,12 @@ pub(crate) fn poll(interp: &mut Interpreter, state: &Rc<WebState>) -> swiftforge
     for mut binding in sockets {
         for event in binding.drain() {
             match event {
-                Incoming::Open => {
-                    set_state(&binding.target, OPEN);
+                Incoming::Open(protocol) => {
+                    if let Value::Object(o) = &binding.target {
+                        let mut socket = o.borrow_mut();
+                        socket.set("readyState", Value::Number(OPEN));
+                        socket.set("protocol", Value::string(protocol));
+                    }
                     let event = messaging::message_event(&binding.target, "open", Value::Undefined, "");
                     messaging::dispatch_object(interp, &binding.target, "open", event)?;
                 }

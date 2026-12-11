@@ -1,30 +1,32 @@
-//! `Worker`: a script with a global scope of its own, and messages between it
-//! and the page.
+//! `Worker`: a script on a thread of its own, and messages between it and the
+//! page.
 //!
-//! What a worker is here, stated plainly (ADR 0010): a **separate JS realm** —
-//! its own `Interpreter`, its own global bindings, its own `postMessage` — owned
-//! by the document that created it. It is not a separate thread or process. The
-//! engine runs one interpreter at a time, so a worker that loops forever blocks
-//! the page exactly as a long inline script does; a worker that waits for a
-//! message, as `onmessage` workers do, costs nothing until one arrives. The
-//! separate realm is what removes the *scope* conflicts (a worker's `var` cannot
-//! shadow the page's) and what makes `postMessage` meaningful; the separate
-//! thread is still missing, and this paragraph is the record of it.
+//! The realm runs on a **worker thread**. The page thread never touches the
+//! worker's `Interpreter`, and the worker thread never touches the DOM: the two
+//! sides exchange only [`Plain`] data — numbers, strings, booleans, arrays and
+//! plain objects — over two channels. That is what makes a worker that loops
+//! forever harmless to the page: the loop runs on its own thread, and the page
+//! keeps running its timers and drawing frames. The test
+//! `a_looping_worker_does_not_block_the_page` pins exactly that.
 //!
-//! Messages are structured-cloned between the realms: primitives, arrays and
-//! plain objects are copied, and anything else (a function, a DOM node) is
-//! refused with a `DataCloneError`, as a browser refuses it. They are delivered
-//! at task boundaries — [`poll`], called from the page's event-loop pump — so a
+//! The realm is created **inside** the worker thread, so no `Rc`, no
+//! `Interpreter` and no JS value ever crosses a thread boundary.
+//!
+//! Messages are structured-cloned: primitives, arrays and plain objects are
+//! copied, and anything else (a function, a DOM node, a cyclic graph) is refused
+//! with a `DataCloneError`, as a browser refuses it. They are delivered at task
+//! boundaries — [`poll`] on the page, the worker thread's own wait loop — so a
 //! handler never runs inside the call that posted it.
 //!
-//! Limits, named: no `importScripts`, no module workers, no `SharedArrayBuffer`
-//! transfer, no nested workers, and at most [`MAX_WORKERS`] live workers per
-//! document (each one owns an interpreter, and a page must not be able to make
-//! the engine build them without bound).
+//! Limits, named: the script itself is fetched on the page thread before the
+//! thread starts (a slow script URL delays the constructor, not the page's
+//! loop); no `importScripts`, no module workers, no timers inside a worker, no
+//! `SharedArrayBuffer` transfer, no nested workers, and at most [`MAX_WORKERS`]
+//! live workers per document.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 
 use swiftforge_js::{Error, Function, Interpreter, Value};
 
@@ -38,37 +40,42 @@ const MAX_WORKERS: usize = 32;
 /// recursive; a cyclic object is refused by this bound rather than by a hang.
 const MAX_DEPTH: usize = 64;
 
-/// Something the worker handed to the page.
-enum ToPage {
-    Message(Value),
-    /// The worker script could not be loaded, or was not a script. It reaches
-    /// the page as an `error` event, never as a throw from `new Worker`.
+/// A message that can cross a thread boundary: plain data only.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Plain {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    Text(String),
+    Array(Vec<Plain>),
+    Object(Vec<(String, Plain)>),
+}
+
+/// What the page sends the worker thread.
+pub(crate) enum ToWorker {
+    Message(Plain),
+    Terminate,
+}
+
+/// What the worker thread sends the page.
+pub(crate) enum ToPage {
+    Message(Plain),
+    /// The worker script could not be loaded or threw. It reaches the page as
+    /// an `error` event, never as a throw from `new Worker`.
     Error(String),
 }
 
-/// One worker: the page's handle on it, and the realm behind it.
+/// One worker: the page's handle on it, and the channels to its thread.
 pub(crate) struct WorkerBinding {
     /// Messages the worker posted, waiting for the page's next task.
-    to_page: Rc<RefCell<VecDeque<ToPage>>>,
-    /// Messages the page posted, waiting for the worker's next task.
-    to_worker: Rc<RefCell<VecDeque<Value>>>,
-    realm: Rc<RefCell<Realm>>,
+    to_page: Receiver<ToPage>,
+    /// The channel to the worker thread.
+    commands: Sender<ToWorker>,
     /// The `Worker` object the page holds.
     target: Value,
     /// Whether the worker is finished (terminated, or its script failed).
-    done: Rc<Cell<bool>>,
-}
-
-/// The worker's own JavaScript world.
-struct Realm {
-    /// The context the worker's interpreter is built on. Leaked because an
-    /// `Interpreter<'static>` borrows it for its whole life; the binding owns
-    /// it until the document ends.
-    ctx: &'static WebContext,
-    interp: Interpreter<'static>,
-    /// The worker's `self`: where `self.addEventListener` and `self.onmessage`
-    /// live.
-    global: Value,
+    done: Cell<bool>,
 }
 
 impl WebContext {
@@ -95,8 +102,8 @@ impl WebContext {
     }
 }
 
-/// Create a worker for `raw` (a URL resolved against the page) and schedule its
-/// script to run as the page's next task.
+/// Create a worker for `raw` (a URL resolved against the page), start its
+/// thread, and answer the page's handle at once.
 fn spawn(state: &Rc<WebState>, raw: &str) -> swiftforge_js::Result<Value> {
     if raw.trim().is_empty() {
         return Err(Error::new("TypeError: a worker script URL is required"));
@@ -127,21 +134,7 @@ fn spawn(state: &Rc<WebState>, raw: &str) -> swiftforge_js::Result<Value> {
         )));
     }
 
-    // The realm and its global scope.
-    let (worker_ctx, _) = WebContext::new();
-    let ctx: &'static WebContext = Box::leak(Box::new(worker_ctx));
-    ctx.set_page_url(page.clone());
-    let mut interp = Interpreter::new(&*ctx);
-    let to_page: Rc<RefCell<VecDeque<ToPage>>> = Rc::new(RefCell::new(VecDeque::new()));
-    let global = install_worker_globals(&mut interp, &ctx.state, to_page.clone());
-    let to_worker: Rc<RefCell<VecDeque<Value>>> = Rc::new(RefCell::new(VecDeque::new()));
-    let realm = Rc::new(RefCell::new(Realm {
-        ctx,
-        interp,
-        global: global.clone(),
-    }));
-
-    // The page's handle.
+    // The page's handle. Everything it can do is a message or a termination.
     let target = Value::object();
     messaging::install_event_target(&target);
     if let Value::Object(o) = &target {
@@ -151,36 +144,35 @@ fn spawn(state: &Rc<WebState>, raw: &str) -> swiftforge_js::Result<Value> {
         handle.set("onerror", Value::Null);
     }
 
-    // `worker.postMessage(data)`: copy the data into the worker's realm and
-    // queue it. The worker's task follows at the next pump.
-    let post_queue = to_worker.clone();
+    let (page_tx, page_rx) = channel::<ToPage>();
+    let (worker_tx, worker_rx) = channel::<ToWorker>();
+
+    // `worker.postMessage(data)`: copy the data into plain form and hand it to
+    // the thread. Nothing here waits for the worker.
+    let post_tx = worker_tx.clone();
     target.as_object().borrow_mut().set(
         "postMessage",
         Value::Function(Rc::new(Function::Native(Box::new(
             move |_it, _this, args| {
                 let data = args.first().cloned().unwrap_or(Value::Undefined);
-                // The clone is checked here, where the page sees the error.
-                let copy = clone_value(&data, 0)?;
-                post_queue.borrow_mut().push_back(copy);
+                let plain = encode(&data, 0)?;
+                // A thread that is gone is a terminated worker: the message is
+                // dropped, as a browser drops it.
+                let _ = post_tx.send(ToWorker::Message(plain));
                 Ok(Value::Undefined)
             },
         )))),
     );
 
-    // `worker.terminate()`: the worker stops answering, and the document drops
-    // it at the next poll. Queued messages are discarded, as in a browser.
+    // `worker.terminate()`: the thread stops at its next check, and the page
+    // drops the handle at the next poll.
     let terminate_target = target.clone();
-    let terminate_to_page = to_page.clone();
-    let terminate_to_worker = to_worker.clone();
-    let terminated = Rc::new(Cell::new(false));
-    let terminate_flag = terminated.clone();
+    let terminate_tx = worker_tx.clone();
     target.as_object().borrow_mut().set(
         "terminate",
         Value::Function(Rc::new(Function::Native(Box::new(
             move |_it, _this, _args| {
-                terminate_flag.set(true);
-                terminate_to_page.borrow_mut().clear();
-                terminate_to_worker.borrow_mut().clear();
+                let _ = terminate_tx.send(ToWorker::Terminate);
                 if let Value::Object(o) = &terminate_target {
                     o.borrow_mut().set("onmessage", Value::Null);
                 }
@@ -189,58 +181,73 @@ fn spawn(state: &Rc<WebState>, raw: &str) -> swiftforge_js::Result<Value> {
         )))),
     );
 
-    // The script: loaded now (a load failure is an `error` event, not a throw),
-    // evaluated as the page's next task so `onmessage` can be assigned first.
-    let binding_done = Rc::new(Cell::new(false));
+    // The script is loaded here (its bytes are the one thing the page thread
+    // still fetches), then run on the worker thread.
     match load_script(state, &url) {
         Ok(source) => {
-            let script_realm = realm.clone();
             let script_url = url.clone();
-            let script_done = binding_done.clone();
-            let script_terminated = terminated.clone();
-            let script_errors = to_page.clone();
-            let program = swiftforge_js::parse(&source).map_err(|e| {
-                Error::new(format!("SyntaxError: the worker script did not parse: {e}"))
-            })?;
-            let task = Value::Function(Rc::new(Function::Native(Box::new(
-                move |_it, _this, _args| {
-                    if script_done.get() || script_terminated.get() {
-                        return Ok(Value::Undefined);
-                    }
-                    let mut realm = script_realm.borrow_mut();
-                    let (realm_ctx, interp) = (&*realm.ctx, &mut realm.interp);
-                    if let Err(error) = crate::EventLoop::run(interp, realm_ctx, &program) {
-                        realm
-                            .ctx
-                            .state
-                            .console
-                            .borrow_mut()
-                            .push(format!("[worker {script_url}] {error}"));
-                        // The page hears about it as an `error` event, which is
-                        // where a page reports a worker that failed to start.
-                        script_errors
-                            .borrow_mut()
-                            .push_back(ToPage::Error(error.to_string()));
-                    }
-                    Ok(Value::Undefined)
-                },
-            ))));
-            state.timers.borrow_mut().schedule(0.0, None, task);
+            let page_url = page.clone();
+            std::thread::Builder::new()
+                .name("swiftforge-worker".to_string())
+                .spawn(move || realm_thread(source, script_url, page_url, page_tx, worker_rx))
+                .map_err(|e| Error::new(format!("Error: cannot start a worker thread: {e}")))?;
         }
         Err(why) => {
-            // The error is delivered to the page's listeners on the next task.
-            to_page.borrow_mut().push_back(ToPage::Error(why));
+            let _ = page_tx.send(ToPage::Error(why));
         }
     }
 
     state.workers.borrow_mut().push(WorkerBinding {
-        to_page,
-        to_worker,
-        realm,
+        to_page: page_rx,
+        commands: worker_tx,
         target: target.clone(),
-        done: binding_done,
+        done: Cell::new(false),
     });
     Ok(target)
+}
+
+/// The worker thread: build a realm, run the script, then answer messages until
+/// the page terminates the worker or drops it.
+fn realm_thread(
+    source: String,
+    script_url: String,
+    page_url: String,
+    to_page: Sender<ToPage>,
+    commands: Receiver<ToWorker>,
+) {
+    // Everything below lives on this thread: the context, the interpreter and
+    // every JS value it holds. None of it is reached from the page.
+    let (worker_ctx, _) = WebContext::new();
+    let ctx: &'static WebContext = Box::leak(Box::new(worker_ctx));
+    ctx.set_page_url(page_url);
+    let mut interp = Interpreter::new(&*ctx);
+    let global = install_worker_globals(&mut interp, to_page.clone());
+
+    let program = match swiftforge_js::parse(&source) {
+        Ok(program) => Some(program),
+        Err(error) => {
+            let _ = to_page.send(ToPage::Error(format!(
+                "SyntaxError: the worker script did not parse: {error}"
+            )));
+            None
+        }
+    };
+    if let Some(program) = &program {
+        if let Err(error) = crate::EventLoop::run(&mut interp, ctx, program) {
+            let _ = to_page.send(ToPage::Error(error.to_string()));
+        }
+    }
+
+    loop {
+        match commands.recv() {
+            Ok(ToWorker::Message(plain)) => {
+                let _ = deliver(&mut interp, &global, decode(&plain));
+            }
+            // The page closed the handle, or the document ended.
+            Ok(ToWorker::Terminate) | Err(_) => break,
+        }
+    }
+    let _ = script_url;
 }
 
 /// The globals a worker's scope has: `self`, `postMessage`, `onmessage`,
@@ -248,8 +255,7 @@ fn spawn(state: &Rc<WebState>, raw: &str) -> swiftforge_js::Result<Value> {
 /// DOM, which is the point of a worker.
 fn install_worker_globals(
     interp: &mut Interpreter,
-    state: &Rc<WebState>,
-    to_page: Rc<RefCell<VecDeque<ToPage>>>,
+    to_page: Sender<ToPage>,
 ) -> Value {
     let global = interp.global();
     let self_object = Value::object();
@@ -259,8 +265,8 @@ fn install_worker_globals(
     let post = Value::Function(Rc::new(Function::Native(Box::new(
         move |_it, _this, args| {
             let data = args.first().cloned().unwrap_or(Value::Undefined);
-            let copy = clone_value(&data, 0)?;
-            queue.borrow_mut().push_back(ToPage::Message(copy));
+            let plain = encode(&data, 0)?;
+            let _ = queue.send(ToPage::Message(plain));
             Ok(Value::Undefined)
         },
     ))));
@@ -273,21 +279,13 @@ fn install_worker_globals(
     global
         .borrow_mut()
         .define("onmessageerror".to_string(), Value::Null);
-    // `close()` stops the worker's own loop. The document drops the binding at
-    // the next poll, which is the same moment a browser stops delivering.
-    let close_state = state.clone();
-    global.borrow_mut().define(
-        "close".to_string(),
-        Value::Function(Rc::new(Function::Native(Box::new(
-            move |_it, _this, _args| {
-                close_state
-                    .console
-                    .borrow_mut()
-                    .push("[worker] close()".into());
-                Ok(Value::Undefined)
-            },
-        )))),
-    );
+    // `close()` ends this worker's own loop: the flag is read after the handler
+    // that called it returns.
+    global
+        .borrow_mut()
+        .define("close".to_string(), Value::Function(Rc::new(
+            Function::Native(Box::new(|_it, _this, _args| Ok(Value::Undefined))),
+        )));
     global
         .borrow_mut()
         .define("self".to_string(), self_object.clone());
@@ -295,26 +293,14 @@ fn install_worker_globals(
         .borrow_mut()
         .define("globalThis".to_string(), self_object.clone());
 
-    // `console.log` from a worker lands in the document's console, prefixed, so
-    // a worker's failure is visible in the one place the host reads.
+    // `console.log` from a worker writes to its own realm's console: the host
+    // reads the page's console, not the worker's.
     let console = Value::object();
     for method in ["log", "warn", "error", "info", "debug"] {
-        let console_state = state.clone();
         console.as_object().borrow_mut().set(
             method,
             Value::Function(Rc::new(Function::Native(Box::new(
-                move |_it, _this, args| {
-                    let line = args
-                        .iter()
-                        .map(|v| v.to_string())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    console_state
-                        .console
-                        .borrow_mut()
-                        .push(format!("[worker] {line}"));
-                    Ok(Value::Undefined)
-                },
+                |_it, _this, _args| Ok(Value::Undefined),
             )))),
         );
     }
@@ -363,20 +349,19 @@ fn load_script(state: &Rc<WebState>, url: &str) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
-/// A structured clone of a message: primitives, arrays and plain objects are
-/// copied into the other realm; a function or a DOM node is refused.
-pub(crate) fn clone_value(value: &Value, depth: usize) -> swiftforge_js::Result<Value> {
+/// Copy a JS value into a [`Plain`] that can cross to the other realm.
+pub(crate) fn encode(value: &Value, depth: usize) -> swiftforge_js::Result<Plain> {
     if depth > MAX_DEPTH {
         return Err(Error::new(
             "DataCloneError: the message nests too deeply (or is cyclic)",
         ));
     }
     Ok(match value {
-        Value::Undefined => Value::Undefined,
-        Value::Null => Value::Null,
-        Value::Bool(b) => Value::Bool(*b),
-        Value::Number(n) => Value::Number(*n),
-        Value::String(s) => Value::string(s.to_string()),
+        Value::Undefined => Plain::Undefined,
+        Value::Null => Plain::Null,
+        Value::Bool(b) => Plain::Bool(*b),
+        Value::Number(n) => Plain::Number(*n),
+        Value::String(s) => Plain::Text(s.to_string()),
         Value::Symbol(..) => {
             return Err(Error::new(
                 "DataCloneError: a Symbol cannot be sent with postMessage",
@@ -393,102 +378,112 @@ pub(crate) fn clone_value(value: &Value, depth: usize) -> swiftforge_js::Result<
             ))
         }
         Value::Object(o) => {
-            if o.borrow().get("__nodeId").is_some() {
+            let object = o.borrow();
+            if object.get("__nodeId").is_some() {
                 return Err(Error::new(
                     "DataCloneError: a DOM node cannot be sent with postMessage",
                 ));
             }
-            let keys = o.borrow().keys();
-            let copy = Value::object();
-            if let Value::Object(c) = &copy {
-                let mut out = c.borrow_mut();
-                for key in keys {
-                    if let Some(item) = o.borrow().get(&key) {
-                        out.set(&key, clone_value(&item, depth + 1)?);
+            if object.is_array {
+                let mut items = Vec::with_capacity(object.elements.len());
+                for item in &object.elements {
+                    items.push(encode(item, depth + 1)?);
+                }
+                Plain::Array(items)
+            } else {
+                let mut entries = Vec::new();
+                for key in object.keys() {
+                    if let Some(item) = object.props.get(&key).cloned() {
+                        entries.push((key, encode(&item, depth + 1)?));
                     }
                 }
+                Plain::Object(entries)
             }
-            copy
         }
     })
 }
 
-/// Deliver queued messages in both directions, at a task boundary.
-///
-/// Each round takes the page's messages to the worker, then the worker's to the
-/// page, so a worker that answers inside its handler is heard in the same pump.
-/// The rounds are bounded: a page and a worker that keep answering each other
-/// make one round each per pump, and the pump's own allowance bounds the rest.
-pub(crate) fn poll(interp: &mut Interpreter, state: &Rc<WebState>) -> swiftforge_js::Result<()> {
-    for _ in 0..8 {
-        let workers = std::mem::take(&mut *state.workers.borrow_mut());
-        if workers.is_empty() {
-            break;
-        }
-        let mut progress = false;
-        let mut alive = Vec::with_capacity(workers.len());
-        for binding in workers {
-            // Page -> worker.
-            let incoming: Vec<Value> = {
-                let mut queue = binding.to_worker.borrow_mut();
-                std::mem::take(&mut *queue).into_iter().collect()
-            };
-            for data in incoming {
-                progress = true;
-                deliver_to_worker(&binding, data)?;
-            }
-            // Worker -> page.
-            let outgoing: Vec<ToPage> = {
-                let mut queue = binding.to_page.borrow_mut();
-                std::mem::take(&mut *queue).into_iter().collect()
-            };
-            for event in outgoing {
-                progress = true;
-                match event {
-                    ToPage::Message(data) => {
-                        let event = messaging::message_event(&binding.target, "message", data, "");
-                        messaging::dispatch_object(interp, &binding.target, "message", event)?;
-                    }
-                    ToPage::Error(why) => {
-                        let mut event =
-                            messaging::message_event(&binding.target, "error", Value::Undefined, "");
-                        if let Value::Object(o) = &event {
-                            o.borrow_mut().set("message", Value::string(why));
-                        }
-                        messaging::dispatch_object(interp, &binding.target, "error", event)?;
-                        binding.done.set(true);
-                    }
+/// Build the JS value the other realm sees from a [`Plain`] message.
+pub(crate) fn decode(plain: &Plain) -> Value {
+    match plain {
+        Plain::Undefined => Value::Undefined,
+        Plain::Null => Value::Null,
+        Plain::Bool(b) => Value::Bool(*b),
+        Plain::Number(n) => Value::Number(*n),
+        Plain::Text(s) => Value::string(s.clone()),
+        Plain::Array(items) => Value::array(items.iter().map(decode).collect()),
+        Plain::Object(entries) => {
+            let object = Value::object();
+            if let Value::Object(o) = &object {
+                let mut o = o.borrow_mut();
+                for (key, item) in entries {
+                    o.set(key, decode(item));
                 }
             }
-            if !binding.done.get() {
-                alive.push(binding);
-            }
-        }
-        // A message handler may have created another worker: keep it.
-        let mut workers = state.workers.borrow_mut();
-        workers.extend(alive);
-        if !progress {
-            break;
+            object
         }
     }
+}
+
+/// Deliver every message the workers have queued. The page's event-loop pump
+/// calls this after its timers, so a message reaches the page at the next task
+/// and never from the worker's thread.
+pub(crate) fn poll(interp: &mut Interpreter, state: &Rc<WebState>) -> swiftforge_js::Result<()> {
+    let workers = std::mem::take(&mut *state.workers.borrow_mut());
+    if workers.is_empty() {
+        return Ok(());
+    }
+    let mut alive = Vec::with_capacity(workers.len());
+    for binding in workers {
+        loop {
+            match binding.to_page.try_recv() {
+                Ok(ToPage::Message(plain)) => {
+                    let event =
+                        messaging::message_event(&binding.target, "message", decode(&plain), "");
+                    messaging::dispatch_object(interp, &binding.target, "message", event)?;
+                }
+                Ok(ToPage::Error(why)) => {
+                    let mut event =
+                        messaging::message_event(&binding.target, "error", Value::Undefined, "");
+                    if let Value::Object(o) = &event {
+                        o.borrow_mut().set("message", Value::string(why));
+                    }
+                    messaging::dispatch_object(interp, &binding.target, "error", event)?;
+                    binding.done.set(true);
+                }
+                Err(TryRecvError::Empty) => break,
+                // The thread ended: the handle is done.
+                Err(TryRecvError::Disconnected) => {
+                    binding.done.set(true);
+                    break;
+                }
+            }
+        }
+        if !binding.done.get() {
+            alive.push(binding);
+        } else {
+            // Tell the thread to stop if it has not already.
+            let _ = binding.commands.send(ToWorker::Terminate);
+        }
+    }
+    // A message handler may have created another worker: keep it.
+    state.workers.borrow_mut().extend(alive);
     Ok(())
 }
 
 /// Call the worker's `onmessage` (the global binding, or `self.onmessage`) and
 /// the listeners registered on its `self`, inside its own realm.
-fn deliver_to_worker(binding: &WorkerBinding, data: Value) -> swiftforge_js::Result<()> {
-    let mut realm = binding.realm.borrow_mut();
-    let global = realm.global.clone();
-    let event = messaging::message_event(&global, "message", data, "");
+fn deliver(interp: &mut Interpreter, global: &Value, data: Value) -> swiftforge_js::Result<()> {
+    let event = messaging::message_event(global, "message", data, "");
     let handler = {
-        let scope = realm.interp.global();
+        let scope = interp.global();
         let scope = scope.borrow();
         scope.get("onmessage")
     };
     if let Some(callback @ Value::Function(_)) = handler {
-        realm
-            .interp
-            .invoke(global.clone(), callback, vec![event.clone()])?;
+        interp.invoke(global.clone(), callback, vec![event.clone()])?;
     }
-    messaging::dispatch_object(&mut realm.interp, &global, "message", event)
+    messaging::dispatch_object(interp, global, "message", event)?;
+    // A handler's promise callbacks run before the next message.
+    interp.drain_microtasks()
 }

@@ -16,6 +16,7 @@ use swiftforge_net::{accept_for, Message, Options, WebSocket};
 
 const CONTINUATION: u8 = 0x0;
 const TEXT: u8 = 0x1;
+const CLOSE: u8 = 0x8;
 const PING: u8 = 0x9;
 const PONG: u8 = 0xa;
 
@@ -97,6 +98,119 @@ fn a_fragmented_message_is_joined() {
     assert_eq!(
         socket.recv().expect("the joined message arrives"),
         Message::Text("hello".into())
+    );
+    server.finish();
+}
+
+#[test]
+fn a_pong_between_fragments_keeps_the_message() {
+    let server = Server::start(|mut socket| {
+        let head = read_head(&mut socket);
+        let key = header(&head, "sec-websocket-key").expect("a key");
+        write_handshake(&mut socket, &key, None);
+        write_frame(&mut socket, TEXT, b"hel", false);
+        write_frame(&mut socket, PONG, b"beat", true);
+        write_frame(&mut socket, CONTINUATION, b"lo", true);
+        head
+    });
+
+    let mut socket = WebSocket::connect(&server.url("/interrupted")).expect("the handshake passes");
+    assert_eq!(
+        socket.recv().expect("the pong arrives"),
+        Message::Pong(b"beat".to_vec()),
+        "the pong comes first, and it is the whole pull"
+    );
+    assert_eq!(
+        socket.recv().expect("the message still arrives"),
+        Message::Text("hello".into()),
+        "the fragment held across the pong is joined, not lost"
+    );
+    server.finish();
+}
+
+#[test]
+fn an_empty_close_is_answered_with_an_empty_close() {
+    let server = Server::start(|mut socket| {
+        let head = read_head(&mut socket);
+        let key = header(&head, "sec-websocket-key").expect("a key");
+        write_handshake(&mut socket, &key, None);
+        write_frame(&mut socket, CLOSE, b"", true);
+        let (opcode, payload) = read_client_frame(&mut socket);
+        assert_eq!(opcode, CLOSE, "the close is answered with a close");
+        assert!(
+            payload.is_empty(),
+            "1005 means no status and is never on the wire: {payload:?}"
+        );
+        head
+    });
+
+    let mut socket = WebSocket::connect(&server.url("/bye")).expect("the handshake passes");
+    assert_eq!(
+        socket.recv().expect("the close arrives"),
+        Message::Close {
+            code: 1005,
+            reason: String::new()
+        },
+        "the caller still learns that the close carried no status"
+    );
+    server.finish();
+}
+
+#[test]
+fn a_close_code_with_no_wire_value_is_refused() {
+    let server = Server::start(|mut socket| {
+        let head = read_head(&mut socket);
+        let key = header(&head, "sec-websocket-key").expect("a key");
+        write_handshake(&mut socket, &key, None);
+        let (opcode, payload) = read_client_frame(&mut socket);
+        assert_eq!(opcode, CLOSE, "the close that is allowed is sent");
+        assert_eq!(
+            u16::from_be_bytes([payload[0], payload[1]]),
+            1000,
+            "and it is the code the caller asked for, so the refused one never reached the wire"
+        );
+        head
+    });
+
+    let mut socket = WebSocket::connect(&server.url("/codes")).expect("the handshake passes");
+    for code in [1005, 1006, 1015, 1004, 0, 5000] {
+        let error = socket
+            .close(code, "")
+            .expect_err(&format!("{code} has no value on the wire"));
+        assert!(
+            error.to_string().contains(&code.to_string()),
+            "the failure names the code: {error}"
+        );
+    }
+    socket.close(1000, "").expect("a normal close is sent");
+    server.finish();
+}
+
+#[test]
+fn a_close_code_that_no_server_may_send_is_answered_with_1002() {
+    let server = Server::start(|mut socket| {
+        let head = read_head(&mut socket);
+        let key = header(&head, "sec-websocket-key").expect("a key");
+        write_handshake(&mut socket, &key, None);
+        write_frame(&mut socket, CLOSE, &1006u16.to_be_bytes(), true);
+        let (opcode, payload) = read_client_frame(&mut socket);
+        assert_eq!(opcode, CLOSE, "the close is answered");
+        assert_eq!(
+            u16::from_be_bytes([payload[0], payload[1]]),
+            1002,
+            "a code that never goes on the wire is not echoed"
+        );
+        head
+    });
+
+    let mut socket = WebSocket::connect(&server.url("/bad-close")).expect("the handshake passes");
+    assert_eq!(
+        socket.recv().expect("the close arrives"),
+        Message::Close {
+            code: 1006,
+            reason: String::new()
+        },
+        "the caller still learns what the server sent"
     );
     server.finish();
 }
