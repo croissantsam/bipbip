@@ -1,0 +1,81 @@
+# 0065 — WebGPU is its own crate, and its first slice paints a mesh
+
+Status: accepted (2026-12-11). Implemented: nothing of WebGPU. `navigator.gpu`
+is absent and `getContext("webgpu")` answers `null`, and both matrices say so.
+Next: the first slice named below.
+
+## Context
+
+WebGL 1 and WebGL 2 now run on `swiftforge-canvas`'s software rasterizer: mip
+chains, a real stencil buffer, edge coverage, vertex array objects, instanced
+draws, framebuffers whose colour is a texture, `texStorage2D`, and uniform
+blocks read from a buffer. The graphics gap list is down to one item: WebGPU.
+
+AGENTS.md rule 7 says a second API surface is a second family, so it gets its
+own crate, and the dependency edge points one way. Rule 2 says a placeholder is
+not an answer. This ADR settles the shape before the first line is written,
+because "add WebGPU to `swiftforge-canvas`" would break both rules.
+
+## Decision
+
+**`swiftforge-webgpu` owns WebGPU: its object model, its shading language, and
+its validation. It paints through `swiftforge-canvas`'s rasterizer.**
+
+- The crate owns adapter, device, queue, shader module, render pipeline, command
+  encoder and render pass. `swiftforge-webapi` binds `navigator.gpu` and
+  `getContext("webgpu")` on top of it. The edge is one way: webapi →
+  webgpu → canvas.
+- The shading language is WGSL. The first slice carries a written subset: a
+  `@vertex` function reading `@location(k)` `vec3f`/`vec2f` inputs and returning
+  `@builtin(position) vec4f`, and a `@fragment` function returning one
+  `@location(0) vec4f` from constants or from one uniform buffer. A construct
+  outside the subset is a compile error whose message names it — never a draw
+  that paints nothing, and never a silent black frame.
+- The first slice is the vertical path a page needs, and no more: the two
+  Promises (`requestAdapter`, `requestDevice`), `configure`,
+  `getCurrentTexture().createView()`, `createShaderModule`,
+  `createRenderPipeline`, `createBuffer` with `queue.writeBuffer`,
+  `createCommandEncoder`, `beginRenderPass`, `setPipeline`, `setVertexBuffer`,
+  `draw`, `end`, `queue.submit`. Clear and triangles only: no textures, no bind
+  groups beyond one uniform buffer, no compute, no multisampling, no depth
+  attachment, no swap-chain presentation beyond the canvas drawing buffer.
+- WebGPU validates more than WebGL, and the slice keeps that: a pipeline that
+  does not match the pass, a buffer too short for its stride, or a module that
+  does not compile produces a named validation error and leaves the canvas as
+  it was.
+
+## Why not translate WGSL to the GLSL subset
+
+`swiftforge-canvas` already parses GLSL ES 1.00 and 3.00. Teaching it a third
+dialect, or lowering WGSL to GLSL text, would put a second grammar in one file
+family and would report a fault in a language the page never wrote. A separate
+crate keeps each language's errors in its own words.
+
+## Size, honestly
+
+Roughly 2,500–3,500 lines: the WGSL parser and type checker (~800), the object
+model and its validation (~700), the Promise plumbing and the JS bindings in
+`swiftforge-webapi` (~800), and the tests (~400). This is several work sessions,
+not one, and the stream brief says so instead of implying otherwise.
+
+## Consequences
+
+- Until the slice lands, `docs/standards/parity.md` and
+  `docs/standards/compat.md` keep WebGPU in the missing column. No object is
+  published early: a `navigator.gpu` that resolves to a device that cannot paint
+  is the false result rule 2 forbids.
+- The rasterizer is shared, so a page that shows WebGL and WebGPU content side
+  by side looks consistent, and a fix in `shade_triangle` reaches both.
+- `swiftforge-canvas` gains no WebGPU name. Its public surface stays one
+  rasterizer plus one drawing buffer.
+
+## Alternatives
+
+- **WebGPU objects inside `swiftforge-canvas`.** Rejected by rule 7: a second
+  API surface, a second language and a second resource model in the crate that
+  owns the canvas rasterizer. The dependency edge would also point both ways.
+- **Bind Metal and call it WebGPU.** Rejected: a different API, different
+  shaders, and a page's WGSL would not run. It is also a platform service the
+  slice does not need, because the software rasterizer is the reference path.
+- **A `navigator.gpu` that answers `null` adapters until later.** Rejected by
+  rule 2, and it teaches a page to code against a lie.

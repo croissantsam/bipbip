@@ -48,9 +48,15 @@ Rust 1.80, and `cmake` is a documented build requirement.
    `swiftforge-video-decode/tests/decode.rs` (one per codec). What is left: the
    MP4 audio track (AAC/Opus) and an output device in the shell, WebM/Matroska,
    MSE and EME.
-2. **WebGPU.** WebGL 2 is done (see the status table): the same rasterizer runs
-   a GLSL ES 3.00 shader, a vertex array object and an instanced draw. WebGPU is
-   a different API and needs its own crate and design, so it is not started.
+2. **WebGPU — decided, not started.** ADR 0065 fixes the shape: a crate of its
+   own (`swiftforge-webgpu`) that owns the object model, WGSL and the validation,
+   painting through the same rasterizer, with `swiftforge-webapi` binding
+   `navigator.gpu` above it. The first slice is clear and triangles: the two
+   Promises, `configure`, `createShaderModule`, `createRenderPipeline`,
+   `createBuffer`/`queue.writeBuffer`, a render pass with `setPipeline`,
+   `setVertexBuffer` and `draw`, then `queue.submit`. Size, honestly: 2,500–3,500
+   lines over several sessions. Nothing is published early, because a
+   `navigator.gpu` whose device cannot paint is the false result rule 2 forbids.
 3. **A radial gradient's inner radius**, glyph outlines (text paints one block
    per advance), `repeat-x`/`repeat-y` tiling in one direction only, and
    `OffscreenCanvas`, `Path2D` and `ImageBitmap`.
