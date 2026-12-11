@@ -22,6 +22,8 @@ impl Session {
             next_query: 1,
             permissions: Vec::new(),
             permissions_shown: 0,
+            notifications: Vec::new(),
+            notifications_shown: 0,
             frame: None,
             base: None,
             children: HashMap::new(),

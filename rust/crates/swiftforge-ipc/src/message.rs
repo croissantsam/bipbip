@@ -317,6 +317,15 @@ pub enum Message {
         feature: String,
         detail: String,
     },
+    /// A granted notification the page showed, for the browser's notification
+    /// centre. The renderer cannot show an OS notification itself, so the text
+    /// it was granted to show travels here once.
+    NotificationShown {
+        title: String,
+        body: String,
+        /// The document that showed it, as its origin key.
+        origin: String,
+    },
     Console { level: ConsoleLevel, text: String },
     /// The renderer committed a new document at `url`.
     DidCommit {
@@ -418,6 +427,7 @@ impl Message {
             Message::RequestResource { .. }
             | Message::SetCookie { .. }
             | Message::NeedPermission { .. }
+            | Message::NotificationShown { .. }
             | Message::Console { .. }
             | Message::DidCommit { .. }
             | Message::NavigationRequested { .. }
@@ -470,6 +480,7 @@ impl Message {
             Message::SetCookie { .. } => "SetCookie",
             Message::Attach { .. } => "Attach",
             Message::NeedPermission { .. } => "NeedPermission",
+            Message::NotificationShown { .. } => "NotificationShown",
             Message::PermissionAnswer { .. } => "PermissionAnswer",
             Message::Console { .. } => "Console",
             Message::DidCommit { .. } => "DidCommit",
@@ -596,6 +607,11 @@ pub fn sample_messages() -> Vec<Message> {
             request_id: 7,
             granted: false,
             payload: None,
+        },
+        Message::NotificationShown {
+            title: "Build done".into(),
+            body: "3 files changed".into(),
+            origin: "https://a.example".into(),
         },
         Message::Console {
             level: ConsoleLevel::Warn,

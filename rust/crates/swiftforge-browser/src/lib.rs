@@ -678,6 +678,16 @@ pub struct PermissionPrompt {
     pub detail: String,
 }
 
+/// A notification a renderer page was granted and showed, waiting for the
+/// browser's notification centre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveredNotification {
+    pub title: String,
+    pub body: String,
+    /// The document that showed it, as its origin key.
+    pub origin: String,
+}
+
 pub struct Session {
     command: RendererCommand,
     /// The process this document lives in. Several sessions may share it.
@@ -695,6 +705,11 @@ pub struct Session {
     /// How many of those the embedder has already been shown, so a prompt is
     /// shown once and is still answerable after it has been.
     permissions_shown: usize,
+    /// Granted notifications this document showed and the embedder has not
+    /// collected yet. The renderer cannot show an OS notification itself.
+    notifications: Vec<DeliveredNotification>,
+    /// How many of those the embedder has already collected.
+    notifications_shown: usize,
     state: SessionState,
     console: Vec<(String, String)>,
     /// Latest per-frame state, so polling it costs no round-trip.

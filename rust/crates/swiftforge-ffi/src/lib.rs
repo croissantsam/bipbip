@@ -289,6 +289,30 @@ impl SFPage {
                 detail.as_ptr(),
             );
         }
+        // A notification the page was already allowed to show needs no answer:
+        // it travels through the same handler with request id 0, exactly as an
+        // in-process page delivers one.
+        let notifications = match self.backend.as_mut() {
+            Some(backend) => backend.take_notifications(),
+            None => return,
+        };
+        for notification in notifications {
+            let kind = CString::new(crate::permission::NOTIFICATION_SHOWN).unwrap_or_default();
+            let origin = CString::new(notification.origin).unwrap_or_default();
+            let detail = CString::new(crate::permission::notification_detail(
+                &notification.title,
+                &notification.body,
+            ))
+            .unwrap_or_default();
+            handler(
+                user_data,
+                self as *mut SFPage,
+                0,
+                kind.as_ptr(),
+                origin.as_ptr(),
+                detail.as_ptr(),
+            );
+        }
     }
 }
 

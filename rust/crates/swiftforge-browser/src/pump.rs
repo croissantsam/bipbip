@@ -152,6 +152,14 @@ impl Session {
         fresh
     }
 
+    /// The granted notifications this document showed and the embedder has not
+    /// collected yet.
+    pub fn take_notifications(&mut self) -> Vec<DeliveredNotification> {
+        let fresh = self.notifications[self.notifications_shown..].to_vec();
+        self.notifications_shown = self.notifications.len();
+        fresh
+    }
+
     /// Send the user's answer for `request_id` to the renderer. Answers `false`
     /// when no prompt with that id waits, so an id answered twice settles
     /// nothing and is not forwarded.
@@ -317,6 +325,19 @@ impl Session {
                     origin,
                     feature,
                     detail,
+                });
+            }
+            Message::NotificationShown {
+                title,
+                body,
+                origin,
+            } => {
+                // Granted already, so there is no prompt and no answer: the
+                // browser owns the notification centre the page cannot reach.
+                self.notifications.push(DeliveredNotification {
+                    title,
+                    body,
+                    origin,
                 });
             }
             Message::RequestResource {

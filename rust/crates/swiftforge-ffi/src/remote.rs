@@ -283,6 +283,12 @@ impl RemotePage {
         self.session.take_permissions()
     }
 
+    /// The granted notifications the renderer showed and the shell has not
+    /// collected yet.
+    pub fn take_notifications(&mut self) -> Vec<swiftforge_browser::DeliveredNotification> {
+        self.session.take_notifications()
+    }
+
     /// Send the user's answer for `request_id` to the renderer. `false` when no
     /// prompt with that id waits.
     pub fn answer_permission(
