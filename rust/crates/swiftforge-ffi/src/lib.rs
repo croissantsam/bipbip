@@ -281,8 +281,8 @@ impl SFPage {
         let Some((handler, user_data)) = self.permission_handler else {
             return;
         };
-        let prompts = match self.backend.as_mut() {
-            Some(backend) => backend.take_permissions(),
+        let (prompts, notifications) = match self.backend.as_mut() {
+            Some(backend) => (backend.take_permissions(), backend.take_notifications()),
             None => return,
         };
         for prompt in prompts {
@@ -294,6 +294,26 @@ impl SFPage {
                 self as *mut SFPage,
                 prompt.request_id,
                 feature.as_ptr(),
+                origin.as_ptr(),
+                detail.as_ptr(),
+            );
+        }
+        // A notification the page was already allowed to show needs no answer:
+        // it travels through the same handler with request id 0, exactly as an
+        // in-process page delivers one.
+        for notification in notifications {
+            let kind = CString::new(crate::permission::NOTIFICATION_SHOWN).unwrap_or_default();
+            let origin = CString::new(notification.origin).unwrap_or_default();
+            let detail = CString::new(crate::permission::notification_detail(
+                &notification.title,
+                &notification.body,
+            ))
+            .unwrap_or_default();
+            handler(
+                user_data,
+                self as *mut SFPage,
+                0,
+                kind.as_ptr(),
                 origin.as_ptr(),
                 detail.as_ptr(),
             );

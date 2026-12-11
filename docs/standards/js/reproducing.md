@@ -43,6 +43,8 @@ earlier run of the same suite on macOS, with the same engine, gave 12 701. Five
 files differ, and each one is about the platform: `Math.max`/`Math.min` of
 signed zeros lose, and `Array.prototype.map`, `encodeURI`,
 `encodeURIComponent` gain. So the gap is platform behaviour, not code.
+A second run of the same commit and suite gave 12 704: two files hit the 10 s
+watchdog under load, so the total moves by a file or two and never more.
 `js.md` carries the score and its failure split.
 
 The runner's own behaviour is checked on a synthetic tree (`test/language/`

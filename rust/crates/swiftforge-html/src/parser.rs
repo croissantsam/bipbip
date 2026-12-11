@@ -23,11 +23,32 @@ pub fn parse(input: &str) -> Document {
 /// leading comment or text node must not be left behind in `<head>`, which is
 /// where the document parser puts content before the first body element.
 pub fn parse_fragment(input: &str) -> Document {
+    parse_fragment_in_context(input, "body")
+}
+
+/// Parse HTML that belongs inside `context` (an element tag name), as
+/// `innerHTML` on that element does.
+///
+/// The returned document's `<body>` holds one `context` element, and the
+/// parsed nodes are its children: `<tr>` parsed in `"table"` stays a row of a
+/// table instead of becoming a stray child of the body. A caller that sets
+/// `element.innerHTML` copies those children. A context of `"body"` (or an
+/// empty or `"html"` name) gives the plain body fragment above.
+///
+/// Content the table model fosters still lands before the context element, as
+/// it does in a document, so a caller that needs it reads the body's children,
+/// not only the context element's.
+pub fn parse_fragment_in_context(input: &str, context: &str) -> Document {
     let tokens = tokenize(input);
     let mut builder = TreeBuilder::new();
     builder.in_head = false;
     let body = builder.body;
     builder.stack = vec![body];
+    if !matches!(context, "" | "body" | "html") {
+        let node = builder.doc.create_element(context);
+        builder.doc.append(body, node);
+        builder.stack.push(node);
+    }
     builder.build(tokens)
 }
 

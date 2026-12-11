@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use swiftforge_js::{Object, Value};
-use tiny_skia::{Pixmap, SpreadMode};
+use tiny_skia::{FilterQuality, Mask, Pixmap, PixmapPaint, Rect, SpreadMode, Transform};
 
 use crate::*;
 
@@ -74,6 +74,87 @@ pub(crate) fn tile(v: &Value, canvases: &SharedCanvases) -> Option<(Rc<Pixmap>, 
         SpreadMode::Repeat
     };
     Some((tile, spread))
+}
+
+/// The four repetition values `createPattern` accepts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Repetition {
+    Repeat,
+    RepeatX,
+    RepeatY,
+    NoRepeat,
+}
+
+impl Repetition {
+    /// The repetition a page asked for; `repeat` when it named none.
+    pub(crate) fn parse(name: &str) -> Repetition {
+        match name {
+            "repeat-x" => Repetition::RepeatX,
+            "repeat-y" => Repetition::RepeatY,
+            "no-repeat" => Repetition::NoRepeat,
+            _ => Repetition::Repeat,
+        }
+    }
+}
+
+/// The stored tile a pattern object names, with the repetition it asked for.
+/// `None` when the object names no stored tile, which is what a pattern from a
+/// finished document sees.
+pub(crate) fn build(v: &Value, canvases: &SharedCanvases) -> Option<(Rc<Pixmap>, Repetition)> {
+    let Value::Object(o) = v else { return None };
+    let (id, repeat) = {
+        let o = o.borrow();
+        let id = match o.get("__pattern") {
+            Some(Value::Number(n)) => *n as u32,
+            _ => return None,
+        };
+        let repeat = match o.get("__repeat") {
+            Some(Value::String(s)) => s.to_string(),
+            _ => "repeat".to_string(),
+        };
+        (id, repeat)
+    };
+    let tile = canvases.borrow().pattern(id)?;
+    Some((tile, Repetition::parse(&repeat)))
+}
+
+/// Tile `pat` over the pixels of `dest` that `mask` covers, starting at the
+/// pattern's own origin in user space and stepping by the tile size. A limited
+/// repetition walks only the axis it keeps.
+pub(crate) fn blit(
+    dest: &mut Pixmap,
+    pat: &Pixmap,
+    repetition: Repetition,
+    canvas: Transform,
+    bounds: Rect,
+    alpha: f32,
+    mask: &Mask,
+) {
+    let (tw, th) = (pat.width() as f32, pat.height() as f32);
+    let (x0, x1) = (bounds.left() / tw, bounds.right() / tw);
+    let (y0, y1) = (bounds.top() / th, bounds.bottom() / th);
+    let (tx0, tx1) = (x0.floor() as i64, x1.ceil() as i64);
+    let (ty0, ty1) = (y0.floor() as i64, y1.ceil() as i64);
+    let paint = PixmapPaint {
+        opacity: alpha.clamp(0.0, 1.0),
+        blend_mode: tiny_skia::BlendMode::SourceOver,
+        quality: FilterQuality::Bilinear,
+    };
+    for ty in ty0..ty1 {
+        if repetition == Repetition::RepeatX && ty != 0 {
+            continue;
+        }
+        for tx in tx0..tx1 {
+            if repetition == Repetition::RepeatY && tx != 0 {
+                continue;
+            }
+            if repetition == Repetition::NoRepeat && (tx != 0 || ty != 0) {
+                continue;
+            }
+            let transform = canvas.pre_translate(tx as f32 * tw, ty as f32 * th);
+            dest.draw_pixmap(0, 0, pat.as_ref(), &paint, transform, Some(mask));
+        }
+    }
 }
 
 /// The repetition a page asked for, or `None` when the name is not one the

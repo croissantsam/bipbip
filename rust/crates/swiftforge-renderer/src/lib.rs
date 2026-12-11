@@ -64,6 +64,16 @@ impl swiftforge_page::permissions::PermissionHost for LinkPermissionHost {
         });
         None
     }
+
+    /// A granted notification goes to the browser, which owns the notification
+    /// centre: the renderer has no device and no window to show it in.
+    fn deliver_notification(&self, title: &str, body: &str) {
+        let _ = self.link.send(&Message::NotificationShown {
+            title: title.to_string(),
+            body: body.to_string(),
+            origin: self.origin.clone(),
+        });
+    }
 }
 
 /// A fetcher that refuses everything.

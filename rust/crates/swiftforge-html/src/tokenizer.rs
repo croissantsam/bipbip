@@ -334,52 +334,137 @@ impl<'a> Tokenizer<'a> {
     }
 }
 
-/// Decode the small set of character references needed for M1.
+/// Decode the character references in `s`, leaving an unknown `&` as it is.
 fn decode_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
     let mut out = String::with_capacity(s.len());
-    let mut chars = s.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        if c != '&' {
-            out.push(c);
-            continue;
-        }
-        // Find ';' within a short window.
-        let rest = &s[i..];
-        if let Some(semi) = rest.find(';') {
-            let entity = &rest[1..semi];
-            if let Some(decoded) = decode_one(entity) {
-                out.push(decoded);
-                // Advance the iterator past the entity.
-                for _ in 0..semi {
-                    chars.next();
-                }
-                continue;
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        rest = &rest[amp + 1..];
+        match decode_reference(rest) {
+            Some((text, consumed)) => {
+                out.push_str(&text);
+                rest = &rest[consumed..];
             }
+            None => out.push('&'),
         }
-        out.push('&');
     }
+    out.push_str(rest);
     out
 }
 
-fn decode_one(entity: &str) -> Option<char> {
-    match entity {
-        "amp" => Some('&'),
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "quot" => Some('"'),
-        "apos" => Some('\''),
-        "nbsp" => Some('\u{00A0}'),
-        _ => {
-            if let Some(num) = entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X")) {
-                u32::from_str_radix(num, 16).ok().and_then(char::from_u32)
-            } else if let Some(num) = entity.strip_prefix('#') {
-                num.parse::<u32>().ok().and_then(char::from_u32)
-            } else {
-                None
+/// Decode the reference that follows an `&`: its replacement text and the
+/// bytes it used. `None` leaves the `&` in place, as a browser does for a name
+/// nothing declares.
+fn decode_reference(rest: &str) -> Option<(String, usize)> {
+    if let Some((c, consumed)) = decode_numeric(rest) {
+        return Some((c.to_string(), consumed));
+    }
+    let (text, consumed) = decode_named(rest)?;
+    Some((text.to_string(), consumed))
+}
+
+/// `#123` or `#x1F600`, with the `;` optional. Code points a document cannot
+/// carry become U+FFFD, and a C1 value follows the standard's Windows-1252
+/// table instead of a control character.
+fn decode_numeric(rest: &str) -> Option<(char, usize)> {
+    let (hex, digits_at) = if rest.starts_with("#x") || rest.starts_with("#X") {
+        (true, 2)
+    } else if rest.starts_with('#') {
+        (false, 1)
+    } else {
+        return None;
+    };
+    let bytes = rest.as_bytes();
+    let mut end = digits_at;
+    while end < bytes.len()
+        && (if hex {
+            bytes[end].is_ascii_hexdigit()
+        } else {
+            bytes[end].is_ascii_digit()
+        })
+    {
+        end += 1;
+    }
+    if end == digits_at {
+        return None;
+    }
+    let raw = &rest[digits_at..end];
+    let value = if hex {
+        u32::from_str_radix(raw, 16).ok()?
+    } else {
+        raw.parse::<u32>().ok()?
+    };
+    let consumed = end + usize::from(bytes.get(end) == Some(&b';'));
+    Some((numeric_char(value), consumed))
+}
+
+/// A numeric reference's value as a character, after the standard's
+/// replacement rules.
+fn numeric_char(value: u32) -> char {
+    let mapped = match value {
+        0x00 => 0xFFFD,
+        // A numeric reference in the C1 range names the Windows-1252
+        // character at that byte, not the control code.
+        0x80 => 0x20AC,
+        0x82 => 0x201A,
+        0x83 => 0x0192,
+        0x84 => 0x201E,
+        0x85 => 0x2026,
+        0x86 => 0x2020,
+        0x87 => 0x2021,
+        0x88 => 0x02C6,
+        0x89 => 0x2030,
+        0x8A => 0x0160,
+        0x8B => 0x2039,
+        0x8C => 0x0152,
+        0x8E => 0x017D,
+        0x91 => 0x2018,
+        0x92 => 0x2019,
+        0x93 => 0x201C,
+        0x94 => 0x201D,
+        0x95 => 0x2022,
+        0x96 => 0x2013,
+        0x97 => 0x2014,
+        0x98 => 0x02DC,
+        0x99 => 0x2122,
+        0x9A => 0x0161,
+        0x9B => 0x203A,
+        0x9C => 0x0153,
+        0x9E => 0x017E,
+        0x9F => 0x0178,
+        0xD800..=0xDFFF => 0xFFFD,
+        _ => value,
+    };
+    char::from_u32(mapped).unwrap_or('\u{FFFD}')
+}
+
+/// The longest name the standard defines is 31 characters; a longer run is
+/// not a reference.
+const MAX_NAME: usize = 32;
+
+/// A named reference, with or without its `;`. The longest name that matches
+/// wins, so `&notin;` is one reference and `&notit;` is `&not` followed by
+/// `it;`, as the standard's longest-match rule says.
+fn decode_named(rest: &str) -> Option<(&'static str, usize)> {
+    let bytes = rest.as_bytes();
+    let mut end = 0;
+    while end < bytes.len() && end < MAX_NAME && bytes[end].is_ascii_alphanumeric() {
+        end += 1;
+    }
+    for len in (1..=end).rev() {
+        let name = &rest[..len];
+        if bytes.get(len) == Some(&b';') {
+            if let Some(text) = crate::entities::named(name) {
+                return Some((text, len + 1));
             }
         }
+        if let Some(text) = crate::entities::legacy(name) {
+            return Some((text, len));
+        }
     }
+    None
 }

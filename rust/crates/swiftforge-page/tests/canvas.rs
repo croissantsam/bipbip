@@ -120,6 +120,42 @@ fn draw_image_copies_the_source_pixels() {
 }
 
 #[test]
+fn a_pattern_fill_reaches_the_page_pixels() {
+    // A 2x2 blue tile repeated over a 40x20 canvas: the fill must reach the
+    // page inside every tile, not only the first one.
+    let mut f = MockFetcher::new();
+    f.route(
+        "http://site.test/",
+        "text/html",
+        "<html><body style='margin:0'>\
+         <canvas id='dst' width='40' height='20'></canvas>\
+         <canvas id='tile' width='2' height='2'></canvas>\
+         <script>\
+         var t = document.getElementById('tile').getContext('2d');\
+         t.fillStyle = '#0000ff';\
+         t.fillRect(0, 0, 2, 2);\
+         var g = document.getElementById('dst').getContext('2d');\
+         g.fillStyle = g.createPattern(document.getElementById('tile'), 'repeat');\
+         g.fillRect(0, 0, 40, 20);\
+         </script>\
+         </body></html>",
+    );
+    let (page, report) = navigate(&f, "http://site.test/", viewport()).expect("navigate");
+    assert!(report.failed.is_empty(), "the page loaded: {:?}", report.failed);
+    let canvas = page.canvas().expect("canvas");
+    assert_eq!(
+        pixel(canvas, 21, 11),
+        [0, 0, 255, 255],
+        "the pattern must reach the page past its first tile"
+    );
+    assert_eq!(
+        pixel(canvas, 60, 10),
+        [255, 255, 255, 255],
+        "nothing paints past the destination canvas"
+    );
+}
+
+#[test]
 fn a_canvas_without_a_script_stays_transparent() {
     // The box exists and is sized from its attributes, but nothing was drawn, so
     // the page shows through: a canvas is not a black rectangle.

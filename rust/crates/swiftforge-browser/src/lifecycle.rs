@@ -22,6 +22,8 @@ impl Session {
             next_query: 1,
             permissions: Vec::new(),
             permissions_shown: 0,
+            notifications: Vec::new(),
+            notifications_shown: 0,
             frame: None,
             base: None,
             children: HashMap::new(),
@@ -50,10 +52,6 @@ impl Session {
             service_workers: crate::service_workers::ServiceWorkers::default(),
         })
     }
-
-    /// Load frame documents for cross-site `<iframe>`s through this callback,
-    /// and turn out-of-process frames on for this document. Without it, frames
-    /// of other sites stay in this renderer (the default).
 
     /// Load frame documents for cross-site `<iframe>`s through this callback,
     /// and turn out-of-process frames on for this document. Without it, frames

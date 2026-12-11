@@ -347,6 +347,15 @@ pub enum Message {
         feature: String,
         detail: String,
     },
+    /// A granted notification the page showed, for the browser's notification
+    /// centre. The renderer cannot show an OS notification itself, so the text
+    /// it was granted to show travels here once.
+    NotificationShown {
+        title: String,
+        body: String,
+        /// The document that showed it, as its origin key.
+        origin: String,
+    },
     Console { level: ConsoleLevel, text: String },
     /// The page registered a worker. The browser owns the registry (ADR 0058,
     /// D5), so the renderer asks instead of keeping one that would die with its
@@ -479,6 +488,7 @@ impl Message {
             | Message::ControllerFor { .. }
             | Message::ActivateWorker { .. }
             | Message::UnregisterWorker { .. }
+            | Message::NotificationShown { .. }
             | Message::Console { .. }
             | Message::DidCommit { .. }
             | Message::NavigationRequested { .. }
@@ -539,6 +549,7 @@ impl Message {
             Message::SetCookie { .. } => "SetCookie",
             Message::Attach { .. } => "Attach",
             Message::NeedPermission { .. } => "NeedPermission",
+            Message::NotificationShown { .. } => "NotificationShown",
             Message::PermissionAnswer { .. } => "PermissionAnswer",
             Message::Console { .. } => "Console",
             Message::DidCommit { .. } => "DidCommit",
@@ -665,6 +676,11 @@ pub fn sample_messages() -> Vec<Message> {
             request_id: 7,
             granted: false,
             payload: None,
+        },
+        Message::NotificationShown {
+            title: "Build done".into(),
+            body: "3 files changed".into(),
+            origin: "https://a.example".into(),
         },
         Message::Console {
             level: ConsoleLevel::Warn,

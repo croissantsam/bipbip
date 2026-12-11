@@ -270,9 +270,16 @@ impl<'a> Builder<'a> {
         layout.word_spacing = ctx.metrics.text.flow.word_spacing;
     }
 
-    /// How many columns a grid container asks for, and the gaps between them.
+    /// How many columns a grid container asks for, the named areas, the item's
+    /// own area and the gaps between the tracks.
     fn apply_grid(&self, ctx: &BoxCtx, layout: &mut LayoutBox) {
-        layout.grid_columns = ctx.metrics.grid.columns;
+        let areas = parse_grid_areas(ctx.style.get("grid-template-areas"));
+        // A template can imply its column count with no `grid-template-columns`:
+        // `"head head" "side main"` is two columns.
+        let area_cols = area_columns(&areas);
+        layout.grid_columns = ctx.metrics.grid.columns.max(area_cols).max(1);
+        layout.grid_areas = areas;
+        layout.grid_area = grid_area_name(Some(&ctx.style));
         layout.grid_span = ctx.metrics.grid.span;
         layout.grid_col_gap = ctx.metrics.grid.col_gap;
         layout.grid_row_gap = ctx.metrics.grid.row_gap;

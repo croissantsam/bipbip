@@ -484,6 +484,16 @@ pub use swiftforge_origin::service_worker::ServiceWorkerStore;
 /// their own module (ADR 0058, D5 and D6).
 pub mod service_workers;
 
+/// A notification a renderer page was granted and showed, waiting for the
+/// browser's notification centre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveredNotification {
+    pub title: String,
+    pub body: String,
+    /// The document that showed it, as its origin key.
+    pub origin: String,
+}
+
 pub struct Session {
     command: RendererCommand,
     /// The process this document lives in. Several sessions may share it.
@@ -501,6 +511,11 @@ pub struct Session {
     /// How many of those the embedder has already been shown, so a prompt is
     /// shown once and is still answerable after it has been.
     permissions_shown: usize,
+    /// Granted notifications this document showed and the embedder has not
+    /// collected yet. The renderer cannot show an OS notification itself.
+    notifications: Vec<DeliveredNotification>,
+    /// How many of those the embedder has already collected.
+    notifications_shown: usize,
     state: SessionState,
     /// Set by [`Session::stop`]: this document was stopped, so whatever it was
     /// building must not reach the tab. A frame that was already on the pipe

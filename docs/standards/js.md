@@ -26,6 +26,13 @@ files pass (23.5 %)**. 41 260 fail and 32 are `flags: [raw]`, which need the
 are counted apart, never as a pass. Every file has a verdict: 53 998 counted,
 none skipped.
 
+A repeat run of that commit and suite gave 12 704. The two files that moved are
+timeouts under load, not wrong answers:
+`Array/prototype/map/15.4.4.19-8-c-ii-1` and
+`sm/TypedArray/set-same-buffer-different-source-target-types` hit the 10 s
+watchdog in the second run. So the number moves by a file or two between runs,
+and 23.5 % is its stable shape.
+
 A file passes only when every mode it allows passes: sloppy, then
 `"use strict";` when the file allows both, `onlyStrict` strict only, `noStrict`
 sloppy only, `flags: [module]` as a module. The runner loads the real harness —

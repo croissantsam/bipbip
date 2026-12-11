@@ -136,12 +136,18 @@ impl<'a> Builder<'a> {
     /// The grid tracks, the transform, `opacity` and the stacking context the
     /// transform and the `z-index` decide.
     fn transform(&self, ctx: &BoxCtx, layout: &mut LayoutBox) {
-        // Resolve grid-template-columns into track sizes (px; negative = fr
-        // units, 0 = auto).
+        // Resolve grid-template-columns and -rows into track specs (px, `fr`
+        // weights, and `minmax()` minimums). A row percentage has no definite
+        // height to resolve against, so it stays an auto row.
         layout.grid_tracks = parse_grid_tracks(
             ctx.style.get("grid-template-columns"),
             ctx.metrics.font_size,
             ctx.pct_basis,
+        );
+        layout.grid_row_tracks = parse_grid_tracks(
+            ctx.style.get("grid-template-rows"),
+            ctx.metrics.font_size,
+            0.0,
         );
         let (tx, ty, tx_pct, ty_pct, sx, sy, rotate) = parse_transform(
             ctx.style.get("transform"),

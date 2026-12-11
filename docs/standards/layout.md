@@ -75,7 +75,7 @@ How to read the status column:
 | Basic row-major auto-placement | ✅ | Same test: the second item is placed in the second track by `position_grid` (`tree/grid.rs`) |
 | `grid-column` with `span` | ✅ | `a_spanning_item_covers_its_tracks_and_the_column_gaps_between_them`, `a_single_keyword_span_is_a_span_of_one`, `a_span_wider_than_the_grid_is_clamped_to_it`, `a_bare_line_number_is_not_a_span`, `a_spanning_item_that_does_not_fit_wraps_and_is_measured_across_its_tracks` (`tests/grid_span.rs`): `span 2` makes an item 210 px wide across two 100 px tracks and their 10 px gap, pushes the following items past it onto the next row, a bare `span` is one track, and a span wider than the grid is clamped to its column count. Only the span is read (`parse_grid_span` in `tree/grid.rs`, `tree/builder.rs`): a line range such as `grid-column: 1 / 3` sets the span but its start line is not honoured, and a bare line number is a start line, so it spans a single track |
 | Grid `gap` / `row-gap` / `column-gap` | ✅ | `column_gap_spaces_the_tracks_apart`, `row_gap_spaces_the_rows_apart`, `column_gap_alone_leaves_no_vertical_space`, `the_gap_shorthand_sets_both` (`tests/grid_gap.rs`): two 100 px tracks in a 300 px container, two 20 px rows, x and y of the items asserted; each longhand is read in `tree/builder.rs` (falling back to `gap`) and applied by `position_grid` (`tree/grid.rs`), so `column-gap` alone leaves `row-gap` at its 0 default |
-| `grid-template-areas`, explicit rows, `minmax()` | ❌ | |
+| `grid-template-areas` + `grid-area`, explicit rows, `minmax()` | ✅ | `a_named_area_places_its_item_in_the_named_cells`, `a_dot_in_the_template_is_an_empty_cell_that_auto_placement_skips` (`tests/grid_areas.rs`): a named area is the bounding box of its cells, the item that names it sits there whatever its source order, and an auto-placed item fills the first cell no area took. `grid-template-areas` also sets the column count when `grid-template-columns` is absent. `an_explicit_row_height_sets_the_second_rows_y`, `a_row_gap_is_counted_between_declared_rows` (`tests/grid_rows.rs`): an authored row height is exact (content overflows it) and the next row starts after it plus `row-gap`; the container grows to the declared rows. `minmax_takes_at_least_its_minimum_and_at_most_its_maximum`, `minmax_keeps_its_minimum_when_the_container_is_too_narrow` (`tests/grid_minmax.rs`): a `minmax(80px, 1fr)` track never drops below its minimum, and a fixed maximum leaves the rest to the `fr` tracks. Limits: `grid-area` reads a single area name (not four line numbers), `grid-template-rows` `fr` and `%` rows size to their content (a definite container height is not distributed), and the area matrix is matched by name, not by `grid-row`/`grid-column` line ranges |
 | Tables: cells, `colspan`/`rowspan`, `border-collapse` | ✅ | `cells_sit_side_by_side`, `a_colspan_cell_covers_its_columns`, `a_rowspan_cell_covers_its_rows`, `a_collapsed_border_is_painted_once` (`tests/tables.rs`); `cell_backgrounds_paint_side_by_side`, `a_collapsed_border_paints_one_line` (`swiftforge-page/tests/tables.rs`) |
 
 ## Painting-relevant geometry
@@ -94,9 +94,8 @@ How to read the status column:
 
 ## Not supported
 
-Floats, `grid-template-areas`/explicit rows/`minmax()`,
-writing modes (the logical properties map onto the physical sides, but no
-vertical or sideways text is laid out or painted), bidi, vertical alignment
+Floats, writing modes (the logical properties map onto the physical sides, but
+no vertical or sideways text is laid out or painted), bidi, vertical alignment
 beyond the basics, page fragmentation/pagination, multi-column of block content
 (one text stream is fragmented; see the row above), and hyphenation. A scroll
 container records its extent and scrolls its own content through
