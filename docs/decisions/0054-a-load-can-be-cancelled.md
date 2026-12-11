@@ -1,13 +1,50 @@
 # 0054 — A load is a job the shell steps, and the shell can stop it
 
-Status: proposed (2026-12-11).
+Status: proposed (2026-12-11). **Order steps 1 and 2 are built (2026-12-11)**;
+steps 3 to 5 are not. The load is a stage machine
+(`rust/crates/swiftforge-page/src/load/job.rs`), `NavigateOptions::stop`
+carries the flag, and `navigate_with_options` is that machine with no budget,
+so every existing caller, test and the Speedometer harness already run the new
+path. This is the regression gate D1 asked for, and it holds: the page and FFI
+suites pass unchanged.
+
+Step 2 is built too (2026-12-11): the four calls of D1 answer, `SF_ERR_CANCELLED`
+is 8, and `sf_page_load_url` is `begin` + `pump` with no budget, so an HTTP load
+in this process now runs the machine. Two things the ADR did not spell out, and
+that are built this way on purpose:
+
+- **The load slot lives on `SFPage`, not on `Backend`.** The id belongs to the
+  page and has to survive the backend that a commit replaces. `Backend` gains
+  `begin_load`, `pump_load` and `cancel_load`; `sf_page_current_load` reads the
+  slot.
+- **A renderer page cannot be stepped yet.** Its document runs in another
+  process, and the wire verb is D3: `sf_page_begin_load` on a remote page
+  answers `SF_ERR_UNIMPLEMENTED` and says so, and `sf_page_load_url` keeps its
+  blocking call for that side. Nothing pretends a step is coming.
+
+What that buys today, and what it does not:
+
+- **Buys:** a stop lands between stages. Set the flag and the next step answers
+  `LoadStep::Cancelled`, no subresource request leaves the engine, and no page
+  is produced — so the tab keeps the page it had.
+- **Buys also:** four ABI calls and code 8. `sf_page_begin_load` returns at once
+  with an id (never 0), `sf_page_pump_load(budget)` does one stage, and
+  `sf_page_cancel_load` stops the load it names. The address bar and session
+  history take the URL at commit, not at begin, so a stopped load leaves the old
+  address over the old page. The shell's `SFStatus` enum carries
+  `cancelled = 8`, so an unknown code never reads as an internal error.
+- **Does not buy yet:** the `Stop` arm in the renderer, prefix frames, and the
+  shell's stop button. A document fetch is still one blocking call, so a stop
+  during the document itself waits for its bytes. `sf_page_cancel_load` runs on
+  the owner thread like every other call (rule 4), so the shell must pump — not
+  sit inside one call — for the stop button to be reachable.
 
 ## Context
 
 `sf_page_load_url` is one blocking call. On the local side `load_http` calls
 `Backend::for_load` → `InteractivePage` through `swiftforge_page::navigate_with_options`
-(`rust/crates/swiftforge-page/src/navigation.rs`, 708 lines), which fetches the
-document, walks every `<link rel=stylesheet>` in document order, parses the
+(`rust/crates/swiftforge-page/src/navigation.rs`, 423 lines since step 1; the
+stages live in `swiftforge-page/src/load/job.rs`), which fetches the document, walks every `<link rel=stylesheet>` in document order, parses the
 whole body, loads scripts and images, lays out and paints. On the remote side
 `RemotePage::load_url_with_referrer_policy` (`rust/crates/swiftforge-ffi/src/remote.rs`)
 fetches through the broker, sends `Message::LoadDocument`, then
@@ -289,12 +326,13 @@ and is not re-tested.
 
 | File | Now | After |
 | --- | --- | --- |
-| `swiftforge-page/src/navigation.rs` | 708 | ~640 (the job leaves) |
-| `swiftforge-page/src/load/mod.rs`, `job.rs`, `prefix.rs` | — | ~40 / ~260 / ~120, new |
+| `swiftforge-page/src/navigation.rs` | 708 | **423** (the stages left) |
+| `swiftforge-page/src/load/mod.rs`, `job.rs`, `prefix.rs` | — | **12 / 591** / — (`prefix.rs` not written yet) |
 | `swiftforge-page/src/interactive.rs` | 493 | ~520 (`paint_prefix`) |
 | `swiftforge-ffi/src/navigation.rs` | 217 | ~230 |
-| `swiftforge-ffi/src/load.rs` | — | ~140, new (the four calls) |
-| `swiftforge-ffi/src/backend.rs` | 459 | ~540 |
+| `swiftforge-ffi/src/load.rs` | — | **246**, new (the four calls) |
+| `swiftforge-ffi/src/backend.rs` | 459 | **617** |
+| `swiftforge-ffi/tests/load_steps.rs` | — | **249**, new |
 | `swiftforge-ffi/src/remote.rs` | 545 | ~610 |
 | `swiftforge-browser/src/load.rs` | 220 | ~300 |
 | `swiftforge-browser/src/lib.rs` | 962 | ≤ 967 — **38 lines from the limit; the stop path lives in `load.rs`, and any further growth here moves `SessionState` out first** |
@@ -314,10 +352,29 @@ and is not re-tested.
 
 ### Order
 
-1. `LoadJob` + `Backend::begin_load/pump_load` + the local arm, with
-   `sf_page_load_url` as the loop. No ABI addition yet.
-2. `sf_page_begin_load` / `pump_load` / `cancel_load` / `current_load`, code 8,
-   header regenerated.
+1. **Done (2026-12-11), page side only.** `LoadJob` in
+   `swiftforge-page/src/load/job.rs`, with `navigate_with_options` as that
+   machine with no budget. `Backend::begin_load/pump_load` is **not** written
+   yet: `Backend` lives in the FFI crate and still loads in one call. Step 2
+   is where it learns to step.
+   Tests, in `swiftforge-page/tests/load_cancel.rs`:
+
+   | Test | What it pins |
+   | --- | --- |
+   | `a_load_whose_flag_is_already_set_fetches_nothing` | a stop before the first step sends no request |
+   | `a_stop_lands_between_the_document_and_its_stylesheets` | a stop during the document leaves the stylesheets unrequested |
+   | `the_stages_of_a_whole_load_each_take_one_step` | document, three sheets and the render are separate steps: 4 requests, the page still paints |
+   | `a_flag_nobody_set_lets_the_load_end_in_one_call` | a zero budget is the blocking call |
+   | `a_failure_carries_the_message_the_blocking_call_returned` | a failed document keeps its message |
+   | `cancelling_the_group_is_not_cancelling_the_load` | the group stops subresources; only the flag stops the load |
+
+   The stage order is the order of the function this replaced, and the page
+   the machine returns is the page that function returned: the existing page
+   suite is what proves it.
+2. **Done (2026-12-11).** `sf_page_begin_load` / `pump_load` / `cancel_load` /
+   `current_load`, `SF_ERR_CANCELLED = 8`, header regenerated. `Backend` gains
+   `begin_load/pump_load/cancel_load`; the id and the slot live on `SFPage`,
+   because the id is the page's, not a backend's.
 3. `Stop` in the renderer, `SessionState::Cancelled`, frame clearing moved to
    commit.
 4. Prefix frames.

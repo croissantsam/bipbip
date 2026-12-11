@@ -23,6 +23,8 @@ mod permission;
 pub use permission::*;
 mod navigation;
 pub use navigation::*;
+mod load;
+pub use load::*;
 mod page;
 pub use page::*;
 mod inspect;
@@ -72,6 +74,9 @@ pub struct SFPage {
     /// The thread that created the engine this page belongs to, copied at
     /// `sf_page_create`. A call from any other thread is refused, not run.
     owner: ThreadId,
+    /// The load in flight, if one is stepped (ADR 0054). `None` for a page
+    /// loaded in one call, and between loads.
+    load: Option<crate::load::StagedLoad>,
 }
 
 /// Stored page source for re-rendering on resize.
@@ -94,6 +99,8 @@ const SF_ERR_INTERNAL: i32 = 4;
 const SF_ERR_IO: i32 = 5;
 const SF_ERR_INVALID_ARG: i32 = 6;
 const SF_ERR_WRONG_THREAD: i32 = 7;
+/// A load that was stopped (ADR 0054). Not an IO failure: nothing went wrong.
+const SF_ERR_CANCELLED: i32 = 8;
 
 thread_local! {
     static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
@@ -325,6 +332,7 @@ pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
         prefers_dark: false,
         permission_handler: None,
         owner: engine.owner,
+        load: None,
     }))
 }
 

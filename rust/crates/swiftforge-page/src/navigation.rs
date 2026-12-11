@@ -3,16 +3,23 @@
 //! interactive page. Relative URLs are resolved against the document URL.
 
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::time::Duration;
 
-use swiftforge_html::parse;
-use swiftforge_net::{
-    Fetcher, LoadGroup, LoadOutcome, RedirectPolicy, ResourceKind, ResourceRequest,
-    ResourceScheduler,
-};
+use swiftforge_net::{Fetcher, LoadGroup, RedirectPolicy};
 
 use crate::interactive::InteractivePage;
+use crate::load::{LoadStep, StopFlag};
 use crate::pipeline::Viewport;
+
+/// The error a navigation answers when its stop flag was set. A cancellation is
+/// not a failure: nothing went wrong, the navigation stopped wanting the page
+/// (ADR 0054).
+pub const CANCELLED: &str = "load cancelled";
+
+/// True when an error string is [`CANCELLED`].
+pub fn is_cancelled(message: &str) -> bool {
+    message == CANCELLED
+}
 
 /// Summary of a navigation's subresource loading.
 #[derive(Debug, Default)]
@@ -37,6 +44,10 @@ pub struct NavigateOptions {
     /// them — a new navigation replacing this one does exactly that — and the
     /// scheduler then issues no further request for them.
     pub group: LoadGroup,
+    /// The load's stop flag. A caller that keeps a clone can set it from
+    /// another thread and the load stops at its next stage. `None` (the
+    /// default) makes one flag nobody else holds, so nothing can stop it.
+    pub stop: Option<StopFlag>,
 }
 
 /// Navigate to `url`, loading the document and its subresources, and return a
@@ -84,316 +95,20 @@ pub fn navigate_with_options<F>(
 where
     F: Fetcher + Clone + Sync + 'static,
 {
-    let cache = options.cache.clone();
-    let t0 = std::time::Instant::now();
-    // The document itself is a cached load too: a fresh copy of a page answers
-    // a second navigation without a request.
-    let doc_loads = crate::loaders::Loads::new(fetcher.clone(), cache.clone());
-    let resp = doc_loads
-        .fetch(url, RedirectPolicy::default())
-        .map_err(|e| e.to_string())?;
-    let response_headers = resp.headers.clone();
-    let resource = resp.into_resource();
-    let dbg = std::env::var("SF_DEBUG_TIME").is_ok();
-    if dbg { eprintln!("[time] doc fetch {:?}", t0.elapsed()); }
-    if !resource.is_html() {
-        return Err(format!(
-            "expected HTML at {url}, got content-type {}",
-            resource.content_type
-        ));
-    }
-    let final_url = resource.url.clone();
-    let html = resource.text();
-
-    // Everything after the document goes through the broker (ADR 0010,
-    // phase 2): it owns the cookie jar for this navigation and attaches the
-    // Origin/Referer that belong to this document. Page script cannot.
-    let doc = parse(&html);
-
-    // The cache sits *under* the broker, not over it: the broker rebuilds each
-    // request to attach its identity, so a cache above it would hand over the
-    // revalidation headers the broker then drops, and no `304` would ever come
-    // back.
-    let broker = swiftforge_net::FetcherBroker::new(crate::loaders::Loads::new(
-        fetcher.clone(),
-        cache.clone(),
-    ));
-    broker.set_document(&final_url);
-    // The document's own `Referrer-Policy` decides how much of its URL each
-    // request carries (ADR 0010). A response header wins; only without one does
-    // the document's `<meta name="referrer">` apply. Without either, the engine
-    // default applies.
-    let referrer_policy =
-        referrer_policy_header(&response_headers).or_else(|| meta_referrer(&doc));
-    if let Some(policy) = referrer_policy {
-        broker.set_referrer_policy(policy);
-    }
-
-    let base = final_url.clone();
-    let mut report = NavigationReport {
-        final_url: base.clone(),
-        ..Default::default()
-    };
-    let mut seen = HashSet::new();
-
-    // Stylesheets: <link rel="stylesheet" href="...">
-    //
-    // CSP: stylesheets are fetched before the page exists, so the document's
-    // policy is read here (header first, `<meta>` only when the header carried
-    // none) and a refusal is reported once the page — and its console — does.
-    let style_policy = csp_header(&response_headers)
-        .or_else(|| meta_csp(&doc))
-        .and_then(|policy| crate::csp::SubresourcePolicy::styles(&policy));
-    let mut blocked_styles: Vec<(String, &'static str)> = Vec::new();
-    let mut mixed_styles: Vec<String> = Vec::new();
-    let mut css = String::new();
-    for id in doc.descendants(doc.root()) {
-        let node = doc.node(id);
-        if node.tag() == Some("link") {
-            let is_sheet = node
-                .attributes()
-                .get("rel")
-                .map(|r| r.eq_ignore_ascii_case("stylesheet"))
-                .unwrap_or(false);
-            if is_sheet {
-                if let Some(href) = node.attributes().get("href") {
-                    let abs = resolve(&base, href);
-                    // Mixed content first: no policy can re-enable it.
-                    if swiftforge_origin::is_mixed_content(&final_url, &abs) {
-                        mixed_styles.push(abs);
-                        continue;
-                    }
-                    if let Some(policy) = &style_policy {
-                        if !policy.allows_url(&abs, &final_url) {
-                            blocked_styles.push((abs.clone(), policy.directive()));
-                            continue;
-                        }
-                    }
-                    if seen.insert(abs.clone()) {
-                        match broker.fetch(&abs, RedirectPolicy::default()) {
-                            Ok(r) => {
-                                let res = r.into_resource();
-                                if res.is_css() {
-                                    css.push_str(&res.text());
-                                    css.push('\n');
-                                    report.stylesheets += 1;
-                                }
-                            }
-                            Err(e) => report.failed.push(format!("{abs}: {e}")),
-                        }
-                    }
-                }
-            }
+    // One load path: the blocking call is the stepper with no budget, so every
+    // caller and every test runs the stage machine the shell runs (ADR 0054).
+    let mut job = crate::load::LoadJob::new(fetcher, url, viewport, options);
+    loop {
+        match job.step(Duration::ZERO) {
+            LoadStep::Running => continue,
+            LoadStep::Done(page, report) => return Ok((*page, report)),
+            LoadStep::Cancelled => return Err(CANCELLED.to_string()),
+            LoadStep::Failed(message) => return Err(message),
         }
     }
-
-    let mut page = InteractivePage::new(&html, viewport);
-    if dbg { eprintln!("[time] parse+css {:?}", t0.elapsed()); }
-    // Page script's own `fetch` and iframe loads share the cache: same broker,
-    // same rules, so a cached answer is never reachable by a path that skipped
-    // the identity checks.
-    page.set_fetcher(Rc::new(broker.clone()));
-    page.set_page_url(final_url.clone());
-    // `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` together
-    // make the document cross-origin isolated. That is what lets its scripts
-    // build a `SharedArrayBuffer`, and it is read here, before any script runs.
-    if swiftforge_origin::isolation::cross_origin_isolated(&response_headers) {
-        page.set_cross_origin_isolated(true);
-    }
-    // CSP: the response header is the document's policy, and a `<meta>` can add
-    // one only when the response carried none (ADR 0010, phase 5).
-    if let Some(policy) = csp_header(&response_headers) {
-        page.set_csp(&policy);
-    }
-    if let Some(policy) = referrer_policy {
-        page.set_referrer_policy(policy);
-    }
-    page.apply_meta_csp();
-    for (url, directive) in blocked_styles {
-        page.log(format!(
-            "CSP: stylesheet blocked by {directive} ({url})"
-        ));
-    }
-    for url in mixed_styles {
-        page.log(format!(
-            "Mixed content: blocked {url} (loaded by an https document)"
-        ));
-    }
-    if !css.is_empty() {
-        page.add_author_css(&css);
-    }
-
-    // External scripts (classic). Keep the node id so `document.currentScript`
-    // resolves during execution (webpack/Next.js read `currentScript.src`).
-    let script_srcs: Vec<(swiftforge_dom::NodeId, String)> = doc
-        .descendants(doc.root())
-        .into_iter()
-        .filter(|&id| {
-            doc.node(id).tag() == Some("script")
-                && doc.node(id)
-                    .attributes()
-                    .get("type")
-                    .map(|t| !t.eq_ignore_ascii_case("module"))
-                    .unwrap_or(true)
-        })
-        .filter_map(|id| {
-            let src = doc.node(id).attributes().get("src")?;
-            let url = resolve(&base, src);
-            // CSP: a blocked script is never fetched.
-            if !page.allow_external_script(&url) {
-                return None;
-            }
-            Some((id, url))
-        })
-        .collect();
-    for (sid, src) in script_srcs {
-        if !seen.insert(src.clone()) {
-            continue;
-        }
-        let ts = std::time::Instant::now();
-        match broker.fetch(&src, RedirectPolicy::default()) {
-            Ok(r) => {
-                let res = r.into_resource();
-                if dbg { eprintln!("[time]   fetched {} {:?}", src.rsplit('/').next().unwrap_or(&src), ts.elapsed()); }
-                let te = std::time::Instant::now();
-                if let Err(e) = page.run_script_as(&res.text(), sid) {
-                    report.failed.push(format!("{src}: script error: {e}"));
-                } else {
-                    report.scripts += 1;
-                }
-                if dbg { eprintln!("[time]   ran {} {:?}", src.rsplit('/').next().unwrap_or(&src), te.elapsed()); }
-            }
-            Err(e) => report.failed.push(format!("{src}: {e}")),
-        }
-    }
-    if dbg { eprintln!("[time] external scripts done {:?}", t0.elapsed()); }
-
-    // Inline classic scripts.
-    let inline_count = doc
-        .descendants(doc.root())
-        .into_iter()
-        .filter(|&id| {
-            doc.node(id).tag() == Some("script")
-                && doc.node(id).attributes().get("src").is_none()
-                && doc.node(id)
-                    .attributes()
-                    .get("type")
-                    .map(|t| !t.eq_ignore_ascii_case("module"))
-                    .unwrap_or(true)
-                // A blocked script does not count as run (and is reported once,
-                // when the executor skips it).
-                && page.policy_allows_inline()
-        })
-        .count();
-    if let Err(e) = page.run_inline_scripts_err() {
-        report.failed.push(format!("inline script: {e}"));
-    } else {
-        report.scripts += inline_count;
-    }
-
-    // ES modules.
-    load_modules(&mut page, &doc, &base, &broker, &mut seen, &mut report);
-    if dbg { eprintln!("[time] modules done {:?}", t0.elapsed()); }
-
-    // Modulepreload links: register their sources so dynamic import() resolves.
-    let preload_srcs: Vec<String> = doc
-        .descendants(doc.root())
-        .into_iter()
-        .filter(|&id| {
-            doc.node(id).tag() == Some("link")
-                && doc.node(id).attributes().get("rel")
-                    .map(|r| r.eq_ignore_ascii_case("modulepreload")).unwrap_or(false)
-        })
-        .filter_map(|id| doc.node(id).attributes().get("href").map(|s| resolve(&base, s)))
-        .collect();
-    let mut already = 0usize;
-    let mut fetched = 0usize;
-    for src in preload_srcs {
-        if !seen.insert(src.clone()) { continue; }
-        // The entry module's own imports are already registered; re-fetching
-        // the same multi-megabyte chunks cost seconds per navigation.
-        if page.has_module(&src) || page.has_module(src.trim_start_matches(&base)) {
-            already += 1;
-            continue;
-        }
-        fetched += 1;
-        let _ = load_module_graph(&mut page, &broker, &src, &base);
-    }
-    if dbg { eprintln!("[time] preloads: already={already} fetched={fetched}"); }
-    if dbg { eprintln!("[time] preload fetches counted={}", seen.len()); }
-
-    if dbg { eprintln!("[time] preloads done {:?}", t0.elapsed()); }
-    // Images (fetched, decoded, cached; rendered as Paint::Image).
-    let img_srcs: Vec<(String, String)> = doc
-        .descendants(doc.root())
-        .into_iter()
-        .filter(|&id| doc.node(id).tag() == Some("img"))
-        .filter_map(|id| {
-            doc.node(id).attributes().get("src").map(|s| (s.to_string(), resolve(&base, s)))
-        })
-        .collect();
-    let mut image_requests: Vec<ResourceRequest> = Vec::new();
-    let mut image_keys: Vec<(String, String)> = Vec::new();
-    for (raw, abs) in img_srcs {
-        if !seen.insert(abs.clone()) {
-            continue;
-        }
-        // `img-src` applies before the bytes are fetched — and to `data:` too.
-        if !page.allow_image(&abs) {
-            continue;
-        }
-        // Inline `data:` images (e.g. base64 PNG) are decoded directly.
-        if let Some(rest) = raw.strip_prefix("data:") {
-            if let Some(comma) = rest.find(',') {
-                let meta = &rest[..comma];
-                let payload = &rest[comma + 1..];
-                let bytes = if meta.contains(";base64") {
-                    base64_decode(payload)
-                } else {
-                    percent_decode_bytes(payload)
-                };
-                if !bytes.is_empty() {
-                    let _ = swiftforge_render::cache_image(&raw, &bytes);
-                    report.images += 1;
-                }
-            }
-            continue;
-        }
-        image_requests.push(ResourceRequest::get(abs.clone(), ResourceKind::Image));
-        image_keys.push((raw, abs));
-    }
-
-    // Images go through the resource scheduler, not one after another: four at
-    // once (at most six to one host), which is the difference between four
-    // images and four times the slowest image. The dispatch is the broker, so
-    // every request still carries this document's identity — the scheduler is an
-    // ordering layer, never a second way to the network.
-    let dispatch = |req: &ResourceRequest| broker.fetch_resource(req);
-    let outcomes = ResourceScheduler::default().load(&dispatch, image_requests, &options.group);
-    for ((raw, abs), outcome) in image_keys.iter().zip(outcomes) {
-        match outcome {
-            LoadOutcome::Fetched(r) => {
-                let res = r.into_resource();
-                let _ = swiftforge_render::cache_image(abs, &res.body);
-                let _ = swiftforge_render::cache_image(raw, &res.body);
-                report.images += 1;
-            }
-            LoadOutcome::Cancelled => report.cancelled += 1,
-            LoadOutcome::Failed(e) => report.failed.push(format!("{abs}: {e}")),
-        }
-    }
-
-    if dbg { eprintln!("[time] images done {:?} ({} images)", t0.elapsed(), report.images); }
-    // The document's scripts are done, so its deferred work can start. A module
-    // that adds a `DOMContentLoaded` listener (Speedometer's start button) is
-    // only wired by this event.
-    page.fire_load_events_once();
-    page.render();
-    if dbg { eprintln!("[time] render done {:?}", t0.elapsed()); }
-    Ok((page, report))
 }
 
-fn load_modules<F: Fetcher>(
+pub(crate) fn load_modules<F: Fetcher>(
     page: &mut InteractivePage,
     doc: &swiftforge_dom::Document,
     base: &str,
@@ -443,7 +158,7 @@ fn load_modules<F: Fetcher>(
 }
 
 /// Resolve a possibly-relative URL against a base.
-fn resolve(base: &str, href: &str) -> String {
+pub(crate) fn resolve(base: &str, href: &str) -> String {
     if let Ok(b) = url::Url::parse(base) {
         if let Ok(u) = b.join(href) {
             return u.to_string();
@@ -600,7 +315,7 @@ pub(crate) fn decode_data_url(url: &str) -> Option<Vec<u8>> {
 }
 
 /// Decode standard base64 (with optional padding) into bytes.
-fn base64_decode(s: &str) -> Vec<u8> {
+pub(crate) fn base64_decode(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len() / 4 * 3);
     let mut buf = 0u32;
     let mut bits = 0u32;
@@ -625,7 +340,7 @@ fn base64_decode(s: &str) -> Vec<u8> {
 }
 
 /// Decode a percent-encoded `data:` payload (non-base64) into bytes.
-fn percent_decode_bytes(s: &str) -> Vec<u8> {
+pub(crate) fn percent_decode_bytes(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -671,7 +386,7 @@ pub fn csp_header(headers: &[(String, String)]) -> Option<String> {
 /// header always wins, so this is only consulted without one; the `content` is
 /// parsed like a header value (a list, last understood token winning) and the
 /// last such `<meta>` in tree order wins, as in the HTML processing model.
-fn meta_referrer(
+pub(crate) fn meta_referrer(
     doc: &swiftforge_dom::Document,
 ) -> Option<swiftforge_origin::ReferrerPolicy> {
     doc.descendants(doc.root())
@@ -693,7 +408,7 @@ fn meta_referrer(
 
 /// The document's own `<meta http-equiv="content-security-policy">` policy, if
 /// any. A response header always wins, so this is only consulted without one.
-fn meta_csp(doc: &swiftforge_dom::Document) -> Option<String> {
+pub(crate) fn meta_csp(doc: &swiftforge_dom::Document) -> Option<String> {
     doc.descendants(doc.root()).into_iter().find_map(|id| {
         let node = doc.node(id);
         if node.tag() != Some("meta") {

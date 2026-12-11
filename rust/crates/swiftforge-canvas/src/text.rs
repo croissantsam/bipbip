@@ -97,21 +97,33 @@ pub(crate) struct TextPaint {
     pub(crate) clip: Option<Rc<Mask>>,
 }
 
-/// Paint `text` at `(x, y)`, anchored by `align` and `baseline`.
+/// One run of text: the string, the font it is shaped in, and the anchors that
+/// decide where its box starts.
+pub(crate) struct TextRun<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) font: &'a Font,
+    pub(crate) align: &'a str,
+    pub(crate) baseline: &'a str,
+}
+
+/// Paint `run` at `at`, anchored by its `align` and `baseline`.
 ///
 /// Returns whether any ink was laid down, so the caller only bumps the surface
 /// version when the pixels can have changed.
 pub(crate) fn draw(
     pixmap: &mut Pixmap,
     paint: &TextPaint,
-    font: &Font,
-    align: &str,
-    baseline: &str,
-    text: &str,
-    x: f32,
-    y: f32,
+    run: &TextRun<'_>,
+    at: (f32, f32),
     stroke: bool,
 ) -> bool {
+    let (x, y) = at;
+    let TextRun {
+        text,
+        font,
+        align,
+        baseline,
+    } = *run;
     if text.is_empty() {
         return false;
     }

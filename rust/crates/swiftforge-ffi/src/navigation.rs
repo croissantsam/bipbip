@@ -98,16 +98,29 @@ pub(crate) fn load_http(
     if let Some(failure) = &page.failure {
         return err(SF_ERR_IO, failure);
     }
-    let prefers_dark = page.prefers_dark;
-    let result = Backend::for_load(&mut page.backend).load_url(url, referrer_policy, prefers_dark);
-    match result {
-        Ok(()) => {
-            page.source = Some(Source::Url(url.to_string()));
-            page.commit_history(url);
-            ok()
-        }
-        Err(e) => err(SF_ERR_IO, &e),
+    // A renderer process runs its document in another process, and stepping
+    // that load over the wire is ADR 0054 step 3: until it lands, the remote arm
+    // keeps the one blocking call.
+    if Backend::for_load(&mut page.backend).is_remote() {
+        let prefers_dark = page.prefers_dark;
+        let result =
+            Backend::for_load(&mut page.backend).load_url(url, referrer_policy, prefers_dark);
+        return match result {
+            Ok(()) => {
+                page.source = Some(Source::Url(url.to_string()));
+                page.commit_history(url);
+                ok()
+            }
+            Err(e) => err(SF_ERR_IO, &e),
+        };
     }
+    // One load path: the blocking call is the stepper with no budget.
+    if let Err(status) = crate::load::begin(page, url, referrer_policy) {
+        // A load that cannot be stepped (an unsupported scheme) falls back to
+        // the scheme's own path only where one exists; http(s) always can.
+        return status;
+    }
+    crate::load::pump(page, std::time::Duration::ZERO)
 }
 
 /// Load a local HTML file (path is a filesystem path, not a file:// URL).

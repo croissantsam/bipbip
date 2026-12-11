@@ -5,30 +5,6 @@
 //! set of inherited properties is propagated from the parent.
 
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
-
-/// A small multiply-rotate hasher (as used by rustc). Property names are short
-/// ASCII strings looked up many times per render; SipHash dominated the cascade.
-#[derive(Default)]
-pub struct FxHasher {
-    hash: u64,
-}
-
-impl Hasher for FxHasher {
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.hash = (self.hash.rotate_left(5) ^ *b as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-        }
-    }
-    fn finish(&self) -> u64 {
-        self.hash
-    }
-}
-
-/// Property map type: same API as `HashMap`, much cheaper to hash. Keys are
-/// interned (`crate::intern`), so a restyle neither allocates nor frees a key
-/// string: about 17 000 of them went through `free` per frame before.
-pub type PropMap = HashMap<&'static str, Value, BuildHasherDefault<FxHasher>>;
 
 use swiftforge_dom::{Document, NodeId, NodeKind};
 
@@ -38,7 +14,11 @@ use crate::stylesheet::{
 };
 use crate::rule_index::RuleIndex;
 use crate::ua_defaults::apply_tag_defaults;
+use crate::value::Value;
 use std::cell::Cell;
+
+pub use crate::computed::ComputedStyle;
+use crate::computed::{value_to_css, INHERITED};
 
 thread_local! {
     /// Current animation time (ms) for time-based @keyframes interpolation.
@@ -59,128 +39,6 @@ thread_local! {
 pub fn set_inline_styles(enabled: bool) { INLINE_STYLES.with(|c| c.set(enabled)); }
 
 fn inline_styles() -> bool { INLINE_STYLES.with(|c| c.get()) }
-use crate::value::Value;
-
-/// Properties that inherit from the parent by default.
-const INHERITED: &[&str] = &[
-    "color",
-    "font-size",
-    "font-family",
-    "font-weight",
-    "font-style",
-    "line-height",
-    "text-align",
-    "letter-spacing",
-    "word-spacing",
-    "visibility",
-    "white-space",
-    "text-transform",
-];
-
-/// Computed style for one element: an ordinary property map and the custom
-/// properties (`--x`) inherited along its path.
-///
-/// The custom map is shared with the parent. A subtree that declares no custom
-/// property therefore copies nothing — inheriting is a reference-count bump —
-/// and the first declaration on a path copies the map once, on write. Copying
-/// every custom property into every element was 3.3 ms of an 8 ms cascade on a
-/// themed page (`docs/performance/frame-stages.md`, 2026-12-10).
-#[derive(Debug, Clone, Default)]
-pub struct ComputedStyle {
-    props: PropMap,
-    custom: std::rc::Rc<PropMap>,
-}
-
-impl ComputedStyle {
-    pub fn get(&self, name: &str) -> Option<&Value> {
-        if name.starts_with("--") {
-            self.custom.get(name)
-        } else {
-            self.props.get(name)
-        }
-    }
-
-    pub fn get_ident(&self, name: &str) -> Option<&str> {
-        match self.get(name) {
-            Some(Value::Ident(s)) => Some(s),
-            _ => None,
-        }
-    }
-
-    /// Display value, defaulting to a tag-based default.
-    pub fn display(&self) -> &str {
-        match self.props.get("display") {
-            Some(Value::Ident(s)) => s,
-            _ => "inline",
-        }
-    }
-
-    pub fn set(&mut self, name: &str, value: Value) {
-        let key = crate::intern::intern(name);
-        if name.starts_with("--") {
-            std::rc::Rc::make_mut(&mut self.custom).insert(key, value);
-        } else {
-            self.props.insert(key, value);
-        }
-    }
-
-    /// Take the parent's custom properties. Shared, not copied: a node that
-    /// declares none keeps the parent's map by reference.
-    fn inherit_custom(&mut self, parent: &ComputedStyle) {
-        self.custom = std::rc::Rc::clone(&parent.custom);
-    }
-
-    /// Remove a property, so whatever stands behind it applies: a tag default, an
-    /// inherited value on the next cascade, or nothing at all.
-    pub fn remove(&mut self, name: &str) {
-        if name.starts_with("--") {
-            std::rc::Rc::make_mut(&mut self.custom).remove(name);
-        } else {
-            self.props.remove(name);
-        }
-    }
-
-    /// Resolve `var(--name, fallback)` references against custom properties on
-    /// this element, including references nested inside other functions
-    /// (e.g. `calc(var(--spacing) * 4)` and theme aliases like
-    /// `--color-foreground: var(--foreground)`). Unresolvable references
-    /// without a fallback leave the property unset (invalid at computed-value
-    /// time), as CSS requires.
-    fn resolve_vars(&mut self) {
-        let keys: Vec<&'static str> = self.props.keys().copied().collect();
-        for key in keys {
-            if key.starts_with("--") {
-                continue; // custom properties keep their raw value
-            }
-            let Some(val) = self.props.get(key).cloned() else { continue };
-            // Most declarations are plain values; only format the few that can
-            // reference a custom property (formatting every value on every
-            // node dominated the cascade).
-            let maybe_var = match &val {
-                Value::Var(..) => true,
-                Value::Raw(s) | Value::Ident(s) => s.contains("var("),
-                _ => false,
-            };
-            if !maybe_var {
-                continue;
-            }
-            let text = value_to_css(&val);
-            let replaced = substitute_vars(&text, &self.custom, 0);
-            match crate::value::parse_value(&replaced) {
-                Some(Value::Var(..)) | None => {
-                    self.props.remove(key);
-                }
-                Some(v) => {
-                    self.props.insert(key, v);
-                }
-            }
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.props.is_empty() && self.custom.is_empty()
-    }
-}
 
 /// Compute styles for every element in the document, returning a map keyed by
 /// [`NodeId`]. Traversal is pre-order so parents are computed before children.
@@ -236,44 +94,105 @@ pub fn cascade_with_container(
     let index = RuleIndex::build(sheet);
     let build_ns = build_clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
     let walk_clock = timing.then(std::time::Instant::now);
-    compute_subtree(
-        doc, doc.root(), sheet, None, &mut out, media, &index, containers, timing,
-    );
+    let request = StyleRequest {
+        doc,
+        sheet,
+        media,
+        index: &index,
+        containers,
+        timing,
+    };
+    request.compute_subtree(doc.root(), None, &mut out);
     let walk_ns = walk_clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
     crate::timing::set_extra(build_ns, walk_ns);
     crate::timing::finish();
     out
 }
-
-
-
-/// Compute one element's style, without touching its children. Split from the
-/// walk so a caller can style a tree in its own order, or not at all.
-pub(crate) fn compute_one(
-    doc: &Document,
-    id: NodeId,
-    sheet: &Stylesheet,
-    parent: Option<&ComputedStyle>,
-    media: &MediaContext,
-    index: &RuleIndex,
-    containers: &HashMap<NodeId, ContainerSize>,
+/// Everything one walk reads: the document, the sheet it applies, the device
+/// context, the rule index and the container sizes the layout stage measured.
+///
+/// Bundled in one struct so the walk passes a single reference down instead of
+/// eight arguments: five is the target in `docs/engineering/rust-guidelines.md`.
+struct StyleRequest<'a> {
+    doc: &'a Document,
+    sheet: &'a Stylesheet,
+    media: &'a MediaContext,
+    index: &'a RuleIndex,
+    containers: &'a HashMap<NodeId, ContainerSize>,
     timing: bool,
-) -> ComputedStyle {
-    // Three setup segments, each timed only when the split was asked for.
-    let tag_clock = timing.then(std::time::Instant::now);
-    let mut style = ComputedStyle::default();
+}
 
-    // The user agent's presentation comes first: an author rule overrides it,
-    // and an inherited value fills whatever it leaves unset. The heading sizes
-    // must land here, before inheritance, or `font-size` is already inherited
-    // from the body and every heading renders at body size.
-    apply_tag_defaults(doc, id, &mut style);
+/// One element's matches: the rules that matched it, and the two counters the
+/// timing report publishes (candidate rules and selector tests).
+struct Matched {
+    rules: Vec<(usize, (u32, u32, u32), u8)>,
+    candidate_rules: u64,
+    selector_tests: u64,
+}
 
-    let tag_ns = tag_clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
-    let inherit_clock = timing.then(std::time::Instant::now);
-    // Start from inherited properties. Only a property nobody set yet inherits:
-    // overwriting would replace the user agent's heading size with the body's.
-    if let Some(p) = parent {
+impl<'a> StyleRequest<'a> {
+    /// Compute one element's style, without touching its children. Split from
+    /// the walk so a caller can style a tree in its own order, or not at all.
+    pub(crate) fn compute_one(&self, id: NodeId, parent: Option<&ComputedStyle>) -> ComputedStyle {
+        let timing = self.timing;
+        // Each segment below is timed only when the split was asked for.
+        let tag_clock = timing.then(std::time::Instant::now);
+        let mut style = ComputedStyle::default();
+
+        // The user agent's presentation comes first: an author rule overrides it,
+        // and an inherited value fills whatever it leaves unset. The heading sizes
+        // must land here, before inheritance, or `font-size` is already inherited
+        // from the body and every heading renders at body size.
+        apply_tag_defaults(self.doc, id, &mut style);
+
+        let tag_ns = tag_clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
+        let inherit_clock = timing.then(std::time::Instant::now);
+        self.inherit_props(&mut style, parent);
+        let inherit_ns = inherit_clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
+
+        let custom_clock = timing.then(std::time::Instant::now);
+        self.inherit_custom(&mut style, parent);
+        let custom_ns = custom_clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
+
+        // Clock reads per element, only when the split was asked for: a normal
+        // frame reads one flag and takes no clock read at all.
+        let match_started = timing.then(std::time::Instant::now);
+        let matched = self.match_rules(id);
+        let match_ns = match_started.map_or(0, |t| t.elapsed().as_nanos() as u64);
+
+        let apply_started = timing.then(std::time::Instant::now);
+        self.apply_matched(&mut style, parent, &matched.rules);
+        self.apply_inline(&mut style, parent, id);
+        self.apply_keyframes(&mut style);
+
+        // Expand the `flex` shorthand (`flex: 1` -> 1 1 0%) for layout.
+        expand_flex_shorthand(&mut style);
+
+        // Resolve var() references against custom properties on this element.
+        style.resolve_vars();
+
+        // What text falls back to once neither the author nor the parent said
+        // anything. It waits until here because `color` and `font-size` inherit.
+        apply_text_fallback(&mut style);
+
+        // A family an `@font-face` declared is not the one this engine can paint:
+        // no web font is fetched yet, so a declared face is never loaded. Dropping
+        // it here lets the next family in the list apply, which is what a browser
+        // shows while the font is still missing.
+        crate::fonts::drop_unloaded_font_family(&mut style, self.sheet);
+
+        let apply_ns = apply_started.map_or(0, |t| t.elapsed().as_nanos() as u64);
+        if timing {
+            crate::timing::add(match_ns, apply_ns, tag_ns, inherit_ns, custom_ns);
+            crate::timing::add_match(matched.candidate_rules, matched.selector_tests);
+        }
+        style
+    }
+
+    /// Start from inherited properties. Only a property nobody set yet inherits:
+    /// overwriting would replace the user agent's heading size with the body's.
+    fn inherit_props(&self, style: &mut ComputedStyle, parent: Option<&ComputedStyle>) {
+        let Some(p) = parent else { return };
         for prop in INHERITED {
             if style.get(prop).is_none() {
                 if let Some(v) = p.get(prop) {
@@ -283,245 +202,252 @@ pub(crate) fn compute_one(
         }
     }
 
-    let inherit_ns = inherit_clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
-    let custom_clock = timing.then(std::time::Instant::now);
-    // Custom properties (--*) inherit too: the map is shared with the parent, not
-    // copied. A registered property with `inherits: false` must not reach the
-    // child, so a sheet that registers any pays a removal here. Most sheets
-    // register none, and then this costs one comparison per element.
-    if let Some(p) = parent {
-        style.inherit_custom(p);
-        if !sheet.properties.is_empty() {
-            for (name, reg) in sheet.properties.iter() {
-                if !reg.inherits && style.custom.contains_key(name.as_str()) {
-                    std::rc::Rc::make_mut(&mut style.custom).remove(name.as_str());
+    /// Custom properties (`--*`) inherit too, and a registered property with
+    /// `inherits: false` must not reach the child. A registered property nothing
+    /// set then takes its `initial-value`: the lowest priority there is, so it
+    /// runs before the author rules.
+    fn inherit_custom(&self, style: &mut ComputedStyle, parent: Option<&ComputedStyle>) {
+        // The map is shared with the parent, not copied: a sheet that registers
+        // no property pays nothing here.
+        if let Some(p) = parent {
+            style.inherit_custom(p);
+            if !self.sheet.properties.is_empty() {
+                for (name, reg) in self.sheet.properties.iter() {
+                    if !reg.inherits && style.get(name).is_some() {
+                        style.forget_custom(name);
+                    }
                 }
             }
         }
-    }
-
-    // A registered property nothing set takes its `initial-value`. This is the
-    // lowest priority there is, so it runs before the author rules: any
-    // declaration or inheritance above already filled the property.
-    for (name, reg) in sheet.properties.iter() {
-        if style.get(name).is_some() {
-            continue;
-        }
-        if let Some(initial) = &reg.initial_value {
-            let value = crate::value::parse_value(initial)
-                .unwrap_or_else(|| Value::Raw(initial.clone()));
-            style.set(name, value);
+        for (name, reg) in self.sheet.properties.iter() {
+            if style.get(name).is_some() {
+                continue;
+            }
+            if let Some(initial) = &reg.initial_value {
+                let value = crate::value::parse_value(initial)
+                    .unwrap_or_else(|| Value::Raw(initial.clone()));
+                style.set(name, value);
+            }
         }
     }
 
-    let custom_ns = custom_clock.map_or(0, |t| t.elapsed().as_nanos() as u64);
-    // Match rules into an ordered list of (rule, specificity, pseudo), then
-    // apply their declarations twice: normal first, `!important` after, so
-    // important declarations win regardless of specificity. This replaces a
-    // per-declaration String allocation and a per-element sort.
-    //
-    // Clock reads per element, only when the split was asked for: a normal
-    // frame reads one flag and takes no clock read at all.
-    let match_started = timing.then(std::time::Instant::now);
-    let mut matched: Vec<(usize, (u32, u32, u32), u8)> = Vec::new();
-    let subject_tag = doc.node(id).tag();
-    let subject_id = doc.node(id).attributes().get("id");
-    let class_attr = doc.node(id).attributes().get("class").unwrap_or("");
-    let subject_classes: Vec<&str> = class_attr.split_ascii_whitespace().collect();
-    let mut candidate_rules = 0u64;
-    let mut selector_tests = 0u64;
-    for rule_idx in index.candidates(subject_tag, subject_id, &subject_classes) {
-        candidate_rules += 1;
-        let rule = &sheet.rules[rule_idx];
-        if let Some(queries) = &rule.media {
-            // Every enclosing @media must match; inside one query, every
-            // feature it names must hold.
-            if !queries.iter().all(|q| q.matches_media(media)) {
-                continue;
-            }
-        }
-        // A `@container` rule needs the subject's nearest container, which only
-        // the layout stage can measure; `@scope` needs a matching ancestor.
-        if let Some(queries) = &rule.container {
-            if !queries
-                .iter()
-                .all(|q| container_query_holds(doc, id, q, containers))
-            {
-                continue;
-            }
-        }
-        if let Some(roots) = &rule.scope {
-            if !has_scope_ancestor(doc, id, roots) {
-                continue;
-            }
-        }
-        for selector in &rule.selectors {
-            selector_tests += 1;
-            if selector.matches(doc, id) {
-                // The pseudo-element the subject compound names, if any. A rule
-                // for one of them styles that box, so its declarations are stored
-                // under a per-pseudo key and never touch the element's own value.
-                let pseudo = selector
-                    .compounds
-                    .last()
-                    .and_then(|c| c.pseudos.iter().find_map(|p| match p.as_str() {
-                        "before" => Some(1u8),
-                        "after" => Some(2u8),
-                        "marker" => Some(3u8),
-                        "placeholder" => Some(4u8),
-                        "first-line" => Some(5u8),
-                        "first-letter" => Some(6u8),
-                        "selection" => Some(7u8),
-                        _ => None,
-                    }))
-                    .unwrap_or(0);
-                matched.push((rule_idx, selector.specificity(), pseudo));
-                break; // one matching selector per rule is enough
-            }
-        }
-    }
-    let match_ns = match_started.map_or(0, |t| t.elapsed().as_nanos() as u64);
-    let apply_started = timing.then(std::time::Instant::now);
-    // Normal declarations: an unlayered rule (`layer == u32::MAX`) beats every
-    // layer, a later layer beats an earlier one, then specificity and source
-    // order decide inside what is left.
-    matched.sort_by(|a, b| {
-        sheet.rules[a.0]
-            .layer
-            .cmp(&sheet.rules[b.0].layer)
-            .then(a.1.cmp(&b.1))
-            .then(a.0.cmp(&b.0))
-    });
-    // `!important` reverses the layer order: an important declaration in an
-    // earlier layer beats one in a later layer, and every layered important
-    // beats an unlayered one. Specificity and source order still apply inside a
-    // layer, so this is a separate ordering over the same matches.
-    let mut important_order = matched.clone();
-    important_order.sort_by(|a, b| {
-        sheet.rules[b.0]
-            .layer
-            .cmp(&sheet.rules[a.0].layer)
-            .then(a.1.cmp(&b.1))
-            .then(a.0.cmp(&b.0))
-    });
-    for (order, important) in [(&matched, false), (&important_order, true)] {
-        for &(rule_idx, _, pseudo) in order {
-            for decl in &sheet.rules[rule_idx].declarations {
-                if decl.important != important {
+    /// Match the sheet's rules against `id`, in the order the index lists them.
+    ///
+    /// A rule that declares nothing the element can see -- a `@media` that does
+    /// not hold, a `@container` the layout stage did not measure, a `@scope`
+    /// with no matching ancestor -- is skipped before its selectors are tested.
+    fn match_rules(&self, id: NodeId) -> Matched {
+        let doc = self.doc;
+        // Match rules into an ordered list of (rule, specificity, pseudo), then
+        // let `apply_matched` apply their declarations twice: normal first,
+        // `!important` after, so important declarations win regardless of
+        // specificity. This replaces a per-declaration String allocation and a
+        // per-element sort.
+        let mut matched: Vec<(usize, (u32, u32, u32), u8)> = Vec::new();
+        let subject_tag = doc.node(id).tag();
+        let subject_id = doc.node(id).attributes().get("id");
+        let class_attr = doc.node(id).attributes().get("class").unwrap_or("");
+        let subject_classes: Vec<&str> = class_attr.split_ascii_whitespace().collect();
+        let mut candidate_rules = 0u64;
+        let mut selector_tests = 0u64;
+        for rule_idx in self.index.candidates(subject_tag, subject_id, &subject_classes) {
+            candidate_rules += 1;
+            let rule = &self.sheet.rules[rule_idx];
+            if let Some(queries) = &rule.media {
+                // Every enclosing @media must match; inside one query, every
+                // feature it names must hold.
+                if !queries.iter().all(|q| q.matches_media(self.media)) {
                     continue;
                 }
-                if pseudo == 0 {
-                    apply_declaration(&mut style, parent, &decl.name, decl.value.clone());
-                } else {
-                    let prefix = match pseudo {
-                        1 => "__before:",
-                        2 => "__after:",
-                        3 => "__marker:",
-                        4 => "__placeholder:",
-                        5 => "__first-line:",
-                        6 => "__first-letter:",
-                        _ => "__selection:",
-                    };
-                    let name = format!("{prefix}{}", decl.name);
-                    apply_declaration(&mut style, parent, &name, decl.value.clone());
+            }
+            // A `@container` rule needs the subject's nearest container, which only
+            // the layout stage can measure; `@scope` needs a matching ancestor.
+            if let Some(queries) = &rule.container {
+                if !queries
+                    .iter()
+                    .all(|q| container_query_holds(doc, id, q, self.containers))
+                {
+                    continue;
+                }
+            }
+            if let Some(roots) = &rule.scope {
+                if !has_scope_ancestor(doc, id, roots) {
+                    continue;
+                }
+            }
+            for selector in &rule.selectors {
+                selector_tests += 1;
+                if selector.matches(doc, id) {
+                    matched.push((rule_idx, selector.specificity(), pseudo_code(selector)));
+                    break; // one matching selector per rule is enough
+                }
+            }
+        }
+        Matched {
+            rules: matched,
+            candidate_rules,
+            selector_tests,
+        }
+    }
+
+    /// Apply the matched declarations, normal first and `!important` after.
+    fn apply_matched(
+        &self,
+        style: &mut ComputedStyle,
+        parent: Option<&ComputedStyle>,
+        matched: &[(usize, (u32, u32, u32), u8)],
+    ) {
+        let sheet = self.sheet;
+        // Normal declarations: an unlayered rule (`layer == u32::MAX`) beats every
+        // layer, a later layer beats an earlier one, then specificity and source
+        // order decide inside what is left.
+        let mut normal = matched.to_vec();
+        normal.sort_by(|a, b| {
+            sheet.rules[a.0]
+                .layer
+                .cmp(&sheet.rules[b.0].layer)
+                .then(a.1.cmp(&b.1))
+                .then(a.0.cmp(&b.0))
+        });
+        // `!important` reverses the layer order: an important declaration in an
+        // earlier layer beats one in a later layer, and every layered important
+        // beats an unlayered one. Specificity and source order still apply inside a
+        // layer, so this is a separate ordering over the same matches.
+        let mut important_order = normal.clone();
+        important_order.sort_by(|a, b| {
+            sheet.rules[b.0]
+                .layer
+                .cmp(&sheet.rules[a.0].layer)
+                .then(a.1.cmp(&b.1))
+                .then(a.0.cmp(&b.0))
+        });
+        for (order, important) in [(&normal, false), (&important_order, true)] {
+            for &(rule_idx, _, pseudo) in order {
+                // A rule for a pseudo-element styles that box, so its declarations
+                // are stored under a per-pseudo key and never touch the element's
+                // own value.
+                let prefix = (pseudo != 0).then(|| pseudo_prefix(pseudo));
+                for decl in &sheet.rules[rule_idx].declarations {
+                    if decl.important != important {
+                        continue;
+                    }
+                    match prefix {
+                        None => apply_declaration(style, parent, &decl.name, decl.value.clone()),
+                        Some(prefix) => {
+                            let name = format!("{prefix}{}", decl.name);
+                            apply_declaration(style, parent, &name, decl.value.clone());
+                        }
+                    }
                 }
             }
         }
     }
 
-    // Inline `style` declarations are author-level and win over the sheet — when
-    // the document's policy allows them at all.
-    if inline_styles() {
-        if let Some(inline) = doc.node(id).attributes().get("style") {
-            for decl in crate::parser::parse_inline_style(inline) {
-                apply_declaration(&mut style, parent, &decl.name, decl.value);
-            }
+    /// Inline `style` declarations are author-level and win over the sheet — when
+    /// the document's policy allows them at all.
+    fn apply_inline(&self, style: &mut ComputedStyle, parent: Option<&ComputedStyle>, id: NodeId) {
+        if !inline_styles() {
+            return;
+        }
+        let Some(inline) = self.doc.node(id).attributes().get("style") else {
+            return;
+        };
+        for decl in crate::parser::parse_inline_style(inline) {
+            apply_declaration(style, parent, &decl.name, decl.value);
         }
     }
 
-    // Apply the final (100%/to) keyframe state for elements with animation-name.
-    let anim_name = match style.get("animation-name") {
-        Some(Value::Ident(s)) => Some(s.clone()),
-        Some(Value::Raw(s)) => Some(s.clone()),
-        _ => None,
-    };
-    if let Some(name) = anim_name {
-        if let Some(frames) = sheet.keyframes.get(&name) {
-            let dur = style.get("animation-duration").map(animation_time_ms).unwrap_or(0.0);
-            let delay = style.get("animation-delay").map(animation_time_ms).unwrap_or(0.0);
-            let t = ANIM_MS.with(|c| c.get()) - delay;
-            let progress = if dur > 0.0 { (t / dur).fract().clamp(0.0, 1.0) * 100.0 } else { 100.0 };
-            let mut sorted: Vec<(f32, Vec<Declaration>)> = frames.clone();
-            sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-            // find surrounding frames
-            let mut lo = &sorted[0];
-            let mut hi = &sorted[sorted.len()-1];
-            for w in sorted.windows(2) {
-                if w[0].0 <= progress && progress <= w[1].0 { lo = &w[0]; hi = &w[1]; break; }
-            }
-            let span = (hi.0 - lo.0).max(1.0);
-            // `animation-timing-function` eases each keyframe segment, not the
-            // whole animation: the fraction is eased inside the segment.
-            let timing = match style.get("animation-timing-function") {
-                Some(Value::Ident(s)) | Some(Value::Raw(s)) => Some(s.clone()),
-                _ => None,
-            };
-            let linear = ((progress - lo.0) / span).clamp(0.0, 1.0);
-            let f = ease(timing.as_deref(), linear);
-            for d in &lo.1 {
-                let v = if let Some(hd) = hi.1.iter().find(|x| x.name == d.name) {
-                    interp_value(&d.value, &hd.value, f)
-                } else { d.value.clone() };
-                style.set(&d.name, v);
-            }
+    /// Apply the final (100%/to) keyframe state for elements with animation-name.
+    fn apply_keyframes(&self, style: &mut ComputedStyle) {
+        let anim_name = match style.get("animation-name") {
+            Some(Value::Ident(s)) => Some(s.clone()),
+            Some(Value::Raw(s)) => Some(s.clone()),
+            _ => None,
+        };
+        let Some(name) = anim_name else { return };
+        let Some(frames) = self.sheet.keyframes.get(&name) else {
+            return;
+        };
+        let dur = style.get("animation-duration").map(animation_time_ms).unwrap_or(0.0);
+        let delay = style.get("animation-delay").map(animation_time_ms).unwrap_or(0.0);
+        let t = ANIM_MS.with(|c| c.get()) - delay;
+        let progress = if dur > 0.0 { (t / dur).fract().clamp(0.0, 1.0) * 100.0 } else { 100.0 };
+        let mut sorted: Vec<(f32, Vec<Declaration>)> = frames.clone();
+        sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        // find surrounding frames
+        let mut lo = &sorted[0];
+        let mut hi = &sorted[sorted.len()-1];
+        for w in sorted.windows(2) {
+            if w[0].0 <= progress && progress <= w[1].0 { lo = &w[0]; hi = &w[1]; break; }
+        }
+        let span = (hi.0 - lo.0).max(1.0);
+        // `animation-timing-function` eases each keyframe segment, not the
+        // whole animation: the fraction is eased inside the segment.
+        let easing = match style.get("animation-timing-function") {
+            Some(Value::Ident(s)) | Some(Value::Raw(s)) => Some(s.clone()),
+            _ => None,
+        };
+        let linear = ((progress - lo.0) / span).clamp(0.0, 1.0);
+        let f = ease(easing.as_deref(), linear);
+        for d in &lo.1 {
+            let v = if let Some(hd) = hi.1.iter().find(|x| x.name == d.name) {
+                interp_value(&d.value, &hd.value, f)
+            } else { d.value.clone() };
+            style.set(&d.name, v);
         }
     }
 
-    // Expand the `flex` shorthand (`flex: 1` -> 1 1 0%) for layout.
-    expand_flex_shorthand(&mut style);
-
-    // Resolve var() references against custom properties on this element.
-    style.resolve_vars();
-
-    // What text falls back to once neither the author nor the parent said
-    // anything. It waits until here because `color` and `font-size` inherit.
-    apply_text_fallback(&mut style);
-
-    // A family an `@font-face` declared is not the one this engine can paint:
-    // no web font is fetched yet, so a declared face is never loaded. Dropping
-    // it here lets the next family in the list apply, which is what a browser
-    // shows while the font is still missing.
-    crate::fonts::drop_unloaded_font_family(&mut style, sheet);
-
-    let apply_ns = apply_started.map_or(0, |t| t.elapsed().as_nanos() as u64);
-    if timing {
-        crate::timing::add(match_ns, apply_ns, tag_ns, inherit_ns, custom_ns);
-        crate::timing::add_match(candidate_rules, selector_tests);
+    /// Walk one element and its children, pre-order, so a parent is computed
+    /// before the children that inherit from it.
+    fn compute_subtree(
+        &self,
+        id: NodeId,
+        parent: Option<&ComputedStyle>,
+        out: &mut HashMap<NodeId, ComputedStyle>,
+    ) {
+        let style = self.compute_one(id, parent);
+        for &child in self.doc.node(id).children() {
+            if self.doc.node(child).kind() == NodeKind::Element {
+                self.compute_subtree(child, Some(&style), out);
+            }
+        }
+        // Move the style into the map: children already borrowed it, so no clone.
+        out.insert(id, style);
     }
-    style
 }
 
-fn compute_subtree(
-    doc: &Document,
-    id: NodeId,
-    sheet: &Stylesheet,
-    parent: Option<&ComputedStyle>,
-    out: &mut HashMap<NodeId, ComputedStyle>,
-    media: &MediaContext,
-    index: &RuleIndex,
-    containers: &HashMap<NodeId, ContainerSize>,
-    timing: bool,
-) {
-    let style = compute_one(doc, id, sheet, parent, media, index, containers, timing);
-    for &child in doc.node(id).children() {
-        if doc.node(child).kind() == NodeKind::Element {
-            compute_subtree(
-                doc, child, sheet, Some(&style), out, media, index, containers, timing,
-            );
-        }
+/// The pseudo-element a selector's subject compound names, as the small code the
+/// per-pseudo keys are built from; `0` means the element itself.
+fn pseudo_code(selector: &Selector) -> u8 {
+    selector
+        .compounds
+        .last()
+        .and_then(|c| {
+            c.pseudos.iter().find_map(|p| match p.as_str() {
+                "before" => Some(1u8),
+                "after" => Some(2u8),
+                "marker" => Some(3u8),
+                "placeholder" => Some(4u8),
+                "first-line" => Some(5u8),
+                "first-letter" => Some(6u8),
+                "selection" => Some(7u8),
+                _ => None,
+            })
+        })
+        .unwrap_or(0)
+}
+
+/// The key prefix one pseudo-element's declarations are stored under.
+fn pseudo_prefix(code: u8) -> &'static str {
+    match code {
+        1 => "__before:",
+        2 => "__after:",
+        3 => "__marker:",
+        4 => "__placeholder:",
+        5 => "__first-line:",
+        6 => "__first-letter:",
+        _ => "__selection:",
     }
-    // Move the style into the map: children already borrowed it, so no clone.
-    out.insert(id, style);
 }
 
 /// The nearest ancestor the layout stage measured as a container, and that the
@@ -654,111 +580,7 @@ fn apply_text_fallback(style: &mut ComputedStyle) {
     }
 }
 
-/// The margins an unstyled document gets from the user agent. They are the
-/// vertical rhythm a page has before any author CSS: without them two
-/// paragraphs sit flush against each other, and every block on the page moves.
-/// A side the author set keeps the author's value. `em` is resolved in layout
-/// against the element's own font size, so a heading's margin scales with it.
-/// Serialize a value back to CSS text (used for var() substitution).
-pub(crate) fn value_to_css(v: &Value) -> String {
-    match v {
-        Value::Var(n, fb) => match fb {
-            Some(f) => format!("var(--{n}, {})", value_to_css(f)),
-            None => format!("var(--{n})"),
-        },
-        Value::Raw(s) | Value::Ident(s) => s.clone(),
-        Value::Length(n, u) => format!("{n}{}", match u {
-            crate::value::LengthUnit::Px => "px",
-            crate::value::LengthUnit::Em => "em",
-            crate::value::LengthUnit::Rem => "rem",
-            crate::value::LengthUnit::Percent => "%",
-        }),
-        Value::Number(n) => n.to_string(),
-        Value::Color(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
-        Value::ColorA(r, g, b, a) => format!("rgba({r},{g},{b},{a})"),
-        Value::NamedColor(c) => match c {
-            crate::value::NamedColor::Black => "black",
-            crate::value::NamedColor::White => "white",
-            crate::value::NamedColor::Red => "red",
-            crate::value::NamedColor::Green => "green",
-            crate::value::NamedColor::Blue => "blue",
-            crate::value::NamedColor::Gray => "gray",
-            crate::value::NamedColor::Transparent => "transparent",
-        }
-        .to_string(),
-    }
-}
 
-/// Split `var()` arguments at the first top-level comma.
-fn split_top_comma(s: &str) -> (&str, Option<&str>) {
-    let mut depth = 0i32;
-    for (i, c) in s.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ',' if depth == 0 => return (&s[..i], Some(&s[i + 1..])),
-            _ => {}
-        }
-    }
-    (s, None)
-}
-
-/// Replace every `var(--name, fallback)` in `text`, recursively resolving the
-/// substituted custom-property values.
-fn substitute_vars(text: &str, props: &PropMap, depth: u32) -> String {
-    if depth > 16 {
-        return text.to_string();
-    }
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(pos) = rest.find("var(") {
-        out.push_str(&rest[..pos]);
-        let after = &rest[pos + 4..];
-        let mut d = 1i32;
-        let mut close = None;
-        for (k, c) in after.char_indices() {
-            match c {
-                '(' => d += 1,
-                ')' => {
-                    d -= 1;
-                    if d == 0 {
-                        close = Some(k);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let Some(k) = close else {
-            out.push_str(&rest[pos..]);
-            return out;
-        };
-        let (name, fallback) = split_top_comma(&after[..k]);
-        let name = name.trim().trim_start_matches("--");
-        // The CSS-wide keywords make a custom property invalid at
-        // computed-value time, so the fallback applies instead.
-        let invalid = |s: &str| {
-            matches!(s.trim(), "initial" | "unset" | "inherit" | "revert" | "revert-layer")
-        };
-        // Most elements declare no custom property at all; the lookup key is a
-        // fresh name, so it is built only when the map can answer.
-        let found = if props.is_empty() {
-            None
-        } else {
-            let key = crate::intern::intern(&format!("--{name}"));
-            props.get(key).map(value_to_css).filter(|s| !invalid(s))
-        };
-        let replacement = found.or_else(|| fallback.map(|f| f.trim().to_string()));
-        match replacement {
-            Some(r) => out.push_str(&substitute_vars(&r, props, depth + 1)),
-            // Unresolvable: keep the reference so resolve_vars drops the property.
-            None => out.push_str(&rest[pos..pos + 4 + k + 1]),
-        }
-        rest = &after[k + 1..];
-    }
-    out.push_str(rest);
-    out
-}
 
 /// Expand the `flex` shorthand into the longhands the layout engine reads.
 fn expand_flex_shorthand(style: &mut ComputedStyle) {
@@ -907,39 +729,5 @@ fn interp_value(a: &Value, b: &Value, f: f32) -> Value {
             }
             if f >= 1.0 { b.clone() } else { a.clone() }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Why: copying every custom property into every element cost 3.3 ms of an
-    /// 8 ms cascade on a themed page. A child that declares none must share the
-    /// parent's map by reference, and must still see the values.
-    #[test]
-    fn a_child_without_custom_properties_shares_the_parents_map() {
-        let doc = swiftforge_html::parse("<div class='outer'><p>x</p></div>");
-        let sheet = crate::parser::parse_stylesheet(
-            ".outer { --brand: red; color: var(--brand) } p { color: var(--brand) }",
-        );
-        let styles = cascade(&doc, &sheet);
-        let outer = doc
-            .descendants(doc.root())
-            .into_iter()
-            .find(|&i| doc.node(i).attributes().get("class") == Some("outer"))
-            .expect("the .outer div");
-        let child = doc
-            .descendants(outer)
-            .into_iter()
-            .find(|&i| doc.node(i).tag() == Some("p"))
-            .expect("the paragraph");
-        let parent_style = styles.get(&outer).expect("the parent style");
-        let child_style = styles.get(&child).expect("the child style");
-        assert!(
-            std::rc::Rc::ptr_eq(&parent_style.custom, &child_style.custom),
-            "the child copied the custom-property map"
-        );
-        assert_eq!(child_style.get("--brand"), parent_style.get("--brand"));
     }
 }

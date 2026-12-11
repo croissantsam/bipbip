@@ -37,3 +37,22 @@ La couche hôte répond dans `audio_host.rs` (14), `media_host.rs` (59) et
 `selection_host.rs` (43). `swiftforge-webapi` passe de 14 403 à 11 628 lignes.
 Comportement inchangé : les tests ne bougent pas et passent tels quels
 (`swiftforge-webapi/tests/webaudio.rs` 2, `tests/selection.rs` 4).
+
+## Guidelines Rust : la carte et la dette visible (2026-12-11)
+
+Un check des guidelines (`docs/engineering/rust-guidelines.md`) a trouvé des
+écarts. Ce passage corrige la carte et rend la dette nommable ; les découpages
+sont faits par d'autres agents, crate par crate.
+
+- `docs/engineering/crate-map.md` : ligne `swiftforge-gpu` ajoutée (elle
+  manquait, règle 7). Lignes `swiftforge-net` et `swiftforge-origin` complétées :
+  le premier porte aussi HTTP/2, HTTP/3, broker, scheduler, HSTS, CSP et disque ;
+  le second porte aussi le stockage partitionné par origine, les service
+  workers et COOP/COEP.
+- Même page : un paragraphe « Known debt » nomme les trois fichiers de test
+  au-dessus de la limite d'un fichier et le résidu de `swiftforge-js`
+  au-dessus du plafond de crate, avec renvoi à l'ADR 0053. Les nombres des
+  limites ne sont pas recopiés.
+- Découpages de fonctions en cours : `swiftforge-css`, `swiftforge-layout`,
+  `swiftforge-webapi`, `swiftforge-canvas`, `swiftforge-js`. Comportement
+  inchangé, tests inchangés.

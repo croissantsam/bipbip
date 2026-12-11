@@ -7,6 +7,7 @@
 
 mod cache;
 mod cascade;
+mod computed;
 mod fonts;
 mod intern;
 pub mod gradient;

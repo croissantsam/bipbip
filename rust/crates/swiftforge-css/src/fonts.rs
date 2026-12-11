@@ -7,7 +7,7 @@
 //! holds that one rule so the cascade stays readable (`cascade.rs` was at its
 //! size limit, `AGENTS.md` rule 6).
 
-use crate::cascade::{value_to_css, ComputedStyle};
+use crate::computed::{value_to_css, ComputedStyle};
 use crate::stylesheet::Stylesheet;
 use crate::value::{parse_value, Value};
 

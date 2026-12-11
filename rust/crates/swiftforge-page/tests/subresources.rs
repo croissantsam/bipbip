@@ -166,6 +166,7 @@ fn four_images_are_in_flight_at_once() {
     let options = NavigateOptions {
         cache: None,
         group: group.clone(),
+        stop: None,
     };
 
     let (page, report) = navigate_with_options(&fetcher, "http://site.test/", viewport(), options)
@@ -192,6 +193,7 @@ fn a_navigation_cancels_the_pending_loads() {
     let options = NavigateOptions {
         cache: None,
         group: group.clone(),
+        stop: None,
     };
 
     let (_page, report) = navigate_with_options(&fetcher, "http://site.test/", viewport(), options)
@@ -225,6 +227,7 @@ fn a_group_cancelled_before_the_images_load_issues_no_request() {
     let options = NavigateOptions {
         cache: None,
         group: group.clone(),
+        stop: None,
     };
 
     let (page, report) = navigate_with_options(&fetcher, "http://site.test/", viewport(), options)

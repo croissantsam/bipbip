@@ -75,6 +75,20 @@ fn strip_comments(src: &str) -> String {
 /// Parse a shader source. The error is the info log a page reads back.
 pub(crate) fn parse(source: &str, stage: Stage) -> Result<Parsed, String> {
     let src = strip_comments(source);
+    let (uniforms, attributes) = declarations(&src, stage)?;
+    let body = main_body(&src)?;
+    let statements = main_statements(&body, stage)?;
+    Ok(Parsed {
+        stage,
+        uniforms,
+        attributes,
+        statements,
+    })
+}
+
+/// The `uniform` and `attribute` names a shader declares outside `main`, in
+/// source order, after the checks this subset makes on them.
+fn declarations(src: &str, stage: Stage) -> Result<(Vec<String>, Vec<String>), String> {
     let mut uniforms = Vec::new();
     let mut attributes = Vec::new();
 
@@ -105,10 +119,14 @@ pub(crate) fn parse(source: &str, stage: Stage) -> Result<Parsed, String> {
     if stage == Stage::Fragment && !attributes.is_empty() {
         return Err("a fragment shader cannot declare an attribute".to_string());
     }
+    Ok((uniforms, attributes))
+}
 
-    let body = main_body(&src)?;
+/// The assignments `body` makes, in source order, each checked against the
+/// stage it runs in.
+fn main_statements(body: &str, stage: Stage) -> Result<Vec<(String, Expr)>, String> {
     let mut statements = Vec::new();
-    for raw in split_statements(&body) {
+    for raw in split_statements(body) {
         let stmt = raw.trim();
         if stmt.is_empty() {
             continue;
@@ -143,12 +161,7 @@ pub(crate) fn parse(source: &str, stage: Stage) -> Result<Parsed, String> {
     if stage == Stage::Vertex && !statements.iter().any(|(d, _)| d == "gl_Position") {
         return Err("the vertex shader never assigns gl_Position".to_string());
     }
-    Ok(Parsed {
-        stage,
-        uniforms,
-        attributes,
-        statements,
-    })
+    Ok(statements)
 }
 
 /// The text between `void main` and its closing brace.

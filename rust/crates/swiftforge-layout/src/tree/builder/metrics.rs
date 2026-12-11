@@ -1,0 +1,467 @@
+//! The scalar values one computed style answers for one box.
+//!
+//! `build_box` asks each question once, here, and keeps the answers in a
+//! [`Metrics`]: the box model, the four size bounds, the flex item, the
+//! position, the text flow and the grid. Grouping them by CSS family keeps each
+//! resolver short and keeps a name like `margin` from meaning two things.
+
+use super::*;
+
+/// Everything a box reads from its style before it builds anything.
+pub(crate) struct Metrics {
+    pub font_size: f32,
+    pub font: swiftforge_text::FontSpec,
+    pub color: (u8, u8, u8),
+    pub background: Option<(u8, u8, u8, f32)>,
+    pub background_gradients: Vec<swiftforge_css::Gradient>,
+    pub edges: Edges,
+    pub sizing: Sizing,
+    pub item: Item,
+    pub placement: Placement,
+    pub text: TextStyle,
+    pub grid: Grid,
+}
+
+/// The box model of one box: its edges, its border, its outline and its corners.
+pub(crate) struct Edges {
+    pub margin: Spacing,
+    pub padding: Spacing,
+    pub border: Spacing,
+    pub border_colors: [Option<(u8, u8, u8, f32)>; 4],
+    pub border_styles: [u8; 4],
+    pub outline: Outline,
+    pub radius: f32,
+    /// `margin-left: auto` / `margin-right: auto`, so flex and block layout can
+    /// absorb free space with them.
+    pub margin_auto_left: bool,
+    pub margin_auto_right: bool,
+}
+
+/// The size bounds and the width this box uses. Every length here is a
+/// content-box length: a `border-box` style has its padding and border taken out
+/// once, in [`sizing`].
+pub(crate) struct Sizing {
+    pub min_width: f32,
+    pub max_width: f32,
+    pub min_height: f32,
+    pub max_height: f32,
+    /// `width / height`, written `16 / 9`, `16/9` or `1.5`.
+    pub aspect_ratio: Option<f32>,
+    /// The authored `width` and `height`, when each is a positive length.
+    pub declared_width: Option<f32>,
+    pub declared_height: Option<f32>,
+    /// The content width the box uses.
+    pub width: f32,
+}
+
+/// The flex item properties of one box, used when it is a child of a flex
+/// container.
+pub(crate) struct Item {
+    pub grow: f32,
+    pub shrink: f32,
+    pub basis: Option<f32>,
+    /// The box's own cross-axis alignment, overriding the container's
+    /// `align-items`. `None` is `align-self: auto`.
+    pub align_self: Option<u8>,
+}
+
+/// Where a box goes: its position mode, its stacking index and its offsets.
+pub(crate) struct Placement {
+    pub position: u8,
+    pub fixed: bool,
+    pub z_index: Option<i32>,
+    /// Offsets in px; NaN when the property is absent or a percentage.
+    pub top: f32,
+    pub left: f32,
+    pub right: f32,
+    pub bottom: f32,
+    /// `top`/`bottom` written as a percentage: a fraction of the containing
+    /// block's height, kept until that height is known.
+    pub top_pct: f32,
+    pub bottom_pct: f32,
+}
+
+/// The text properties of one box: alignment, line height, decoration, the
+/// ellipsis and the flow its own text is broken with.
+pub(crate) struct TextStyle {
+    /// 0=left, 1=center, 2=right.
+    pub align: u8,
+    /// Line height in px; 0 = default (1.2em).
+    pub line_height: f32,
+    pub decoration: bool,
+    /// 0 = cut the overflow at the line edge, 1 = ellipsis.
+    pub overflow: u8,
+    pub flow: TextFlow,
+}
+
+/// The grid properties of one box: the column count, the gap and the item's
+/// span.
+pub(crate) struct Grid {
+    pub columns: u32,
+    pub span: u32,
+    pub col_gap: f32,
+    pub row_gap: f32,
+}
+
+impl<'a> Builder<'a> {
+    /// Resolve every scalar the style answers for `id`, at `avail_width`.
+    pub(super) fn metrics(&self, id: NodeId, style: &ComputedStyle, avail_width: f32) -> Metrics {
+        let font_size = style
+            .get("font-size")
+            .map(|v| v.to_px(16.0, avail_width))
+            .unwrap_or(16.0);
+        let color = style
+            .get("color")
+            .and_then(|v| v.to_rgb())
+            .unwrap_or((0, 0, 0));
+        let edges = self.edges(style, font_size, avail_width, color);
+        Metrics {
+            font_size,
+            font: resolve_font(style),
+            color,
+            background: self.background(id, style),
+            background_gradients: resolve_gradients(style),
+            sizing: sizing(style, font_size, avail_width, &edges),
+            item: item(style, font_size, avail_width),
+            placement: placement(style, font_size, avail_width),
+            text: text_style(style, font_size),
+            grid: grid(style, font_size, avail_width),
+            edges,
+        }
+    }
+
+    /// Margins, padding, border, outline and corners.
+    fn edges(
+        &self,
+        style: &ComputedStyle,
+        font_size: f32,
+        avail_width: f32,
+        color: (u8, u8, u8),
+    ) -> Edges {
+        let margin = self.spacing(style, "margin", font_size, avail_width);
+        let padding = self.spacing(style, "padding", font_size, avail_width);
+        // Borders need per-side width/style/color resolution: `border` is a
+        // shorthand (`1px solid #ccc`), not a spacing value.
+        let (border, border_colors, border_styles) =
+            resolve_border(style, font_size, avail_width, color);
+        Edges {
+            margin,
+            padding,
+            border,
+            border_colors,
+            border_styles,
+            // `outline` is painted outside the border box and takes no space,
+            // so nothing below subtracts it from the authored size.
+            outline: resolve_outline(style, font_size, avail_width, color),
+            radius: style
+                .get("border-radius")
+                .map(|v| v.to_px(font_size, avail_width))
+                .unwrap_or(0.0),
+            margin_auto_left: is_auto(style.get("margin-left")) || is_auto(style.get("margin")),
+            margin_auto_right: is_auto(style.get("margin-right")) || is_auto(style.get("margin")),
+        }
+    }
+
+    /// The fill this box paints, including the browser's own chrome for a form
+    /// control an author left without a background.
+    ///
+    /// An authored `background-color: transparent` (resolved to no fill) is a
+    /// real choice, not a missing one: a transparent button on a dark card must
+    /// show the card, not the browser's grey chrome.
+    fn background(&self, id: NodeId, style: &ComputedStyle) -> Option<(u8, u8, u8, f32)> {
+        let mut background = resolve_background(style);
+        let author_background = ["background", "background-color", "background-image"]
+            .iter()
+            .any(|name| style.get(name).is_some());
+        if background.is_none() && !author_background {
+            match self.doc.node(id).tag() {
+                Some("input") | Some("textarea") | Some("select") => {
+                    background = Some((0xF1, 0xF3, 0xF4, 1.0))
+                }
+                Some("button") => background = Some((0xE8, 0xEA, 0xED, 1.0)),
+                _ => {}
+            }
+        }
+        background
+    }
+}
+
+/// The four bounds, the ratio and the width this box resolves to.
+fn sizing(
+    style: &ComputedStyle,
+    font_size: f32,
+    avail_width: f32,
+    edges: &Edges,
+) -> Sizing {
+    // `box-sizing: border-box` measures `width`, `height`, `min-*` and `max-*`
+    // from the border box: padding and border come out of the authored size
+    // instead of adding to it. Every length below is therefore kept as a
+    // content-box length, with the edges subtracted once here.
+    let border_box = matches!(
+        style.get("box-sizing"),
+        Some(Value::Ident(s)) | Some(Value::Raw(s))
+            if s.trim() == "border-box"
+    );
+    let horizontal_edges = edges.padding.horizontal() + edges.border.horizontal();
+    let vertical_edges = edges.padding.vertical() + edges.border.vertical();
+    let content_size = |value: f32, edges: f32| {
+        if border_box {
+            (value - edges).max(0.0)
+        } else {
+            value
+        }
+    };
+    let (min_width, max_width, min_height, max_height) = bounds(style, font_size, avail_width);
+    let min_width = content_size(min_width, horizontal_edges);
+    let max_width = if max_width.is_finite() {
+        content_size(max_width, horizontal_edges)
+    } else {
+        max_width
+    };
+    let min_height = content_size(min_height, vertical_edges);
+    let max_height = if max_height.is_finite() {
+        content_size(max_height, vertical_edges)
+    } else {
+        max_height
+    };
+
+    // Resolve content width.
+    let outer = avail_width;
+    let used_by_edges =
+        edges.margin.horizontal() + edges.padding.horizontal() + edges.border.horizontal();
+    let content_width = (outer - used_by_edges).max(0.0);
+    let aspect_ratio = aspect_ratio(style);
+    let declared_height = style
+        .get("height")
+        .map(|v| v.to_px(font_size, 0.0))
+        .filter(|h| *h > 0.0)
+        .map(|h| content_size(h, vertical_edges));
+    let declared_width = style
+        .get("width")
+        .map(|v| v.to_px(font_size, outer))
+        .filter(|w| *w > 0.0)
+        .map(|w| content_size(w, horizontal_edges));
+    // A lone height plus a ratio gives the width.
+    let width = declared_width
+        .or_else(|| aspect_ratio.zip(declared_height).map(|(ratio, h)| h * ratio))
+        .unwrap_or(content_width);
+    Sizing {
+        min_width,
+        max_width,
+        min_height,
+        max_height,
+        aspect_ratio,
+        declared_width,
+        declared_height,
+        width,
+    }
+}
+
+/// The four authored bounds in px, before `box-sizing` takes the edges out:
+/// `(min-width, max-width, min-height, max-height)`.
+fn bounds(style: &ComputedStyle, font_size: f32, avail_width: f32) -> (f32, f32, f32, f32) {
+    // `min-width`/`max-width` bound the used width, like the height bounds below.
+    let min_width = style
+        .get("min-width")
+        .map(|v| v.to_px(font_size, avail_width))
+        .unwrap_or(0.0)
+        .max(0.0);
+    let max_width = style
+        .get("max-width")
+        .filter(|v| !matches!(v, Value::Ident(s) if s.trim() == "none"))
+        .map(|v| v.to_px(font_size, avail_width))
+        .filter(|w| *w > 0.0)
+        .unwrap_or(f32::INFINITY);
+    // `min-height`/`max-height` bound the used height whatever its source: an
+    // authored height, the content's height, or a stretch.
+    let min_height = style
+        .get("min-height")
+        .map(|v| v.to_px(font_size, 0.0))
+        .unwrap_or(0.0)
+        .max(0.0);
+    let max_height = style
+        .get("max-height")
+        .filter(|v| !matches!(v, Value::Ident(s) if s.trim() == "none"))
+        .map(|v| v.to_px(font_size, 0.0))
+        .filter(|h| *h > 0.0)
+        .unwrap_or(f32::INFINITY);
+    (min_width, max_width, min_height, max_height)
+}
+
+
+/// `aspect-ratio`: the ratio is width / height, written `16 / 9`, `16/9` or
+/// `1.5`.
+fn aspect_ratio(style: &ComputedStyle) -> Option<f32> {
+    style
+        .get("aspect-ratio")
+        .and_then(|v| match v {
+            Value::Number(n) => Some(*n),
+            Value::Ident(s) | Value::Raw(s) => {
+                let mut parts = s.split('/');
+                let first = parts.next()?.trim().parse::<f32>().ok()?;
+                match parts.next() {
+                    Some(second) => {
+                        let second = second.trim().parse::<f32>().ok()?;
+                        (second > 0.0).then_some(first / second)
+                    }
+                    None => Some(first),
+                }
+            }
+            _ => None,
+        })
+        .filter(|ratio| *ratio > 0.0)
+}
+
+/// The flex item properties of one box.
+fn item(style: &ComputedStyle, font_size: f32, avail_width: f32) -> Item {
+    Item {
+        grow: css_num(style.get("flex-grow")).unwrap_or(0.0),
+        shrink: css_num(style.get("flex-shrink")).unwrap_or(1.0),
+        // `None` = auto (content size); `Some(0.0)` is a real basis from
+        // `flex: 1`, which must replace the content size before flexing.
+        basis: style.get("flex-basis").map(|v| v.to_px(font_size, avail_width)),
+        align_self: align_self(style),
+    }
+}
+
+/// `align-self` overrides the container's `align-items` for this item; any
+/// other value (including `auto`) leaves the container's choice in place.
+///
+/// Both `Ident` and `Raw` are accepted: a value substituted through a custom
+/// property comes back as `Raw`, and dropping it would silently ignore the
+/// item's alignment.
+fn align_self(style: &ComputedStyle) -> Option<u8> {
+    match style.get("align-self") {
+        Some(Value::Ident(value)) | Some(Value::Raw(value)) => match value.trim() {
+            "stretch" => Some(0),
+            "flex-start" | "start" => Some(1),
+            "center" => Some(2),
+            "flex-end" | "end" => Some(3),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A `number`, a `px` length or a bare number as text, as `f32`.
+fn css_num(value: Option<&Value>) -> Option<f32> {
+    match value {
+        Some(Value::Number(n)) => Some(*n),
+        Some(Value::Length(n, _)) => Some(*n),
+        Some(Value::Raw(s)) => s.trim().parse::<f32>().ok(),
+        _ => None,
+    }
+}
+
+/// Whether a margin says `auto`.
+fn is_auto(value: Option<&Value>) -> bool {
+    matches!(value, Some(Value::Ident(s)) if s == "auto")
+}
+
+/// Position mode, `z-index` and the four offsets.
+fn placement(style: &ComputedStyle, font_size: f32, avail_width: f32) -> Placement {
+    let position = match style.get("position") {
+        Some(Value::Ident(s)) if s == "relative" => 1,
+        Some(Value::Ident(s)) if s == "absolute" => 2,
+        Some(Value::Ident(s)) if s == "fixed" => 3,
+        Some(Value::Ident(s)) if s == "sticky" => 4,
+        _ => 0,
+    };
+    // A percentage `top`/`bottom` is a fraction of the containing block's
+    // height, which is not known while the box is built (a height follows its
+    // content). Keep those as fractions and resolve them when the parent is
+    // placed; `left`/`right` already know their basis, the width.
+    let vertical_offset = |name: &str| -> (f32, f32) {
+        match style.get(name) {
+            Some(Value::Length(n, swiftforge_css::LengthUnit::Percent)) => (f32::NAN, n / 100.0),
+            Some(v) => (v.to_px(font_size, avail_width), f32::NAN),
+            None => (f32::NAN, f32::NAN),
+        }
+    };
+    let (top, top_pct) = vertical_offset("top");
+    let (bottom, bottom_pct) = vertical_offset("bottom");
+    Placement {
+        position,
+        fixed: position == 3,
+        z_index: z_index(style),
+        top,
+        left: style.get("left").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN),
+        right: style.get("right").map(|v| v.to_px(font_size, avail_width)).unwrap_or(f32::NAN),
+        bottom,
+        top_pct,
+        bottom_pct,
+    }
+}
+
+/// `z-index` is an integer; `auto` (the default) carries no index.
+fn z_index(style: &ComputedStyle) -> Option<i32> {
+    match style.get("z-index") {
+        Some(Value::Number(n)) => Some(*n as i32),
+        Some(Value::Ident(s)) | Some(Value::Raw(s)) => {
+            let t = s.trim();
+            if t == "auto" { None } else { t.parse::<i32>().ok() }
+        }
+        _ => None,
+    }
+}
+
+/// Alignment, line height, decoration, the ellipsis and the text flow.
+fn text_style(style: &ComputedStyle, font_size: f32) -> TextStyle {
+    TextStyle {
+        align: text_align(style),
+        line_height: resolve_line_height(style, font_size),
+        decoration: text_decoration(style),
+        overflow: text_overflow(style),
+        flow: text_flow(style, font_size),
+    }
+}
+
+/// `text-align`: 0=left, 1=center, 2=right.
+///
+/// `Raw` counts too: a value substituted through a custom property comes back
+/// as text, and dropping it would silently left-align the box.
+fn text_align(style: &ComputedStyle) -> u8 {
+    match style.get("text-align") {
+        Some(Value::Ident(s)) | Some(Value::Raw(s)) if s.trim() == "center" => 1,
+        Some(Value::Ident(s)) | Some(Value::Raw(s)) if s.trim() == "right" || s.trim() == "end" => 2,
+        _ => 0,
+    }
+}
+
+/// `text-overflow: ellipsis` — `clip` is the default, and any other keyword cuts
+/// at the edge like it.
+fn text_overflow(style: &ComputedStyle) -> u8 {
+    match style.get("text-overflow") {
+        Some(Value::Ident(s)) | Some(Value::Raw(s)) if s.contains("ellipsis") => 1,
+        _ => 0,
+    }
+}
+
+/// `text-decoration: underline` (or a shorthand that names it).
+fn text_decoration(style: &ComputedStyle) -> bool {
+    style
+        .get("text-decoration")
+        .map(|v| match v {
+            Value::Ident(s) | Value::Raw(s) => s.contains("underline"),
+            _ => false,
+        })
+        .unwrap_or(false)
+}
+
+/// The grid tracks, the gap and this item's span.
+fn grid(style: &ComputedStyle, font_size: f32, avail_width: f32) -> Grid {
+    Grid {
+        columns: parse_grid_columns(style.get("grid-template-columns")),
+        span: parse_grid_span(style.get("grid-column")),
+        col_gap: style
+            .get("column-gap")
+            .or_else(|| style.get("gap"))
+            .map(|v| v.to_px(font_size, avail_width))
+            .unwrap_or(0.0),
+        row_gap: style
+            .get("row-gap")
+            .or_else(|| style.get("gap"))
+            .map(|v| v.to_px(font_size, avail_width))
+            .unwrap_or(0.0),
+    }
+}

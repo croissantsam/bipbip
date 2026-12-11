@@ -6,6 +6,7 @@ pub mod a11y;
 pub mod csp;
 mod interactive;
 pub mod loaders;
+pub mod load;
 mod navigation;
 pub mod permissions;
 mod pipeline;

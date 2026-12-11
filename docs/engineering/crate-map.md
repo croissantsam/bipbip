@@ -25,10 +25,11 @@ crate holds one family; the row for a crate names it in one line.
 | `swiftforge-text` | Shaping/measurement abstraction; platform metrics via ADR 0011. |
 | `swiftforge-display` | Display list (paint order, stacking, clips). |
 | `swiftforge-render` | Software RGBA rasterizer, image cache. |
+| `swiftforge-gpu` | A Metal backend for the display list: a feasibility probe behind an off-by-default `metal` feature. It draws a solid `FillRect` and refuses every other op, it is not wired into the shell, it is not faster, and it is not WebGPU. `rust/crates/swiftforge-gpu/src/lib.rs` holds the `Backend` seam the software renderer already satisfies. |
 | `swiftforge-page` | End-to-end pipeline, interaction, scrolling, navigation. `rust/crates/swiftforge-page/src/interactive.rs` is the main loop; its methods live in `src/interactive/` (policy, scripts, events, frames, paint, images, svg). |
 | `swiftforge-product` | Browser product features built on the page API, not on the pipeline: `zoom`, `find` (find in page), `print` (PDF), `reader`, `devtools` (DOM snapshot). Depends on `swiftforge-page`; nothing in the pipeline may depend on it (ADR 0044). |
-| `swiftforge-net` | `Fetcher` trait, `MockFetcher`, `UreqFetcher`, cookies, cache. |
-| `swiftforge-origin` | Origin/site identity and normalization. |
+| `swiftforge-net` | `Fetcher` trait, `MockFetcher`, `UreqFetcher`, the request broker and scheduler, cookies, disk cache and revalidation, HSTS, CSP, charset/encoding, and the transports: HTTP/1.1, HTTP/2 (feature `http2`) and HTTP/3 over QUIC (feature `http3`). |
+| `swiftforge-origin` | Origin/site identity and normalization, and the state keyed by it, because every one of its rules is an origin rule: Cache Storage and the origin private file system, partitioned by `Origin::key` (`storage`), one service worker registration per origin and its scope (`service_worker`), and COOP/COEP (`isolation`). It hands out no global; the binding layer decides what the page sees (ADR 0010). |
 | `swiftforge-core` | Browser/Page lifecycle. |
 | `swiftforge-ffi` | C ABI (`sf_*`), C header, status codes. |
 | `swiftforge-ipc` | Browser ↔ renderer protocol, framing, transports. |
@@ -49,6 +50,15 @@ family declares the few facts it needs as a trait, the bindings implement it,
 and the dependency edge points one way (ADR 0051). Keep it that way. A new web
 API family gets its own crate from the start; if it needs something from the
 host state, it declares that as a trait method instead of taking the object.
+
+**Known debt, named here rather than hidden.** Three test files are over the
+one-file limit and must not grow: `swiftforge-js/tests/js.rs`,
+`swiftforge-renderer/tests/process.rs` and
+`swiftforge-renderer/tests/ffi_remote.rs`. `swiftforge-js` is also still over
+the crate cap after the front-end move: ADR 0053 records the residual and the
+three moves that pay it, so no other crate takes on lines to work around it.
+The limits themselves are written only in
+`docs/engineering/rust-guidelines.md`.
 
 Tests live in each crate's `tests/` directory as integration tests; unit tests
 sit next to the code with `#[cfg(test)]`.

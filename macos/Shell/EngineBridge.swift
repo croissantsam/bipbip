@@ -22,6 +22,9 @@ enum SFStatus: Int32 {
     case invalidArgument = 6
     /// The call came from a thread that did not create the engine (ADR 0045).
     case wrongThread = 7
+    /// A load that was stopped (ADR 0054). Not an IO failure: nothing went
+    /// wrong, the load stopped wanting the page.
+    case cancelled = 8
 }
 
 /// A page lifecycle state surfaced from the engine.
