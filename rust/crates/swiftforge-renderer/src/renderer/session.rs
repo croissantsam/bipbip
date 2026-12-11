@@ -76,6 +76,12 @@ impl Renderer {
         match &self.link {
             Some(link) => {
                 page.set_fetcher(Rc::new(BrokeredFetch::new(link.clone(), self.target)));
+                // Cache Storage is the browser's, so the page asks over this
+                // pipe: the worker that answers it may run in another process
+                // (ADR 0010, ADR 0058).
+                swiftforge_cache_storage::use_backend(Rc::new(
+                    crate::cache::BrokeredCache::new(link.clone()),
+                ));
                 // Page script's own `fetch` runs on a worker: the request goes
                 // out on the shared writer, the loop routes the answer back
                 // (ADR 0056, step 2). The inline fetcher above stays for the

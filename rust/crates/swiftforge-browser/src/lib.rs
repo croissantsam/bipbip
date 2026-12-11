@@ -488,6 +488,7 @@ pub use swiftforge_origin::service_worker::ServiceWorkerStore;
 /// The registry's verbs and the interception of a controlled request live in
 /// their own module (ADR 0058, D5 and D6).
 pub mod service_workers;
+pub mod cache_storage;
 pub mod worker_host;
 
 /// A notification a renderer page was granted and showed, waiting for the
@@ -502,6 +503,9 @@ pub struct DeliveredNotification {
 
 pub struct Session {
     command: RendererCommand,
+    /// The one Cache Storage this browser uses: a page and the worker that
+    /// answers for it reach it here, whatever processes they run in (ADR 0010).
+    cache_store: Option<std::sync::Arc<cache_storage::CacheStore>>,
     /// The process this document lives in. Several sessions may share it.
     host: Rc<RefCell<Host>>,
     /// This document's id inside `host`.

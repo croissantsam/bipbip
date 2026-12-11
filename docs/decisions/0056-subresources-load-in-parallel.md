@@ -2,8 +2,8 @@
 
 Status: accepted (2026-12-11). Steps 1, 2 and 3 of the "Order" section have
 landed, and the browser-wide six-per-host ceiling of D3 is now one budget for
-one session (see "What landed" at the end); the renderer's own import graph,
-and wire-level abort, are still open.
+one session (see "What landed" at the end); every step this ADR named has
+landed, with the limits written down in `docs/standards/networking.md`.
 
 ## Context
 
@@ -303,15 +303,23 @@ Measured with `wc -l` on 2026-12-11:
   `swiftforge-page/tests/fetch_async.rs::a_statement_after_fetch_runs_before_the_answer_on_the_load_path`
   — a navigated page whose `fetch('/data')` takes 800 ms: its next statement
   has already run when the answer lands.
-- **The blocking `await` waits for a worker.** The interpreter's `await` is a
-  loop, not a suspension: it used to end when no timer was due. `Context` now
-  has `poll_async`, `has_async_work` and `wait_async`, and the two await loops
-  (the plain one and the coroutine driver) settle answered fetches and sleep
-  while one is in flight. The sleep is a condition variable the worker signals
-  after it queues its answer, not a poll: a 250 ms timeout only covers a
+- **A script does not wait for its `await`.** `EventLoop::run` turns host
+  pumping off for the script: an `await` inside an async function returns a
+  pending promise, the rest of the script runs, and the pump resumes the
+  function when the answer is in. Test:
+  `swiftforge-webapi/tests/fetch_async.rs::an_awaited_fetch_does_not_hold_the_script`.
+  Host pumping stays for a host with no event loop to pump (a worker, a bare
+  interpreter); there `Context` has `poll_async`, `has_async_work` and
+  `wait_async`, and the two await loops sleep on a condition variable the
+  worker signals after it queues its answer — a 250 ms timeout only covers a
   worker that dies without signalling, and the whole wait is bounded at 30 s.
-  An `await fetch` therefore still holds the script that awaited it; a `fetch`
-  whose promise is not awaited does not.
+- **A stop reaches the request on the wire.** `FetchRequest` carries a cancel
+  flag, `LoadGroup` hands its own flag to every request the scheduler dispatches,
+  and the HTTP/1.1 transport reads it between hops and between body chunks, so a
+  cancelled request returns `FetchError::Cancelled` in milliseconds instead of
+  running to its timeout. Tests: `swiftforge-net/tests/abort.rs::
+  a_cancelled_request_stops_while_its_body_arrives` (a body that would take 4 s
+  ends in about 300 ms), `a_cancelled_group_reports_cancelled_and_hands_its_flag_to_the_transport`.
 - **Waiters do not outlive their document.** `FetchRouter::close` clears the
   waiters when a target closes or the connection ends, so a blocked worker
   returns at once instead of holding a thread for 60 s, and a request made
@@ -335,8 +343,16 @@ Measured with `wc -l` on 2026-12-11:
   — a real renderer process and a real browser pool: the handler holds the
   answer until the test releases it, and the page's `window.trace` is already
   `after` before the release; after it, the value becomes `afteranswer`.
-- **Not done.** The renderer's own import graph (its message loop owns the
-  pipe reader and the graph is walked inside `run_module_scripts` on that
-  thread, so a batch would need the loop to send a level first and route the
-  answers it reads), and wire-level abort (D7). Each is named where it is
-  missing in `docs/standards/networking.md`.
+- **The renderer's import graph, one level per round trip.**
+  `load_module_graph_batched` walks the graph and asks a batch function for one
+  level; the renderer's loop sends the whole level, then reads until every
+  answer is in, routing fetch workers as it reads and deferring anything else
+  (`renderer/resource_ops.rs::fetch_module_level`). Test:
+  `swiftforge-renderer/tests/process_scripts.rs::module_imports_load_at_the_same_time`.
+- **Limits.** A renderer's request is fetched by the browser process, so a stop
+  does not reach it through the pipe: it is dropped, not aborted. HTTP/2 and
+  HTTP/3 hand their body over whole, so the flag is read before the answer is
+  used, not in the middle of a stream. A `Fetcher` other than `UreqFetcher`
+  (the mock) ignores the flag. A module's top-level `await` no longer delays the
+  next script, because no script waits on a promise any more. Each is named in
+  `docs/standards/networking.md`.

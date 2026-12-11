@@ -15,6 +15,7 @@ impl Session {
             .borrow_mut()
             .attach_target(command.width, command.height)?;
         let mut session = Session {
+            cache_store: None,
             command,
             host,
             target,
@@ -118,6 +119,13 @@ impl Session {
     /// Answer controlled requests from the worker host processes this browser
     /// owns, one per origin (ADR 0058, D2). A host outlives every tab, so a
     /// worker keeps answering after the document that registered it is gone.
+    /// Give this browser one Cache Storage, so a page and the worker that
+    /// answers for it see the same entries whichever processes they run in
+    /// (ADR 0010, ADR 0058). Without this call a page's `caches` is refused.
+    pub fn set_cache_store(&mut self, store: std::sync::Arc<crate::cache_storage::CacheStore>) {
+        self.cache_store = Some(store);
+    }
+
     pub fn set_worker_hosts(&mut self, hosts: std::rc::Rc<crate::worker_host::WorkerHosts>) {
         self.service_workers.set_interceptor(hosts);
         // The renderer must stop starting a realm of its own: one worker, one

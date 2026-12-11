@@ -51,6 +51,9 @@ pub struct SFEngine {
     /// (ADR 0058, D2). `None` when no host binary is installed, and then the
     /// renderer's own realm answers, as before.
     worker_hosts: Option<std::rc::Rc<swiftforge_browser::worker_host::WorkerHosts>>,
+    /// The one Cache Storage every tab and worker host of this browser uses
+    /// (ADR 0010). A page and its worker see the same entries.
+    cache_store: std::sync::Arc<swiftforge_browser::cache_storage::CacheStore>,
     /// Whether this engine may honor the in-process test escape. Development
     /// and test shells set it; a production binary leaves it false.
     allow_in_process: bool,
@@ -205,15 +208,18 @@ pub extern "C" fn sf_engine_create(config: *const SFEngineConfig) -> *mut SFEngi
         diagnostics: cfg.diagnostics,
     });
     let service_workers = swiftforge_browser::ServiceWorkerStore::new();
+    let cache_store = swiftforge_browser::cache_storage::CacheStore::new();
     let worker_hosts = crate::remote::locate_worker_host().map(|program| {
         swiftforge_browser::worker_host::WorkerHosts::with_program(
             service_workers.clone(),
             program,
+            cache_store.clone(),
         )
     });
     Box::into_raw(Box::new(SFEngine {
         browser,
         service_workers,
+        cache_store,
         worker_hosts,
         allow_in_process: false,
         owner: std::thread::current().id(),
@@ -363,6 +369,7 @@ pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
                 if let Some(hosts) = engine.worker_hosts.clone() {
                     page.set_worker_hosts(hosts);
                 }
+                page.set_cache_store(engine.cache_store.clone());
                 Some(Backend::Remote(page))
             }
             Err(e) => {

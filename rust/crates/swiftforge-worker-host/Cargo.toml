@@ -14,5 +14,9 @@ path = "src/main.rs"
 # The worker's realm: one interpreter, its globals, and the fetch events it
 # answers (ADR 0058, D2). The host owns the realm; the browser owns the host.
 swiftforge-webapi = { path = "../swiftforge-webapi" }
+# The cache call the realm forwards, and the store the browser owns.
+swiftforge-ipc = { path = "../swiftforge-ipc" }
+swiftforge-cache-storage = { path = "../swiftforge-cache-storage" }
+swiftforge-origin = { path = "../swiftforge-origin" }
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", features = ["use-std"] }

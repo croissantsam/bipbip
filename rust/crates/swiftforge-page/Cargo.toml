@@ -22,6 +22,8 @@ swiftforge-js = { path = "../swiftforge-js" }
 swiftforge-webapi = { path = "../swiftforge-webapi" }
 swiftforge-net = { path = "../swiftforge-net", default-features = false }
 swiftforge-origin = { path = "../swiftforge-origin" }
+# The accessibility tree is its own crate; the page binds it through a trait.
+swiftforge-a11y = { path = "../swiftforge-a11y" }
 url = "2"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 

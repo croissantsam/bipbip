@@ -156,6 +156,46 @@ pub enum QueryKind {
     MediaCommand { node: u32, command: String, value: f64 },
 }
 
+/// One Cache Storage operation, as the browser runs it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CacheOp {
+    Open { name: String },
+    Names,
+    DeleteCache { name: String },
+    Put {
+        name: String,
+        method: String,
+        url: String,
+        status: u16,
+        content_type: String,
+        body: Vec<u8>,
+    },
+    Match { name: String, method: String, url: String },
+    MatchAll { method: String, url: String },
+    Delete { name: String, method: String, url: String },
+    Keys { name: String },
+}
+
+/// One stored response, as it crosses the pipe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheEntry {
+    pub status: u16,
+    pub content_type: String,
+    pub body: Vec<u8>,
+}
+
+/// What the browser answered a [`CacheOp`] with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CacheResult {
+    Unit,
+    Bool(bool),
+    Names(Vec<String>),
+    Keys(Vec<(String, String)>),
+    Entry(Option<CacheEntry>),
+    /// The operation was refused, with the message the page should see.
+    Error(String),
+}
+
 /// The answer to a [`QueryKind`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum QueryValue {
@@ -351,6 +391,19 @@ pub enum Message {
         url: String,
         method: String,
     },
+    /// Run one Cache Storage operation for a page whose store is the browser's
+    /// (ADR 0010: storage belongs to the browser). The answer is a
+    /// `CacheAnswer` with the same `request_id`.
+    CacheRequest {
+        request_id: u64,
+        origin: String,
+        op: CacheOp,
+    },
+    /// The answer to a `CacheRequest`.
+    CacheAnswer {
+        request_id: u64,
+        result: CacheResult,
+    },
     /// This browser answers controlled requests from worker host processes of
     /// its own (ADR 0058, D2), so this renderer must not start a realm: two
     /// realms would load the worker's script twice and hold two copies of its
@@ -530,10 +583,12 @@ impl Message {
             | Message::WorkerRemoved { .. }
             | Message::ServiceWorkerFetch { .. }
             | Message::ServiceWorkerHosted { .. }
+            | Message::CacheAnswer { .. }
             | Message::Stop
             | Message::Shutdown => Direction::BrowserToRenderer,
 
             Message::RequestResource { .. }
+            | Message::CacheRequest { .. }
             | Message::ServiceWorkerFetchAnswer { .. }
             | Message::SetCookie { .. }
             | Message::NeedPermission { .. }
@@ -596,6 +651,8 @@ impl Message {
             Message::WorkerRemoved { .. } => "WorkerRemoved",
             Message::ServiceWorkerFetch { .. } => "ServiceWorkerFetch",
             Message::ServiceWorkerHosted { .. } => "ServiceWorkerHosted",
+            Message::CacheRequest { .. } => "CacheRequest",
+            Message::CacheAnswer { .. } => "CacheAnswer",
             Message::ServiceWorkerFetchAnswer { .. } => "ServiceWorkerFetchAnswer",
             Message::RegisterWorker { .. } => "RegisterWorker",
             Message::GetRegistration { .. } => "GetRegistration",

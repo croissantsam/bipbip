@@ -356,6 +356,7 @@ impl UreqFetcher {
         body: Option<&[u8]>,
         jar: Option<&dyn HopJar>,
         prefer_http3: bool,
+        cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<(Response, Vec<(String, String)>), FetchError> {
         // One deadline for the chain: what a hop may spend is what the earlier
         // hops left of it, so a chain cannot outlive its budget by multiplying
@@ -391,7 +392,7 @@ impl UreqFetcher {
             // that must not receive the one the first hop carried.
             // A page that navigated away stops its requests: end the chain
             // here rather than run it to a timeout.
-            if cancelled(req.cancel.as_ref()) {
+            if cancelled(cancel) {
                 return Err(FetchError::Cancelled);
             }
             let hop_cookie: Option<String> = jar.and_then(|jar| jar.header(&current));
@@ -595,7 +596,7 @@ impl UreqFetcher {
                     loop {
                         // A body can take a long time: the flag is read between
                         // chunks, so a cancel does not wait for the last byte.
-                        if cancelled(req.cancel.as_ref()) {
+                        if cancelled(cancel) {
                             return Err(FetchError::Cancelled);
                         }
                         match reader.read(&mut chunk) {
@@ -885,7 +886,7 @@ fn config_for(proxy: Option<ureq::Proxy>) -> ureq::config::Config {
 impl Fetcher for UreqFetcher {
     fn fetch(&self, url: &str, policy: RedirectPolicy) -> Result<Response, FetchError> {
         Ok(self
-            .fetch_with(url, policy, &[], Method::Get, None, None, false)?
+            .fetch_with(url, policy, &[], Method::Get, None, None, false, None)?
             .0)
     }
 
@@ -899,6 +900,7 @@ impl Fetcher for UreqFetcher {
                 req.body.as_deref(),
                 None,
                 req.prefer_http3,
+                req.cancel.as_ref(),
             )?
             .0)
     }
@@ -915,6 +917,7 @@ impl Fetcher for UreqFetcher {
             req.body.as_deref(),
             None,
             req.prefer_http3,
+            req.cancel.as_ref(),
         )
     }
 
@@ -935,6 +938,7 @@ impl Fetcher for UreqFetcher {
                 req.body.as_deref(),
                 Some(jar),
                 req.prefer_http3,
+                req.cancel.as_ref(),
             )?
             .0)
     }

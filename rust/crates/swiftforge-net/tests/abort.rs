@@ -71,8 +71,7 @@ fn a_cancelled_request_stops_while_its_body_arrives() {
 /// wire, and what was in flight reports cancelled.
 #[test]
 fn a_cancelled_group_reports_cancelled_and_hands_its_flag_to_the_transport() {
-    use swiftforge_net::broker::ResourceKind;
-    use swiftforge_net::{LoadGroup, LoadOutcome, ResourceRequest, ResourceScheduler};
+    use swiftforge_net::{LoadGroup, LoadOutcome, ResourceKind, ResourceRequest, ResourceScheduler};
     use std::sync::Mutex;
 
     let group = LoadGroup::new();

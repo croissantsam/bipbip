@@ -72,6 +72,25 @@ struct Element {
     /// Whether the source was fetched once already (a second attempt would
     /// repeat the same failure on every read).
     tried: bool,
+    /// `requestVideoFrameCallback` callbacks waiting for a picture: the handle
+    /// the page gets back, the callback, and the element it is called on.
+    frame_callbacks: Vec<FrameCallback>,
+    /// The handle the next request gets. A handle is never reused, as the spec
+    /// says, so a cancelled one stays dead.
+    next_frame_callback: u64,
+    /// Pictures presented so far, the `presentedFrames` the metadata names.
+    presented: u64,
+    /// The version of the last picture presented, so a repaint of the same
+    /// picture fires no callback.
+    presented_version: u64,
+}
+
+/// One `requestVideoFrameCallback` request.
+struct FrameCallback {
+    handle: u64,
+    callback: Value,
+    /// The element the callback runs on: `this` in the callback.
+    this: Value,
 }
 
 impl Element {
@@ -89,6 +108,10 @@ impl Element {
             muted: false,
             error: None,
             tried: false,
+            frame_callbacks: Vec::new(),
+            next_frame_callback: 1,
+            presented: 0,
+            presented_version: 0,
         }
     }
 
@@ -570,26 +593,140 @@ pub fn is_media_key(key: &str) -> bool {
             | "pause"
             | "load"
             | "canPlayType"
+            | "requestVideoFrameCallback"
+            | "cancelVideoFrameCallback"
     )
 }
 
 /// The method a media element answers as a value, so `video.play()` gets the
 /// interpreter (`play` returns a promise). `None` for any other node or name.
 pub fn method_fn(dom: &SharedDom, node: NodeId, key: &str) -> Option<Value> {
-    if !matches!(key, "play" | "pause" | "load" | "canPlayType") {
+    if !matches!(
+        key,
+        "play"
+            | "pause"
+            | "load"
+            | "canPlayType"
+            | "requestVideoFrameCallback"
+            | "cancelVideoFrameCallback"
+    ) {
         return None;
     }
     media_tag(dom.borrow().node(node).tag())?;
     let dom_for = dom.clone();
     let name = key.to_string();
     Some(Value::Function(Rc::new(Function::Native(Box::new(
-        move |interp: &mut Interpreter, _this, args| {
+        move |interp: &mut Interpreter, this, args| {
+            if name == "requestVideoFrameCallback" || name == "cancelVideoFrameCallback" {
+                return Ok(frame_callback(&dom_for, node, &name, &args, this));
+            }
             match method(&dom_for, node, &name, &args, Some(interp)) {
                 Some(result) => result,
                 None => Ok(Value::Undefined),
             }
         },
     )))))
+}
+
+/// `requestVideoFrameCallback(callback)` keeps the callback until a picture is
+/// presented and answers the handle that cancels it; `cancelVideoFrameCallback`
+/// drops it. A handle the page never got cancels nothing.
+fn frame_callback(
+    dom: &SharedDom,
+    node: NodeId,
+    name: &str,
+    args: &[Value],
+    this: Value,
+) -> Value {
+    let el = element_for(dom, node);
+    let mut e = el.borrow_mut();
+    if name == "cancelVideoFrameCallback" {
+        let handle = args.first().map(|v| v.to_number()).unwrap_or(-1.0);
+        e.frame_callbacks
+            .retain(|pending| pending.handle as f64 != handle);
+        return Value::Undefined;
+    }
+    let Some(callback) = args.first().cloned() else {
+        return Value::Number(0.0);
+    };
+    if !matches!(callback, Value::Function(_)) {
+        return Value::Number(0.0);
+    }
+    let handle = e.next_frame_callback;
+    e.next_frame_callback += 1;
+    e.frame_callbacks.push(FrameCallback {
+        handle,
+        callback,
+        this,
+    });
+    Value::Number(handle as f64)
+}
+
+/// Tell the element's pending callbacks that a new picture is on screen, with
+/// the metadata the spec names. Each request runs once: the list empties.
+fn present_frame(
+    dom: &SharedDom,
+    node: NodeId,
+    frame: &VideoFrame,
+    media_time: f64,
+    now_ms: f64,
+) {
+    let Some(host) = host() else {
+        return;
+    };
+    let el = element_for(dom, node);
+    let (presented, pending) = {
+        let mut e = el.borrow_mut();
+        if e.presented_version == frame.version {
+            return;
+        }
+        e.presented_version = frame.version;
+        e.presented += 1;
+        (e.presented, std::mem::take(&mut e.frame_callbacks))
+    };
+    if pending.is_empty() {
+        return;
+    }
+    let metadata = frame_metadata(now_ms, media_time, frame.width, frame.height, presented);
+    for request in pending {
+        let callback = request.callback.clone();
+        let this = request.this.clone();
+        let meta = metadata.clone();
+        let task = Value::Function(Rc::new(Function::Native(Box::new(
+            move |interp: &mut Interpreter, _this, _args| {
+                let _ = interp.invoke(
+                    this.clone(),
+                    callback.clone(),
+                    vec![Value::Number(now_ms), meta.clone()],
+                );
+                Ok(Value::Undefined)
+            },
+        ))));
+        host.schedule_task(0.0, task);
+    }
+}
+
+/// `VideoFrameCallbackMetadata`, the second argument of the callback.
+fn frame_metadata(
+    now_ms: f64,
+    media_time: f64,
+    width: u32,
+    height: u32,
+    presented: u64,
+) -> Value {
+    let object = Value::object();
+    {
+        let mut o = object.as_object().borrow_mut();
+        o.class = "VideoFrameCallbackMetadata".to_string();
+        o.set("presentationTime", Value::Number(now_ms));
+        o.set("expectedDisplayTime", Value::Number(now_ms));
+        o.set("width", Value::Number(f64::from(width)));
+        o.set("height", Value::Number(f64::from(height)));
+        o.set("mediaTime", Value::Number(media_time));
+        o.set("presentedFrames", Value::Number(presented as f64));
+        o.set("processingDuration", Value::Number(0.0));
+    }
+    object
 }
 
 /// The element state for a node, from the document handle the caller holds.
@@ -877,10 +1014,13 @@ pub fn frame_at(dom: &SharedDom, node: NodeId, now_ms: f64) -> Option<VideoFrame
     let el = element_for(dom, node);
     let seconds = el.borrow_mut().current_time(now_ms);
     let (version, width, height, rgba) = picture_at(&el, seconds)?;
-    Some(VideoFrame {
+    let frame = VideoFrame {
         width,
         height,
         version,
         rgba,
-    })
+    };
+    // A decoded picture is a presented one: the page asked for it to show it.
+    present_frame(dom, node, &frame, seconds, now_ms);
+    Some(frame)
 }

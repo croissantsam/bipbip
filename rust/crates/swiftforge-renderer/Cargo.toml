@@ -9,6 +9,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+# Cache Storage is the browser's store: the page reaches it over the pipe.
+swiftforge-cache-storage = { path = "../swiftforge-cache-storage" }
 swiftforge-display = { path = "../swiftforge-display" }
 swiftforge-html = { path = "../swiftforge-html" }
 swiftforge-ipc = { path = "../swiftforge-ipc" }

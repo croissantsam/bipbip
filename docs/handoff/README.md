@@ -853,3 +853,24 @@ Vérifié à l'écran (`SF_MEDIA_LOG=1`, page `muted.html`, MP4 avec piste AAC) 
 `page_muted=true page_volume=1.0` dans l'instantané, et le lecteur rapporte
 `audio_tracks=1 muted=true volume=1.0`. Les tests : ffi média 7, webapi 4, page
 2, et côté shell 8 tests média verts.
+
+## `object-fit` sur une vidéo passe au lecteur (2026-12-11)
+
+L'`object-fit` que la cascade donne à la boîte est maintenant dans l'instantané
+média, et le lecteur s'en sert.
+
+- Moteur : `swiftforge-page/src/interactive/media_state.rs` lit `object_fit` sur
+  la `LayoutBox` (0 fill, 1 contain, 2 cover, 3 none, 4 scale-down) et écrit
+  `"objectFit"` dans le JSON.
+- Shell : `MediaElement.objectFit` ; `MediaPlayerLayers.gravity(for:)` choisit
+  `resize` (fill, none), `resizeAspect` (contain, scale-down) ou
+  `resizeAspectFill` (cover) ; `layerBox(for:in:scale:)` donne à une vidéo
+  `none` la taille de son image, centrée, et la couche la coupe.
+- Tests : `swiftforge-ffi/tests/media.rs::the_snapshot_carries_the_object_fit_the_page_set`
+  (ffi média : 8 verts), `MediaPlayerLayersTests.swift::testObjectFitCoverFillsTheBoxWithoutBars`
+  et `testObjectFitNoneKeepsTheNaturalSizeCentred` (shell : 17 tests média verts).
+
+Reste de la liste « média absent » : MSE, EME/DRM, WebM/Matroska, PiP,
+`captureStream`, `requestVideoFrameCallback`, `WebCodecs`, `drawImage(video)`,
+et le décodage hors macOS. Ce sont des projets séparés, pas une suite de
+correctifs.

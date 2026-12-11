@@ -1995,6 +1995,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftforge-a11y"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-css",
+ "swiftforge-dom",
+ "swiftforge-layout",
+]
+
+[[package]]
 name = "swiftforge-bench"
 version = "0.1.0"
 dependencies = [
@@ -2213,6 +2222,7 @@ dependencies = [
 name = "swiftforge-page"
 version = "0.1.0"
 dependencies = [
+ "swiftforge-a11y",
  "swiftforge-css",
  "swiftforge-display",
  "swiftforge-dom",
@@ -2260,6 +2270,7 @@ name = "swiftforge-renderer"
 version = "0.1.0"
 dependencies = [
  "swiftforge-browser",
+ "swiftforge-cache-storage",
  "swiftforge-display",
  "swiftforge-ffi",
  "swiftforge-html",
@@ -2351,6 +2362,9 @@ version = "0.1.0"
 dependencies = [
  "postcard",
  "serde",
+ "swiftforge-cache-storage",
+ "swiftforge-ipc",
+ "swiftforge-origin",
  "swiftforge-webapi",
 ]
 

@@ -22,6 +22,14 @@ field, and the pipeline does not call them. `a11y.rs` stays in
 `swiftforge-page`, because the accessibility tree is built from the same
 layout that paints, and `swiftforge-browser` reads it through the FFI.
 
+**Update (2026-12-11):** the tree is now `swiftforge-a11y`, and the reason is
+crate size, not the family. `swiftforge-page` neared the 20 000-line limit in
+rule 8, and the tree is its loosest piece: it needs a document, a viewport size
+and one CSP flag, which it takes through its own `PageSource` trait. The page
+implements that trait and re-exports the types, so `swiftforge_page::a11y::…`
+still names the same items and the tests did not move. The tree still lays out
+the document it reads, so the original reason holds.
+
 ## Decision
 
 **A new crate, `swiftforge-product`, owns them.** The five modules moved

@@ -130,6 +130,12 @@ impl RemotePage {
         self.worker_hosts = Some(hosts);
     }
 
+    /// Give this tab the browser's Cache Storage, so a page and the worker
+    /// that answers for it see the same entries (ADR 0010).
+    pub fn set_cache_store(&mut self, store: std::sync::Arc<swiftforge_browser::cache_storage::CacheStore>) {
+        self.session.set_cache_store(store);
+    }
+
     pub fn set_frame_isolation(&mut self, enabled: bool) {
         if !enabled {
             self.session.clear_frame_loader();

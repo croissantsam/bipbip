@@ -11,6 +11,7 @@
 use std::io::{Error, ErrorKind, Read, Write};
 
 use serde::de::DeserializeOwned;
+use swiftforge_ipc::{CacheOp, CacheResult};
 use serde::{Deserialize, Serialize};
 
 /// Largest frame this protocol accepts, in bytes.
@@ -34,6 +35,8 @@ pub enum HostCommand {
         url: String,
         method: String,
     },
+    /// The browser's answer to a cache call the realm made.
+    CacheAnswer { id: u64, result: CacheResult },
     /// The browser is done with this host.
     Shutdown,
 }
@@ -47,6 +50,9 @@ pub enum HostEvent {
     Failed(String),
     /// The worker's answer to `Fetch` with this id.
     Answer { id: u64, outcome: Outcome },
+    /// A Cache Storage call the realm made: the browser owns the store, so the
+    /// host forwards it and waits (ADR 0010).
+    Cache { id: u64, origin: String, op: CacheOp },
     /// A line the worker's `console` wrote.
     Console(String),
 }

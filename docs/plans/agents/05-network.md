@@ -26,6 +26,9 @@ the shell.
 | `Alt-Svc: h3` makes the next request to that authority try QUIC (ADR 0064) | `tests/http3_altsvc.rs::an_alt_svc_answer_makes_the_next_request_use_http_3` |
 | A document's module scripts go out as one batch, then run in document order (ADR 0056 D4) | `swiftforge-page/tests/modules.rs::the_documents_module_scripts_go_out_together` |
 | A module's own imports are fetched one level at a time (ADR 0056 D4) | `swiftforge-page/tests/modules.rs::a_modules_imports_are_fetched_together` |
+| A renderer sends one import level before it reads any answer (ADR 0056 D4) | `swiftforge-renderer/tests/process_scripts.rs::module_imports_load_at_the_same_time` |
+| A script does not wait for an `await`; its function resumes at a later task (ADR 0056 step 2) | `swiftforge-webapi/tests/fetch_async.rs::an_awaited_fetch_does_not_hold_the_script` |
+| A cancelled request stops while its body arrives, and a cancelled group reaches the transport (ADR 0056 D7) | `swiftforge-net/tests/abort.rs::a_cancelled_request_stops_while_its_body_arrives`, `a_cancelled_group_reports_cancelled_and_hands_its_flag_to_the_transport` |
 | A closed document wakes every waiting fetch worker (ADR 0056 step 2) | `swiftforge-renderer/src/brokered.rs::closing_a_document_wakes_every_waiter` |
 | One six-per-host budget for a whole browser session and its frames (ADR 0056 D3) | `swiftforge-browser/src/resources.rs::one_host_never_has_more_than_six_requests_from_two_documents` |
 | A script `fetch` runs on a worker, so the statement after it runs first (ADR 0056 step 2) | `swiftforge-webapi/tests/fetch_async.rs::a_statement_after_fetch_runs_before_the_answer`, `an_awaited_fetch_answers`; on the load path `swiftforge-page/tests/fetch_async.rs::a_statement_after_fetch_runs_before_the_answer_on_the_load_path`, in a renderer process `swiftforge-renderer/tests/process_scripts.rs::a_script_fetch_does_not_hold_the_script` |

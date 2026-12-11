@@ -37,7 +37,101 @@ pub trait Host {
 /// A page's host, shared by every object this crate builds for it.
 pub type HostRef = Rc<dyn Host>;
 
+/// Where a cache call runs. The browser owns Cache Storage (ADR 0010), so a
+/// page and the worker that answers for it may live in different processes:
+/// this is how each side reaches the one store. Errors are the message a page
+/// should see, already formed.
+pub trait Backend {
+    fn open(&self, origin: &Origin, name: &str) -> Result<(), String>;
+    fn put(
+        &self,
+        origin: &Origin,
+        name: &str,
+        key: CacheKey,
+        response: StoredResponse,
+    ) -> Result<(), String>;
+    fn get(&self, origin: &Origin, name: &str, key: &CacheKey) -> Option<StoredResponse>;
+    fn delete(&self, origin: &Origin, name: &str, key: &CacheKey) -> Result<bool, String>;
+    fn delete_cache(&self, origin: &Origin, name: &str) -> Result<bool, String>;
+    fn cache_names(&self, origin: &Origin) -> Vec<String>;
+    fn keys(&self, origin: &Origin, name: &str) -> Result<Vec<CacheKey>, String>;
+}
+
+/// A backend this process answers itself, for a page and a worker that share
+/// one process: the store is the process's.
+struct InProcess;
+
+impl Backend for InProcess {
+    fn open(&self, origin: &Origin, name: &str) -> Result<(), String> {
+        with_store(|manager| manager.open(origin, name)).map_err(|e| message(&e))
+    }
+    fn put(
+        &self,
+        origin: &Origin,
+        name: &str,
+        key: CacheKey,
+        response: StoredResponse,
+    ) -> Result<(), String> {
+        with_store(|manager| manager.put(origin, name, key, response)).map_err(|e| message(&e))
+    }
+    fn get(&self, origin: &Origin, name: &str, key: &CacheKey) -> Option<StoredResponse> {
+        with_store(|manager| manager.get(origin, name, key).cloned())
+    }
+    fn delete(&self, origin: &Origin, name: &str, key: &CacheKey) -> Result<bool, String> {
+        with_store(|manager| manager.delete(origin, name, key)).map_err(|e| message(&e))
+    }
+    fn delete_cache(&self, origin: &Origin, name: &str) -> Result<bool, String> {
+        with_store(|manager| manager.delete_cache(origin, name)).map_err(|e| message(&e))
+    }
+    fn cache_names(&self, origin: &Origin) -> Vec<String> {
+        with_store(|manager| manager.cache_names(origin))
+    }
+    fn keys(&self, origin: &Origin, name: &str) -> Result<Vec<CacheKey>, String> {
+        with_store(|manager| manager.keys(origin, name)).map_err(|e| message(&e))
+    }
+}
+
+thread_local! {
+    /// The backend this thread's page uses, when it is not this process's store:
+    /// a renderer asks the browser over its pipe.
+    static THREAD_BACKEND: std::cell::RefCell<Option<Rc<dyn Backend>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+static SHARED_BACKEND: std::sync::Mutex<Option<std::sync::Arc<dyn Backend + Send + Sync>>> =
+    std::sync::Mutex::new(None);
 static STORE: std::sync::Mutex<Option<StorageManager>> = std::sync::Mutex::new(None);
+
+/// Run `f` against the backend this thread must use: a shared one when this
+/// process was given one (a worker host), otherwise the thread's, otherwise
+/// this process's own store.
+fn with_backend<R>(f: impl FnOnce(&dyn Backend) -> R) -> R {
+    let shared = SHARED_BACKEND
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(shared) = shared {
+        return f(shared.as_ref());
+    }
+    let thread = THREAD_BACKEND.with(|slot| slot.borrow().clone());
+    match thread {
+        Some(thread) => f(thread.as_ref()),
+        None => f(&InProcess),
+    }
+}
+
+/// Use `backend` for every cache call on this thread. A renderer calls this
+/// once for its page, before any script runs.
+pub fn use_backend(backend: Rc<dyn Backend>) {
+    THREAD_BACKEND.with(|slot| *slot.borrow_mut() = Some(backend));
+}
+
+/// Use `backend` for every cache call in this process. A worker host calls
+/// this before it starts the realm: every thread in that process asks the
+/// browser.
+pub fn use_shared_backend(backend: std::sync::Arc<dyn Backend + Send + Sync>) {
+    *SHARED_BACKEND.lock().unwrap_or_else(|e| e.into_inner()) = Some(backend);
+}
 
 /// Run `f` against the process's store.
 ///
@@ -224,9 +318,9 @@ fn make_cache(state: &HostRef, name: &str) -> Value {
                 Err(why) => return reject(it, why),
             };
             let stored = StoredResponse::new(status, "text/plain", body);
-            match with_store(|manager| manager.put(&origin, &cache_name, key, stored)) {
+            match with_backend(|backend| backend.put(&origin, &cache_name, key, stored)) {
                 Ok(()) => resolve(it, Value::Undefined),
-                Err(e) => reject(it, message(&e)),
+                Err(why) => reject(it, why),
             }
         })))),
     );
@@ -242,7 +336,7 @@ fn make_cache(state: &HostRef, name: &str) -> Value {
                 Err(why) => return reject(it, why),
             };
             let key = request_key(&st, args.first());
-            let found = with_store(|manager| manager.get(&origin, &cache_name, &key).cloned());
+            let found = with_backend(|backend| backend.get(&origin, &cache_name, &key));
             match found {
                 Some(stored) => {
                     let url = key.url.clone();
@@ -264,9 +358,9 @@ fn make_cache(state: &HostRef, name: &str) -> Value {
                 Err(why) => return reject(it, why),
             };
             let key = request_key(&st, args.first());
-            match with_store(|manager| manager.delete(&origin, &cache_name, &key)) {
+            match with_backend(|backend| backend.delete(&origin, &cache_name, &key)) {
                 Ok(removed) => resolve(it, Value::Bool(removed)),
-                Err(e) => reject(it, message(&e)),
+                Err(why) => reject(it, why),
             }
         })))),
     );
@@ -281,7 +375,7 @@ fn make_cache(state: &HostRef, name: &str) -> Value {
                 Ok(origin) => origin,
                 Err(why) => return reject(it, why),
             };
-            match with_store(|manager| manager.keys(&origin, &cache_name)) {
+            match with_backend(|backend| backend.keys(&origin, &cache_name)) {
                 Ok(keys) => {
                     let requests = keys
                         .into_iter()
@@ -296,7 +390,7 @@ fn make_cache(state: &HostRef, name: &str) -> Value {
                         .collect();
                     resolve(it, Value::array(requests))
                 }
-                Err(e) => reject(it, message(&e)),
+                Err(why) => reject(it, why),
             }
         })))),
     );
@@ -318,9 +412,9 @@ fn make_cache_storage(state: &HostRef) -> Value {
                 Ok(origin) => origin,
                 Err(why) => return reject(it, why),
             };
-            match with_store(|manager| manager.open(&origin, &name)) {
+            match with_backend(|backend| backend.open(&origin, &name)) {
                 Ok(()) => resolve(it, make_cache(&st, &name)),
-                Err(e) => reject(it, message(&e)),
+                Err(why) => reject(it, why),
             }
         })))),
     );
@@ -335,7 +429,7 @@ fn make_cache_storage(state: &HostRef) -> Value {
                 Ok(origin) => origin,
                 Err(why) => return reject(it, why),
             };
-            let found = with_store(|manager| manager.cache_names(&origin).contains(&name));
+            let found = with_backend(|backend| backend.cache_names(&origin).contains(&name));
             resolve(it, Value::Bool(found))
         })))),
     );
@@ -350,9 +444,9 @@ fn make_cache_storage(state: &HostRef) -> Value {
                 Ok(origin) => origin,
                 Err(why) => return reject(it, why),
             };
-            match with_store(|manager| manager.delete_cache(&origin, &name)) {
+            match with_backend(|backend| backend.delete_cache(&origin, &name)) {
                 Ok(removed) => resolve(it, Value::Bool(removed)),
-                Err(e) => reject(it, message(&e)),
+                Err(why) => reject(it, why),
             }
         })))),
     );
@@ -366,7 +460,7 @@ fn make_cache_storage(state: &HostRef) -> Value {
                 Ok(origin) => origin,
                 Err(why) => return reject(it, why),
             };
-            let names = with_store(|manager| manager.cache_names(&origin));
+            let names = with_backend(|backend| backend.cache_names(&origin));
             let names = names
                 .into_iter()
                 .map(Value::string)
@@ -385,11 +479,9 @@ fn make_cache_storage(state: &HostRef) -> Value {
                 Err(why) => return reject(it, why),
             };
             let key = request_key(&st, args.first());
-            let found = with_store(|manager| {
-                manager.cache_names(&origin).into_iter().find_map(|name| {
-                    manager
-                        .get(&origin, &name, &key)
-                        .map(|stored| (name, stored.clone()))
+            let found = with_backend(|backend| {
+                backend.cache_names(&origin).into_iter().find_map(|name| {
+                    backend.get(&origin, &name, &key).map(|stored| (name, stored))
                 })
             });
             match found {

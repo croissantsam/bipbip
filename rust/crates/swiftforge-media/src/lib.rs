@@ -80,6 +80,12 @@ pub fn register(host: HostRef) {
     CURRENT.with(|c| *c.borrow_mut() = Some(host));
 }
 
+/// The document's virtual clock, in milliseconds: what `frame_at` measures
+/// presentation against. The host's clock when one is registered, else 0.
+pub fn now_ms() -> f64 {
+    host().map(|h| h.now_ms()).unwrap_or(0.0)
+}
+
 pub(crate) fn host() -> Option<HostRef> {
     CURRENT.with(|c| c.borrow().clone())
 }

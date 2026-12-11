@@ -6,9 +6,12 @@ today, with the test that proves it, and what is still missing.
 
 ## The accessibility tree
 
-`swiftforge-page/src/a11y.rs` builds a tree of nodes from the live document and
-its layout geometry: role, name, value, states, live-region politeness, and a
-frame in document coordinates.
+`swiftforge-a11y` builds a tree of nodes from the live document and its layout
+geometry: role, name, value, states, live-region politeness, and a frame in
+document coordinates. It takes the document, the viewport size and the CSP
+inline-style flag through its `PageSource` trait; `swiftforge-page/src/a11y.rs`
+implements that trait for the page and re-exports the types, so the engine path
+is unchanged. The tests stay in `swiftforge-page/tests/a11y.rs`.
 
 | Capability | State | Test |
 | --- | --- | --- |

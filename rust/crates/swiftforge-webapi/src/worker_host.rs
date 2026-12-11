@@ -54,7 +54,11 @@ impl WorkerHost {
     }
 
     /// Ask the worker for `url`, and wait at most the worker's deadline.
-    pub fn fetch(&self, url: &str, method: &str) -> Outcome {
+    ///
+    /// `serve` runs while the answer is on its way: the realm may ask for a
+    /// Cache Storage call, and the store is the browser's, so the host forwards
+    /// it here and never blocks the realm on its own.
+    pub fn fetch(&self, url: &str, method: &str, mut serve: impl FnMut()) -> Outcome {
         let runtime = self
             .runtime
             .lock()
@@ -63,14 +67,24 @@ impl WorkerHost {
         let Some(runtime) = runtime else {
             return Outcome::Fallback;
         };
-        match runtime.fetch(url, method) {
-            Answer::Responded(caught) => Outcome::Response {
-                status: caught.status,
-                content_type: caught.content_type,
-                body: caught.body,
-            },
-            Answer::Fallback | Answer::Timeout => Outcome::Fallback,
-            Answer::Failed(why) => Outcome::Failed(why),
+        let Some(answers) = runtime.start_fetch(url, method) else {
+            return Outcome::Fallback;
+        };
+        loop {
+            serve();
+            match answers.recv_timeout(std::time::Duration::from_millis(2)) {
+                Ok(Answer::Responded(caught)) => {
+                    return Outcome::Response {
+                        status: caught.status,
+                        content_type: caught.content_type,
+                        body: caught.body,
+                    }
+                }
+                Ok(Answer::Fallback | Answer::Timeout) => return Outcome::Fallback,
+                Ok(Answer::Failed(why)) => return Outcome::Failed(why),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => return Outcome::Fallback,
+            }
         }
     }
 

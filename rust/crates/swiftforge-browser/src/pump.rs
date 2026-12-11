@@ -226,6 +226,26 @@ impl Session {
         if self.arrived_after_stop(&msg) {
             return Ok(());
         }
+        // A page's cache call is this browser's own store, so it is answered
+        // here, never forwarded to a document (ADR 0010).
+        if let Message::CacheRequest {
+            request_id,
+            origin,
+            op,
+        } = &msg
+        {
+            let origin = swiftforge_origin::Origin::from_page_url(origin);
+            let result = match self.cache_store.as_ref() {
+                Some(store) => store.apply(&origin, op),
+                None => swiftforge_ipc::CacheResult::Error(
+                    "UnknownError: this browser has no cache store".to_string(),
+                ),
+            };
+            return self.send(Message::CacheAnswer {
+                request_id: *request_id,
+                result,
+            });
+        }
         // The service worker registry is this browser's own state, so its verbs
         // are answered before the document's messages (ADR 0058, D5).
         if let Some(answer) = self.service_workers.handle(&msg) {

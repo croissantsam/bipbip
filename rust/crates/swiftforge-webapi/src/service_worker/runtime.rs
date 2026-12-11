@@ -402,13 +402,15 @@ impl Runtime {
         self.alive.load(Ordering::Relaxed)
     }
 
-    /// Ask the worker for `url`, and wait at most [`FETCH_DEADLINE`] for it.
-    pub(crate) fn fetch(&self, url: &str, method: &str) -> Answer {
+    /// Ask the worker for `url` without waiting: the caller pumps its own
+    /// channels (a host's cache calls) while the answer is on its way.
+    pub(crate) fn start_fetch(
+        &self,
+        url: &str,
+        method: &str,
+    ) -> Option<std::sync::mpsc::Receiver<Answer>> {
         if self.error.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
-            // A worker whose script never loaded has no handler to answer with:
-            // the request belongs to the network, not to a failed worker. The
-            // reason is in the console lines.
-            return Answer::Fallback;
+            return None;
         }
         let (answer, answers) = channel();
         let event = Event::Fetch {
@@ -417,14 +419,25 @@ impl Runtime {
             answer,
         };
         if self.events.send(event).is_err() {
-            return Answer::Fallback;
+            return None;
         }
-        match answers.recv_timeout(FETCH_DEADLINE) {
-            Ok(answer) => answer,
-            Err(_) => Answer::Timeout,
+        Some(answers)
+    }
+
+    /// Ask the worker for `url`, and wait at most [`FETCH_DEADLINE`] for it.
+    pub(crate) fn fetch(&self, url: &str, method: &str) -> Answer {
+        match self.start_fetch(url, method) {
+            Some(answers) => match answers.recv_timeout(FETCH_DEADLINE) {
+                Ok(answer) => answer,
+                Err(_) => Answer::Timeout,
+            },
+            None => Answer::Fallback,
         }
     }
 
+            // A worker whose script never loaded has no handler to answer with:
+            // the request belongs to the network, not to a failed worker. The
+            // reason is in the console lines.
     /// Hand the worker a `message` event from its page.
     pub(crate) fn post_message(&self, data: Plain) {
         let _ = self.events.send(Event::Message(data));

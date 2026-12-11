@@ -14,6 +14,7 @@
 //! socket denial arrives with the sandbox (phase 4).
 
 mod brokered;
+mod cache;
 mod damage;
 mod link;
 mod renderer;

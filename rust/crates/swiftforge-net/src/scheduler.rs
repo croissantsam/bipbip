@@ -77,7 +77,8 @@ pub struct LoadGroup {
 
 #[derive(Default)]
 struct GroupState {
-    cancelled: AtomicBool,
+    /// Shared with the transports, so a stop reaches a request on the wire.
+    cancelled: Arc<AtomicBool>,
     in_flight: AtomicUsize,
     peak: AtomicUsize,
     issued: AtomicUsize,
