@@ -10,7 +10,7 @@ crate holds one family; the row for a crate names it in one line.
 | `swiftforge-js-regex` | The JavaScript RegExp engine: pattern compile, backtracking match, captures and lookaround. A leaf with no dependency; `swiftforge-js` depends on it (ADR 0053). |
 | `swiftforge-wasm` | WebAssembly decoder, instantiator and interpreter. A host module of the engine, not a second runtime: `swiftforge-wasm/src/lib.rs` installs the global into an `Interpreter`. |
 | `swiftforge-webapi` | The page host layer: DOM bindings, events, timers, event loop, frames, forms, observers. Start at `rust/crates/swiftforge-webapi/src/context.rs` and `rust/crates/swiftforge-webapi/src/dom/`. |
-| `swiftforge-webgpu` | WebGPU: the object model a page's code names (a `Device` that numbers buffers, pipelines, textures, views, encoders, passes and command buffers), the WGSL subset with the info log that says why a shader is outside it, and the paint into a drawing buffer through the canvas rasterizer. `navigator.gpu` is not bound yet, so no page can reach it. |
+| `swiftforge-webgpu` | WebGPU: the object model a page's code names (a `Device` that numbers buffers, pipelines, textures, views, encoders, passes and command buffers), the WGSL subset with the info log that says why a shader is outside it, and the paint into a drawing buffer through the canvas rasterizer. A page reaches it through `navigator.gpu` and `getContext("webgpu")`, which the binding in `swiftforge-webapi/src/webgpu.rs` installs. |
 | `swiftforge-canvas` | HTML canvas 2D and WebGL 1: the surface registry, the JS context objects, paths, text, gradients and the software triangle fill. `rust/crates/swiftforge-canvas/src/lib.rs` holds the surface and the `NodeAccess` contract. |
 | `swiftforge-indexeddb` | The `indexedDB` binding: factory, databases, object stores, indexes, cursors and requests. It takes the origin and a later task from the host through its own `Host` trait (ADR 0048); `swiftforge-webapi` implements it in `src/indexed_db_host.rs`. |
 | `swiftforge-opfs` | `navigator.storage` and the origin private file system: directory/file handles, writables, `estimate`. Takes the origin through its own `Host` trait (ADR 0052). |
@@ -37,6 +37,7 @@ crate holds one family; the row for a crate names it in one line.
 | `swiftforge-ipc` | Browser ↔ renderer protocol, framing, transports. |
 | `swiftforge-browser` | Renderer session: spawn, frames, crash detection, limits. |
 | `swiftforge-renderer` | The renderer process binary. |
+| `swiftforge-worker-host` | A service worker's realm in a process of its own: the host protocol and the binary (ADR 0058, D2). |
 | `swiftforge-oracle` | Differential raster oracle (tiny-skia). |
 | `swiftforge-bench` | Microbenchmarks, Speedometer harness, real-site probes. |
 | `swiftforge-test-support` | Shared capability probes. |
