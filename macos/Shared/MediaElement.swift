@@ -42,6 +42,9 @@ struct MediaElement: Equatable {
     /// Whether the engine has a source it read: only then is there anything for
     /// the platform player to open.
     let ready: Bool
+    /// Whether the page asked for picture-in-picture and no one left it yet.
+    /// The shell shows its floating window on this element (ADR 0068).
+    let pictureInPicture: Bool
 
     /// The URL the platform player can open, or nil when it cannot.
     ///
@@ -86,7 +89,8 @@ struct MediaElement: Equatable {
                 duration: number(dict["duration"]),
                 naturalWidth: Int(number(dict["width"])),
                 naturalHeight: Int(number(dict["height"])),
-                ready: (dict["ready"] as? NSNumber)?.boolValue ?? false
+                ready: (dict["ready"] as? NSNumber)?.boolValue ?? false,
+                pictureInPicture: (dict["pictureInPicture"] as? NSNumber)?.boolValue ?? false
             )
         }
     }

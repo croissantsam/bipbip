@@ -48,6 +48,15 @@ extension BrowserViewController {
         )
         middle.buttonMask = 1 << 2
         contentView.addGestureRecognizer(middle)
+        // Dragging over text selects a range. A pan starts only after the
+        // pointer moved, and neither recognizer delays the other's events
+        // (`delaysPrimaryMouseButtonEvents` defaults to false), so a click still
+        // places a caret and follows a link.
+        let drag = NSPanGestureRecognizer(
+            target: self,
+            action: #selector(contentDraggedText(_:))
+        )
+        contentView.addGestureRecognizer(drag)
         contentView.onMouseExit = { [weak self] in self?.pointerExited() }
 
         // The system switched between light and dark: the page follows.

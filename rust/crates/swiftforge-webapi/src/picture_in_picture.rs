@@ -9,7 +9,7 @@
 //!
 //! What this module does not do is show a window. The mode is a request the
 //! *host* carries out: the shell's player opens a system picture-in-picture
-//! window on the element's layer (ADR 0067). The engine records the state, fires
+//! window on the element's layer (ADR 0068). The engine records the state, fires
 //! the events and answers the document, so a player that checks
 //! `document.pictureInPictureEnabled` and styles itself on
 //! `:picture-in-picture` behaves the same once the window is on screen.

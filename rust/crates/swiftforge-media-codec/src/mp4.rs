@@ -17,6 +17,7 @@
 pub enum Codec {
     H264,
     Hevc,
+    Vp8,
     Vp9,
     Av1,
 }
@@ -27,6 +28,7 @@ impl Codec {
         match self {
             Codec::H264 => "H.264",
             Codec::Hevc => "HEVC",
+            Codec::Vp8 => "VP8",
             Codec::Vp9 => "VP9",
             Codec::Av1 => "AV1",
         }
@@ -37,6 +39,7 @@ impl Codec {
         match self {
             Codec::H264 => "avc1",
             Codec::Hevc => "hvc1",
+            Codec::Vp8 => "vp08",
             Codec::Vp9 => "vp09",
             Codec::Av1 => "av01",
         }
@@ -348,7 +351,7 @@ fn read_sample_entry(
     let config_kind = match codec {
         Codec::H264 => b"avcC",
         Codec::Hevc => b"hvcC",
-        Codec::Vp9 => b"vpcC",
+        Codec::Vp8 | Codec::Vp9 => b"vpcC",
         Codec::Av1 => b"av1C",
     };
     let config = entries(file, (base + 86).min(first.end), first.end)
@@ -365,7 +368,9 @@ fn read_sample_entry(
 }
 
 /// An `avcC` record: the NAL length size and the SPS/PPS pairs inside it.
-fn read_avcc(config: &[u8]) -> (Vec<Vec<u8>>, usize) {
+///
+/// Public because Matroska stores the same record in a track's `CodecPrivate`.
+pub fn read_avcc(config: &[u8]) -> (Vec<Vec<u8>>, usize) {
     let mut sets = Vec::new();
     let length_size = match config.get(4) {
         Some(b) => usize::from(b & 0x03) + 1,
@@ -397,8 +402,8 @@ fn read_avcc(config: &[u8]) -> (Vec<Vec<u8>>, usize) {
 }
 
 /// An `hvcC` record: its parameter set arrays, in the order they are stored
-/// (VPS, SPS, PPS for a normal stream).
-fn read_hvcc(config: &[u8]) -> Vec<Vec<u8>> {
+/// (VPS, SPS, PPS for a normal stream). Public for a Matroska `CodecPrivate`.
+pub fn read_hvcc(config: &[u8]) -> Vec<Vec<u8>> {
     let mut sets = Vec::new();
     let Some(array_count) = config.get(22).copied() else {
         return sets;

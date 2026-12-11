@@ -523,6 +523,87 @@ pub extern "C" fn sf_page_composition(
     taken
 }
 
+/// Start or extend a text selection by dragging from `(x0, y0)` to `(x1, y1)`
+/// (viewport CSS pixels): the first point is the anchor and the second the
+/// focus, so a backwards drag selects backwards. The editable element under the
+/// anchor takes focus, and no `click` event fires. Returns whether an editable
+/// element took it.
+#[no_mangle]
+pub extern "C" fn sf_page_select(
+    page: *mut SFPage,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+) -> bool {
+    if page.is_null() || !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+        return false;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_select");
+        return false;
+    }
+    let page = unsafe { &mut *page };
+    page.backend
+        .as_mut()
+        .map_or(false, |backend| backend.select(x0, y0, x1, y1))
+}
+
+/// Extend the current selection to a viewport point, as a Shift+click does:
+/// the anchor stays and the focus moves. Returns whether an editable element
+/// held a selection to extend.
+#[no_mangle]
+pub extern "C" fn sf_page_extend_selection(page: *mut SFPage, x: f32, y: f32) -> bool {
+    if page.is_null() || !x.is_finite() || !y.is_finite() {
+        return false;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_extend_selection");
+        return false;
+    }
+    let page = unsafe { &mut *page };
+    page.backend
+        .as_mut()
+        .map_or(false, |backend| backend.extend_selection(x, y))
+}
+
+/// The caret's box in viewport CSS pixels: `(x, y, width, height)`, where an
+/// input method points its candidate window. Returns false when no editable
+/// element holds the caret, leaving the out values untouched.
+#[no_mangle]
+pub extern "C" fn sf_page_caret_rect(
+    page: *mut SFPage,
+    out_x: *mut f32,
+    out_y: *mut f32,
+    out_width: *mut f32,
+    out_height: *mut f32,
+) -> bool {
+    if page.is_null()
+        || out_x.is_null()
+        || out_y.is_null()
+        || out_width.is_null()
+        || out_height.is_null()
+    {
+        return false;
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        wrong_thread("sf_page_caret_rect");
+        return false;
+    }
+    let page = unsafe { &mut *page };
+    let Some((x, y, width, height)) = page.backend.as_mut().and_then(|backend| backend.caret_rect())
+    else {
+        return false;
+    };
+    unsafe {
+        *out_x = x;
+        *out_y = y;
+        *out_width = width;
+        *out_height = height;
+    }
+    true
+}
+
 /// Scroll the isolated cross-site frame under a viewport point by `dy` CSS
 /// pixels (a wheel event), clamped to that frame's own content — the box is its
 /// viewport. Returns whether a frame took the scroll; when it returns false the

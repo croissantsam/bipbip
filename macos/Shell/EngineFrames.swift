@@ -40,6 +40,9 @@ struct EngineFrame {
     let title: String
     let displayItems: Int
     let nodeCount: Int
+    /// The caret's box in viewport CSS pixels, when an editable element holds
+    /// the caret: where an input method points its candidate window.
+    let caretRect: CGRect?
 }
 
 extension Page {
@@ -100,6 +103,9 @@ extension Page {
         let media = mediaSnapshot(handle)
         let items = Int(sf_page_display_items(handle))
         let nodes = Int(sf_page_node_count(handle))
+        // Read in the same job as the pixels, so the box is the caret this
+        // frame painted and not the one before the last keystroke.
+        let caret = caretRect(handle)
         let shift = sf_page_damage_shift(handle)
         var rects: [DamageRect] = []
         if !whole, shift == 0 {
@@ -116,7 +122,8 @@ extension Page {
         if rects.isEmpty || shift != 0 {
             return frame(
                 handle: handle, width: width, height: height, shift: shift,
-                textRunsJSON: runs, mediaJSON: media, title: title, items: items, nodes: nodes
+                textRunsJSON: runs, mediaJSON: media, title: title, items: items, nodes: nodes,
+                caret: caret
             )
         }
         var storage = Data()
@@ -139,7 +146,8 @@ extension Page {
             guard copied == bytes else {
                 return frame(
                     handle: handle, width: width, height: height, shift: shift,
-                    textRunsJSON: runs, mediaJSON: media, title: title, items: items, nodes: nodes
+                    textRunsJSON: runs, mediaJSON: media, title: title, items: items, nodes: nodes,
+                    caret: caret
                 )
             }
             pieces.append(.init(rect: rect, offset: offset, bytesPerRow: bytesPerRow))
@@ -147,7 +155,7 @@ extension Page {
         return EngineFrame(
             width: width, height: height, whole: nil, pieces: pieces, pixels: storage,
             shift: shift, textRunsJSON: runs, mediaJSON: media, title: title,
-            displayItems: items, nodeCount: nodes
+            displayItems: items, nodeCount: nodes, caretRect: caret
         )
     }
 
@@ -161,7 +169,8 @@ extension Page {
         mediaJSON: String?,
         title: String,
         items: Int,
-        nodes: Int
+        nodes: Int,
+        caret: CGRect?
     ) -> EngineFrame? {
         let count = Int(width) * Int(height) * 4
         guard count > 0 else { return nil }
@@ -174,8 +183,16 @@ extension Page {
         return EngineFrame(
             width: width, height: height, whole: pixels, pieces: [], pixels: Data(),
             shift: shift, textRunsJSON: textRunsJSON, mediaJSON: mediaJSON,
-            title: title, displayItems: items, nodeCount: nodes
+            title: title, displayItems: items, nodeCount: nodes, caretRect: caret
         )
+    }
+
+    /// The caret box in viewport CSS pixels, or nil when no editable element
+    /// holds the caret. Called on the engine thread, inside the frame job.
+    private static func caretRect(_ handle: OpaquePointer) -> CGRect? {
+        var x: Float = 0, y: Float = 0, width: Float = 0, height: Float = 0
+        guard sf_page_caret_rect(handle, &x, &y, &width, &height) else { return nil }
+        return CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(width), height: CGFloat(height))
     }
 
     /// The media elements of the document, as JSON, copied into Swift inside

@@ -136,6 +136,18 @@ pub enum QueryKind {
     /// and `commit` ends the composition with `compositionend`. The value says
     /// whether an editable element took it.
     Composition { text: String, commit: bool },
+    /// Start or extend a text selection by dragging from one viewport point to
+    /// another: `(x0, y0)` is the anchor and `(x1, y1)` the focus. The value is
+    /// whether an editable element took it.
+    Select { x0: f32, y0: f32, x1: f32, y1: f32 },
+    /// Extend the current selection to a viewport point, as a Shift+click does:
+    /// the anchor stays and the focus moves. The value is whether an editable
+    /// element held a selection to extend.
+    ExtendSelection { x: f32, y: f32 },
+    /// The caret's box in viewport CSS pixels, where an input method points its
+    /// candidate window, answered as `Rect` (or `Null` when no editable element
+    /// holds the caret).
+    CaretRect,
     /// The accessibility tree as JSON, in the shape `swiftforge-page`'s
     /// `AccessibilityTree::to_json` writes, answered as `Text`.
     ///
@@ -206,6 +218,13 @@ pub enum CacheResult {
 pub enum QueryValue {
     Null,
     Number(f64),
+    /// A box in viewport CSS pixels.
+    Rect {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    },
     Text(String),
     Bool(bool),
     /// Where a followed link points and what it named alongside it.

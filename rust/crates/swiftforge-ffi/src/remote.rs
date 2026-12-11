@@ -536,6 +536,48 @@ impl RemotePage {
         taken
     }
 
+    /// Start or extend a text selection by dragging from one viewport point to
+    /// another. Answers whether an editable element took it.
+    pub fn select(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+        let selected = matches!(
+            self.ask(QueryKind::Select { x0, y0, x1, y1 }),
+            Ok(QueryValue::Bool(true))
+        );
+        if selected {
+            // The selection paints in the frame that holds the caret.
+            self.settle_frames();
+        }
+        selected
+    }
+
+    /// Extend the current selection to a viewport point, as a Shift+click does.
+    /// Answers whether an editable element held a selection to extend.
+    pub fn extend_selection(&mut self, x: f32, y: f32) -> bool {
+        let extended = matches!(
+            self.ask(QueryKind::ExtendSelection { x, y }),
+            Ok(QueryValue::Bool(true))
+        );
+        if extended {
+            // The new focus end paints a longer band or a moved caret.
+            self.settle_frames();
+        }
+        extended
+    }
+
+    /// The caret's box in viewport CSS pixels, where an input method points its
+    /// candidate window. `None` when no editable element holds the caret.
+    pub fn caret_rect(&mut self) -> Option<(f32, f32, f32, f32)> {
+        match self.ask(QueryKind::CaretRect) {
+            Ok(QueryValue::Rect {
+                x,
+                y,
+                width,
+                height,
+            }) => Some((x, y, width, height)),
+            _ => None,
+        }
+    }
+
     pub fn scroll_to(&mut self, y: f32) {
         if self.ask(QueryKind::SetScroll(y)).is_ok() {
             // The new offset arrives with the frame; without waiting, the

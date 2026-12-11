@@ -429,7 +429,10 @@ impl<'a> Interpreter<'a> {
             o.borrow_mut().proto = Some(fn_proto_get_or_create(nt));
         }
         let wrapper = self.wrapper_kind(&f);
-        let r = self.call_with_this(obj.clone(), f, args)?;
+        let previous_construct = std::mem::replace(&mut self.native_construct, true);
+        let r = self.call_with_this(obj.clone(), f, args);
+        self.native_construct = previous_construct;
+        let r = r?;
         Ok(match r {
             Value::Object(_) | Value::Promise(_) | Value::Function(_) => r,
             // `new Number(2)` / `new String('x')` / `new Boolean(true)`: a

@@ -137,9 +137,24 @@ impl BigInt {
         Some(if neg { out.negated() } else { out })
     }
 
-    /// The value as an `i64` when it fits.
+    /// The value as a `u64` when it fits and is not negative. A
+    /// `BigUint64Array` element and a `DataView.getBigUint64` read use it.
+    pub fn to_u64(&self) -> Option<u64> {
+        if self.neg || self.bit_len() > 64 {
+            return None;
+        }
+        let mut mag: u64 = 0;
+        for limb in self.limbs().iter().rev() {
+            mag = (mag << 32) | *limb as u64;
+        }
+        Some(mag)
+    }
+
+    /// The value as an `i64` when it fits. A negative value may use all 64
+    /// bits of its magnitude: `-2^63` is `i64::MIN`, the one value whose
+    /// magnitude does not fit a positive `i64`.
     pub fn to_i64(&self) -> Option<i64> {
-        if self.bit_len() > 63 {
+        if self.bit_len() > 64 {
             return None;
         }
         let mut mag: u64 = 0;
@@ -192,6 +207,21 @@ mod tests {
         assert!(BigInt::from_f64(f64::NAN).is_none());
         assert_eq!(BigInt::from_f64(1e18).unwrap().to_f64(), 1e18);
         assert_eq!(BigInt::from_f64(-2.0).unwrap(), BigInt::from_i64(-2));
+    }
+
+    #[test]
+    fn the_signed_conversion_holds_i64_min_and_refuses_the_value_below_it() {
+        let t = BigInt::parse("9223372036854775808", 10).unwrap();
+        assert_eq!(t.negated().to_i64(), Some(i64::MIN));
+        assert_eq!(t.to_i64(), None);
+        assert_eq!(t.negated().sub(&BigInt::one()).to_i64(), None);
+    }
+
+    #[test]
+    fn a_unsigned_conversion_refuses_a_negative_and_a_value_past_64_bits() {
+        assert_eq!(BigInt::from_u64(u64::MAX).to_u64(), Some(u64::MAX));
+        assert_eq!(BigInt::from_i64(-1).to_u64(), None);
+        assert_eq!(BigInt::parse("18446744073709551616", 10).unwrap().to_u64(), None);
     }
 
     #[test]

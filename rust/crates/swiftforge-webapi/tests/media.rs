@@ -17,6 +17,18 @@ const RED_H264: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../fixtures/media/red-h264.mp4"
 ));
+const RED_VP9_WEBM: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../fixtures/media/red-vp9.webm"
+));
+const RED_AV1_WEBM: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../fixtures/media/red-av1.webm"
+));
+const RED_H264_MKV: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../fixtures/media/red-h264.mkv"
+));
 
 /// Standard base64 with padding: the one form a `data:` URL takes.
 fn base64(bytes: &[u8]) -> String {
@@ -71,6 +83,14 @@ fn page(tag: &str) -> String {
     )
 }
 
+/// A page whose only video is one WebM or Matroska file.
+fn container_page(kind: &str, bytes: &[u8]) -> String {
+    format!(
+        "<html><body><video id='v' src='data:video/{kind};base64,{}'></video></body></html>",
+        base64(bytes)
+    )
+}
+
 #[test]
 fn an_mp4_video_reports_its_size_duration_and_codec_support() {
     // A page decides whether to try a video from these three answers. Each one
@@ -108,7 +128,9 @@ if (v.error) { throw new Error('error ' + v.error.message); }
         assert_eq!(parts[0], "", "no decoder on this target: {answers}");
         assert_eq!(parts[1], "", "no decoder on this target: {answers}");
     }
-    assert_eq!(parts[2], "", "WebM has no demuxer yet: {answers}");
+    // WebM is demuxed now: VP9 in it has no configuration record, so the
+    // engine cannot decode it itself and answers "maybe".
+    assert_eq!(parts[2], "maybe", "a WebM the engine cannot decode: {answers}");
     assert_eq!(parts[3], "", "AAC is not wired yet: {answers}");
 }
 
@@ -174,6 +196,122 @@ v.currentTime = 0.3;
     // version comes back.
     let again = ctx.video_snapshots();
     assert_eq!(again[0].3, *version, "a still picture keeps its version");
+}
+
+#[test]
+fn picture_in_picture_names_the_element_and_exit_fires_the_event() {
+    // A player's own PiP button flow: the document says the mode exists, the
+    // request names the element, and leaving clears it with the event a page
+    // listens for. The shell's window hangs off this state (ADR 0068).
+    let (ctx, mut interp) = setup(&page("video"));
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var v = document.getElementById('v');
+if (!document.pictureInPictureEnabled) { throw new Error('the mode is absent'); }
+if (document.pictureInPictureElement !== null) { throw new Error('already in the mode'); }
+v.addEventListener('enterpictureinpicture', function () { document.title = 'enter'; });
+v.addEventListener('leavepictureinpicture', function () {
+  document.title += ',leave:' + (document.pictureInPictureElement === null);
+});
+var request = v.requestPictureInPicture();
+request.then(function () {
+  if (document.pictureInPictureElement !== v) { throw new Error('the wrong element holds it'); }
+  document.exitPictureInPicture();
+});
+",
+    );
+    assert_eq!(ctx.state.dom.borrow().title(), "enter,leave:true");
+}
+
+#[test]
+fn a_webm_video_reports_its_size_duration_and_codec_support() {
+    // VP9 in WebM carries no codec configuration record, so the engine reads
+    // the container and the metadata and leaves the picture to the shell's
+    // platform player (ADR 0066). `readyState` says exactly that: the source is
+    // there, the decoder is not, and no error is reported.
+    let (ctx, mut interp) = setup(&container_page("webm", RED_VP9_WEBM));
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var v = document.getElementById('v');
+if (v.videoWidth !== 64) { throw new Error('videoWidth ' + v.videoWidth); }
+if (v.videoHeight !== 64) { throw new Error('videoHeight ' + v.videoHeight); }
+if (Math.abs(v.duration - 1) > 0.01) { throw new Error('duration ' + v.duration); }
+if (v.readyState !== 1) { throw new Error('readyState ' + v.readyState); }
+if (v.error) { throw new Error('error ' + v.error.message); }
+document.title = [
+  v.canPlayType('video/webm; codecs=\"vp9\"'),
+  v.canPlayType('video/webm'),
+  v.canPlayType('video/webm; codecs=\"vp8\"')
+].join(',');
+",
+    );
+    assert_eq!(
+        ctx.state.dom.borrow().title(),
+        "maybe,maybe,maybe",
+        "a WebM the engine cannot decode is offered as maybe, never as empty"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_matroska_h264_video_decodes_its_picture() {
+    // The Matroska track carries the same avcC record an MP4 has, and its
+    // samples are NAL-length prefixed, so the platform decoder takes them.
+    let (ctx, mut interp) = setup(&container_page("x-matroska", RED_H264_MKV));
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var v = document.getElementById('v');
+if (v.error) { throw new Error('error ' + v.error.message); }
+if (v.readyState !== 4) { throw new Error('readyState ' + v.readyState); }
+v.currentTime = 0.3;
+",
+    );
+    let frames = ctx.video_snapshots();
+    assert_eq!(frames.len(), 1, "one video element, one picture");
+    let (_, width, height, version, rgba) = &frames[0];
+    assert_eq!((*width, *height), (64, 64));
+    let at = ((32 * 64) + 32) * 4;
+    assert!(
+        rgba[at] > 200 && rgba[at + 1] < 70 && rgba[at + 2] < 70,
+        "the centre pixel is red: {:?}",
+        &rgba[at..at + 4]
+    );
+    assert_eq!(*version, 1, "the first picture is version one");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_webm_av1_video_decodes_its_picture() {
+    // AV1 in WebM stores its av1C record in CodecPrivate, which is what the
+    // platform decoder builds its format from.
+    let (ctx, mut interp) = setup(&container_page("webm", RED_AV1_WEBM));
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var v = document.getElementById('v');
+if (v.error) { throw new Error('error ' + v.error.message); }
+if (v.readyState !== 4) { throw new Error('readyState ' + v.readyState); }
+v.currentTime = 0.3;
+",
+    );
+    let frames = ctx.video_snapshots();
+    assert_eq!(frames.len(), 1, "one video element, one picture");
+    let (_, width, height, version, rgba) = &frames[0];
+    assert_eq!((*width, *height), (64, 64));
+    let at = ((32 * 64) + 32) * 4;
+    assert!(
+        rgba[at] > 200 && rgba[at + 1] < 70 && rgba[at + 2] < 70,
+        "the centre pixel is red: {:?}",
+        &rgba[at..at + 4]
+    );
+    assert_eq!(*version, 1, "the first picture is version one");
 }
 
 #[test]

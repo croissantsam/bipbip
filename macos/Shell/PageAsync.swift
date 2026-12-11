@@ -30,6 +30,33 @@ extension Page {
         }
     }
 
+    /// Start or extend a text selection by dragging from one view point to
+    /// another, off the main thread. Answers whether an editable element took
+    /// it. The points are the engine's (top-left origin, CSS pixels).
+    func selectAsync(
+        x0: Float, y0: Float, x1: Float, y1: Float, completion: @escaping (Bool) -> Void
+    ) {
+        guard let handle else { completion(false); return }
+        let done = UncheckedSendable(value: completion)
+        SFEngineThread.async {
+            let took = sf_page_select(handle, x0, y0, x1, y1)
+            DispatchQueue.main.async { done.value(took) }
+        }
+    }
+
+    /// Extend the current selection to a point, as a Shift+click does, off the
+    /// main thread. Answers whether an editable element held a selection.
+    func extendSelectionAsync(
+        x: Float, y: Float, completion: @escaping (Bool) -> Void
+    ) {
+        guard let handle else { completion(false); return }
+        let done = UncheckedSendable(value: completion)
+        SFEngineThread.async {
+            let took = sf_page_extend_selection(handle, x, y)
+            DispatchQueue.main.async { done.value(took) }
+        }
+    }
+
     /// Click a point off the main thread. Answers the navigation the page asked
     /// for, or nil when the click was not on a link.
     func clickAsync(

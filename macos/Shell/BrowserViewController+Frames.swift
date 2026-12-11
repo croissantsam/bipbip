@@ -66,6 +66,9 @@ extension BrowserViewController {
             if current, let frame {
                 if self.contentView.apply(frame) {
                     self.framesPresented += 1
+                    // The input method's candidate window points at the caret
+                    // this frame painted.
+                    self.contentView.imeCaretRect = frame.caretRect
                     self.writeDump(frame)
                     // The video boxes are the platform player's to paint, and the
                     // snapshot travelled with the frame (ADR 0066).

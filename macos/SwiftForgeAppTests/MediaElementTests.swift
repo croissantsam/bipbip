@@ -67,6 +67,30 @@ final class MediaElementTests: XCTestCase {
         XCTAssertEqual(element.volume, 0.4, accuracy: 0.001)
     }
 
+    func testTheSnapshotCarriesThePagesPictureInPictureRequest() throws {
+        let json = """
+        {"elements":[{"node":6,"tag":"video","url":"https://a.test/clip.mp4",
+         "rect":{"x":0,"y":0,"width":300,"height":150},
+         "paused":false,"muted":false,"volume":1,"time":0,"duration":3,
+         "width":320,"height":180,"ready":true,"pictureInPicture":true}]}
+        """
+        let element = try XCTUnwrap(MediaElement.parse(json).first)
+        XCTAssertTrue(element.pictureInPicture, "the shell opens the window the page asked for")
+        XCTAssertFalse(
+            try XCTUnwrap(
+                MediaElement.parse(
+                    """
+                    {"elements":[{"node":6,"tag":"video","url":"https://a.test/clip.mp4",
+                     "rect":{"x":0,"y":0,"width":300,"height":150},
+                     "paused":false,"time":0,"duration":3,
+                     "width":320,"height":180,"ready":true}]}
+                    """
+                ).first
+            ).pictureInPicture,
+            "a snapshot with no request must not claim one"
+        )
+    }
+
     func testAMissingOrBrokenSnapshotAnswersNoElements() {
         XCTAssertTrue(MediaElement.parse(nil).isEmpty)
         XCTAssertTrue(MediaElement.parse("not json").isEmpty)

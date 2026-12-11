@@ -219,7 +219,8 @@ impl Instance {
             .zip(&ty.params)
             .map(|(bits, ty)| match ty {
                 ValType::I32 => Value::Number(*bits as u32 as i32 as f64),
-                ValType::I64 => Value::Number(*bits as i64 as f64),
+                // The JS API hands an `i64` to a host function as a `BigInt`.
+                ValType::I64 => super::bigint_value(*bits as i64),
                 ValType::F32 => Value::Number(f32::from_bits(*bits as u32) as f64),
                 ValType::F64 => Value::Number(f64::from_bits(*bits)),
             })
@@ -243,7 +244,9 @@ impl Instance {
             };
             out.push(match result_ty {
                 ValType::I32 => v.to_number() as i64 as i32 as u32 as u64,
-                ValType::I64 => v.to_number() as i64 as u64,
+                // A host function answers an `i64` with a `BigInt`; a number is
+                // the `TypeError` a browser raises.
+                ValType::I64 => super::i64_bits(&v)?,
                 ValType::F32 => (v.to_number() as f32).to_bits() as u64,
                 ValType::F64 => v.to_number().to_bits(),
             });

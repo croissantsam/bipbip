@@ -222,7 +222,7 @@ fn a_media_command_plays_pauses_and_seeks_the_element() {
 fn a_page_that_asks_for_picture_in_picture_says_so_in_the_snapshot() {
     // The script asks only when the document says the mode exists, which is the
     // gate a real player checks before it offers the button. The snapshot then
-    // names the element the shell's window goes on (ADR 0067).
+    // names the element the shell's window goes on (ADR 0068).
     let (engine, page) = page_with(
         "<html><body><video id='v'></video><script>\
          if (document.pictureInPictureEnabled) {\

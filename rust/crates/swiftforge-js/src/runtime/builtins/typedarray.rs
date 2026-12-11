@@ -7,9 +7,13 @@
 //! same buffer really share memory. A typed array built from a buffer copies
 //! the bytes instead of aliasing them (see the limits in `docs/standards/js.md`).
 
+use swiftforge_js_bigint::BigInt;
+
 use super::*;
 
 const RANGE_ERR: &str = "RangeError: Offset is outside the bounds of the DataView";
+
+const TO_BIGINT_ERR: &str = "TypeError: Cannot convert this value to a BigInt";
 
 /// Array methods a typed array really has (`%TypedArray%.prototype`): the
 /// generic ones that only read their receiver. Mutators such as `push` and
@@ -27,9 +31,15 @@ pub(crate) fn bytes_per_element(class: &str) -> Option<usize> {
         "Uint8Array" | "Int8Array" | "Uint8ClampedArray" => 1,
         "Uint16Array" | "Int16Array" => 2,
         "Uint32Array" | "Int32Array" | "Float32Array" => 4,
-        "Float64Array" => 8,
+        "Float64Array" | "BigInt64Array" | "BigUint64Array" => 8,
         _ => return None,
     })
+}
+
+/// Whether `class` holds `BigInt` elements instead of numbers: the two
+/// 64-bit classes, which read and write the same bits as a `DataView`.
+pub(crate) fn is_bigint_class(class: &str) -> bool {
+    matches!(class, "BigInt64Array" | "BigUint64Array")
 }
 
 /// The number `raw` decodes to when its bytes are read as `class`.
@@ -44,6 +54,34 @@ pub(crate) fn element_from_bits(class: &str, raw: u64) -> f64 {
         "Float64Array" => f64::from_bits(raw),
         _ => (raw & 0xFF) as f64,
     }
+}
+
+/// The element `raw` decodes to, as a value: a `BigInt` for the two
+/// big-integer classes, a number for the rest.
+pub(crate) fn element_from_bits_value(class: &str, raw: u64) -> Value {
+    match class {
+        "BigInt64Array" => Value::BigInt(Rc::new(BigInt::from_i64(raw as i64))),
+        "BigUint64Array" => Value::BigInt(Rc::new(BigInt::from_u64(raw))),
+        _ => Value::Number(element_from_bits(class, raw)),
+    }
+}
+
+/// The raw bits a store of `v` writes. A big-integer class takes only a
+/// `BigInt` (`ToBigInt` refuses a number, as the spec does) and keeps its low
+/// 64 bits; every other class coerces through `bits_from_number`.
+pub(crate) fn bits_from_value(class: &str, v: &Value) -> crate::error::Result<u64> {
+    if is_bigint_class(class) {
+        let Value::BigInt(big) = v else {
+            return Err(Error::new(TO_BIGINT_ERR));
+        };
+        let raw = if class == "BigInt64Array" {
+            big.as_int_n(64).to_i64().map(|n| n as u64)
+        } else {
+            big.as_uint_n(64).to_u64()
+        };
+        return raw.ok_or_else(|| Error::new("RangeError: BigInt is too large"));
+    }
+    Ok(bits_from_number(class, v))
 }
 
 /// The raw bits a store of `v` writes: `class` decides truncation, wrapping
@@ -64,21 +102,23 @@ pub(crate) fn bits_from_number(class: &str, v: &Value) -> u64 {
 
 /// Coerce a value the way a store into `class` does. Values written into
 /// anything that is not a typed array are returned untouched.
-pub(crate) fn coerce_typed_element(class: &str, v: Value) -> Value {
+pub(crate) fn coerce_typed_element(class: &str, v: Value) -> crate::error::Result<Value> {
     // Fast path: this runs on every indexed write of every array.
     if class == "Array" {
-        return v;
+        return Ok(v);
     }
     if class == "Uint8ClampedArray" {
         // Round half to even, then clamp; non-finite values become 0.
         let n = v.to_number();
         let rounded = if n.is_finite() { n.round_ties_even() } else { 0.0 };
-        return Value::Number(rounded.clamp(0.0, 255.0));
+        return Ok(Value::Number(rounded.clamp(0.0, 255.0)));
     }
     if bytes_per_element(class).is_none() {
-        return v;
+        return Ok(v);
     }
-    Value::Number(element_from_bits(class, bits_from_number(class, &v)))
+    // A store into a big-integer class truncates to the class width, so the
+    // element a read answers is the wrapped value, not the operand.
+    Ok(element_from_bits_value(class, bits_from_value(class, &v)?))
 }
 
 /// Read `width` bytes of a buffer at `offset`; `None` past the end.
@@ -145,7 +185,7 @@ fn make_typed(kind: &str, elems: Vec<Value>) -> Value {
                     if at + i >= me.elements.len() {
                         break;
                     }
-                    me.elements[at + i] = coerce_typed_element(&kind_for_set, v);
+                    me.elements[at + i] = coerce_typed_element(&kind_for_set, v)?;
                 }
             }
             Ok(Value::Undefined)
@@ -211,6 +251,8 @@ impl<'a> Interpreter<'a> {
             "Int32Array",
             "Float32Array",
             "Float64Array",
+            "BigInt64Array",
+            "BigUint64Array",
         ] {
             let kind_name = kind.to_string();
             // The constructor, so a shared view can carry its prototype and
@@ -235,7 +277,7 @@ impl<'a> Interpreter<'a> {
                 }
                 let elems: Vec<Value> = match args.first() {
                     Some(Value::Number(n)) => {
-                        vec![Value::Number(0.0); (*n).max(0.0) as usize]
+                        vec![element_from_bits_value(&kind_name, 0); (*n).max(0.0) as usize]
                     }
                     // A view over a buffer: reinterpret its bytes little-endian
                     // (platform order) instead of sharing them.
@@ -245,7 +287,7 @@ impl<'a> Interpreter<'a> {
                         (0..count)
                             .map(|i| {
                                 let raw = read_value_bytes(&bytes, i * width, width, true).unwrap_or(0);
-                                Value::Number(element_from_bits(&kind_name, raw))
+                                element_from_bits_value(&kind_name, raw)
                             })
                             .collect()
                     }
@@ -255,7 +297,7 @@ impl<'a> Interpreter<'a> {
                         .iter()
                         .cloned()
                         .map(|v| coerce_typed_element(&kind_name, v))
-                        .collect(),
+                        .collect::<crate::error::Result<Vec<Value>>>()?,
                     _ => Vec::new(),
                 };
                 Ok(make_typed(&kind_name, elems))
@@ -358,6 +400,8 @@ impl<'a> Interpreter<'a> {
                 ("getInt32", "Int32Array"),
                 ("getFloat32", "Float32Array"),
                 ("getFloat64", "Float64Array"),
+                ("getBigInt64", "BigInt64Array"),
+                ("getBigUint64", "BigUint64Array"),
             ] {
                 let class = class.to_string();
                 let width = bytes_per_element(&class).unwrap_or(1);
@@ -370,7 +414,7 @@ impl<'a> Interpreter<'a> {
                             view_slice(&this, &at, width).ok_or_else(|| Error::new(RANGE_ERR))?;
                         let raw = read_value_bytes(&buffer, pos, width, le)
                             .ok_or_else(|| Error::new(RANGE_ERR))?;
-                        Ok(Value::Number(element_from_bits(&class, raw)))
+                        Ok(element_from_bits_value(&class, raw))
                     })))),
                 );
             }
@@ -383,6 +427,8 @@ impl<'a> Interpreter<'a> {
                 ("setInt32", "Int32Array"),
                 ("setFloat32", "Float32Array"),
                 ("setFloat64", "Float64Array"),
+                ("setBigInt64", "BigInt64Array"),
+                ("setBigUint64", "BigUint64Array"),
             ] {
                 let class = class.to_string();
                 let width = bytes_per_element(&class).unwrap_or(1);
@@ -394,7 +440,7 @@ impl<'a> Interpreter<'a> {
                         let le = a.get(2).map(|v| v.is_truthy()).unwrap_or(false);
                         let (buffer, pos) =
                             view_slice(&this, &at, width).ok_or_else(|| Error::new(RANGE_ERR))?;
-                        let raw = bits_from_number(&class, &value);
+                        let raw = bits_from_value(&class, &value)?;
                         if !write_value_bytes(&buffer, pos, width, le, raw) {
                             return Err(Error::new(RANGE_ERR));
                         }

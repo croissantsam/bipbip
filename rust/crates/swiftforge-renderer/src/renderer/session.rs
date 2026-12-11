@@ -377,6 +377,30 @@ impl Renderer {
                 let repaint = page.dom_signature() != before;
                 (Ok(QueryValue::Bool(taken)), repaint)
             }
+            QueryKind::Select { x0, y0, x1, y1 } => {
+                if !x0.is_finite()
+                    || !y0.is_finite()
+                    || !x1.is_finite()
+                    || !y1.is_finite()
+                {
+                    return (Err("non-finite selection point".into()), false);
+                }
+                // A selection paints a band and a caret even when no handler
+                // touched the DOM, so it always wants a frame.
+                let selected = page.select_range(*x0, *y0, *x1, *y1);
+                (Ok(QueryValue::Bool(selected)), selected)
+            }
+            QueryKind::ExtendSelection { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return (Err("non-finite selection point".into()), false);
+                }
+                let extended = page.extend_selection_at(*x, *y);
+                (Ok(QueryValue::Bool(extended)), extended)
+            }
+            QueryKind::CaretRect => match page.caret_rect() {
+                Some((x, y, width, height)) => (Ok(QueryValue::Rect { x, y, width, height }), false),
+                None => (Ok(QueryValue::Null), false),
+            },
             QueryKind::SetScroll(y) => {
                 // `scroll_to` re-rasterizes from the cached display list
                 // (~1.5 ms); the serve loop only has to ship the pixels.

@@ -109,6 +109,115 @@ fn as_int_n_and_as_uint_n_wrap_the_value_into_their_width() {
 }
 
 #[test]
+fn new_is_refused_and_a_plain_call_still_converts() {
+    // `BigInt` has no `[[Construct]]`, so `new BigInt(1)` throws even though
+    // the same arguments work as a call.
+    let err = eval_result("new BigInt(1)").expect_err("new BigInt(1)");
+    assert!(err.contains("TypeError"), "{err}");
+    assert_eq!(eval_str("BigInt(7)"), "7");
+    assert_eq!(eval_str("BigInt.call({}, 7)"), "7");
+}
+
+#[test]
+fn object_boxes_a_bigint() {
+    assert_eq!(eval_str("typeof Object(1n)"), "object");
+    assert_eq!(eval_str("Object.prototype.toString.call(Object(1n))"), "[object BigInt]");
+    assert_eq!(eval_str("Object(1n).valueOf() === 1n"), "true");
+    assert_eq!(eval_str("Object(255n).toString(16)"), "ff");
+    // The box answers the primitive to an operator, as `new Number(2)` does.
+    assert_eq!(eval_str("Object(2n) - 1n"), "1");
+    assert_eq!(eval_str("2n + Object(3n)"), "5");
+}
+
+#[test]
+fn a_bigint_has_a_prototype_object() {
+    // The boxed value is an instance of the constructor and inherits from the
+    // object the constructor names, the way `new Number(2)` does.
+    assert_eq!(
+        eval_str("Object.getPrototypeOf(Object(1n)) === BigInt.prototype"),
+        "true"
+    );
+    assert_eq!(eval_str("Object(1n) instanceof BigInt"), "true");
+    assert_eq!(eval_str("BigInt.prototype.constructor === BigInt"), "true");
+    // A primitive is not an instance, and it reads the same methods.
+    assert_eq!(eval_str("1n instanceof BigInt"), "false");
+    assert_eq!(eval_str("BigInt.prototype.toString.call(1n)"), "1");
+    assert_eq!(
+        eval_str("BigInt.prototype.valueOf.call(Object(7n)) === 7n"),
+        "true"
+    );
+    assert_eq!(eval_str("Object(255n).toString(16)"), "ff");
+    // There is one implementation, on the prototype: the primitive has no copy
+    // of its own, so deleting the prototype method takes it away from both.
+    assert_eq!(eval_str("(1n).toString === BigInt.prototype.toString"), "true");
+    assert_eq!(
+        eval_str(
+            "(function(){ delete BigInt.prototype.toString; return typeof (1n).toString; })()"
+        ),
+        "undefined"
+    );
+    // A method added to the prototype is readable from the primitive.
+    assert_eq!(
+        eval_str("BigInt.prototype.double = function(){ return this * 2n; }; (21n).double()"),
+        "42"
+    );
+}
+
+#[test]
+fn a_bigint_typed_array_holds_a_whole_64_bit_integer() {
+    assert_eq!(eval_str("new BigInt64Array(2).length"), "2");
+    assert_eq!(eval_str("new BigInt64Array(2).byteLength"), "16");
+    assert_eq!(eval_str("BigInt64Array.BYTES_PER_ELEMENT"), "8");
+    assert_eq!(eval_str("typeof new BigInt64Array(1)[0]"), "bigint");
+    assert_eq!(eval_str("let a = new BigInt64Array([1n, 2n]); a[0] + a[1]"), "3");
+    // The unsigned class keeps the top bit that the signed one reads as sign.
+    assert_eq!(
+        eval_str("new BigUint64Array([2n ** 64n - 1n])[0]"),
+        "18446744073709551615"
+    );
+    assert_eq!(
+        eval_str("new BigInt64Array([2n ** 63n])[0]"),
+        "-9223372036854775808"
+    );
+    assert_eq!(
+        eval_str("Object.prototype.toString.call(new BigInt64Array(0))"),
+        "[object BigInt64Array]"
+    );
+}
+
+#[test]
+fn a_bigint_typed_array_store_wraps_and_refuses_a_number() {
+    assert_eq!(
+        eval_str("let a = new BigInt64Array(1); a[0] = 2n ** 64n; a[0]"),
+        "0"
+    );
+    assert_eq!(
+        eval_str("let b = new BigUint64Array(1); b[0] = -1n; b[0]"),
+        "18446744073709551615"
+    );
+    // `ToBigInt` refuses a number, and the constructor applies it per element.
+    for src in [
+        "let a = new BigInt64Array(1); a[0] = 1; a[0]",
+        "let a = new BigInt64Array(1); a[0] = '1'; a[0]",
+        "new BigInt64Array([1])",
+    ] {
+        let err = eval_result(src).expect_err(src);
+        assert!(err.contains("TypeError"), "{src}: {err}");
+    }
+}
+
+#[test]
+fn a_data_view_reads_and_writes_a_bigint() {
+    let src = "let d = new DataView(new ArrayBuffer(8)); d.setBigInt64(0, -1n); d.getBigUint64(0)";
+    assert_eq!(eval_str(src), "18446744073709551615");
+    let src = "let d = new DataView(new ArrayBuffer(8)); d.setBigUint64(0, 2n ** 63n); d.getBigInt64(0)";
+    assert_eq!(eval_str(src), "-9223372036854775808");
+    let err = eval_result("let d = new DataView(new ArrayBuffer(8)); d.setBigInt64(0, 1)")
+        .expect_err("a number into setBigInt64");
+    assert!(err.contains("TypeError"), "{err}");
+}
+
+#[test]
 fn a_comparison_mixes_a_bigint_with_a_number_and_a_string() {
     assert_eq!(eval_str("1n == 1"), "true");
     assert_eq!(eval_str("1n === 1"), "false");

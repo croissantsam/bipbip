@@ -40,7 +40,7 @@ pub struct MediaElement {
     /// player has something to play.
     pub ready: bool,
     /// Whether the page asked for picture-in-picture and no one left it yet.
-    /// The shell opens its window on it (ADR 0067).
+    /// The shell opens its window on it (ADR 0068).
     pub picture_in_picture: bool,
 }
 

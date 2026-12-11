@@ -939,3 +939,92 @@ clavier ne s'étend pas, et un script qui fixe `getSelection()` ne déplace pas 
 caret du `contenteditable`. La saisie réelle par un IME (japonais ou chinois)
 n'a pas été essayée dans l'app : le chemin moteur et la compilation de la
 coquille sont vérifiés, pas une frappe dans une fenêtre.
+
+## Picture-in-picture : la fenêtre du shell (2026-12-11)
+
+Le prochain trou de la liste « média absent » est fermé : l'état et les
+événements côté moteur, la fenêtre côté coquille.
+
+- **Le moteur exposait la demande mais pas la méthode.** `method_fn`
+  (`swiftforge-media/src/element.rs`) ne listait pas `requestPictureInPicture`,
+  donc `v.requestPictureInPicture` valait `undefined` et le test FFI qui
+  existait déjà échouait. Il est ajouté ; le snapshot portait déjà le drapeau.
+- **Cycle complet prouvé** :
+  `swiftforge-webapi/tests/media.rs::picture_in_picture_names_the_element_and_exit_fires_the_event`
+  suit `document.pictureInPictureEnabled`, la demande, le nom de l'élément,
+  `document.exitPictureInPicture()` et `leavepictureinpicture`.
+- **La coquille montre la fenêtre** (`macos/Shell/PictureInPicture.swift`,
+  ADR 0068) : `AVPictureInPictureController` sur l'`AVPlayerLayer` de
+  l'élément. Un protocole `PictureInPicturePresenting` permet aux tests de
+  décider sans serveur de fenêtres. `MediaPlayerLayers` démarre la fenêtre quand
+  le snapshot la demande, la ferme quand la page sort, et renvoie `pip-exit` au
+  moteur quand l'utilisateur ferme la fenêtre (ou quand l'ouverture échoue).
+  Un élément que la coquille ne peut pas jouer (une URL `data:`) reçoit aussi
+  `pip-exit` : la page ne reste pas dans un mode que rien n'affiche.
+- `MediaElement` lit `pictureInPicture` du JSON du snapshot.
+- Hors sujet, mais la cible app ne compilait plus avec le SDK courant : la
+  conformance `PageSurfaceView: NSTextInputClient` est marquée `@MainActor`
+  (`ConformanceIsolation` de Swift 6.2).
+
+Tests : `cargo test -p swiftforge-webapi --test media` → 5 verts ;
+`cargo test -p swiftforge-ffi --test media` → 9 verts ;
+`PictureInPictureTests` 5, `MediaElementTests` 6 et `MediaPlayerLayersTests` 8
+verts (`xcodebuild test-without-building`, cibles seules). Je n'ai pas lancé
+l'app : une vraie fenêtre PiP n'a pas été vue à l'écran, seulement les décisions
+de la coquille avec une fausse fenêtre.
+
+Docs : ADR 0068, `docs/standards/parity.md` 3.6, `compat.md`,
+`engineering/crate-map.md`, `docs/README.md`, et les renvois PiP de 0067 vers
+0068 (0067 est BigInt).
+
+Limites : `:picture-in-picture` n'est pas matché par la cascade, il n'y a pas de
+bouton PiP dans la chrome, et `document.pictureInPictureEnabled` répond toujours
+`true` (le shell macOS est l'hôte de production ; une demande qu'il ne peut pas
+servir est refusée par `pip-exit`).
+
+## WebM et Matroska : le conteneur EBML est lu (2026-12-11)
+
+Le deuxième trou de la liste « média absent » est fermé côté moteur.
+
+- `swiftforge-media-codec/src/webm.rs` (nouveau) : lecture EBML réelle —
+  en-tête et `DocType` (`webm`/`matroska`), `Segment`, `Info` (échelle de temps
+  et durée), `Tracks` (numéro, type, `CodecID`, `CodecPrivate`, taille),
+  `Cluster` (`Timecode`, `SimpleBlock`, `BlockGroup`). Le premier `SimpleBlock`
+  ou `BlockGroup` porteur d'une image devient un `Sample` ; un bloc lacé est
+  refusé plutôt que lu à moitié.
+- Codecs : H.264 (`V_MPEG4/ISO/AVC`, `CodecPrivate` = `avcC`), HEVC
+  (`V_MPEGH/ISO/HEVC`, `hvcC`), AV1 (`V_AV1`, `av1C` dans `CodecPrivate`),
+  VP8 et VP9 (aucun `CodecPrivate`). `Codec::Vp8` est ajouté ; VideoToolbox n'a
+  pas de décodeur VP8, `is_supported` répond donc `false`.
+- `swiftforge-media` : `Source::Mp4` devient `Source::Coded`, car le même état
+  porte un MP4, un WebM ou un Matroska. `load_webm` garde la durée, la taille
+  et les échantillons ; il ne démarre le décodeur que si le conteneur fournit un
+  enregistrement de configuration. Un VP8/VP9 se charge donc avec
+  `readyState=1` et sans erreur : la coquille joue l'URL avec son lecteur
+  système (ADR 0066), le moteur ne prétend pas décoder l'image.
+- `canPlayType` : `video/webm` et `video/x-matroska` sont reconnus. H.264, HEVC
+  et AV1 (si le décodeur est là) répondent `probably` ; VP8/VP9 répondent
+  `maybe` (le conteneur est réel, le moteur ne décode pas lui-même). L'ancien
+  test MP4 attendait `""` pour WebM : il attend maintenant `maybe`.
+- Fixtures : `red-vp8.webm`, `red-vp9.webm`, `red-av1.webm`, `red-h264.mkv`,
+  une seconde de rouge 64x64 à 10 fps, commandes dans
+  `fixtures/media/README.md`.
+
+Tests :
+- `swiftforge-media-codec/tests/webm.rs` → 5 verts (track, taille, durée,
+  10 échantillons, clé au premier, configuration avcC/av1C, absence de config
+  VP8/VP9, fichier refusé sans conteneur).
+- `swiftforge-webapi/tests/media.rs` → 8 verts, dont
+  `a_webm_video_reports_its_size_duration_and_codec_support`,
+  `a_matroska_h264_video_decodes_its_picture` et
+  `a_webm_av1_video_decodes_its_picture` (macOS, image rouge décodée).
+- `swiftforge-ffi/tests/media.rs` 9 verts, `swiftforge-page/tests/media.rs`
+  4 verts ; `swiftforge-video-decode` 7 + 2 verts.
+
+Limites : pas de piste audio (AAC/Opus non lus), pas de bloc vidéo lacé, un
+`Cluster` de taille inconnue est lu jusqu'à la fin de son parent, et je n'ai pas
+lancé une vraie vidéo WebM dans l'app : la lecture par `AVPlayer` reste à voir à
+l'écran. `canPlayType` ne promet donc que `maybe` pour VP8/VP9.
+
+Docs : `docs/standards/parity.md` 3.6, `compat.md`, `engineering/crate-map.md`,
+`plans/agents/04-graphics-media.md`, `fixtures/media/README.md`.

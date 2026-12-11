@@ -12,7 +12,7 @@ use swiftforge_js_bigint::BigInt;
 
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::error::{Error, Result};
-use crate::runtime::{gc, set_fn_prop, Interpreter};
+use crate::runtime::{fn_proto_get_or_create, gc, set_fn_prop, Interpreter};
 use crate::value::{Function, Value};
 
 fn type_error(msg: &str) -> Error {
@@ -35,6 +35,63 @@ pub(crate) fn literal(text: &str) -> Value {
     };
     let value = BigInt::parse(body, radix).unwrap_or_else(BigInt::zero);
     Value::BigInt(Rc::new(value))
+}
+
+/// `Object(1n)`: a page's boxed BigInt. The primitive sits in the object's box
+/// (the slot `new Number(2)` uses), so an operator reads it back and
+/// `Object.prototype.toString` reports `BigInt` from the object's class. The
+/// box's prototype is `BigInt.prototype`, so `getPrototypeOf` and `instanceof`
+/// answer the same object a page could name.
+pub(crate) fn boxed(it: &Interpreter<'_>, big: &Rc<BigInt>) -> Value {
+    let obj = Value::object();
+    {
+        let mut o = obj.as_object().borrow_mut();
+        o.class = "BigInt".to_string();
+        o.boxed = Some(Value::BigInt(big.clone()));
+    }
+    if let Some(Value::Function(ctor)) = it.global.borrow().get("BigInt") {
+        let proto = fn_proto_get_or_create(&ctor);
+        obj.as_object().borrow_mut().proto = Some(proto);
+    }
+    obj
+}
+
+/// The `[[PrimitiveValue]]` of a `BigInt.prototype` method's receiver: the
+/// primitive itself, or the value a boxed `Object(1n)` holds.
+fn this_bigint(this: &Value) -> Result<Rc<BigInt>> {
+    let held = match this {
+        Value::BigInt(big) => Some(big.clone()),
+        Value::Object(o) => match o.borrow().boxed.clone() {
+            Some(Value::BigInt(big)) => Some(big),
+            _ => None,
+        },
+        _ => None,
+    };
+    held.ok_or_else(|| type_error("BigInt.prototype method called on an incompatible receiver"))
+}
+
+/// `BigInt.prototype.toString(radix)`, which `toLocaleString` reuses: the
+/// digits of the value in that radix, decimal when none is asked for.
+fn to_string_method() -> Value {
+    Value::Function(gc::function(Function::Native(Box::new(|_i, this, a| {
+        let big = this_bigint(&this)?;
+        let radix = a.first().map(|v| v.to_number()).unwrap_or(10.0);
+        if !(2.0..=36.0).contains(&radix) || radix.fract() != 0.0 {
+            return Err(range_error("toString() radix must be between 2 and 36"));
+        }
+        Ok(Value::string(
+            big.to_string_radix(radix as u32)
+                .unwrap_or_else(|| String::from("0")),
+        ))
+    }))))
+}
+
+/// `BigInt.prototype.valueOf`: the primitive a boxed `Object(1n)` holds, or the
+/// primitive it was called on.
+fn value_of_method() -> Value {
+    Value::Function(gc::function(Function::Native(Box::new(|_i, this, _a| {
+        Ok(Value::BigInt(this_bigint(&this)?))
+    }))))
 }
 
 fn as_bigint(v: &Value) -> Option<&BigInt> {
@@ -263,11 +320,17 @@ pub(crate) fn unary(op: UnaryOp, v: &Value) -> Option<Result<Value>> {
 impl<'a> Interpreter<'a> {
     /// `BigInt(x)` and its two static methods: `asIntN` and `asUintN`.
     ///
-    /// A page reads a BigInt's methods (`toString(radix)`, `valueOf`) from the
-    /// primitive itself, the way this engine serves `Number`'s methods, so
-    /// there is no separate prototype object here.
+    /// `toString(radix)`, `toLocaleString` and `valueOf` have one implementation
+    /// each, on `BigInt.prototype`. A primitive reads them through its member
+    /// lookup (`member.rs`), a boxed value through its prototype, so a page
+    /// that replaces a method changes both.
     pub(crate) fn install_bigint(&mut self) {
-        let ctor = Value::Function(gc::function(Function::Native(Box::new(|_i, _t, args| {
+        let ctor = Value::Function(gc::function(Function::Native(Box::new(|i, _t, args| {
+            // `BigInt` has no `[[Construct]]`: `new BigInt(1)` is a TypeError
+            // even though a plain call converts.
+            if i.native_construct {
+                return Err(type_error("BigInt is not a constructor"));
+            }
             let v = args.first().cloned().unwrap_or(Value::Undefined);
             // JS makes `BigInt()` with no argument a TypeError, not 0n.
             if matches!(v, Value::Undefined) {
@@ -295,6 +358,18 @@ impl<'a> Interpreter<'a> {
                         })
                     })))),
                 );
+            }
+            // `BigInt.prototype`: the object a boxed value inherits from, so
+            // `Object.getPrototypeOf(Object(1n)) === BigInt.prototype` and
+            // `Object(1n) instanceof BigInt` hold. A primitive reads the same
+            // methods through its own member path (`member.rs`).
+            let proto = fn_proto_get_or_create(f);
+            if let Value::Object(p) = &proto {
+                let mut p = p.borrow_mut();
+                p.set("toString", to_string_method());
+                p.set("toLocaleString", to_string_method());
+                p.set("valueOf", value_of_method());
+                p.set("constructor", ctor.clone());
             }
         }
         self.global.borrow_mut().define("BigInt".to_string(), ctor);

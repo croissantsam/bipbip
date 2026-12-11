@@ -44,7 +44,7 @@ pub struct PlacedMedia {
     pub height: u32,
     pub ready: bool,
     /// The page asked for picture-in-picture: the shell shows its window on
-    /// this element (ADR 0067).
+    /// this element (ADR 0068).
     pub picture_in_picture: bool,
 }
 

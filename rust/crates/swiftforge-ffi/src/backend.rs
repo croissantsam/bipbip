@@ -354,6 +354,34 @@ impl Backend {
         }
     }
 
+    /// Start or extend a text selection by dragging from one viewport point to
+    /// another. The caller paints, as it does after a key.
+    pub(crate) fn select(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+        match self {
+            Backend::Remote(page) => page.select(x0, y0, x1, y1),
+            Backend::Local(page) => page.select_range(x0, y0, x1, y1),
+        }
+    }
+
+    /// Extend the current selection to a viewport point, as a Shift+click does.
+    /// The caller paints, as it does after a key.
+    pub(crate) fn extend_selection(&mut self, x: f32, y: f32) -> bool {
+        match self {
+            Backend::Remote(page) => page.extend_selection(x, y),
+            Backend::Local(page) => page.extend_selection_at(x, y),
+        }
+    }
+
+    /// The caret's box in viewport CSS pixels, where an input method points its
+    /// candidate window. The local page has the box already; the remote one
+    /// answers with a round-trip, as for any question about its document.
+    pub(crate) fn caret_rect(&mut self) -> Option<(f32, f32, f32, f32)> {
+        match self {
+            Backend::Remote(page) => page.caret_rect(),
+            Backend::Local(page) => page.caret_rect(),
+        }
+    }
+
     /// Scroll the isolated frame under a viewport point.
     pub(crate) fn scroll_child(&mut self, x: f32, y: f32, dy: f32) -> bool {
         match self {

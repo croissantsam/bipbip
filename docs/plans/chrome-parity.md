@@ -188,6 +188,18 @@ macOS passe par `NSTextInputClient`, donc la saisie japonaise et chinoise arrive
 par le même chemin. Tests : `contenteditable.rs` (6 pour la plage et la
 composition), `caret.rs::a_contenteditable_range_paints_between_its_carets`.
 
+**Sélection à la souris et candidat IME au caret (2026-12-11).** Un glisser sur
+le texte sélectionne l'intervalle entre le point de départ et le pointeur
+(`sf_page_select`), dans un contrôle comme dans un `contenteditable`, et une
+touche le remplace. Un `Shift`+clic étend la sélection depuis son ancre
+(`sf_page_extend_selection`). La coquille envoie ce glisser comme un pan ; aucun
+des deux gestes ne retarde les événements de l'autre, et un pan ne commence
+qu'après trois pixels, donc un clic place encore le caret et suit un lien. Le cadre du caret part avec la frame
+(`sf_page_caret_rect`) : `NSTextInputClient.firstRect` place la liste de
+candidats à cet endroit, au lieu du milieu de la surface. Tests :
+`caret.rs::dragging_across_text_selects_the_range_it_covers`,
+`the_caret_box_answers_where_the_caret_paints`.
+
 Reste ouvert et écrit dans la matrice : `beforeinput` annulable, Entrée comme
 paragraphe, `bold`/`italic`/`insertParagraph`, un script qui déplace le caret
 du `contenteditable` via `getSelection()`, correction orthographique,

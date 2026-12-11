@@ -15,6 +15,7 @@ use swiftforge_js::{Function, Interpreter, Value};
 use swiftforge_media_codec::avi::{self, Avi};
 use swiftforge_media_codec::mp4::{self, Codec, VideoTrack};
 use swiftforge_media_codec::wav;
+use swiftforge_media_codec::webm;
 use swiftforge_video_decode::{Decoder, Frame};
 
 use crate::{host, HostRef, SharedDom};
@@ -34,10 +35,10 @@ enum Source {
     Video { avi: Avi, duration: f64 },
     /// PCM audio: how long it runs.
     Audio { duration: f64 },
-    /// An MP4 whose video track the platform decoder takes. The file's bytes
-    /// stay here because a sample is decoded when the playhead reaches it, not
-    /// when the source loads.
-    Mp4 {
+    /// A coded video track (MP4, WebM or Matroska) the platform decoder takes.
+    /// The file's bytes stay here because a sample is decoded when the playhead
+    /// reaches it, not when the source loads.
+    Coded {
         track: VideoTrack,
         /// `None` when the platform decoder would not start: the metadata is
         /// there, the picture is not (the shell's player draws it, ADR 0066).
@@ -79,7 +80,7 @@ struct Element {
     /// says, so a cancelled one stays dead.
     next_frame_callback: u64,
     /// Whether the page asked for picture-in-picture and the shell has not
-    /// answered yet: the shell reads it and shows the window (ADR 0067).
+    /// answered yet: the shell reads it and shows the window (ADR 0068).
     picture_in_picture: bool,
     /// Pictures presented so far, the `presentedFrames` the metadata names.
     presented: u64,
@@ -123,7 +124,7 @@ impl Element {
         match &self.source {
             Source::Video { duration, .. } => *duration,
             Source::Audio { duration, .. } => *duration,
-            Source::Mp4 { track, .. } => track.duration,
+            Source::Coded { track, .. } => track.duration,
             Source::None => 0.0,
         }
     }
@@ -158,7 +159,7 @@ impl Element {
     fn ready_state(&self) -> f64 {
         match &self.source {
             Source::None => 0.0,
-            Source::Mp4 { decoder: None, .. } => 1.0,
+            Source::Coded { decoder: None, .. } => 1.0,
             _ => 4.0,
         }
     }
@@ -171,6 +172,8 @@ fn codec_of(token: &str) -> Option<Codec> {
         Some(Codec::H264)
     } else if token.starts_with("hvc1") || token.starts_with("hev1") {
         Some(Codec::Hevc)
+    } else if token == "vp8" || token.starts_with("vp08") {
+        Some(Codec::Vp8)
     } else if token.starts_with("vp09") || token.starts_with("vp9") {
         Some(Codec::Vp9)
     } else if token.starts_with("av01") {
@@ -210,6 +213,29 @@ fn can_play(tag: &str, kind: &str) -> &'static str {
             }
             None => "maybe",
         },
+        // The demuxer reads WebM and Matroska, so the container is real. The
+        // engine decodes H.264, HEVC and AV1 from it; VP8 and VP9 carry no
+        // configuration record, so the engine's own decoder cannot start and
+        // the answer stays "maybe" (the shell's platform player may show it).
+        ("video", "video/webm") | ("video", "video/x-matroska") | ("video", "video/mkv") => {
+            match codecs {
+                Some(list) => {
+                    let named: Vec<Codec> = list.split(',').filter_map(codec_of).collect();
+                    let tokens = list.split(',').filter(|t| !t.trim().is_empty()).count();
+                    if named.is_empty() || named.len() != tokens {
+                        ""
+                    } else if named.iter().all(|c| {
+                        matches!(c, Codec::H264 | Codec::Hevc | Codec::Av1)
+                            && swiftforge_video_decode::is_supported(*c)
+                    }) {
+                        "probably"
+                    } else {
+                        "maybe"
+                    }
+                }
+                None => "maybe",
+            }
+        }
         _ => "",
     }
 }
@@ -371,6 +397,8 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
             .ok_or_else(|| "the AVI is not an MJPEG stream this engine decodes".to_string())
     } else if mp4::is_mp4(&bytes) {
         load_mp4(bytes)
+    } else if webm::is_webm(&bytes) {
+        load_webm(bytes)
     } else {
         Err("the source is not a container this engine decodes".to_string())
     };
@@ -409,7 +437,41 @@ fn load_mp4(bytes: Vec<u8>) -> Result<Source, String> {
     // codec service, and the shell's player draws that picture instead (ADR
     // 0066), so a decoder that refuses leaves the metadata and no error.
     let decoder = Decoder::new(&track).ok();
-    Ok(Source::Mp4 {
+    Ok(Source::Coded {
+        track,
+        decoder,
+        data: bytes,
+        frame: None,
+        decoded_upto: None,
+        version: 0,
+    })
+}
+
+/// Load the video track of a WebM or Matroska file.
+///
+/// The container is read for every track this crate names. The picture needs a
+/// decoder and the configuration record it takes: H.264 and HEVC carry theirs
+/// in `CodecPrivate` (the same `avcC`/`hvcC` an MP4 has), AV1 its `av1C`. VP8
+/// and VP9 carry none, so the decoder stays absent while the metadata, the
+/// duration and the samples are real; the shell's platform player shows the
+/// picture (ADR 0066).
+fn load_webm(bytes: Vec<u8>) -> Result<Source, String> {
+    let track = webm::video_track(&bytes)
+        .ok_or_else(|| "the file has no WebM/Matroska video track this engine reads".to_string())?;
+    if !swiftforge_video_decode::is_supported(track.codec)
+        && !matches!(track.codec, Codec::Vp8 | Codec::Vp9)
+    {
+        return Err(format!(
+            "{} video is not decodable on this machine",
+            track.codec.name()
+        ));
+    }
+    let decoder = if track.config.is_empty() {
+        None
+    } else {
+        Decoder::new(&track).ok()
+    };
+    Ok(Source::Coded {
         track,
         decoder,
         data: bytes,
@@ -426,7 +488,7 @@ fn load_mp4(bytes: Vec<u8>) -> Result<Source, String> {
 /// refer to frames it no longer has.
 fn picture_at(el: &Rc<RefCell<Element>>, seconds: f64) -> Option<(u64, u32, u32, Vec<u8>)> {
     let mut e = el.borrow_mut();
-    let Source::Mp4 {
+    let Source::Coded {
         track,
         decoder,
         data,
@@ -615,6 +677,7 @@ pub fn method_fn(dom: &SharedDom, node: NodeId, key: &str) -> Option<Value> {
             | "canPlayType"
             | "requestVideoFrameCallback"
             | "cancelVideoFrameCallback"
+            | "requestPictureInPicture"
     ) {
         return None;
     }
@@ -1076,7 +1139,7 @@ fn decode_size(el: &Rc<RefCell<Element>>) -> (u32, u32) {
     let e = el.borrow();
     match &e.source {
         Source::Video { avi: a, .. } => (a.width, a.height),
-        Source::Mp4 { track, .. } => (track.width, track.height),
+        Source::Coded { track, .. } => (track.width, track.height),
         _ => (0, 0),
     }
 }

@@ -46,8 +46,8 @@ Rust 1.80, and `cmake` is a documented build requirement.
    `swiftforge-page/tests/media.rs::a_video_paints_a_decoded_frame_inside_its_box`,
    `swiftforge-webapi/tests/media.rs::the_playhead_decodes_to_the_picture_on_screen`,
    `swiftforge-video-decode/tests/decode.rs` (one per codec). What is left: the
-   MP4 audio track (AAC/Opus) and an output device in the shell, WebM/Matroska,
-   MSE and EME.
+   MP4/WebM audio track (AAC/Opus) and an output device in the shell, the
+   engine's own VP8/VP9 picture in WebM, MSE and EME.
 2. **WebGPU — slice 1 done (2026-12-11).** ADR 0065 fixed the shape: a crate of its
    own (`swiftforge-webgpu`) that owns the object model, WGSL and the validation,
    painting through the same rasterizer, with `swiftforge-webapi` binding

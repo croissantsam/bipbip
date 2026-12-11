@@ -419,6 +419,9 @@ fn install_object_call(object: &Value) {
                 // does: core-js's `Array.from` wraps its input this way and
                 // then reads `length` and `[Symbol.iterator]`.
                 Value::String(s) => boxed_string_object(it, &s),
+                // `Object(1n)` is a wrapper whose class is `BigInt`, the way
+                // `new Number(2)` carries `Number`.
+                Value::BigInt(b) => crate::runtime::bigint::boxed(it, &b),
                 v => {
                     let o = Value::object();
                     if let Value::Object(oo) = &o {

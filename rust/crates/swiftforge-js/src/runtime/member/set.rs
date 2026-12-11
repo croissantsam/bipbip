@@ -152,7 +152,7 @@ impl<'a> Interpreter<'a> {
                     // Typed arrays coerce on store (`Uint8Array` wraps modulo
                     // 256, `Uint8ClampedArray` clamps, …); plain arrays keep v.
                     obj_ref.elements[idx] =
-                        crate::runtime::builtins::coerce_typed_element(&obj_ref.class, v);
+                        crate::runtime::builtins::coerce_typed_element(&obj_ref.class, v)?;
                     return Ok(());
                 }
             }

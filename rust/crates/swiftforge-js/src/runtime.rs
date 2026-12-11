@@ -379,6 +379,10 @@ pub struct Interpreter<'a> {
     /// body (and the closures it creates) answers this, `undefined` in a plain
     /// call. `call_with_this` moves it into the constructor's own frame.
     pub(crate) new_target: Option<Value>,
+    /// Set while a native constructor runs under `new`. A native that is not a
+    /// constructor (`BigInt`) reads it to refuse the call, and no user code
+    /// sees it: `new.target` has its own field above.
+    pub(crate) native_construct: bool,
     /// Original JS value for a thrown exception crossing Rust `Err(Error)`
     /// boundaries, keyed by its formatted error message so `try/catch` and
     /// promises preserve object identity (`t === SuspenseException`).
@@ -498,6 +502,7 @@ impl<'a> Interpreter<'a> {
             microtask_deadline: None,
             pending_throw: None,
             new_target: None,
+            native_construct: false,
             builtin_eval: None,
             thrown_values: Vec::new(),
             roots: gc::RootSet::new(),

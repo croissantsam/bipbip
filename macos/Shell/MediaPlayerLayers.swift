@@ -16,6 +16,9 @@ final class MediaPlayerLayers {
         let layer = AVPlayerLayer()
         var player: AVPlayer
         var url: URL
+        /// The floating window, once the page asks for one. Made on the first
+        /// request, so a page that never uses picture-in-picture pays nothing.
+        var picture: PictureInPicturePresenting?
 
         init(url: URL) {
             self.url = url
@@ -49,6 +52,29 @@ final class MediaPlayerLayers {
         func applySound(muted: Bool, volume: Double) {
             player.isMuted = muted
             player.volume = Float(min(max(volume, 0), 1))
+        }
+
+        /// Start or stop the floating window the page asked for (ADR 0068).
+        ///
+        /// Answers false when the page asked and this machine has no window to
+        /// make, so the caller can tell the engine the element never entered.
+        /// `start()` is idempotent, so a request that stays true across frames
+        /// opens one window, not one per frame.
+        @discardableResult
+        func followPictureInPicture(
+            requested: Bool,
+            make: (AVPlayerLayer) -> PictureInPicturePresenting?,
+            onEnded: @escaping () -> Void
+        ) -> Bool {
+            if requested {
+                if picture == nil { picture = make(layer) }
+                guard let picture else { return false }
+                picture.onEnded = onEnded
+                picture.start()
+            } else {
+                picture?.stop()
+            }
+            return true
         }
 
         /// Follow the engine's transport: its `paused` decides play or pause, and
@@ -85,6 +111,13 @@ final class MediaPlayerLayers {
                 toleranceAfter: .zero
             )
         }
+    }
+
+    /// How a picture-in-picture window is made for an element's layer. The
+    /// shell uses the platform one; a test replaces it with a fake that needs
+    /// no window server.
+    var makePictureInPicture: (UInt32, AVPlayerLayer) -> PictureInPicturePresenting? = {
+        _, layer in SystemPictureInPicture(playerLayer: layer)
     }
 
     /// The layer the players live in: its bounds are the page's, so a video is
@@ -227,7 +260,35 @@ final class MediaPlayerLayers {
                 self.onCommand?(element.node, "seek", seconds)
             }
         }
+        // Picture-in-picture: the page's request is the element's state, so it
+        // is followed on every frame (ADR 0068). A window the user closes comes
+        // back as `pip-exit`, which clears the element and fires
+        // `leavepictureinpicture`. An element the shell cannot play (a `data:`
+        // URL, no source) has no window to sit in, so the request is refused
+        // instead of leaving the page in a mode nothing shows.
+        for element in elements {
+            guard element.pictureInPicture else {
+                played[element.node]?.followPictureInPicture(
+                    requested: false,
+                    make: { layer in self.makePictureInPicture(element.node, layer) },
+                    onEnded: {}
+                )
+                continue
+            }
+            let node = element.node
+            let shown = played[node]?.followPictureInPicture(
+                requested: true,
+                make: { layer in self.makePictureInPicture(node, layer) }
+            ) { [weak self] in
+                // The user closed the window: the page leaves too.
+                self?.onCommand?(node, "pip-exit", 0)
+            }
+            if shown != true {
+                onCommand?(node, "pip-exit", 0)
+            }
+        }
         for node in played.keys where !seen.contains(node) {
+            played[node]?.picture?.stop()
             played[node]?.layer.removeFromSuperlayer()
             played[node] = nil
         }
@@ -291,6 +352,7 @@ final class MediaPlayerLayers {
     /// playing off screen.
     func removeAll() {
         for entry in played.values {
+            entry.picture?.stop()
             entry.player.pause()
             entry.layer.removeFromSuperlayer()
         }
@@ -308,5 +370,11 @@ final class MediaPlayerLayers {
     func sound(_ node: UInt32) -> (muted: Bool, volume: Float)? {
         guard let entry = played[node] else { return nil }
         return (entry.player.isMuted, entry.player.volume)
+    }
+
+    /// Whether `node` has its floating window now: what a test reads instead of
+    /// asking the window server.
+    func pictureInPictureActive(_ node: UInt32) -> Bool {
+        played[node]?.picture?.isActive ?? false
     }
 }

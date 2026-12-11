@@ -206,34 +206,27 @@ impl<'a> Interpreter<'a> {
                     _ => return Ok(Value::Undefined),
                 }
             }
-            Value::BigInt(big) => {
-                let big = big.clone();
-                match key {
-                    "valueOf" => Ok(Value::Function(crate::runtime::gc::function(
-                        Function::Native(Box::new(move |_i, _t, _a| {
-                            Ok(Value::BigInt(big.clone()))
-                        })),
-                    ))),
-                    // `toString(radix)`: the digits of the value in that radix,
-                    // decimal when none is asked for.
-                    "toString" | "toLocaleString" => {
-                        Ok(Value::Function(crate::runtime::gc::function(Function::Native(
-                            Box::new(move |_i, _t, a| {
-                                let radix = a.first().map(|v| v.to_number()).unwrap_or(10.0);
-                                if !(2.0..=36.0).contains(&radix) || radix.fract() != 0.0 {
-                                    return Err(crate::error::Error::new(
-                                        "RangeError: toString() radix must be between 2 and 36",
-                                    ));
-                                }
-                                Ok(Value::string(
-                                    big.to_string_radix(radix as u32)
-                                        .unwrap_or_else(|| String::from("0")),
-                                ))
-                            }),
-                        ))))
-                    }
-                    _ => Ok(Value::Undefined),
+            // Every BigInt method lives on `BigInt.prototype` and nowhere
+            // else, so a page that replaces or deletes one changes what the
+            // primitive reads. `Object(1n)` reaches the same object through
+            // its own prototype chain.
+            Value::BigInt(_) => {
+                let mut cur = self
+                    .global
+                    .borrow()
+                    .get("BigInt")
+                    .and_then(|c| self.ctor_prototype(&c));
+                while let Some(Value::Object(p)) = cur {
+                    let next = {
+                        let b = p.borrow();
+                        if let Some(v) = b.get(key).cloned() {
+                            return Ok(v);
+                        }
+                        b.proto.clone()
+                    };
+                    cur = next;
                 }
+                Ok(Value::Undefined)
             }
             Value::String(_) => {
                 // The wrapper cache is consulted first: a method read in a loop

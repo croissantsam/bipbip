@@ -27,6 +27,9 @@ final class PageSurfaceView: NSView {
     var onComposition: ((String, Bool) -> Void)?
     /// The marked text an IME is composing, empty when none is.
     private var markedText = ""
+    /// The caret's box in viewport CSS pixels (top-left origin), as the last
+    /// frame reported it. The input method points its candidate window here.
+    var imeCaretRect: CGRect?
     /// Called with the scroll wheel event: pixel deltas for trackpads, line
     /// counts for classic wheels (see `hasPreciseScrollingDeltas`).
     var onScroll: ((NSEvent) -> ())?
@@ -608,7 +611,9 @@ private enum TextRunAttrs {
 }
 // MARK: - Input method (IME)
 
-extension PageSurfaceView: NSTextInputClient {
+// An isolated conformance: the input context calls these on the main thread,
+// and the view is main-actor isolated (Swift 6.2, `ConformanceIsolation`).
+extension PageSurfaceView: @MainActor NSTextInputClient {
     /// Text the input method produced. While it was composing, this is the
     /// commit of the marked text and arrives once; otherwise it is plain typed
     /// input.
@@ -659,10 +664,19 @@ extension PageSurfaceView: NSTextInputClient {
 
     func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
 
-    /// Where the candidate list points. The engine does not hand the caret's
-    /// view rectangle back yet, so the list opens at the middle of the surface.
+    /// Where the candidate list points: the caret's box from the last frame.
+    /// Without a caret (nothing editable is focused) it opens at the middle of
+    /// the surface, rather than at a point the page never named.
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
-        let rect = NSRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1)
+        // The engine's y counts down from the top; this view is unflipped.
+        let rect = imeCaretRect.map {
+            NSRect(
+                x: $0.minX,
+                y: bounds.height - $0.maxY,
+                width: max(1, $0.width),
+                height: max(1, $0.height)
+            )
+        } ?? NSRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1)
         guard let window else { return rect }
         return window.convertToScreen(convert(rect, to: nil))
     }

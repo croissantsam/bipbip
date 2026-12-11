@@ -10,19 +10,47 @@ extension BrowserViewController {
     // MARK: - Input
 
     @objc func contentClicked(_ gr: NSClickGestureRecognizer) {
-        // ⌘-click opens a link beside the page instead of following it here.
-        let newTab = NSApp.currentEvent?.modifierFlags.contains(.command) ?? false
-        clickPage(at: gr.location(in: contentView), newTab: newTab)
+        // ⌘-click opens a link beside the page instead of following it here;
+        // a Shift+click extends the selection instead of placing a caret.
+        let flags = NSApp.currentEvent?.modifierFlags ?? []
+        clickPage(
+            at: gr.location(in: contentView),
+            newTab: flags.contains(.command),
+            extend: flags.contains(.shift)
+        )
     }
 
     @objc func contentMiddleClicked(_ gr: NSClickGestureRecognizer) {
         clickPage(at: gr.location(in: contentView), newTab: true)
     }
 
+    /// A drag over the page selects text from where it started to the pointer.
+    /// The engine keeps both points, so a backwards drag selects backwards and
+    /// a typed key replaces the range.
+    @objc func contentDraggedText(_ gr: NSPanGestureRecognizer) {
+        guard !loading, let page else { return }
+        let current = gr.location(in: contentView)
+        let moved = gr.translation(in: contentView)
+        // A click may jitter by a point or two. Only a real drag selects, so a
+        // click still places the caret.
+        guard abs(moved.x) >= 3 || abs(moved.y) >= 3 else { return }
+        let start = NSPoint(x: current.x - moved.x, y: current.y - moved.y)
+        let a = ShellGeometry.enginePoint(viewPoint: start, surface: contentView.bounds.size)
+        let b = ShellGeometry.enginePoint(viewPoint: current, surface: contentView.bounds.size)
+        page.selectAsync(
+            x0: Float(a.x), y0: Float(a.y), x1: Float(b.x), y1: Float(b.y)
+        ) { [weak self] took in
+            guard let self, took else { return }
+            self.presentCurrentFrame()
+        }
+    }
+
     /// Click the page at a view point; with `newTab`, a link there opens in a
-    /// fresh tab and the page stays where it was. A load owns the engine thread,
-    /// so hit-testing waits for it by being ignored.
-    func clickPage(at viewPoint: NSPoint, newTab: Bool) {
+    /// fresh tab and the page stays where it was. With `extend`, the click
+    /// moves the selection's focus and keeps its anchor, as a Shift+click does;
+    /// a click with nothing to extend falls back to a plain click. A load owns
+    /// the engine thread, so hit-testing waits for it by being ignored.
+    func clickPage(at viewPoint: NSPoint, newTab: Bool, extend: Bool = false) {
         guard !loading, let page else { return }
         view.window?.makeFirstResponder(contentView)
         // The surface is unflipped (bottom-left origin) while the engine takes
@@ -31,6 +59,18 @@ extension BrowserViewController {
             viewPoint: viewPoint,
             surface: contentView.bounds.size
         )
+        if extend {
+            page.extendSelectionAsync(x: Float(p.x), y: Float(p.y)) { [weak self] took in
+                guard let self, !self.loading else { return }
+                if took {
+                    self.presentCurrentFrame()
+                } else {
+                    // No editable element held a selection: a plain click.
+                    self.clickPage(at: viewPoint, newTab: newTab)
+                }
+            }
+            return
+        }
         if newTab {
             // Resolve the link without following it, so a link inside an
             // isolated frame opens beside the page instead of loading there.

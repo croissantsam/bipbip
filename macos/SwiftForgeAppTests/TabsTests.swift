@@ -1090,6 +1090,56 @@ final class TabsTests: XCTestCase {
         XCTAssertTrue(opens("results"))
     }
 
+    /// A click still places the caret with the drag gesture on the surface, and
+    /// a Shift+click extends that caret's selection. Both recognizers see the
+    /// same events, so the drag cannot eat a click.
+    func testAClickPlacesTheCaretAndAShiftClickExtendsIt() async throws {
+        let url = directory.appendingPathComponent("edit.html")
+        let html = "<html><head><title>Edit</title></head><body style=\"margin:0\">"
+            + "<div id=\"e\" contenteditable "
+            + "style=\"font-family:monospace;font-size:20px;line-height:24px\">abcdef</div>"
+            + "</body></html>"
+        try html.write(to: url, atomically: true, encoding: .utf8)
+
+        let controller = controller(home: url)
+        let window = showWindow(for: controller)
+        defer { window.orderOut(nil) }
+        await Waiting.until { controller.currentTitle == "Edit" }
+        controller.view.layoutSubtreeIfNeeded()
+
+        let surface = try XCTUnwrap(surface(in: controller.view))
+        XCTAssertGreaterThan(surface.bounds.height, 100, "the page area has a size")
+        XCTAssertTrue(
+            surface.gestureRecognizers.contains { $0 is NSPanGestureRecognizer },
+            "the page carries the drag gesture"
+        )
+        XCTAssertTrue(
+            surface.gestureRecognizers.contains {
+                ($0 as? NSClickGestureRecognizer)?.buttonMask == 1
+            },
+            "the page still carries the left click"
+        )
+
+        let page = try XCTUnwrap(controller.page)
+        let top = surface.bounds.height
+        // Two glyphs into the text: the click places the caret between `b` and
+        // `c`. The click runs on the engine thread, so the read queues behind it.
+        controller.clickPage(at: NSPoint(x: 27, y: top - 8), newTab: false)
+        XCTAssertEqual(
+            page.evalString("document.activeElement.id"), "e",
+            "the click went into the editable host"
+        )
+
+        // Shift+click after `d` extends the selection to `cd`.
+        controller.clickPage(at: NSPoint(x: 51, y: top - 8), newTab: false, extend: true)
+        _ = page.evalString("1")
+        XCTAssertTrue(page.key("X"), "the editable host takes a key")
+        XCTAssertEqual(
+            page.evalString("document.getElementById('e').textContent"), "abXef",
+            "Shift+click extended the click's caret"
+        )
+    }
+
     /// A middle click on the page is wired to the new-tab path, and one that
     /// lands on no link changes nothing.
     func testMiddleClickOnAPageWithoutALinkDoesNothing() async throws {

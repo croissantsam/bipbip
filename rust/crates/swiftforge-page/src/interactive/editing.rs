@@ -82,47 +82,30 @@ impl InteractivePage {
         true
     }
 
-    /// Place the caret where a click lands, in a text control or a
-    /// `contenteditable` host. A point outside the element's text leaves the
-    /// caret where it was.
-    ///
-    /// A host can hold several text nodes; the click picks the box it fell in
-    /// and the offset is read in that box's own text, so a second paragraph
-    /// takes the caret instead of the host's first one.
-    pub(super) fn place_caret_at(&mut self, node: NodeId, x: f32, y: f32) {
-        let document_y = y + self.scroll_y;
-        let Some(root) = self.painted_layout.as_ref().or(self.layout.as_ref()) else {
-            return;
-        };
+    /// The UTF-16 offset under a viewport point in a text control's value.
+    fn control_offset_at(&self, node: NodeId, x: f32, _y: f32) -> Option<usize> {
+        let root = self.painted_layout.as_ref().or(self.layout.as_ref())?;
         let d = self.dom.borrow();
-        if editing::is_text_control(&d, node) {
-            let value = editing::control_value(&d, node);
-            let Some(b) = find_node_box(root, node) else {
-                return;
-            };
-            let offset = swiftforge_layout::offset_in_run(
-                &b.font,
-                b.font_size,
-                &value,
-                b.letter_spacing,
-                b.word_spacing,
-                x - b.rect.x,
-            );
-            let len = editing::utf16_len(&value);
-            editing::set_caret(0, node, offset, len);
-            return;
-        }
-        let Some(host) = editing::editable_root(&d, node) else {
-            return;
-        };
-        let Some(host_box) = find_node_box(root, host) else {
-            return;
-        };
+        let value = editing::control_value(&d, node);
+        let b = find_node_box(root, node)?;
+        Some(swiftforge_layout::offset_in_run(
+            &b.font,
+            b.font_size,
+            &value,
+            b.letter_spacing,
+            b.word_spacing,
+            x - b.rect.x,
+        ))
+    }
+
+    /// The host's absolute UTF-16 offset under a viewport point: the text box
+    /// the point fell in holds it, so a second paragraph takes it too.
+    fn editable_offset_at(&self, host: NodeId, x: f32, y: f32) -> Option<usize> {
+        let document_y = y + self.scroll_y;
+        let root = self.painted_layout.as_ref().or(self.layout.as_ref())?;
+        let host_box = find_node_box(root, host)?;
         let boxes = text_boxes_with_base(host_box);
-        let Some(index) = boxes.iter().position(|(b, _)| covers(b, x, document_y)) else {
-            return;
-        };
-        let (b, base) = boxes[index];
+        let (b, base) = *boxes.iter().find(|(b, _)| covers(b, x, document_y))?;
         let offset = swiftforge_layout::offset_in_run(
             &b.font,
             b.font_size,
@@ -131,9 +114,153 @@ impl InteractivePage {
             b.word_spacing,
             x - b.rect.x,
         );
-        if let Some(caret) = editing::caret_at(&d, host, base + offset) {
+        Some(base + offset)
+    }
+
+    /// Place the caret where a click lands, in a text control or a
+    /// `contenteditable` host. A point outside the element's text leaves the
+    /// caret where it was.
+    ///
+    /// A host can hold several text nodes; the click picks the box it fell in
+    /// and the offset is read in that box's own text, so a second paragraph
+    /// takes the caret instead of the host's first one.
+    pub(super) fn place_caret_at(&mut self, node: NodeId, x: f32, y: f32) {
+        let d = self.dom.borrow();
+        if editing::is_text_control(&d, node) {
+            let value = editing::control_value(&d, node);
+            let Some(offset) = self.control_offset_at(node, x, y) else {
+                return;
+            };
+            let len = editing::utf16_len(&value);
+            editing::set_caret(0, node, offset, len);
+            return;
+        }
+        let Some(host) = editing::editable_root(&d, node) else {
+            return;
+        };
+        let Some(at) = self.editable_offset_at(host, x, y) else {
+            return;
+        };
+        if let Some(caret) = editing::caret_at(&d, host, at) {
             editing::place_caret(0, host, caret.text, caret.offset);
         }
+    }
+
+    /// Select from one viewport point to another: the element under the first
+    /// point takes focus, that point is the anchor and the second is the focus,
+    /// so a backwards drag selects backwards. This is a drag, not a click: no
+    /// `click` event fires. Answers whether an editable element took it.
+    pub fn select_range(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+        let d = self.dom.borrow();
+        let Some(node) = self.element_at(x0, y0) else {
+            return false;
+        };
+        if editing::is_text_control(&d, node) {
+            let Some(anchor) = self.control_offset_at(node, x0, y0) else {
+                return false;
+            };
+            let focus = self.control_offset_at(node, x1, y1).unwrap_or(anchor);
+            let value = editing::control_value(&d, node);
+            let len = editing::utf16_len(&value);
+            drop(d);
+            self.focus = Some(node);
+            self.focus_from_keyboard = false;
+            swiftforge_webapi::set_active_element(0, Some(node));
+            let (start, end, direction) = if focus >= anchor {
+                (anchor, focus, "forward")
+            } else {
+                (focus, anchor, "backward")
+            };
+            editing::set_control_selection(0, node, start, end, direction, len);
+            return true;
+        }
+        let Some(host) = editing::editable_root(&d, node) else {
+            return false;
+        };
+        let Some(anchor_at) = self.editable_offset_at(host, x0, y0) else {
+            return false;
+        };
+        let focus_at = self.editable_offset_at(host, x1, y1).unwrap_or(anchor_at);
+        let (Some(anchor), Some(focus)) = (
+            editing::caret_at(&d, host, anchor_at),
+            editing::caret_at(&d, host, focus_at),
+        ) else {
+            return false;
+        };
+        drop(d);
+        self.focus = Some(host);
+        self.focus_from_keyboard = false;
+        swiftforge_webapi::set_active_element(0, Some(host));
+        editing::place_selection(0, host, anchor, focus);
+        true
+    }
+
+    /// Extend the current selection to a viewport point: the anchor stays and
+    /// the focus moves, which is what a Shift+click does. Answers whether an
+    /// editable element held a selection to extend.
+    pub fn extend_selection_at(&mut self, x: f32, y: f32) -> bool {
+        let Some(node) = self.focus else {
+            return false;
+        };
+        let d = self.dom.borrow();
+        // The point must land in the element that holds the selection; a
+        // Shift+click elsewhere is a plain click, not an extension of a box the
+        // pointer left.
+        let Some(hit) = self.element_at(x, y) else {
+            return false;
+        };
+        if editing::is_text_control(&d, node) {
+            if hit != node && !d.descendants(node).contains(&hit) {
+                return false;
+            }
+            let value = editing::control_value(&d, node);
+            let len = editing::utf16_len(&value);
+            let (start, end, direction) = editing::control_selection(0, node, len);
+            // A backward selection's anchor is its end; every other selection
+            // keeps its start as the anchor.
+            let anchor = if direction == "backward" { end } else { start };
+            let Some(target) = self.control_offset_at(node, x, y) else {
+                return false;
+            };
+            drop(d);
+            let (lo, hi, direction) = if target >= anchor {
+                (anchor, target, "forward")
+            } else {
+                (target, anchor, "backward")
+            };
+            editing::set_control_selection(0, node, lo, hi, direction, len);
+            return true;
+        }
+        let Some(host) = editing::editable_root(&d, node) else {
+            return false;
+        };
+        if editing::editable_root(&d, hit) != Some(host) {
+            return false;
+        }
+        let Some((anchor, _)) = editing::selection_in(&d, 0, host) else {
+            return false;
+        };
+        let Some(at) = self.editable_offset_at(host, x, y) else {
+            return false;
+        };
+        let Some(focus) = editing::caret_at(&d, host, at) else {
+            return false;
+        };
+        drop(d);
+        editing::place_selection(0, host, anchor, focus);
+        true
+    }
+
+    /// The caret's box in viewport CSS pixels `(x, y, width, height)`, where an
+    /// input method points its candidate window. `None` when no editable element
+    /// holds the caret.
+    pub fn caret_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let focus = self.focus?;
+        let root = self.painted_layout.as_ref().or(self.layout.as_ref())?;
+        let d = self.dom.borrow();
+        let (_, caret) = self.editing_rects(&d, root, focus);
+        let rect = caret?;
+        Some((rect.x, rect.y - self.scroll_y, rect.width, rect.height))
     }
 
     /// Write one IME composition update into the focused control or

@@ -136,6 +136,122 @@ fn a_contenteditable_range_paints_between_its_carets() {
 }
 
 #[test]
+fn dragging_across_text_selects_the_range_it_covers() {
+    let mut page = page(
+        "<html><body style='margin:0'>\
+         <div id='e' contenteditable style='font-family:monospace;font-size:20px;line-height:24px'>abcdef</div>\
+         </body></html>",
+    );
+    // A drag from after `b` to after `d` selects `cd`. No click happens first:
+    // the drag itself focuses the host and sets both ends.
+    assert!(page.select_range(27.0, 8.0, 51.0, 8.0));
+    page.render();
+    let paint = Paint::of(&page);
+    let columns = paint.columns(SELECTION);
+    let (lo, hi) = (
+        *columns.iter().min().expect("a selected band"),
+        *columns.iter().max().unwrap(),
+    );
+    let span = (hi + 1 - lo) as f32;
+    assert!(
+        (span - 24.1).abs() <= 2.0,
+        "two 12 px glyphs are selected, not {span} px"
+    );
+    // A typed character replaces the dragged range.
+    assert!(page.key("X"), "the editable host must take the key");
+    let text = page
+        .run_script("document.getElementById('e').textContent")
+        .expect("text")
+        .to_string();
+    assert_eq!(text, "abXef");
+}
+
+#[test]
+fn dragging_in_a_text_control_selects_the_range_it_covers() {
+    let mut page = page(
+        "<html><body style='margin:0'>\
+         <input id='i' value='abcdef' \
+            style='font-family:monospace;font-size:20px;line-height:24px;width:200px;height:24px;padding:0;border:0'>\
+         </body></html>",
+    );
+    // A drag from the start of the value to the third glyph selects `abc`.
+    assert!(page.select_range(2.0, 10.0, 40.0, 10.0));
+    let seen = page
+        .run_script(
+            "let i = document.getElementById('i'); \
+             [i.selectionStart, i.selectionEnd, i.selectionDirection].join('|')",
+        )
+        .expect("selection")
+        .to_string();
+    assert_eq!(seen, "0|3|forward");
+    assert!(page.key("X"), "the control must take the key");
+    let value = page
+        .run_script("document.getElementById('i').value")
+        .expect("value")
+        .to_string();
+    assert_eq!(value, "Xdef", "the typed character replaces the drag's range");
+}
+
+#[test]
+fn the_caret_box_answers_where_the_caret_paints() {
+    let mut page = page(
+        "<html><body style='margin:0'>\
+         <div id='e' contenteditable style='font-family:monospace;font-size:20px;line-height:24px'>abcdef</div>\
+         </body></html>",
+    );
+    page.click_at(27.0, 8.0);
+    let (x, y, width, height) = page.caret_rect().expect("a caret box");
+    assert!(
+        (23.0..=27.0).contains(&x),
+        "the caret box starts after two 12 px glyphs: {x}"
+    );
+    assert_eq!(width, 2.0, "a caret is two pixels wide");
+    assert!((18.0..=22.0).contains(&height), "one 24 px line tall: {height}");
+    assert!((0.0..=10.0).contains(&y), "on the first line: {y}");
+}
+
+#[test]
+fn a_shift_click_extends_the_selection_from_its_anchor() {
+    let mut page = page(
+        "<html><body style='margin:0'>\
+         <div id='e' contenteditable style='font-family:monospace;font-size:20px;line-height:24px'>abcdef</div>\
+         </body></html>",
+    );
+    // A click after `b` places a collapsed caret; a Shift+click after `d`
+    // extends it to `cd`.
+    page.click_at(27.0, 8.0);
+    assert!(page.extend_selection_at(51.0, 8.0));
+    assert!(page.key("X"), "the editable host must take the key");
+    let text = page
+        .run_script("document.getElementById('e').textContent")
+        .expect("text")
+        .to_string();
+    assert_eq!(text, "abXef", "the extended range is replaced in one edit");
+}
+
+#[test]
+fn a_shift_click_extends_a_control_selection() {
+    let mut page = page(
+        "<html><body style='margin:0'>\
+         <input id='i' value='abcdef' \
+            style='font-family:monospace;font-size:20px;line-height:24px;width:200px;height:24px;padding:0;border:0'>\
+         </body></html>",
+    );
+    // A click at the start places the caret, then a Shift+click after the third
+    // glyph extends the range to `abc`.
+    page.click_at(2.0, 10.0);
+    assert!(page.extend_selection_at(40.0, 10.0));
+    let seen = page
+        .run_script(
+            "let i = document.getElementById('i'); \
+             [i.selectionStart, i.selectionEnd, i.selectionDirection].join('|')",
+        )
+        .expect("selection")
+        .to_string();
+    assert_eq!(seen, "0|3|forward");
+}
+
+#[test]
 fn a_selection_band_is_painted_between_its_end_points() {
     let mut page = page(
         "<html><body style='margin:0'>\

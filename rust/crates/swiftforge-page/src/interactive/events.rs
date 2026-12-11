@@ -16,7 +16,7 @@ impl InteractivePage {
         self.painted_layout.as_ref().or(self.layout.as_ref())
     }
     /// The innermost element under a viewport point (CSS px), if any.
-    fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
+    pub(super) fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
         let root = self.hit_root()?;
         let mut best: Option<(usize, bool, NodeId)> = None;
         hit_test(root, x, y, self.scroll_y, 0, false, None, &mut best);

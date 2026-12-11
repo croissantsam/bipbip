@@ -247,6 +247,7 @@ fn fourcc(codec: Codec) -> u32 {
     match codec {
         Codec::H264 => 0x6176_6331, // 'avc1'
         Codec::Hevc => 0x6876_6331, // 'hvc1'
+        Codec::Vp8 => 0x7670_3038,  // 'vp08'
         Codec::Vp9 => 0x7670_3039,  // 'vp09'
         Codec::Av1 => 0x6176_3031,  // 'av01'
     }

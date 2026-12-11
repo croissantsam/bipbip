@@ -311,6 +311,34 @@ impl Session {
                 }
             }
         }
+        // A selection drag belongs to the frame under its anchor, for the same
+        // reason a click does: that frame's document holds the caret.
+        if let QueryKind::Select { x0, y0, x1, y1 } = &kind {
+            if let Some(node) = self.child_at(*x0, *y0) {
+                if let Some(child) = self.children.get_mut(&node) {
+                    self.focused_child = Some(node);
+                    let local = QueryKind::Select {
+                        x0: *x0 - child.x as f32,
+                        y0: *y0 - child.y as f32,
+                        x1: *x1 - child.x as f32,
+                        y1: *y1 - child.y as f32,
+                    };
+                    return child.session.query(local, timeout);
+                }
+            }
+        }
+        // A Shift+click extends the selection the frame under it holds.
+        if let QueryKind::ExtendSelection { x, y } = &kind {
+            if let Some(node) = self.child_at(*x, *y) {
+                if let Some(child) = self.children.get_mut(&node) {
+                    let local = QueryKind::ExtendSelection {
+                        x: *x - child.x as f32,
+                        y: *y - child.y as f32,
+                    };
+                    return child.session.query(local, timeout);
+                }
+            }
+        }
         if let QueryKind::Click { x, y } = &kind {
             match self.child_at(*x, *y) {
                 Some(node) => {

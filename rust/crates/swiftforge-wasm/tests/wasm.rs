@@ -86,6 +86,37 @@ const HOST_IMPORT: &[u8] = &[
     0x0A, 0x08, 0x01, 0x06, 0x00, 0x20, 0x00, 0x10, 0x00, 0x0B,
 ];
 
+/// `(module (func (export "add64") (param i64 i64) (result i64)
+/// local.get 0 local.get 1 i64.add))`.
+const ADD64: &[u8] = &[
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x07, 0x01, 0x60, 0x02, 0x7E, 0x7E, 0x01, 0x7E, // type (i64 i64) -> i64
+    0x03, 0x02, 0x01, 0x00,
+    0x07, 0x09, 0x01, 0x05, 0x61, 0x64, 0x64, 0x36, 0x34, 0x00, 0x00, // export "add64"
+    0x0A, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x7C, 0x0B,
+];
+
+/// `(module (import "env" "plus64" (func (param i64) (result i64)))
+/// (func (export "run64") (param i64) (result i64) local.get 0 call 0))`.
+const HOST_IMPORT_I64: &[u8] = &[
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x0B, 0x02, 0x60, 0x01, 0x7E, 0x01, 0x7E, 0x60, 0x01, 0x7E, 0x01, 0x7E,
+    0x02, 0x0E, 0x01, 0x03, 0x65, 0x6E, 0x76, 0x06, 0x70, 0x6C, 0x75, 0x73, 0x36,
+    0x34, 0x00, 0x00,
+    0x03, 0x02, 0x01, 0x01,
+    0x07, 0x09, 0x01, 0x05, 0x72, 0x75, 0x6E, 0x36, 0x34, 0x00, 0x01,
+    0x0A, 0x08, 0x01, 0x06, 0x00, 0x20, 0x00, 0x10, 0x00, 0x0B,
+];
+
+/// `(module (global (export "g") i64 (i64.const 9007199254740993)))`, which is
+/// `2^53 + 1`: a number could not hold it.
+const I64_GLOBAL: &[u8] = &[
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+    0x06, 0x0D, 0x01, 0x7E, 0x00, 0x42, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    0x10, 0x0B,
+    0x07, 0x05, 0x01, 0x01, 0x67, 0x03, 0x00, // export "g"
+];
+
 fn bytes_literal(bytes: &[u8]) -> String {
     let list: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
     format!("new Uint8Array([{}])", list.join(","))
@@ -134,6 +165,67 @@ fn a_module_calls_the_js_function_it_imports() {
         bytes_literal(HOST_IMPORT)
     );
     assert_eq!(run(&mut interp, &src).to_number(), 42.0);
+}
+
+#[test]
+fn an_i64_crosses_the_boundary_as_a_bigint() {
+    // 2^53 + 1 is the first integer a double cannot hold: the module's own
+    // `i64.add` keeps it, so the answer proves the value never became a number.
+    let mut interp = interpreter();
+    let src = format!(
+        "var exports = new WebAssembly.Instance(new WebAssembly.Module({}), {{}}).exports;\
+         var out = exports.add64(9007199254740993n, 1n);\
+         typeof out + ':' + out + ':' + exports.add64(-1n, 0n);",
+        bytes_literal(ADD64)
+    );
+    assert_eq!(
+        run(&mut interp, &src).to_string(),
+        "bigint:9007199254740994:-1"
+    );
+}
+
+#[test]
+fn an_exported_i64_global_is_a_bigint() {
+    let mut interp = interpreter();
+    let src = format!(
+        "var exports = new WebAssembly.Instance(new WebAssembly.Module({}), {{}}).exports;\
+         typeof exports.g + ':' + exports.g;",
+        bytes_literal(I64_GLOBAL)
+    );
+    assert_eq!(
+        run(&mut interp, &src).to_string(),
+        "bigint:9007199254740993"
+    );
+}
+
+#[test]
+fn an_i64_argument_that_is_a_number_is_refused() {
+    // The JS API refuses the conversion: a page that passes a number is told so
+    // instead of getting a rounded integer.
+    let mut interp = interpreter();
+    let src = format!(
+        "var exports = new WebAssembly.Instance(new WebAssembly.Module({}), {{}}).exports;\
+         exports.add64(1, 2n);",
+        bytes_literal(ADD64)
+    );
+    let prog = swiftforge_js::parse(&src).expect("parse");
+    let err = interp.run(&prog).expect_err("a number argument");
+    assert!(err.to_string().contains("BigInt"), "{err}");
+}
+
+#[test]
+fn a_host_function_imported_for_an_i64_parameter_reads_a_bigint() {
+    let mut interp = interpreter();
+    let src = format!(
+        "var seen = '';\
+         var inst = new WebAssembly.Instance(new WebAssembly.Module({}), {{\
+            env: {{ plus64: function (v) {{ seen = typeof v + ':' + v; return v * 2n; }} }}\
+         }});\
+         var out = inst.exports.run64(21n);\
+         seen + '|' + out + '|' + typeof out;",
+        bytes_literal(HOST_IMPORT_I64)
+    );
+    assert_eq!(run(&mut interp, &src).to_string(), "bigint:21|42|bigint");
 }
 
 #[test]

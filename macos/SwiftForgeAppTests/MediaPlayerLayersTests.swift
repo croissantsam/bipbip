@@ -17,7 +17,8 @@ final class MediaPlayerLayersTests: XCTestCase {
         rect: CGRect = CGRect(x: 20, y: 81.2, width: 640, height: 360),
         muted: Bool = false,
         volume: Double = 1,
-        objectFit: String = "fill"
+        objectFit: String = "fill",
+        pictureInPicture: Bool = false
     ) -> MediaElement {
         MediaElement(
             node: node,
@@ -32,7 +33,8 @@ final class MediaPlayerLayersTests: XCTestCase {
             duration: 4,
             naturalWidth: 640,
             naturalHeight: 360,
-            ready: true
+            ready: true,
+            pictureInPicture: pictureInPicture
         )
     }
 

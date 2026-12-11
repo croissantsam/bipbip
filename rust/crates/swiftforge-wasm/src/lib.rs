@@ -80,23 +80,42 @@ fn prop(it: &mut Interpreter, obj: &Value, key: &str) -> Result<Value> {
     it.get_member(obj, key)
 }
 
-/// Convert an argument to the bits a parameter type expects. There is no
-/// `BigInt`, so an `i64` parameter takes a JS number and truncates.
-fn arg_bits(ty: decode::ValType, v: &Value) -> u64 {
+/// The 64 bits a JS value names for an `i64`, read the way `ToBigInt` reads
+/// it: a `BigInt` keeps its low 64 bits and a boolean is 0 or 1. A number is
+/// a `TypeError`, as the JS API says: a page converts it itself (`BigInt(x)`),
+/// because a silent conversion would round past 2^53.
+pub(crate) fn i64_bits(v: &Value) -> Result<u64> {
+    match v {
+        Value::BigInt(big) => Ok(big.as_uint_n(64).to_u64().unwrap_or(0)),
+        Value::Bool(b) => Ok(u64::from(*b)),
+        _ => Err(Error::new(
+            "TypeError: an i64 parameter takes a BigInt, not this value",
+        )),
+    }
+}
+
+/// An `i64` on its way to a page, as the `BigInt` the JS API asks for.
+pub(crate) fn bigint_value(v: i64) -> Value {
+    Value::bigint(&v.to_string())
+}
+
+/// Convert an argument to the bits a parameter type expects. An `i64`
+/// parameter takes a `BigInt`; every other type goes through `ToNumber`.
+fn arg_bits(ty: decode::ValType, v: &Value) -> Result<u64> {
     use decode::ValType::*;
-    match ty {
+    Ok(match ty {
         I32 => v.to_number() as i64 as i32 as u32 as u64,
-        I64 => v.to_number() as i64 as u64,
+        I64 => i64_bits(v)?,
         F32 => (v.to_number() as f32).to_bits() as u64,
         F64 => v.to_number().to_bits(),
-    }
+    })
 }
 
 fn result_value(ty: decode::ValType, bits: u64) -> Value {
     use decode::ValType::*;
     match ty {
         I32 => Value::Number(bits as u32 as i32 as f64),
-        I64 => Value::Number(bits as i64 as f64),
+        I64 => bigint_value(bits as i64),
         F32 => Value::Number(f32::from_bits(bits as u32) as f64),
         F64 => Value::Number(f64::from_bits(bits)),
     }
@@ -118,7 +137,7 @@ fn build_exports(inst: &Rc<Instance>) -> Result<Value> {
                 native(move |it, _t, args| {
                     let mut bits = Vec::with_capacity(ty.params.len());
                     for (i, ty) in ty.params.iter().enumerate() {
-                        bits.push(arg_bits(*ty, args.get(i).unwrap_or(&Value::Undefined)));
+                        bits.push(arg_bits(*ty, args.get(i).unwrap_or(&Value::Undefined))?);
                     }
                     let out = inst.call(it, idx, &bits)?;
                     Ok(match out.len() {
@@ -135,8 +154,13 @@ fn build_exports(inst: &Rc<Instance>) -> Result<Value> {
             }
             ExportKind::Memory => inst.memory.clone().unwrap_or(Value::Undefined),
             ExportKind::Global => {
-                let v = inst.global_value(export.index).unwrap_or(0);
-                Value::Number(v as i64 as f64)
+                let bits = inst.global_value(export.index).unwrap_or(0);
+                // A global of type `i64` is a BigInt on the other side, like a
+                // result of that type.
+                match module.globals.get(export.index as usize).map(|g| g.ty) {
+                    Some(decode::ValType::I64) => bigint_value(bits as i64),
+                    _ => Value::Number(bits as i64 as f64),
+                }
             }
         };
         exports.as_object().borrow_mut().set(&export.name, value);

@@ -11,13 +11,14 @@
 //! Limits (see `docs/standards/js.md`): the prototype methods of a shared view
 //! (`join`, `map`, `set`, `subarray`) still read `elements`, which a shared view
 //! does not keep, so they are absent rather than wrong; `Atomics.wait` and
-//! `Atomics.notify` need a blocked worker and are absent; `BigInt64Array` does
-//! not exist because `BigInt` does not.
+//! `Atomics.notify` need a blocked worker and are absent; a `BigInt64Array` or
+//! `BigUint64Array` over a shared buffer is refused, because an `Atomics`
+//! operation on the bytes is written with `f64` values.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::typedarray::{bits_from_number, bytes_per_element, element_from_bits};
+use super::typedarray::{bits_from_number, bytes_per_element, element_from_bits, is_bigint_class};
 use crate::error::{Error, Result};
 use crate::runtime::Interpreter;
 use crate::value::{type_error, Function, Object, Value};
@@ -104,6 +105,11 @@ pub(crate) fn new_shared_view(
 ) -> Result<Value> {
     let width = bytes_per_element(kind)
         .ok_or_else(|| type_error("the constructor does not make a typed array"))?;
+    if is_bigint_class(kind) {
+        return Err(type_error(
+            "a BigInt64Array over a SharedArrayBuffer is not implemented",
+        ));
+    }
     let (shared, total) = {
         let b = buffer.borrow();
         let total = b

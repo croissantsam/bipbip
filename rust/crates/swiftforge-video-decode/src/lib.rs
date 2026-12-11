@@ -53,6 +53,8 @@ pub fn is_supported(codec: Codec) -> bool {
     {
         match codec {
             Codec::H264 | Codec::Hevc => true,
+            // VP8 has no decoder in VideoToolbox, on any macOS.
+            Codec::Vp8 => false,
             Codec::Vp9 | Codec::Av1 => toolbox::supplemental_available(codec),
         }
     }

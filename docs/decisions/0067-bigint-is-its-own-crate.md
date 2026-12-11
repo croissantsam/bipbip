@@ -2,7 +2,8 @@
 
 Status: accepted (2026-12-11). Implemented the same day: literals, operators,
 `BigInt()`, `toString(radix)`, `valueOf` and `asIntN`/`asUintN`, with named
-tests. `BigInt64Array`/`BigUint64Array` are not part of this ADR and stay open.
+tests. `BigInt64Array`/`BigUint64Array`, `Object(1n)` and the `new BigInt()`
+refusal landed afterwards; see "Follow-up" at the end.
 
 ## Context
 
@@ -49,6 +50,32 @@ literal is one more refusal and never a second semantics.
   rebuilds it with `Value::bigint`.
 - `JSON.stringify` refuses a value that holds a BigInt with the `TypeError` JS
   defines, instead of writing a number that lost its precision.
-- Still absent, and named in the matrices: `BigInt64Array`/`BigUint64Array`
-  (so `i64` atomics and bigint typed arrays are missing), `BigInt` boxing
-  through `Object(1n)`, and `new BigInt()`, which this engine does not refuse.
+- Still absent, and named in the matrices: a `BigInt64Array` over a
+  `SharedArrayBuffer`, so `i64` atomics are missing.
+
+## Follow-up (same day)
+
+`BigInt64Array` and `BigUint64Array` landed in `runtime/builtins/typedarray.rs`:
+the two classes keep `Value::BigInt` elements, a store keeps the low 64 bits and
+refuses a number as `ToBigInt` does, and `DataView` reads and writes the same
+bytes with `getBigInt64`/`getBigUint64`/`setBigInt64`/`setBigUint64`
+(`tests/bigint.rs::a_bigint_typed_array_holds_a_whole_64_bit_integer`,
+`a_bigint_typed_array_store_wraps_and_refuses_a_number`,
+`a_data_view_reads_and_writes_a_bigint`). `Object(1n)` now boxes into a wrapper
+whose prototype is `BigInt.prototype`, so `Object.getPrototypeOf(Object(1n)) ===
+BigInt.prototype` and `Object(1n) instanceof BigInt` hold; the prototype carries
+`toString`/`toLocaleString`/`valueOf`/`constructor`, the primitive falls back to
+it for any other name, and `new BigInt(1)` is a `TypeError` while `BigInt(1)`
+still converts (`a_bigint_has_a_prototype_object`, `object_boxes_a_bigint`,
+`new_is_refused_and_a_plain_call_still_converts`).
+A shared big-integer view stays out of scope: an `Atomics` operation is written
+with `f64` values, so `new BigInt64Array(sharedBuffer)` is refused instead of
+answering a wrong element.
+
+WebAssembly's `i64` now crosses the boundary as a `BigInt`, which the value
+model made possible: a parameter takes one (a number is a `TypeError`), a result
+and an exported `i64` global answer one, and a host function imported for an
+`i64` parameter reads one and returns one
+(`swiftforge-wasm/tests/wasm.rs::an_i64_crosses_the_boundary_as_a_bigint`,
+`an_i64_argument_that_is_a_number_is_refused`,
+`a_host_function_imported_for_an_i64_parameter_reads_a_bigint`).

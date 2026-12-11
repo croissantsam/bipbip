@@ -15,19 +15,28 @@
 //!   fires every 250 ms of it, and `ended` follows when the last frame is
 //!   reached.
 //! - The source is fetched once, through the host, from a `data:` URL or the
-//!   network. Three containers decode (`swiftforge-media-codec`): PCM `WAVE`
-//!   (audio), MJPEG `AVI` (video) and ISO base media `.mp4`, whose video track
-//!   goes to the platform decoder (`swiftforge-video-decode`: H.264, HEVC, VP9
-//!   and AV1 through macOS VideoToolbox). Anything else is
-//!   `MEDIA_ERR_SRC_NOT_SUPPORTED` — never a silent success.
+//!   network. Four containers are read (`swiftforge-media-codec`): PCM `WAVE`
+//!   (audio), MJPEG `AVI` (video), ISO base media `.mp4` and WebM/Matroska
+//!   (EBML). A coded video track goes to the platform decoder
+//!   (`swiftforge-video-decode`: H.264, HEVC, VP9 and AV1 through macOS
+//!   VideoToolbox). A WebM whose VP8/VP9 track carries no configuration record
+//!   keeps its metadata, its duration and its samples; its picture is the
+//!   shell's platform player's (VP8 has no VideoToolbox decoder at all).
+//!   Anything else is `MEDIA_ERR_SRC_NOT_SUPPORTED` — never a silent success.
 //! - A video decodes to its duration and the pixel size its header names
 //!   (`videoWidth`/`videoHeight`), and [`frame_at`] gives the page the picture at
 //!   the playhead as straight RGBA, decoded from the key frame before it.
 //!
+//! Picture-in-picture is the element's state: a request records which element
+//! holds the mode, fires its events, and answers `document.pictureInPictureElement`.
+//! The window is the host's, on the same platform player that shows the picture
+//! (ADR 0068); this crate never draws it.
+//!
 //! Absent, and reported as absent rather than faked: Media Source Extensions,
-//! EME/DRM, picture-in-picture, `captureStream`, WebCodecs, an audio output
-//! device (a renderer cannot open one, ADR 0010), the audio track of an MP4
-//! (AAC decode is not wired yet), and any codec other than the five above.
+//! EME/DRM, `captureStream`, WebCodecs, an audio output device (a renderer
+//! cannot open one, ADR 0010), the audio track of an MP4 or a WebM (AAC/Opus
+//! decode is not wired yet), and any codec other than H.264, HEVC, VP8, VP9
+//! and AV1.
 
 use std::cell::RefCell;
 use std::rc::Rc;

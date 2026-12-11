@@ -241,6 +241,12 @@ fn a_cluster_wider_than_the_window_is_only_reclaimed_by_a_full_pass() {
     gc::set_stress(false);
     gc::set_threshold(1_000_000);
     let mut interp = interpreter();
+    // The live set this program reaches (its own globals plus the interpreter's)
+    // is the line the full pass has to return to. The count of installed
+    // builtins is not what this test measures and it changes whenever a builtin
+    // is added, so the line is measured instead of assumed.
+    run(&mut interp, LEAK);
+    let baseline = interp.collect_garbage().containers();
     for _ in 0..500 {
         run(&mut interp, LEAK);
     }
@@ -259,8 +265,8 @@ fn a_cluster_wider_than_the_window_is_only_reclaimed_by_a_full_pass() {
 
     let full = interp.collect_garbage();
     assert!(
-        full.containers() * 4 < before,
-        "the explicit collection left {} of {before} containers",
+        full.containers() <= baseline,
+        "the explicit collection left {} containers, baseline {baseline} of {before}",
         full.containers()
     );
     gc::set_slice(20_000);
