@@ -3,7 +3,9 @@
 # then build. Reports per-branch merge result. Run from repo root.
 set -e
 cd "$(dirname "$0")/.."
-BRANCHES="wt-parser wt-runtime wt-dom"
+# No session branch is open since 2026-12-11: the ones this list named are
+# merged and deleted. Add a branch here when a stream starts.
+BRANCHES=""
 for b in $BRANCHES; do
   if git rev-parse --verify -q "$b" >/dev/null; then
     ahead=$(git rev-list --count main.."$b" 2>/dev/null || echo 0)
