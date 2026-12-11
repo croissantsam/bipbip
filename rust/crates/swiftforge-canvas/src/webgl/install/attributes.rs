@@ -197,7 +197,7 @@ fn set_vertex_attrib_pointer(o: &mut Object, state: Rc<RefCell<GlState>>) {
             let stride = a.get(4).map(|v| v.to_number() as i32).unwrap_or(0);
             let offset = a.get(5).map(|v| v.to_number() as i32).unwrap_or(0);
             let mut s = state.borrow_mut();
-            if index < 0 || index as usize >= s.attrs.len() || !(1..=4).contains(&size) {
+            if index < 0 || index as usize >= s.attr_read().len() || !(1..=4).contains(&size) {
                 s.set_error(INVALID_VALUE);
                 return Ok(Value::Undefined);
             }
@@ -208,31 +208,38 @@ fn set_vertex_attrib_pointer(o: &mut Object, state: Rc<RefCell<GlState>>) {
                 return Ok(Value::Undefined);
             }
             let buffer = s.array_buffer;
-            s.attrs[index as usize] = Attr {
-                enabled: s.attrs[index as usize].enabled,
+            let attrs = s.attr_store();
+            let old = attrs[index as usize];
+            attrs[index as usize] = Attr {
+                enabled: old.enabled,
                 size,
                 buffer,
                 stride,
                 offset,
+                divisor: old.divisor,
             };
             Ok(Value::Undefined)
         }),
     );
 }
 
+/// `enableVertexAttribArray`/`disableVertexAttribArray`, on the bound vertex
+/// array object when there is one.
 fn set_vertex_attrib_switches(o: &mut Object, state: Rc<RefCell<GlState>>) {
-    for name in ["enableVertexAttribArray", "disableVertexAttribArray"] {
+    for (name, on) in [
+        ("enableVertexAttribArray", true),
+        ("disableVertexAttribArray", false),
+    ] {
         let st = state.clone();
-        let on = name == "enableVertexAttribArray";
         o.set(
             name,
             native(move |_i, _t, a| {
                 let index = a.first().map(|v| v.to_number() as i32).unwrap_or(-1);
                 let mut s = st.borrow_mut();
-                if index < 0 || index as usize >= s.attrs.len() {
+                if index < 0 || index as usize >= s.attr_read().len() {
                     s.set_error(INVALID_VALUE);
                 } else {
-                    s.attrs[index as usize].enabled = on;
+                    s.attr_store()[index as usize].enabled = on;
                 }
                 Ok(Value::Undefined)
             }),

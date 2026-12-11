@@ -3,6 +3,14 @@
 //! expressions with numbers, declared names, `vec2`/`vec3`/`vec4` swizzles,
 //! `texture2D`, a few built-ins and `+ - * /`.
 //!
+//! Both spellings of the language are accepted: GLSL ES 1.00, which WebGL 1
+//! pages write (`attribute`, `varying`, `texture2D`, `gl_FragColor`), and GLSL
+//! ES 3.00, which WebGL 2 pages write (`#version 300 es`, `in`, `out`,
+//! `texture()`, and a fragment output the shader declares itself). The two
+//! parse to the same shape: a vertex shader's `in` is an attribute and its
+//! `out` a varying, and a fragment shader's single `out` becomes the colour
+//! `gl_FragColor` names in 1.00, so the rasterizer stays one path.
+//!
 //! A shader outside the subset is a compile error with an info log that names
 //! the construct it did not understand — never a silently empty program. That
 //! is the honest choice: a page learns at once that its shader cannot run,
@@ -39,8 +47,12 @@ pub(crate) struct Parsed {
     /// The varyings the shader declares, in source order. The vertex stage
     /// writes them; the fragment stage reads them.
     pub varyings: Vec<String>,
+    /// The fragment shader's own colour output, from GLSL ES 3.00's `out`. A
+    /// 1.00 shader has none and writes `gl_FragColor` instead.
+    pub output: Option<String>,
     /// `(destination, expression)`, in source order. The destination is
-    /// `gl_Position`, `gl_FragColor` or a varying.
+    /// `gl_Position`, `gl_FragColor` or a varying; a 3.00 out variable is
+    /// stored under `gl_FragColor`, which is what every later stage reads.
     pub statements: Vec<(String, Expr)>,
 }
 
@@ -86,33 +98,66 @@ fn strip_comments(src: &str) -> String {
     out
 }
 
+/// What a shader declares outside `main`.
+#[derive(Default)]
+struct Declarations {
+    uniforms: Vec<String>,
+    samplers: Vec<String>,
+    attributes: Vec<String>,
+    varyings: Vec<String>,
+    /// The fragment stage's own colour output, from GLSL ES 3.00's `out`.
+    output: Option<String>,
+}
+
+/// Drop the preprocessor lines, `#version` included: the dialect is decided by
+/// the source, and this subset has no macros.
+fn strip_directives(src: &str) -> String {
+    src.lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Drop a leading `layout(...)` qualifier: `location` only numbers a name, and
+/// this subset reads attributes by declaration order.
+fn strip_layout(line: &str) -> &str {
+    let trimmed = line.trim();
+    if !trimmed.starts_with("layout") {
+        return trimmed;
+    }
+    match trimmed.find(')') {
+        Some(end) => trimmed[end + 1..].trim(),
+        None => trimmed,
+    }
+}
+
 /// Parse a shader source. The error is the info log a page reads back.
 pub(crate) fn parse(source: &str, stage: Stage) -> Result<Parsed, String> {
-    let src = strip_comments(source);
-    let (uniforms, samplers, attributes, varyings) = declarations(&src, stage)?;
+    let src = strip_directives(&strip_comments(source));
+    let declared = declarations(&src, stage)?;
     let body = main_body(&src)?;
-    let statements = main_statements(&body, stage, &varyings)?;
+    let statements = main_statements(&body, stage, &declared.varyings, declared.output.as_deref())?;
     Ok(Parsed {
         stage,
-        uniforms,
-        samplers,
-        attributes,
-        varyings,
+        uniforms: declared.uniforms,
+        samplers: declared.samplers,
+        attributes: declared.attributes,
+        varyings: declared.varyings,
+        output: declared.output,
         statements,
     })
 }
 
-/// The `uniform`, `attribute` and `varying` names a shader declares outside
-/// `main`, in source order, after the checks this subset makes on them.
-fn declarations(src: &str, stage: Stage) -> Result<(Vec<String>, Vec<String>, Vec<String>, Vec<String>), String> {
-    let mut uniforms = Vec::new();
-    let mut samplers = Vec::new();
-    let mut attributes = Vec::new();
-    let mut varyings = Vec::new();
+/// The `uniform`, `attribute`, `in`, `out` and `varying` names a shader
+/// declares outside `main`, in source order, after the checks this subset makes
+/// on them.
+fn declarations(src: &str, stage: Stage) -> Result<Declarations, String> {
+    let mut d = Declarations::default();
 
     // Declarations live outside `main`. `precision` and `const` carry nothing
     // this subset needs, so they are read and dropped.
     for line in src.split(';') {
+        let line = strip_layout(line);
         let words: Vec<&str> = line.split_whitespace().collect();
         if words.len() < 3 {
             continue;
@@ -121,29 +166,52 @@ fn declarations(src: &str, stage: Stage) -> Result<(Vec<String>, Vec<String>, Ve
         let name = name.split('[').next().unwrap_or(name);
         match words[0] {
             "uniform" => {
-                uniforms.push(name.to_string());
+                d.uniforms.push(name.to_string());
                 if words[1] == "sampler2D" {
-                    samplers.push(name.to_string());
+                    d.samplers.push(name.to_string());
                 }
             }
-            "attribute" => attributes.push(name.to_string()),
+            "attribute" => d.attributes.push(name.to_string()),
             "varying" => {
-                if stage == Stage::Vertex {
-                    // A vertex shader may write a varying; the rasterizer
-                    // interpolates it to every covered pixel.
-                }
-                if !varyings.iter().any(|n| n == name) {
-                    varyings.push(name.to_string());
+                if !d.varyings.iter().any(|n| n == name) {
+                    d.varyings.push(name.to_string());
                 }
             }
+            // GLSL ES 3.00's spelling: a vertex shader reads attributes with
+            // `in` and writes varyings with `out`; a fragment shader reads
+            // varyings with `in` and writes its colour with `out`.
+            "in" => match stage {
+                Stage::Vertex => d.attributes.push(name.to_string()),
+                Stage::Fragment => {
+                    if !d.varyings.iter().any(|n| n == name) {
+                        d.varyings.push(name.to_string());
+                    }
+                }
+            },
+            "out" => match stage {
+                Stage::Vertex => {
+                    if !d.varyings.iter().any(|n| n == name) {
+                        d.varyings.push(name.to_string());
+                    }
+                }
+                Stage::Fragment => {
+                    if d.output.is_some() {
+                        return Err(
+                            "this subset carries one fragment output; a second `out` is refused"
+                                .to_string(),
+                        );
+                    }
+                    d.output = Some(name.to_string());
+                }
+            },
             "precision" | "const" => {}
             _ => {}
         }
     }
-    if stage == Stage::Fragment && !attributes.is_empty() {
+    if stage == Stage::Fragment && !d.attributes.is_empty() {
         return Err("a fragment shader cannot declare an attribute".to_string());
     }
-    Ok((uniforms, samplers, attributes, varyings))
+    Ok(d)
 }
 
 /// The assignments `body` makes, in source order, each checked against the
@@ -152,6 +220,7 @@ fn main_statements(
     body: &str,
     stage: Stage,
     varyings: &[String],
+    output: Option<&str>,
 ) -> Result<Vec<(String, Expr)>, String> {
     let mut statements = Vec::new();
     for raw in split_statements(body) {
@@ -173,10 +242,26 @@ fn main_statements(
             .map(|_| "gl_FragColor")
             .unwrap_or(&dest)
             .to_string();
+        // A GLSL ES 3.00 fragment shader writes the variable it declared as
+        // `out`; it is stored under `gl_FragColor`, the name every later stage
+        // and the rasterizer already read.
+        let is_output = stage == Stage::Fragment && output == Some(dest.as_str());
+        let dest = if is_output {
+            "gl_FragColor".to_string()
+        } else {
+            dest
+        };
         let writes_varying = varyings.iter().any(|name| *name == dest);
         match dest.as_str() {
             "gl_Position" if stage == Stage::Vertex => {}
-            "gl_FragColor" if stage == Stage::Fragment => {}
+            "gl_FragColor" if stage == Stage::Fragment => {
+                if output.is_some() && !is_output {
+                    return Err(
+                        "a GLSL ES 3.00 fragment shader writes its `out` variable, not gl_FragColor"
+                            .to_string(),
+                    );
+                }
+            }
             _ if writes_varying && stage == Stage::Vertex => {}
             _ if writes_varying => {
                 return Err(format!(
@@ -523,9 +608,9 @@ pub(crate) fn eval(
 /// A built-in call: the constructors, `texture2D`, and the functions a page's
 /// shader uses most. An unknown name is reported, not ignored.
 fn call(name: &str, args: &[Expr], lookup: Lookup, sample: Sample) -> Result<Vec<f32>, String> {
-    if name == "texture2D" {
+    if name == "texture2D" || name == "texture" {
         let [sampler, uv] = args else {
-            return Err("`texture2D` takes a sampler and a coordinate".to_string());
+            return Err(format!("`{name}` takes a sampler and a coordinate"));
         };
         let Expr::Var(sampler) = sampler else {
             return Err("`texture2D` needs a sampler uniform as its first argument".to_string());

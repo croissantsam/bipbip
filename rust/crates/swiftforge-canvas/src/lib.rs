@@ -44,7 +44,7 @@ pub use shading::{DrawState, ShadedVertex};
 pub use pattern::create as create_pattern;
 pub use pattern::is_pattern;
 pub use pattern::repetition as pattern_repetition;
-pub use webgl::context_webgl;
+pub use webgl::{context_webgl, context_webgl2};
 
 /// A shared, mutable DOM document.
 pub type SharedDom = Rc<RefCell<Document>>;
@@ -80,6 +80,18 @@ pub struct CanvasSurface {
     /// never reads it; a WebGL draw tests and writes it, and a draw that does
     /// not enable `DEPTH_TEST` leaves it alone.
     pub(crate) depth: Vec<f32>,
+    /// WebGL's stencil buffer, one 8-bit value per pixel. A page masks parts of
+    /// the buffer with `stencilFunc`/`stencilOp`; a draw that does not enable
+    /// `STENCIL_TEST` leaves it alone.
+    pub(crate) stencil: Vec<u8>,
+    /// The coverage one draw call accumulates, 0..255 per pixel, and the
+    /// premultiplied colour the covered fragments contributed, scaled by 255.
+    /// Two triangles that share an edge cover their own samples, so the pixel
+    /// they meet on composites once instead of blending twice.
+    pub(crate) cover: Vec<u8>,
+    pub(crate) cover_rgb: Vec<u16>,
+    /// The pixels the current draw touched, so compositing visits only those.
+    pub(crate) covered: Vec<u32>,
     /// Bumped by every drawing call. The page keys its display-list diff on it,
     /// so two frames of an unchanged canvas compare equal without reading the
     /// pixels.
@@ -95,7 +107,16 @@ impl CanvasSurface {
             Pixmap::new(1, 1).expect("a 1x1 pixmap allocates")
         });
         let depth = vec![1.0; (w as usize) * (h as usize)];
-        CanvasSurface { pixmap, depth, version: 1 }
+        let stencil = vec![0u8; (w as usize) * (h as usize)];
+        CanvasSurface {
+            pixmap,
+            depth,
+            stencil,
+            cover: Vec::new(),
+            cover_rgb: Vec::new(),
+            covered: Vec::new(),
+            version: 1,
+        }
     }
 
     pub fn width(&self) -> u32 {
@@ -120,6 +141,88 @@ impl CanvasSurface {
 
     pub fn height(&self) -> u32 {
         self.pixmap.height()
+    }
+
+    /// Forget the coverage the previous draw accumulated. The buffers are
+    /// allocated on the first draw that antialiases, so a context that turns it
+    /// off never pays for them.
+    pub(crate) fn begin_draw(&mut self) {
+        let pixels = (self.pixmap.width() * self.pixmap.height()) as usize;
+        if self.cover.len() != pixels {
+            self.cover = vec![0; pixels];
+            self.cover_rgb = vec![0; pixels * 4];
+            self.covered = Vec::new();
+            return;
+        }
+        for index in self.covered.drain(..) {
+            let i = index as usize;
+            self.cover[i] = 0;
+            for channel in 0..4 {
+                self.cover_rgb[i * 4 + channel] = 0;
+            }
+        }
+    }
+
+    /// Add one fragment's colour and coverage to the pixel it covers. A pixel
+    /// this draw already covers whole takes the fragment's own colour, which is
+    /// how a later sample write wins over an earlier one; otherwise the
+    /// fragment takes only the room that is left, so two triangles that meet on
+    /// a pixel add up to one whole pixel instead of more.
+    pub(crate) fn accumulate(&mut self, index: usize, src: [u8; 4], coverage: f32, mask: [bool; 4]) {
+        if self.cover.len() <= index {
+            return;
+        }
+        let coverage = coverage.clamp(0.0, 1.0);
+        let already = f32::from(self.cover[index]) / 255.0;
+        let room = 1.0 - already;
+        let (start, add) = if room <= 0.001 {
+            (0.0, coverage)
+        } else {
+            (already, coverage.min(room))
+        };
+        if self.cover[index] == 0 {
+            self.covered.push(index as u32);
+        }
+        self.cover[index] = (((start + add) * 255.0).round() as u32).min(255) as u8;
+        for channel in 0..4 {
+            if !mask[channel] {
+                continue;
+            }
+            let slot = &mut self.cover_rgb[index * 4 + channel];
+            let from = if start == 0.0 { 0.0 } else { f32::from(*slot) };
+            let value = from + f32::from(src[channel]) * add * 255.0;
+            *slot = value.round().clamp(0.0, f32::from(u16::MAX)) as u16;
+        }
+    }
+
+    /// Composite the coverage the draw accumulated over the buffer: each pixel
+    /// becomes its covered colour plus the part of the buffer the draw did not
+    /// cover, which is what a resolved sample buffer holds.
+    pub(crate) fn end_draw(&mut self) {
+        if self.covered.is_empty() {
+            return;
+        }
+        let mut painted = false;
+        for index in std::mem::take(&mut self.covered) {
+            let i = index as usize;
+            let coverage = f32::from(self.cover[i]) / 255.0;
+            self.cover[i] = 0;
+            let base = i * 4;
+            for channel in 0..4 {
+                let source = f32::from(self.cover_rgb[base + channel]) / 255.0;
+                self.cover_rgb[base + channel] = 0;
+                if coverage <= 0.0 {
+                    continue;
+                }
+                let target = self.pixmap.data()[base + channel];
+                let value = source + f32::from(target) * (1.0 - coverage);
+                self.pixmap.data_mut()[base + channel] = value.round().clamp(0.0, 255.0) as u8;
+                painted = true;
+            }
+        }
+        if painted {
+            self.version += 1;
+        }
     }
 
     /// `(width, height, version, straight RGBA)`. The display list paints

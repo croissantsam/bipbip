@@ -155,15 +155,27 @@ pub(super) fn canvas(c: Call<'_>, method: &str) -> swiftforge_js::Result<Value> 
                 return Ok(Value::Null);
             }
             let kind = args.first().map(|v| v.to_string()).unwrap_or_default();
-            if kind != "2d" && kind != "webgl" && kind != "experimental-webgl" {
-                return Ok(Value::Null);
-            }
+            // 0 is the 2D context, 1 WebGL 1, 2 WebGL 2. A canvas answers one
+            // kind of WebGL context only, as a browser does; the kind it
+            // answered is stamped on the object as `__glkind`.
+            let gl_kind: u8 = match kind.as_str() {
+                "2d" => 0,
+                "webgl" | "experimental-webgl" => 1,
+                "webgl2" => 2,
+                _ => return Ok(Value::Null),
+            };
             let canvas = wrap_node_keyed(&dom, doc_key, node);
-            let slot = if kind == "2d" { "__ctx2d" } else { "__ctxwebgl" };
+            let slot = if gl_kind == 0 { "__ctx2d" } else { "__ctxwebgl" };
             // One context per element: a second `getContext("2d")` answers
             // the same object, as a browser does.
             if let Some(existing) = canvas.as_object().borrow().get(slot) {
-                return Ok(existing.clone());
+                let same = gl_kind == 0
+                    || existing
+                        .as_object()
+                        .borrow()
+                        .get("__glkind")
+                        .is_some_and(|v| v.to_number() as u8 == gl_kind);
+                return Ok(if same { existing.clone() } else { Value::Null });
             }
             let attr = |name: &str| {
                 d.node(node)
@@ -175,20 +187,32 @@ pub(super) fn canvas(c: Call<'_>, method: &str) -> swiftforge_js::Result<Value> 
             let w = attr("width").unwrap_or(300.0) as u32;
             let h = attr("height").unwrap_or(150.0) as u32;
             let surface = canvases.borrow_mut().surface(doc_key, node, w, h);
-            let ctx = if kind == "2d" {
-                swiftforge_canvas::context_2d(
+            // The second argument is the attribute map: `antialias` turns the
+            // edge coverage on or off, and it is on by default with no
+            // argument at all.
+            let options = args.get(1).cloned().unwrap_or(Value::Undefined);
+            let nodes = std::rc::Rc::new(crate::dom::CanvasNodes::new(docs.clone()));
+            let ctx = match gl_kind {
+                0 => swiftforge_canvas::context_2d(
                     canvas.clone(),
                     surface,
                     canvases.clone(),
-                    std::rc::Rc::new(crate::dom::CanvasNodes::new(docs.clone())),
-                )
-            } else {
-                swiftforge_canvas::context_webgl(
+                    nodes,
+                ),
+                2 => swiftforge_canvas::context_webgl2(
                     canvas.clone(),
                     surface,
                     canvases.clone(),
-                    std::rc::Rc::new(crate::dom::CanvasNodes::new(docs.clone())),
-                )
+                    nodes,
+                    &options,
+                ),
+                _ => swiftforge_canvas::context_webgl(
+                    canvas.clone(),
+                    surface,
+                    canvases.clone(),
+                    nodes,
+                    &options,
+                ),
             };
             canvas.as_object().borrow_mut().set(slot, ctx.clone());
             Ok(ctx)

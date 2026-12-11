@@ -17,12 +17,18 @@ mod context_state;
 mod drawing;
 mod objects;
 mod textures;
+mod webgl2;
 
-/// Install every WebGL method on `o`, family by family, in order.
+/// Install every WebGL method on `o`, family by family, in order. The WebGL 2
+/// family is added last, and only to a WebGL 2 context: a WebGL 1 context that
+/// answered `createVertexArray` would promise what its dialect cannot use.
 pub(super) fn install(o: &mut Object, state: Rc<RefCell<GlState>>) {
     context_state::install(o, state.clone());
     objects::install(o, state.clone());
     attributes::install(o, state.clone());
     textures::install(o, state.clone());
-    drawing::install(o, state);
+    drawing::install(o, state.clone());
+    if state.borrow().webgl2 {
+        webgl2::install(o, state);
+    }
 }

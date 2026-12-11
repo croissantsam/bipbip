@@ -1,5 +1,5 @@
 //! The state one WebGL context holds: its drawing buffer, the GL state a page
-//! sets, and the objects it creates (shaders, programs, buffers).
+//! sets, and the objects it creates (shaders, programs, buffers, textures).
 //!
 //! The state lives in Rust, not in JS properties, so `getParameter` answers the
 //! value a page set and `drawArrays` reads the same buffer `bufferData` filled.
@@ -17,6 +17,7 @@ pub(crate) const COLOR_BUFFER_BIT: u32 = 0x0000_4000;
 pub(crate) const DEPTH_BUFFER_BIT: u32 = 0x0000_0100;
 pub(crate) const STENCIL_BUFFER_BIT: u32 = 0x0000_0400;
 pub(crate) const DEPTH_TEST: u32 = 0x0B71;
+pub(crate) const STENCIL_TEST: u32 = 0x0B90;
 pub(crate) const BLEND: u32 = 0x0BE2;
 pub(crate) const VERSION: u32 = 0x1F02;
 pub(crate) const VENDOR: u32 = 0x1F00;
@@ -60,13 +61,37 @@ pub(crate) const TEXTURE_WRAP_S: u32 = 0x2802;
 pub(crate) const TEXTURE_WRAP_T: u32 = 0x2803;
 pub(crate) const NEAREST: u32 = 0x2600;
 pub(crate) const LINEAR: u32 = 0x2601;
+pub(crate) const NEAREST_MIPMAP_NEAREST: u32 = 0x2700;
+pub(crate) const LINEAR_MIPMAP_NEAREST: u32 = 0x2701;
+pub(crate) const NEAREST_MIPMAP_LINEAR: u32 = 0x2702;
+pub(crate) const LINEAR_MIPMAP_LINEAR: u32 = 0x2703;
 pub(crate) const REPEAT: u32 = 0x2901;
 pub(crate) const CLAMP_TO_EDGE: u32 = 0x812F;
 pub(crate) const DEPTH_FUNC: u32 = 0x0B74;
 pub(crate) const DEPTH_WRITEMASK: u32 = 0x0B72;
 pub(crate) const DEPTH_CLEAR_VALUE: u32 = 0x0B73;
+pub(crate) const MAX_VERTEX_ATTRIBS: u32 = 0x8869;
+pub(crate) const VERTEX_ARRAY_BINDING: u32 = 0x85B5;
 pub(crate) const MAX_TEXTURE_IMAGE_UNITS: u32 = 0x8872;
 pub(crate) const MAX_COMBINED_TEXTURE_IMAGE_UNITS: u32 = 0x8B4D;
+// The stencil test: the state and the operations the specification fixes.
+pub(crate) const STENCIL_CLEAR_VALUE: u32 = 0x0B91;
+pub(crate) const STENCIL_FUNC: u32 = 0x0B92;
+pub(crate) const STENCIL_VALUE_MASK: u32 = 0x0B93;
+pub(crate) const STENCIL_FAIL: u32 = 0x0B94;
+pub(crate) const STENCIL_PASS_DEPTH_FAIL: u32 = 0x0B95;
+pub(crate) const STENCIL_PASS_DEPTH_PASS: u32 = 0x0B96;
+pub(crate) const STENCIL_REF: u32 = 0x0B97;
+pub(crate) const STENCIL_WRITEMASK: u32 = 0x0B98;
+pub(crate) const STENCIL_BITS: u32 = 0x0D57;
+pub(crate) const KEEP: u32 = 0x1E00;
+pub(crate) const ZERO: u32 = 0;
+pub(crate) const REPLACE: u32 = 0x1E01;
+pub(crate) const INCR: u32 = 0x1E02;
+pub(crate) const DECR: u32 = 0x1E03;
+pub(crate) const INVERT: u32 = 0x150A;
+pub(crate) const INCR_WRAP: u32 = 0x8507;
+pub(crate) const DECR_WRAP: u32 = 0x8508;
 pub(crate) const NO_ERROR: u32 = 0;
 pub(crate) const INVALID_ENUM: u32 = 0x0500;
 pub(crate) const INVALID_VALUE: u32 = 0x0501;
@@ -75,6 +100,9 @@ pub(crate) const INVALID_OPERATION: u32 = 0x0502;
 /// The texture units this context carries. A page binds one texture per unit,
 /// and a sampler uniform names the unit it reads.
 pub(crate) const TEXTURE_UNITS: usize = 8;
+
+/// The mip levels a texture may hold, level 0 included.
+pub(crate) const MAX_MIP_LEVELS: usize = 14;
 
 /// One `createBuffer` result: the data `bufferData` stored.
 pub(crate) struct Buffer {
@@ -92,21 +120,36 @@ pub(crate) struct Attr {
     pub buffer: Option<u32>,
     pub stride: i32,
     pub offset: i32,
+    /// How many instances share one element, from `vertexAttribDivisor`. Zero
+    /// reads one element per vertex, which is what WebGL 1 always does.
+    pub divisor: i32,
 }
 
-/// One `createTexture` result: the pixels `texImage2D` stored and the sampling
-/// state `texParameteri` set.
+/// The attribute slots every context starts with, bound or not.
+pub(crate) fn default_attrs() -> Vec<Attr> {
+    vec![Attr::default(); 16]
+}
+
+/// One mip level above the base: its size and its straight RGBA pixels.
+pub(crate) type Mip = Option<(u32, u32, Vec<u8>)>;
+
+/// One `createTexture` result: the pixels `texImage2D` stored at each level and
+/// the sampling state `texParameteri` set.
+#[derive(Clone)]
 pub(crate) struct Texture {
     pub width: u32,
     pub height: u32,
-    /// Straight RGBA, `width * height * 4` bytes.
+    /// Level 0: straight RGBA, `width * height * 4` bytes.
     pub pixels: Vec<u8>,
+    /// Levels 1 and up, in order. `generateMipmap` fills the whole chain;
+    /// `texImage2D` at a level above zero fills one of them.
+    pub mips: Vec<Mip>,
     pub min_filter: u32,
     pub mag_filter: u32,
     pub wrap_s: u32,
     pub wrap_t: u32,
-    /// Whether `texImage2D` ever filled it. An unfilled texture samples black,
-    /// which is what GL leaves an incomplete texture as.
+    /// Whether `texImage2D` ever filled level 0. An unfilled texture samples
+    /// black, which is what GL leaves an incomplete texture as.
     pub defined: bool,
 }
 
@@ -116,6 +159,7 @@ impl Texture {
             width: 0,
             height: 0,
             pixels: Vec::new(),
+            mips: Vec::new(),
             min_filter: NEAREST,
             mag_filter: LINEAR,
             wrap_s: REPEAT,
@@ -124,10 +168,99 @@ impl Texture {
         }
     }
 
-    /// The straight RGBA colour at `(u, v)`, with the wrap and filter the page
-    /// set. Sampling is in GL's texture space: `v` counts from the bottom.
-    pub(crate) fn sample(&self, u: f32, v: f32) -> [f32; 4] {
-        if !self.defined || self.pixels.is_empty() || self.width == 0 || self.height == 0 {
+    /// The size of `level`: each one halves, and never goes below one texel.
+    pub(crate) fn dims(&self, level: usize) -> (u32, u32) {
+        let mut w = self.width;
+        let mut h = self.height;
+        for _ in 0..level {
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+        (w, h)
+    }
+
+    /// The pixels of `level`, or `None` when the page never supplied it.
+    pub(crate) fn level_pixels(&self, level: usize) -> Option<&[u8]> {
+        if level == 0 {
+            return self.defined.then_some(self.pixels.as_slice());
+        }
+        self.mips
+            .get(level - 1)
+            .and_then(|mip| mip.as_ref())
+            .map(|(_, _, px)| px.as_slice())
+    }
+
+    /// Store the pixels `texImage2D` gave for `level`.
+    pub(crate) fn store(&mut self, level: usize, width: u32, height: u32, pixels: Vec<u8>) {
+        if level == 0 {
+            self.width = width;
+            self.height = height;
+            self.pixels = pixels;
+            self.defined = true;
+            self.mips.clear();
+            return;
+        }
+        while self.mips.len() < level {
+            self.mips.push(None);
+        }
+        self.mips[level - 1] = Some((width, height, pixels));
+    }
+
+    /// Build levels 1 and up from level 0 by averaging each 2×2 block, which is
+    /// what `generateMipmap` does. A non-power-of-two texture has no chain in
+    /// WebGL 1, so it is refused and the page sees why.
+    pub(crate) fn generate_mips(&mut self) -> bool {
+        if !self.defined || self.width == 0 || self.height == 0 {
+            return false;
+        }
+        if !(self.width.is_power_of_two() && self.height.is_power_of_two()) {
+            return false;
+        }
+        let mut mips: Vec<Mip> = Vec::new();
+        let (mut w, mut h) = (self.width, self.height);
+        let mut src = self.pixels.clone();
+        while w > 1 || h > 1 {
+            let nw = (w / 2).max(1);
+            let nh = (h / 2).max(1);
+            let mut out = vec![0u8; (nw * nh * 4) as usize];
+            for y in 0..nh {
+                for x in 0..nw {
+                    let mut acc = [0u32; 4];
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let sx = (x * 2 + dx).min(w - 1);
+                            let sy = (y * 2 + dy).min(h - 1);
+                            let i = ((sy * w + sx) * 4) as usize;
+                            for (k, slot) in acc.iter_mut().enumerate() {
+                                *slot += u32::from(src[i + k]);
+                            }
+                        }
+                    }
+                    let o = ((y * nw + x) * 4) as usize;
+                    for (k, slot) in acc.iter().enumerate() {
+                        out[o + k] = (slot / 4) as u8;
+                    }
+                }
+            }
+            mips.push(Some((nw, nh, out.clone())));
+            w = nw;
+            h = nh;
+            src = out;
+        }
+        self.mips = mips;
+        true
+    }
+
+    /// The straight RGBA colour at `(u, v)` with the base filter, reading
+    /// `level`. Sampling is in GL's texture space: `v` counts from the bottom.
+    fn sample_level(&self, u: f32, v: f32, level: usize, filter: u32) -> [f32; 4] {
+        let Some(pixels) = self.level_pixels(level) else {
+            // A level the page never supplied leaves the texture incomplete,
+            // which GL samples as black rather than as its base level.
+            return [0.0, 0.0, 0.0, 1.0];
+        };
+        let (width, height) = self.dims(level);
+        if width == 0 || height == 0 || pixels.is_empty() {
             return [0.0, 0.0, 0.0, 1.0];
         }
         let wrap = |value: f32, wrap: u32| -> f32 {
@@ -139,22 +272,25 @@ impl Texture {
         };
         let u = wrap(u, self.wrap_s);
         let v = wrap(v, self.wrap_t);
-        let (w, h) = (self.width as f32, self.height as f32);
+        let (w, h) = (width as f32, height as f32);
         let px = |x: i64, y: i64| -> [f32; 4] {
-            let x = x.rem_euclid(self.width as i64) as usize;
-            let y = y.rem_euclid(self.height as i64) as usize;
-            let i = (y * self.width as usize + x) * 4;
+            let x = x.rem_euclid(i64::from(width)) as usize;
+            let y = y.rem_euclid(i64::from(height)) as usize;
+            let i = (y * width as usize + x) * 4;
             [
-                f32::from(self.pixels[i]) / 255.0,
-                f32::from(self.pixels[i + 1]) / 255.0,
-                f32::from(self.pixels[i + 2]) / 255.0,
-                f32::from(self.pixels[i + 3]) / 255.0,
+                f32::from(pixels[i]) / 255.0,
+                f32::from(pixels[i + 1]) / 255.0,
+                f32::from(pixels[i + 2]) / 255.0,
+                f32::from(pixels[i + 3]) / 255.0,
             ]
         };
-        if self.mag_filter == NEAREST {
+        if filter == NEAREST {
             let x = (u * w).floor() as i64;
             let y = (v * h).floor() as i64;
-            return px(x.min(self.width as i64 - 1), y.min(self.height as i64 - 1));
+            return px(
+                x.min(i64::from(width) - 1),
+                y.min(i64::from(height) - 1),
+            );
         }
         // Linear: the four texels around the sample point, weighted.
         let x = u * w - 0.5;
@@ -172,6 +308,48 @@ impl Texture {
             out[k] = top * (1.0 - fy) + bottom * fy;
         }
         out
+    }
+
+    /// The colour `texture2D` reads, at mip level `lod`. `lod` is the base-2
+    /// logarithm of one pixel's footprint in texels: zero or less magnifies and
+    /// reads level 0 with the magnification filter, above zero minifies and
+    /// follows the minification filter, including the four mipmap modes.
+    pub(crate) fn sample_lod(&self, u: f32, v: f32, lod: f32) -> [f32; 4] {
+        if !self.defined || self.width == 0 || self.height == 0 {
+            return [0.0, 0.0, 0.0, 1.0];
+        }
+        let linear_within = matches!(
+            self.min_filter,
+            LINEAR | LINEAR_MIPMAP_NEAREST | LINEAR_MIPMAP_LINEAR
+        );
+        let within = if linear_within { LINEAR } else { NEAREST };
+        if lod <= 0.0 {
+            return self.sample_level(u, v, 0, self.mag_filter);
+        }
+        let lod = lod.min((MAX_MIP_LEVELS - 1) as f32);
+        match self.min_filter {
+            NEAREST | LINEAR => self.sample_level(u, v, 0, self.min_filter),
+            NEAREST_MIPMAP_NEAREST | LINEAR_MIPMAP_NEAREST => {
+                self.sample_level(u, v, lod.round() as usize, within)
+            }
+            NEAREST_MIPMAP_LINEAR | LINEAR_MIPMAP_LINEAR => {
+                let base = lod.floor();
+                let t = lod - base;
+                let near = self.sample_level(u, v, base as usize, within);
+                if t <= 0.0 {
+                    return near;
+                }
+                let far = self.sample_level(u, v, base as usize + 1, within);
+                let mut out = [0.0; 4];
+                for k in 0..4 {
+                    out[k] = near[k] * (1.0 - t) + far[k] * t;
+                }
+                out
+            }
+            // An unknown filter sampled the base level before it was refused;
+            // keeping that here means a page cannot get black by accident.
+            _ => self.sample_level(u, v, 0, NEAREST),
+        }
     }
 }
 
@@ -192,6 +370,33 @@ pub(crate) struct Program {
     pub linked: bool,
 }
 
+/// The stencil state a page sets through `stencilFunc`, `stencilOp` and
+/// `stencilMask`.
+#[derive(Clone, Copy)]
+pub(crate) struct StencilState {
+    pub func: u32,
+    pub reference: i32,
+    pub read_mask: u32,
+    pub write_mask: u32,
+    pub fail: u32,
+    pub depth_fail: u32,
+    pub depth_pass: u32,
+}
+
+impl Default for StencilState {
+    fn default() -> Self {
+        StencilState {
+            func: crate::shading::ALWAYS,
+            reference: 0,
+            read_mask: u32::MAX,
+            write_mask: u32::MAX,
+            fail: KEEP,
+            depth_fail: KEEP,
+            depth_pass: KEEP,
+        }
+    }
+}
+
 /// The whole context state of one `<canvas>` element.
 pub(crate) struct GlState {
     pub surface: Rc<RefCell<CanvasSurface>>,
@@ -199,13 +404,26 @@ pub(crate) struct GlState {
     /// canvas, an `<img>` the host decoded, or an `ImageData`.
     pub canvases: SharedCanvases,
     pub nodes: Rc<dyn NodeAccess>,
+    /// Whether this context is a WebGL 2 one: it answers GLSL ES 3.00, vertex
+    /// array objects and the instanced draws.
+    pub webgl2: bool,
+    /// The vertex array objects a WebGL 2 page created, and the one bound. A
+    /// bound object holds the attribute state; unbound, it lives in `attrs`.
+    pub vertex_arrays: HashMap<u32, Vec<Attr>>,
+    pub bound_vao: Option<u32>,
     pub clear_colour: [f32; 4],
     pub clear_depth: f32,
+    pub clear_stencil: i32,
     pub viewport: [i32; 4],
     pub blend: bool,
     pub depth_test: bool,
     pub depth_write: bool,
     pub depth_func: u32,
+    pub stencil_test: bool,
+    pub stencil: StencilState,
+    /// Whether a drawn triangle antialiases its edge. `getContext` sets it from
+    /// the page's `antialias` option; it is on unless the page turns it off.
+    pub antialias: bool,
     pub color_mask: [bool; 4],
     /// The first error since the last `getError`, as the spec's sticky flag.
     pub error: u32,
@@ -232,6 +450,8 @@ impl GlState {
         surface: Rc<RefCell<CanvasSurface>>,
         canvases: SharedCanvases,
         nodes: Rc<dyn NodeAccess>,
+        antialias: bool,
+        webgl2: bool,
     ) -> GlState {
         let (w, h) = {
             let s = surface.borrow();
@@ -241,13 +461,20 @@ impl GlState {
             surface,
             canvases,
             nodes,
+            webgl2,
+            vertex_arrays: HashMap::new(),
+            bound_vao: None,
             clear_colour: [0.0, 0.0, 0.0, 0.0],
             clear_depth: 1.0,
+            clear_stencil: 0,
             viewport: [0, 0, w, h],
             blend: false,
             depth_test: false,
             depth_write: true,
             depth_func: crate::shading::LESS,
+            stencil_test: false,
+            stencil: StencilState::default(),
+            antialias,
             color_mask: [true; 4],
             error: NO_ERROR,
             next_id: 1,
@@ -257,7 +484,7 @@ impl GlState {
             textures: HashMap::new(),
             bound_textures: [None; TEXTURE_UNITS],
             active_unit: 0,
-            attrs: vec![Attr::default(); 16],
+            attrs: default_attrs(),
             current_program: None,
             array_buffer: None,
             element_buffer: None,
@@ -281,5 +508,27 @@ impl GlState {
         let id = self.next_id;
         self.next_id += 1;
         id
+    }
+
+    /// The attribute state a draw reads: the bound vertex array object's, or
+    /// the context's own when none is bound.
+    pub(crate) fn attr_read(&self) -> &[Attr] {
+        match self.bound_vao {
+            Some(id) => self
+                .vertex_arrays
+                .get(&id)
+                .map(|attrs| attrs.as_slice())
+                .unwrap_or(&[]),
+            None => &self.attrs,
+        }
+    }
+
+    /// The attribute state a `vertexAttribPointer`, `enableVertexAttribArray`
+    /// or `vertexAttribDivisor` writes: the bound object's, or the context's.
+    pub(crate) fn attr_store(&mut self) -> &mut Vec<Attr> {
+        match self.bound_vao {
+            Some(id) => self.vertex_arrays.entry(id).or_insert_with(default_attrs),
+            None => &mut self.attrs,
+        }
     }
 }

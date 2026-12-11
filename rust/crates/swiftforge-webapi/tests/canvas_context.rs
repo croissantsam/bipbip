@@ -47,7 +47,9 @@ if (c.getContext('webgl') !== gl) { throw new Error('a second getContext built a
 if (gl.drawingBufferWidth !== 6 || gl.drawingBufferHeight !== 4) {
   throw new Error('drawing buffer is ' + gl.drawingBufferWidth + 'x' + gl.drawingBufferHeight);
 }
-if (c.getContext('webgl2') !== null) { throw new Error('webgl2 answered a context'); }
+// A canvas answers one kind of WebGL context: this one already has WebGL 1,
+// and WebGL 2 has its own tests in `webgl2.rs`.
+if (c.getContext('webgl2') !== null) { throw new Error('a canvas that has webgl also answered webgl2'); }
 if (document.getElementById('d').getContext('2d') !== null) {
   throw new Error('a div answered a 2d context');
 }

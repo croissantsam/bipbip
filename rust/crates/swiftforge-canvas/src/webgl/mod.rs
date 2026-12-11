@@ -6,12 +6,16 @@
 //! reaches the page through the same path a 2D canvas does.
 //!
 //! What the subset carries: attributes and uniforms, varyings interpolated
-//! across the triangle, RGBA textures with nearest and linear filtering and
-//! repeat or clamp wrapping, a depth buffer with the eight comparisons, and
-//! `drawArrays`/`drawElements`. What it does not carry is stated here rather
-//! than faked: mipmaps, stencil, multi-sample anti-aliasing, every
-//! `getExtension`, and WebGL 2. A call outside it sets an error or is absent,
-//! and a shader outside the subset fails `compileShader` with an info log.
+//! across the triangle, RGBA textures with nearest and linear filtering, repeat
+//! or clamp wrapping, the four mipmap modes with `generateMipmap`, a depth
+//! buffer with the eight comparisons, a stencil buffer with the eight
+//! comparisons and the eight operations, coverage anti-aliasing, and
+//! `drawArrays`/`drawElements`. A **WebGL 2** context adds GLSL ES 3.00
+//! (`#version 300 es`, `in`/`out`, `texture()`), vertex array objects, the
+//! instanced draws and `vertexAttribDivisor`, on the same rasterizer. What
+//! neither carries is stated here rather than faked: every `getExtension`, and
+//! WebGPU. A call outside it sets an error or is absent, and a shader outside
+//! the subset fails `compileShader` with an info log.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -73,21 +77,69 @@ fn location(v: &Value) -> Option<(u32, String)> {
     Some((program, name))
 }
 
-/// The WebGL context for one `<canvas>` element. One per element, like the 2D
+/// What `getContext` second argument asks for. Only `antialias` changes a
+/// pixel: the drawing buffer always has colour, depth and stencil, so a page
+/// that asks for them gets what it asked for, and one that does not still gets
+/// the buffer (a superset, never a lie about what a draw can use).
+fn wants_antialias(options: &Value) -> bool {
+    let Value::Object(o) = options else {
+        return true;
+    };
+    !matches!(o.borrow().get("antialias"), Some(Value::Bool(false)))
+}
+
+/// The WebGL 1 context for one `<canvas>` element. One per element, like the 2D
 /// context: a second `getContext("webgl")` answers the same object.
 pub fn context_webgl(
     canvas: Value,
     surface: Rc<RefCell<CanvasSurface>>,
     canvases: SharedCanvases,
     nodes: Rc<dyn NodeAccess>,
+    options: &Value,
 ) -> Value {
-    let obj = Rc::new(RefCell::new(Object::new("WebGLRenderingContext")));
+    build_context(1, canvas, surface, canvases, nodes, options)
+}
+
+/// The WebGL 2 context for one `<canvas>` element: the same drawing buffer and
+/// rasterizer with the 2.0 dialect and family added. A canvas answers one kind
+/// only, which the caller enforces.
+pub fn context_webgl2(
+    canvas: Value,
+    surface: Rc<RefCell<CanvasSurface>>,
+    canvases: SharedCanvases,
+    nodes: Rc<dyn NodeAccess>,
+    options: &Value,
+) -> Value {
+    build_context(2, canvas, surface, canvases, nodes, options)
+}
+
+/// `kind` is 1 for WebGL 1 and 2 for WebGL 2; the context reports it through
+/// `__glkind`, which is what lets a second `getContext` refuse the other kind.
+fn build_context(
+    kind: u8,
+    canvas: Value,
+    surface: Rc<RefCell<CanvasSurface>>,
+    canvases: SharedCanvases,
+    nodes: Rc<dyn NodeAccess>,
+    options: &Value,
+) -> Value {
+    let webgl2 = kind >= 2;
+    let class = if webgl2 {
+        "WebGL2RenderingContext"
+    } else {
+        "WebGLRenderingContext"
+    };
+    let obj = Rc::new(RefCell::new(Object::new(class)));
     let value = Value::Object(obj.clone());
-    let state = Rc::new(RefCell::new(GlState::new(surface, canvases, nodes)));
+    let antialias = wants_antialias(options);
+    let state = Rc::new(RefCell::new(GlState::new(
+        surface, canvases, nodes, antialias, webgl2,
+    )));
 
     {
         let mut o = obj.borrow_mut();
         o.set("canvas", canvas);
+        o.set("__glkind", Value::Number(f64::from(kind)));
         let (w, h) = {
             let surface = state.borrow().surface.clone();
             let s = surface.borrow();
@@ -98,10 +150,23 @@ pub fn context_webgl(
         for (name, id) in CONSTANTS {
             o.set(name, Value::Number(f64::from(*id)));
         }
+        // The 2.0 names are added only to a 2.0 context, so a WebGL 1 context
+        // cannot promise a constant it does not honour.
+        if webgl2 {
+            for (name, id) in WEBGL2_CONSTANTS {
+                o.set(name, Value::Number(f64::from(*id)));
+            }
+        }
         install(&mut o, state.clone());
     }
     value
 }
+
+/// The constants only a WebGL 2 context carries.
+const WEBGL2_CONSTANTS: &[(&str, u32)] = &[
+    ("MAX_VERTEX_ATTRIBS", MAX_VERTEX_ATTRIBS),
+    ("VERTEX_ARRAY_BINDING", VERTEX_ARRAY_BINDING),
+];
 
 /// The constants a page reads off the context. The values are the ones the
 /// WebGL specification fixes.
@@ -117,6 +182,7 @@ const CONSTANTS: &[(&str, u32)] = &[
     ("SHADING_LANGUAGE_VERSION", SHADING_LANGUAGE_VERSION),
     ("MAX_TEXTURE_SIZE", MAX_TEXTURE_SIZE),
     ("MAX_VIEWPORT_DIMS", MAX_VIEWPORT_DIMS),
+
     ("COLOR_CLEAR_VALUE", COLOR_CLEAR_VALUE),
     ("COLOR_WRITEMASK", COLOR_WRITEMASK),
     ("VIEWPORT", VIEWPORT),
@@ -136,8 +202,29 @@ const CONSTANTS: &[(&str, u32)] = &[
     ("TEXTURE_WRAP_T", TEXTURE_WRAP_T),
     ("NEAREST", NEAREST),
     ("LINEAR", LINEAR),
+    ("NEAREST_MIPMAP_NEAREST", NEAREST_MIPMAP_NEAREST),
+    ("LINEAR_MIPMAP_NEAREST", LINEAR_MIPMAP_NEAREST),
+    ("NEAREST_MIPMAP_LINEAR", NEAREST_MIPMAP_LINEAR),
+    ("LINEAR_MIPMAP_LINEAR", LINEAR_MIPMAP_LINEAR),
     ("REPEAT", REPEAT),
     ("CLAMP_TO_EDGE", CLAMP_TO_EDGE),
+    ("STENCIL_TEST", STENCIL_TEST),
+    ("STENCIL_CLEAR_VALUE", STENCIL_CLEAR_VALUE),
+    ("STENCIL_FUNC", STENCIL_FUNC),
+    ("STENCIL_VALUE_MASK", STENCIL_VALUE_MASK),
+    ("STENCIL_FAIL", STENCIL_FAIL),
+    ("STENCIL_PASS_DEPTH_FAIL", STENCIL_PASS_DEPTH_FAIL),
+    ("STENCIL_PASS_DEPTH_PASS", STENCIL_PASS_DEPTH_PASS),
+    ("STENCIL_REF", STENCIL_REF),
+    ("STENCIL_WRITEMASK", STENCIL_WRITEMASK),
+    ("KEEP", KEEP),
+    ("ZERO", ZERO),
+    ("REPLACE", REPLACE),
+    ("INCR", INCR),
+    ("DECR", DECR),
+    ("INVERT", INVERT),
+    ("INCR_WRAP", INCR_WRAP),
+    ("DECR_WRAP", DECR_WRAP),
     ("DEPTH_FUNC", DEPTH_FUNC),
     ("DEPTH_WRITEMASK", DEPTH_WRITEMASK),
     ("DEPTH_CLEAR_VALUE", DEPTH_CLEAR_VALUE),

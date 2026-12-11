@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::shader::{as_vec4, eval, Parsed};
+use super::shader::{as_vec4, eval, Expr, Parsed};
 use super::state::{
     GlState, Texture, INVALID_OPERATION, INVALID_VALUE, TRIANGLES, TRIANGLE_FAN, TRIANGLE_STRIP,
 };
@@ -55,12 +55,13 @@ fn vertex_env(
     program_id: u32,
     vertex: &Parsed,
     index: usize,
+    instance: usize,
 ) -> Result<HashMap<String, Vec<f32>>, u32> {
     let mut env = uniform_env(state, program_id, vertex);
     for (slot, name) in vertex.attributes.iter().enumerate() {
         // A declared attribute with no pointer, or one disabled, is a fault the
         // page must see: GL would supply a zero, this engine reports it.
-        let attr = state.attrs.get(slot).copied().unwrap_or_default();
+        let attr = state.attr_read().get(slot).copied().unwrap_or_default();
         let Some(buffer_id) = attr.buffer else {
             return Err(INVALID_OPERATION);
         };
@@ -76,7 +77,14 @@ fn vertex_env(
         } else {
             size
         };
-        let base = attr.offset.max(0) as usize / 4 + index * stride;
+        // A divisor of `n` makes one element serve `n` instances, which is how
+        // an instanced draw varies a value per instance, not per vertex.
+        let element = if attr.divisor > 0 {
+            instance / attr.divisor as usize
+        } else {
+            index
+        };
+        let base = attr.offset.max(0) as usize / 4 + element * stride;
         if base + size > buffer.data.len() {
             return Err(INVALID_VALUE);
         }
@@ -153,8 +161,16 @@ struct Vertex {
     varyings: Vec<Vec<f32>>,
 }
 
-/// Run the program over `indices` and paint the triangles it makes.
-fn run(state: &mut GlState, mode: u32, indices: &[usize]) -> Result<(), (u32, String)> {
+/// Run the program over `indices` and paint the triangles it makes. A plain
+/// `drawArrays` runs one instance; a WebGL 2 `drawArraysInstanced` runs one per
+/// instance, and an attribute with a divisor then reads one element per group
+/// of instances instead of one per vertex.
+fn run(
+    state: &mut GlState,
+    mode: u32,
+    indices: &[usize],
+    instances: usize,
+) -> Result<(), (u32, String)> {
     let Some(program_id) = state.current_program else {
         return Err((INVALID_OPERATION, "no program is in use".to_string()));
     };
@@ -171,10 +187,70 @@ fn run(state: &mut GlState, mode: u32, indices: &[usize]) -> Result<(), (u32, St
         };
         (vertex, fragment, state.viewport)
     };
+    let draw_state = DrawState {
+        blend: state.blend,
+        color_mask: state.color_mask,
+        depth_test: state.depth_test,
+        depth_write: state.depth_write,
+        depth_func: state.depth_func,
+        stencil_test: state.stencil_test,
+        stencil_func: state.stencil.func,
+        stencil_reference: state.stencil.reference,
+        stencil_read_mask: state.stencil.read_mask,
+        stencil_write_mask: state.stencil.write_mask,
+        stencil_fail: state.stencil.fail,
+        stencil_depth_fail: state.stencil.depth_fail,
+        stencil_depth_pass: state.stencil.depth_pass,
+        antialias: state.antialias,
+    };
 
-    let mut verts: Vec<Vertex> = Vec::with_capacity(indices.len());
-    for index in indices {
-        let env = match vertex_env(state, program_id, &vertex, *index) {
+    // One draw call's coverage is accumulated and composited once, over every
+    // instance, so a pixel two triangles share is not blended twice.
+    if draw_state.antialias {
+        state.surface.borrow_mut().begin_draw();
+    }
+    let mut result = Ok(());
+    for instance in 0..instances.max(1) {
+        let call = DrawCall {
+            program: program_id,
+            vertex: &vertex,
+            fragment: &fragment,
+            viewport,
+            mode,
+            indices,
+            instance,
+            state: &draw_state,
+        };
+        result = run_instance(state, &call);
+        if result.is_err() {
+            break;
+        }
+    }
+    if draw_state.antialias {
+        state.surface.borrow_mut().end_draw();
+    }
+    result
+}
+
+/// The parts of a draw call that stay the same across its instances.
+struct DrawCall<'a> {
+    program: u32,
+    vertex: &'a Parsed,
+    fragment: &'a Parsed,
+    viewport: [i32; 4],
+    mode: u32,
+    indices: &'a [usize],
+    instance: usize,
+    state: &'a DrawState,
+}
+
+/// Build one instance's vertices, then shade the triangles they make.
+fn run_instance(state: &mut GlState, call: &DrawCall<'_>) -> Result<(), (u32, String)> {
+    let vertex = call.vertex;
+    let program_id = call.program;
+    let mut verts: Vec<Vertex> = Vec::with_capacity(call.indices.len());
+    for index in call.indices {
+        let env = match vertex_env(state, program_id, vertex, *index, call.instance) {
             Ok(env) => env,
             Err(code) => {
                 return Err((
@@ -196,9 +272,9 @@ fn run(state: &mut GlState, mode: u32, indices: &[usize]) -> Result<(), (u32, St
             }
         };
         // A vertex at or behind the eye clips the primitive out of the frame.
-        // The whole draw is dropped rather than wrapped, which is what a page
+        // The instance is dropped rather than wrapped, which is what a page
         // drawing off-screen geometry expects.
-        let Some(pos) = project(value, viewport) else {
+        let Some(pos) = project(value, call.viewport) else {
             return Ok(());
         };
         let w = value[3];
@@ -235,7 +311,7 @@ fn run(state: &mut GlState, mode: u32, indices: &[usize]) -> Result<(), (u32, St
         });
     }
 
-    let tris = match triangles(mode, verts.len()) {
+    let tris = match triangles(call.mode, verts.len()) {
         Ok(t) => t,
         Err(code) => return Err((code, "the vertex count does not fill the primitive".to_string())),
     };
@@ -261,19 +337,19 @@ fn run(state: &mut GlState, mode: u32, indices: &[usize]) -> Result<(), (u32, St
         })
         .collect();
 
-    let uniforms = uniform_env(state, program_id, &fragment);
-    let samplers: HashMap<String, Option<Rc<Texture>>> = fragment
+    let uniforms = uniform_env(state, program_id, call.fragment);
+    let samplers: HashMap<String, Option<Rc<Texture>>> = call
+        .fragment
         .uniforms
         .iter()
         .filter(|name| uniform_is_sampler(state, program_id, name))
         .map(|name| (name.clone(), sampler_texture(state, program_id, name)))
         .collect();
-    let draw_state = DrawState {
-        blend: state.blend,
-        color_mask: state.color_mask,
-        depth_test: state.depth_test,
-        depth_write: state.depth_write,
-        depth_func: state.depth_func,
+    let probe = Probe {
+        fragment: call.fragment,
+        layout: &layout,
+        uniforms: &uniforms,
+        samplers: &samplers,
     };
 
     let mut shade_error: Option<String> = None;
@@ -281,6 +357,13 @@ fn run(state: &mut GlState, mode: u32, indices: &[usize]) -> Result<(), (u32, St
         let a = &verts[tri[0]].shaded;
         let b = &verts[tri[1]].shaded;
         let c = &verts[tri[2]].shaded;
+        // One mip level per triangle and sampler, from the uv the shader asks
+        // for at each corner. A draw with no sampler skips the probe.
+        let lods = if samplers.is_empty() {
+            HashMap::new()
+        } else {
+            probe.lods(&[a, b, c])
+        };
         let mut shade = |weights: &[f32]| -> [f32; 4] {
             let lookup = |name: &str| -> Option<Vec<f32>> {
                 if let Some((_, offset, len)) = layout.iter().find(|(n, _, _)| n == name) {
@@ -291,11 +374,13 @@ fn run(state: &mut GlState, mode: u32, indices: &[usize]) -> Result<(), (u32, St
             };
             let sample = |name: &str, u: f32, v: f32| -> [f32; 4] {
                 match samplers.get(name) {
-                    Some(Some(texture)) => texture.sample(u, v),
+                    Some(Some(texture)) => {
+                        texture.sample_lod(u, v, lods.get(name).copied().unwrap_or(0.0))
+                    }
                     _ => [0.0, 0.0, 0.0, 1.0],
                 }
             };
-            let Some(expr) = fragment.assignment("gl_FragColor") else {
+            let Some(expr) = call.fragment.assignment("gl_FragColor") else {
                 // The spec leaves the colour undefined here; black is what a
                 // GPU usually leaves, and it is visible rather than invisible.
                 return [0.0, 0.0, 0.0, 1.0];
@@ -319,12 +404,111 @@ fn run(state: &mut GlState, mode: u32, indices: &[usize]) -> Result<(), (u32, St
         state
             .surface
             .borrow_mut()
-            .shade_triangle(&[a.clone(), b.clone(), c.clone()], &draw_state, &mut shade);
+            .shade_triangle(&[a.clone(), b.clone(), c.clone()], call.state, &mut shade);
     }
     if let Some(message) = shade_error {
         return Err((INVALID_OPERATION, message));
     }
     Ok(())
+}
+
+/// What the mip-level probe needs: the fragment shader, where each varying
+/// sits in the interpolated weights, the uniforms, and the texture behind each
+/// sampler.
+struct Probe<'a> {
+    fragment: &'a Parsed,
+    layout: &'a [(String, usize, usize)],
+    uniforms: &'a HashMap<String, Vec<f32>>,
+    samplers: &'a HashMap<String, Option<Rc<Texture>>>,
+}
+
+impl Probe<'_> {
+    /// The mip level each sampler reads for this triangle: the base-2
+    /// logarithm of one pixel's footprint in texels. GL takes it from the
+    /// fragment's screen-space derivatives; this rasterizer evaluates the
+    /// shader once per corner instead and keeps one level for the triangle,
+    /// which is exact for an affine draw and close for a perspective one.
+    fn lods(&self, tri: &[&ShadedVertex; 3]) -> HashMap<String, f32> {
+        let Some(expr) = self.fragment.assignment("gl_FragColor") else {
+            return HashMap::new();
+        };
+        let areas = weight_gradients(tri);
+        let corners: Vec<HashMap<String, (f32, f32)>> = tri
+            .iter()
+            .map(|vertex| self.uv_at(expr, &vertex.varyings))
+            .collect();
+        let mut lods = HashMap::new();
+        for (name, texture) in self.samplers.iter() {
+            let Some(texture) = texture else {
+                continue;
+            };
+            let (Some(uv0), Some(uv1), Some(uv2)) = (
+                corners[0].get(name),
+                corners[1].get(name),
+                corners[2].get(name),
+            ) else {
+                continue;
+            };
+            let gradient = |axis: usize, dx: bool| -> f32 {
+                let g = |i: usize| if dx { areas.0[i] } else { areas.1[i] };
+                let value = |uv: &(f32, f32)| if axis == 0 { uv.0 } else { uv.1 };
+                value(uv0) * g(0) + value(uv1) * g(1) + value(uv2) * g(2)
+            };
+            let (w, h) = (texture.width.max(1) as f32, texture.height.max(1) as f32);
+            let footprint = (gradient(0, true).abs() * w)
+                .max(gradient(1, true).abs() * h)
+                .max(gradient(0, false).abs() * w)
+                .max(gradient(1, false).abs() * h)
+                .max(1e-6);
+            lods.insert(name.clone(), footprint.log2().max(0.0));
+        }
+        lods
+    }
+
+    /// The `(u, v)` the shader hands `texture2D` when the pixel carries
+    /// `varyings`. The sample itself is not read: only the coordinate is.
+    fn uv_at(&self, expr: &Expr, varyings: &[f32]) -> HashMap<String, (f32, f32)> {
+        let recorded = HashMap::new();
+        let recorded = std::cell::RefCell::new(recorded);
+        let lookup = |name: &str| -> Option<Vec<f32>> {
+            if let Some((_, offset, len)) = self.layout.iter().find(|(n, _, _)| n == name) {
+                let end = (*offset + *len).min(varyings.len());
+                return Some(varyings[*offset..end].to_vec());
+            }
+            self.uniforms.get(name).cloned()
+        };
+        let sample = |name: &str, u: f32, v: f32| -> [f32; 4] {
+            recorded.borrow_mut().insert(name.to_string(), (u, v));
+            [0.0, 0.0, 0.0, 1.0]
+        };
+        if eval(expr, &lookup, &sample).is_err() {
+            return HashMap::new();
+        }
+        recorded.into_inner()
+    }
+}
+
+/// How each barycentric weight changes across one pixel step: `(d/dx, d/dy)`.
+fn weight_gradients(tri: &[&ShadedVertex; 3]) -> ([f32; 3], [f32; 3]) {
+    let [a, b, c] = tri;
+    let area = (b.pos[0] - a.pos[0]) * (c.pos[1] - a.pos[1])
+        - (b.pos[1] - a.pos[1]) * (c.pos[0] - a.pos[0]);
+    if area == 0.0 || !area.is_finite() {
+        return ([0.0; 3], [0.0; 3]);
+    }
+    let inv = 1.0 / area;
+    (
+        [
+            -(c.pos[1] - b.pos[1]) * inv,
+            -(a.pos[1] - c.pos[1]) * inv,
+            -(b.pos[1] - a.pos[1]) * inv,
+        ],
+        [
+            (c.pos[0] - b.pos[0]) * inv,
+            (a.pos[0] - c.pos[0]) * inv,
+            (b.pos[0] - a.pos[0]) * inv,
+        ],
+    )
 }
 
 /// Whether a uniform of `program` is declared `sampler2D`. The declaration
@@ -345,12 +529,30 @@ fn uniform_is_sampler(state: &GlState, program_id: u32, name: &str) -> bool {
 
 /// `drawArrays(mode, first, count)`: vertices straight from the bound buffers.
 pub(crate) fn draw_arrays(state: &mut GlState, mode: u32, first: i64, count: i64) {
+    draw_arrays_n(state, mode, first, count, 1);
+}
+
+/// `drawArraysInstanced`: the same draw, once per instance.
+pub(crate) fn draw_arrays_instanced(
+    state: &mut GlState,
+    mode: u32,
+    first: i64,
+    count: i64,
+    instances: i64,
+) {
+    if instances <= 0 {
+        return;
+    }
+    draw_arrays_n(state, mode, first, count, instances as usize);
+}
+
+fn draw_arrays_n(state: &mut GlState, mode: u32, first: i64, count: i64, instances: usize) {
     if first < 0 || count < 0 {
         state.set_error(INVALID_VALUE);
         return;
     }
     let indices: Vec<usize> = (first as usize..first as usize + count as usize).collect();
-    match run(state, mode, &indices) {
+    match run(state, mode, &indices, instances) {
         Ok(()) => {}
         // The message names what the page did wrong; `getError` carries only a
         // code, so it is dropped here rather than kept in dead state.
@@ -360,6 +562,30 @@ pub(crate) fn draw_arrays(state: &mut GlState, mode: u32, first: i64, count: i64
 
 /// `drawElements(mode, count, type, offset)`: indices from the element buffer.
 pub(crate) fn draw_elements(state: &mut GlState, mode: u32, count: i64, offset: i64) {
+    draw_elements_n(state, mode, count, offset, 1);
+}
+
+/// `drawElementsInstanced`: the indexed draw, once per instance.
+pub(crate) fn draw_elements_instanced(
+    state: &mut GlState,
+    mode: u32,
+    count: i64,
+    offset: i64,
+    instances: i64,
+) {
+    if instances <= 0 {
+        return;
+    }
+    draw_elements_n(state, mode, count, offset, instances as usize);
+}
+
+fn draw_elements_n(
+    state: &mut GlState,
+    mode: u32,
+    count: i64,
+    offset: i64,
+    instances: usize,
+) {
     if count < 0 || offset < 0 {
         state.set_error(INVALID_VALUE);
         return;
@@ -382,7 +608,7 @@ pub(crate) fn draw_elements(state: &mut GlState, mode: u32, count: i64, offset: 
         .iter()
         .map(|v| *v as usize)
         .collect();
-    match run(state, mode, &indices) {
+    match run(state, mode, &indices, instances) {
         Ok(()) => {}
         Err((code, _message)) => state.set_error(code),
     }

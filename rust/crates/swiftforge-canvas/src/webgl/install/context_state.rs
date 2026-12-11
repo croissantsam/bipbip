@@ -1,10 +1,12 @@
 //! The state a page sets on a WebGL context and the queries it reads back: the
 //! clear colour and the clear, the viewport, the colour mask, the capability
-//! switches, `getError`, `getParameter` and the extension answers.
+//! switches, the stencil test, `getError`, `getParameter`, the extension
+//! answers and `getContextAttributes`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::shading::{ALWAYS, LESS};
 use crate::*;
 
 use super::super::state::*;
@@ -16,11 +18,13 @@ pub(super) fn install(o: &mut Object, state: Rc<RefCell<GlState>>) {
     set_viewport(o, state.clone());
     set_colour_mask(o, state.clone());
     set_depth_state(o, state.clone());
+    set_stencil_state(o, state.clone());
     set_capabilities(o, state.clone());
     set_no_ops(o);
     set_error_query(o, state.clone());
-    set_parameter_query(o, state);
+    set_parameter_query(o, state.clone());
     set_extensions(o);
+    set_context_attributes(o, state);
 }
 
 fn set_clear_colour(o: &mut Object, state: Rc<RefCell<GlState>>) {
@@ -46,11 +50,15 @@ fn set_clear(o: &mut Object, state: Rc<RefCell<GlState>>) {
                 let colour = s.clear_colour;
                 s.surface.borrow_mut().clear(colour);
             }
-            // There is no stencil buffer, so `STENCIL_BUFFER_BIT` clears
-            // nothing; the depth buffer is real and is cleared here.
             if mask & DEPTH_BUFFER_BIT != 0 {
                 let depth = s.clear_depth;
                 s.surface.borrow_mut().clear_depth(depth);
+            }
+            // The stencil buffer is real, so `STENCIL_BUFFER_BIT` clears it to
+            // the value `clearStencil` set.
+            if mask & STENCIL_BUFFER_BIT != 0 {
+                let value = s.clear_stencil;
+                s.surface.borrow_mut().clear_stencil(value);
             }
             Ok(Value::Undefined)
         }),
@@ -100,6 +108,7 @@ fn set_capabilities(o: &mut Object, state: Rc<RefCell<GlState>>) {
                 match cap {
                     BLEND => s.blend = on,
                     DEPTH_TEST => s.depth_test = on,
+                    STENCIL_TEST => s.stencil_test = on,
                     // A capability this context does not have is an enum
                     // error, not a silent success.
                     _ => s.set_error(INVALID_ENUM),
@@ -138,17 +147,93 @@ fn set_depth_state(o: &mut Object, state: Rc<RefCell<GlState>>) {
     o.set(
         "depthFunc",
         native(move |_i, _t, a| {
-            use crate::shading::{ALWAYS, EQUAL, GEQUAL, GREATER, LEQUAL, LESS, NEVER, NOTEQUAL};
             let func = a.first().map(|v| v.to_number() as u32).unwrap_or(LESS);
             let mut s = state.borrow_mut();
-            if matches!(
-                func,
-                NEVER | LESS | EQUAL | LEQUAL | GREATER | NOTEQUAL | GEQUAL | ALWAYS
-            ) {
+            if is_compare(func) {
                 s.depth_func = func;
             } else {
                 s.set_error(INVALID_ENUM);
             }
+            Ok(Value::Undefined)
+        }),
+    );
+}
+
+/// Whether `func` is one of the eight comparisons the specification fixes.
+fn is_compare(func: u32) -> bool {
+    use crate::shading::{ALWAYS, EQUAL, GEQUAL, GREATER, LEQUAL, LESS, NEVER, NOTEQUAL};
+    matches!(
+        func,
+        NEVER | LESS | EQUAL | LEQUAL | GREATER | NOTEQUAL | GEQUAL | ALWAYS
+    )
+}
+
+/// Whether `op` is one of the eight stencil operations.
+fn is_stencil_op(op: u32) -> bool {
+    matches!(
+        op,
+        KEEP | ZERO | REPLACE | INCR | DECR | INVERT | INCR_WRAP | DECR_WRAP
+    )
+}
+
+/// `stencilFunc`, `stencilMask`, `stencilOp` and `clearStencil`: the stencil
+/// test's own state. The buffer it tests is real, so a page can mask a shape
+/// and let a later draw paint only inside it.
+fn set_stencil_state(o: &mut Object, state: Rc<RefCell<GlState>>) {
+    let func_state = state.clone();
+    o.set(
+        "stencilFunc",
+        native(move |_i, _t, a| {
+            let func = a.first().map(|v| v.to_number() as u32).unwrap_or(ALWAYS);
+            let reference = a.get(1).map(|v| v.to_number() as i32).unwrap_or(0);
+            let mask = a.get(2).map(|v| v.to_number() as u32).unwrap_or(u32::MAX);
+            let mut s = func_state.borrow_mut();
+            if !is_compare(func) {
+                s.set_error(INVALID_ENUM);
+            } else {
+                s.stencil.func = func;
+                s.stencil.reference = reference;
+                s.stencil.read_mask = mask;
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+    let mask_state = state.clone();
+    o.set(
+        "stencilMask",
+        native(move |_i, _t, a| {
+            let mask = a.first().map(|v| v.to_number() as u32).unwrap_or(u32::MAX);
+            mask_state.borrow_mut().stencil.write_mask = mask;
+            Ok(Value::Undefined)
+        }),
+    );
+    let op_state = state.clone();
+    o.set(
+        "stencilOp",
+        native(move |_i, _t, a| {
+            let ops: Vec<u32> = (0..3)
+                .map(|i| {
+                    a.get(i)
+                        .map(|v| v.to_number() as u32)
+                        .unwrap_or(crate::shading::STENCIL_KEEP)
+                })
+                .collect();
+            let mut s = op_state.borrow_mut();
+            if ops.iter().any(|op| !is_stencil_op(*op)) {
+                s.set_error(INVALID_ENUM);
+            } else {
+                s.stencil.fail = ops[0];
+                s.stencil.depth_fail = ops[1];
+                s.stencil.depth_pass = ops[2];
+            }
+            Ok(Value::Undefined)
+        }),
+    );
+    o.set(
+        "clearStencil",
+        native(move |_i, _t, a| {
+            let value = a.first().map(|v| v.to_number() as i32).unwrap_or(0);
+            state.borrow_mut().clear_stencil = value;
             Ok(Value::Undefined)
         }),
     );
@@ -179,11 +264,24 @@ fn set_parameter_query(o: &mut Object, state: Rc<RefCell<GlState>>) {
             let name = a.first().map(|v| v.to_number() as u32).unwrap_or(0);
             let s = state.borrow();
             Ok(match name {
-                VERSION => Value::string("WebGL 1.0 (SwiftForge software rasterizer)"),
+                VERSION => Value::string(if s.webgl2 {
+                    "WebGL 2.0 (SwiftForge software rasterizer)"
+                } else {
+                    "WebGL 1.0 (SwiftForge software rasterizer)"
+                }),
                 VENDOR => Value::string("SwiftForge"),
                 RENDERER => Value::string("SwiftForge software rasterizer"),
-                SHADING_LANGUAGE_VERSION => Value::string("WebGL GLSL ES 1.0 (subset)"),
+                SHADING_LANGUAGE_VERSION => Value::string(if s.webgl2 {
+                    "WebGL GLSL ES 3.00 (subset)"
+                } else {
+                    "WebGL GLSL ES 1.0 (subset)"
+                }),
                 MAX_TEXTURE_SIZE => Value::Number(4096.0),
+                MAX_VERTEX_ATTRIBS => Value::Number(16.0),
+                VERTEX_ARRAY_BINDING => match s.bound_vao {
+                    Some(id) => super::super::gl_object("WebGLVertexArrayObject", id),
+                    None => Value::Null,
+                },
                 MAX_VIEWPORT_DIMS => Value::array(vec![
                     Value::Number(f64::from(s.surface.borrow().width())),
                     Value::Number(f64::from(s.surface.borrow().height())),
@@ -200,6 +298,15 @@ fn set_parameter_query(o: &mut Object, state: Rc<RefCell<GlState>>) {
                 DEPTH_FUNC => Value::Number(f64::from(s.depth_func)),
                 DEPTH_WRITEMASK => Value::Bool(s.depth_write),
                 DEPTH_CLEAR_VALUE => Value::Number(f64::from(s.clear_depth)),
+                STENCIL_BITS => Value::Number(8.0),
+                STENCIL_CLEAR_VALUE => Value::Number(f64::from(s.clear_stencil)),
+                STENCIL_FUNC => Value::Number(f64::from(s.stencil.func)),
+                STENCIL_REF => Value::Number(f64::from(s.stencil.reference)),
+                STENCIL_VALUE_MASK => Value::Number(f64::from(s.stencil.read_mask)),
+                STENCIL_WRITEMASK => Value::Number(f64::from(s.stencil.write_mask)),
+                STENCIL_FAIL => Value::Number(f64::from(s.stencil.fail)),
+                STENCIL_PASS_DEPTH_FAIL => Value::Number(f64::from(s.stencil.depth_fail)),
+                STENCIL_PASS_DEPTH_PASS => Value::Number(f64::from(s.stencil.depth_pass)),
                 MAX_TEXTURE_IMAGE_UNITS => Value::Number(TEXTURE_UNITS as f64),
                 MAX_COMBINED_TEXTURE_IMAGE_UNITS => Value::Number(TEXTURE_UNITS as f64),
                 _ => Value::Null,
@@ -216,5 +323,29 @@ fn set_extensions(o: &mut Object) {
     o.set(
         "getSupportedExtensions",
         native(move |_i, _t, _a| Ok(Value::array(Vec::new()))),
+    );
+}
+
+/// `getContextAttributes`: the buffers and the anti-aliasing this context
+/// really has, so a page can choose a path from facts rather than guesses. The
+/// stencil buffer is always allocated, so it is always reported.
+fn set_context_attributes(o: &mut Object, state: Rc<RefCell<GlState>>) {
+    o.set(
+        "getContextAttributes",
+        native(move |_i, _t, _a| {
+            let antialias = state.borrow().antialias;
+            let value = Value::object();
+            if let Value::Object(object) = &value {
+                let mut b = object.borrow_mut();
+                b.class = "WebGLContextAttributes".to_string();
+                b.set("alpha", Value::Bool(true));
+                b.set("depth", Value::Bool(true));
+                b.set("stencil", Value::Bool(true));
+                b.set("antialias", Value::Bool(antialias));
+                b.set("premultipliedAlpha", Value::Bool(true));
+                b.set("preserveDrawingBuffer", Value::Bool(false));
+            }
+            Ok(value)
+        }),
     );
 }
