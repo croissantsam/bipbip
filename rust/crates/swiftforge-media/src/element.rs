@@ -39,7 +39,9 @@ enum Source {
     /// when the source loads.
     Mp4 {
         track: VideoTrack,
-        decoder: Decoder,
+        /// `None` when the platform decoder would not start: the metadata is
+        /// there, the picture is not (the shell's player draws it, ADR 0066).
+        decoder: Option<Decoder>,
         data: Vec<u8>,
         /// The picture in hand: which sample it is, and the picture itself.
         frame: Option<(usize, Frame)>,
@@ -122,11 +124,14 @@ impl Element {
         t
     }
 
-    /// `HAVE_NOTHING` until a source decodes, then `HAVE_ENOUGH_DATA`. A failed
-    /// source stays at 0: it has no data, only an `error`.
+    /// `HAVE_NOTHING` until a source loads, then `HAVE_ENOUGH_DATA`. A failed
+    /// source stays at 0: it has no data, only an `error`. A video whose decoder
+    /// could not start has its container's metadata and no picture, which is
+    /// `HAVE_METADATA` (ADR 0066: the shell plays that one).
     fn ready_state(&self) -> f64 {
         match &self.source {
             Source::None => 0.0,
+            Source::Mp4 { decoder: None, .. } => 1.0,
             _ => 4.0,
         }
     }
@@ -365,7 +370,10 @@ fn load_mp4(bytes: Vec<u8>) -> Result<Source, String> {
             track.codec.name()
         ));
     }
-    let decoder = Decoder::new(&track)?;
+    // The decoder is only for the picture. A confined renderer cannot start the
+    // codec service, and the shell's player draws that picture instead (ADR
+    // 0066), so a decoder that refuses leaves the metadata and no error.
+    let decoder = Decoder::new(&track).ok();
     Ok(Source::Mp4 {
         track,
         decoder,
@@ -394,6 +402,8 @@ fn picture_at(el: &Rc<RefCell<Element>>, seconds: f64) -> Option<(u64, u32, u32,
     else {
         return None;
     };
+    // No decoder, no picture: the container was read, the frames were not.
+    let decoder = decoder.as_mut()?;
     let target = track.sample_at(seconds)?;
     if let Some((index, have)) = frame.as_ref() {
         if *index == target {

@@ -237,6 +237,9 @@ pub struct InteractivePage {
     /// scroll container's offset applied (`crate::scroll`). Hit tests read it,
     /// so a click lands on what is on screen. `None` when nothing scrolls.
     painted_layout: Option<LayoutBox>,
+    /// Whether a frame decodes and paints the `<video>` pictures itself. A
+    /// renderer turns it off: the shell's platform player paints them (ADR 0066).
+    video_paint: bool,
     /// Scroll containers' offsets by node id, in CSS pixels. The document's own
     /// scroll lives in [`scroll_y`](Self::scroll_y).
     pub(crate) scroll_offsets: std::collections::HashMap<u32, (f32, f32)>,
@@ -382,6 +385,7 @@ impl InteractivePage {
             created: std::time::Instant::now(),
             layout: None,
             painted_layout: None,
+            video_paint: true,
             scroll_offsets: std::collections::HashMap::new(),
             layout_revision: 0,
             sheet_cache: None,

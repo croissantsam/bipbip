@@ -1,0 +1,64 @@
+// MediaElementTests.swift — the engine's media snapshot, as the shell reads it.
+//
+// These tests never launch NSApp: the model is plain Foundation plus CoreGraphics,
+// so they check that the resolved URL, the box and the playhead survive the trip
+// from the engine, and that a snapshot the player cannot use answers nothing.
+
+import CoreGraphics
+import XCTest
+
+final class MediaElementTests: XCTestCase {
+    /// The exact shape `InteractivePage::media_json` writes for one video.
+    private let video = """
+    {"elements":[{"node":4,"tag":"video","url":"https://a.test/clip.mp4",
+     "rect":{"x":10,"y":20,"width":320,"height":240},
+     "paused":false,"time":1.5,"duration":4,"width":640,"height":360,"ready":true}]}
+    """
+
+    func testTheSnapshotCarriesAResolvedURLABoxAndItsPlayhead() throws {
+        let elements = MediaElement.parse(video)
+        let element = try XCTUnwrap(elements.first)
+        XCTAssertEqual(elements.count, 1)
+        XCTAssertEqual(element.node, 4)
+        XCTAssertEqual(element.tag, "video")
+        XCTAssertEqual(element.url, "https://a.test/clip.mp4", "the URL is the resolved one")
+        XCTAssertEqual(element.rect, CGRect(x: 10, y: 20, width: 320, height: 240))
+        XCTAssertFalse(element.paused)
+        XCTAssertEqual(element.time, 1.5)
+        XCTAssertEqual(element.duration, 4)
+        XCTAssertEqual(element.naturalWidth, 640, "the picture size is the container's")
+        XCTAssertEqual(element.naturalHeight, 360)
+        XCTAssertTrue(element.ready)
+        XCTAssertEqual(element.playableURL?.absoluteString, "https://a.test/clip.mp4")
+    }
+
+    func testAnElementWithNoReadySourceIsNotPlayableByTheShell() throws {
+        let json = """
+        {"elements":[{"node":7,"tag":"video","url":"https://a.test/clip.mp4",
+         "rect":{"x":0,"y":0,"width":300,"height":150},
+         "paused":true,"time":0,"duration":0,"width":0,"height":0,"ready":false}]}
+        """
+        let element = try XCTUnwrap(MediaElement.parse(json).first)
+        XCTAssertFalse(element.ready, "the engine has no source to give the player")
+    }
+
+    func testADataURLIsLeftToTheEngine() throws {
+        let json = """
+        {"elements":[{"node":9,"tag":"video","url":"data:video/mp4;base64,AAAA",
+         "rect":{"x":0,"y":0,"width":64,"height":64},
+         "paused":true,"time":0,"duration":1,"width":64,"height":64,"ready":true}]}
+        """
+        let element = try XCTUnwrap(MediaElement.parse(json).first)
+        XCTAssertNil(element.playableURL, "AVPlayer opens no data: URL")
+    }
+
+    func testAMissingOrBrokenSnapshotAnswersNoElements() {
+        XCTAssertTrue(MediaElement.parse(nil).isEmpty)
+        XCTAssertTrue(MediaElement.parse("not json").isEmpty)
+        XCTAssertTrue(MediaElement.parse("{\"elements\":[]}").isEmpty)
+        XCTAssertTrue(
+            MediaElement.parse("{\"elements\":[{\"tag\":\"video\"}]}").isEmpty,
+            "an element with no node cannot be placed"
+        )
+    }
+}

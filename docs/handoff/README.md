@@ -685,3 +685,36 @@ Tests : `cargo test -p swiftforge-ffi` → 48 verts, dont les 6 nouveaux de
 `swiftforge-ffi/tests/media.rs`. La compilation de l'arbre principal était
 cassée par `swiftforge-page/src/load/job.rs` (travail d'un autre agent) ; les
 tests ont donc tourné dans un worktree sur `HEAD` avec ces seuls changements.
+
+## Phase 2 de l'ADR 0066 : le shell joue les vidéos avec `AVPlayerLayer` (2026-12-11)
+
+Le rectangle d'un `<video>` n'est plus peint par le moteur dans le renderer : le
+shell pose un `AVPlayerLayer` dessus.
+
+- `macos/Shared/MediaElement.swift` lit le JSON de `sf_page_media_json`
+  (`node`, `tag`, `url`, `rect`, `paused`, `time`, `duration`, taille, `ready`).
+  Un `data:` n'est pas jouable par `AVPlayer` : la couche n'est pas créée.
+- `macos/Shell/MediaPlayerLayers.swift` tient un lecteur par nœud, dans une
+  couche qui coupe à la page ; la boîte est mise à l'échelle et retournée (le
+  view est non flippé). `paused` pilote lecture/pause, et un écart de plus de
+  0,5 s recale le playhead. Un `src` changé remplace l'`AVPlayerItem`.
+- La photo (`mediaJSON`) voyage avec la trame (`EngineFrames.swift`) : pas de
+  second aller-retour moteur. `BrowserViewController+Frames.swift` la présente
+  après `apply`. `SF_MEDIA_LOG=1` écrit chaque élément sur stderr.
+- Moteur : `InteractivePage::set_video_paint(false)`, posé par le renderer. Le
+  peintre ne décode plus, donc plus de crash IOSurface. `swiftforge-media`
+  accepte un décodeur qui ne démarre pas : le conteneur garde sa durée et sa
+  taille, `readyState` vaut `HAVE_METADATA`, et `error` reste nul.
+
+Tests : `macos/SwiftForgeAppTests/MediaElementTests.swift` (4 verts, dont
+`testTheSnapshotCarriesAResolvedURLABoxAndItsPlayhead`) et
+`MediaPlayerLayersTests.swift` (3 verts : `testTheLayerSitsOnTheSnapshotBoxWithYFlipped`,
+`testAHalfSizeViewScalesTheBoxAndKeepsTheFlip`, `testAnElementTheFrameNoLongerReportsLosesItsLayer`) ;
+les tests Rust média
+restent verts (webapi 4, page 2, ffi 6). Vérifié à l'écran : page H.264 640x360
+servie en HTTP, la vidéo se joue dans la fenêtre, `ready=1 size=640x360 dur=4
+paused=false // no error`. Le serveur de test doit répondre aux requêtes
+`Range`, sinon `AVPlayer` échoue en -11850.
+
+Reste : le son (piste AAC non lue), Now Playing et les touches média, PiP, le
+retrait de `add_video_paints` pour une page dessinée dans un canvas.

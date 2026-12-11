@@ -78,6 +78,15 @@ impl InteractivePage {
         format!("{{\"elements\":[{}]}}", elements.join(","))
     }
 
+    /// Whether a frame decodes and paints the `<video>` pictures itself.
+    ///
+    /// A renderer hosting the page turns it off: the shell's platform player
+    /// paints the picture (ADR 0066), and the confined process never asks the
+    /// codec service, so a playing video cannot crash it.
+    pub fn set_video_paint(&mut self, on: bool) {
+        self.video_paint = on;
+    }
+
     /// Drive one element's transport. `false` when the node is not a media
     /// element or the command is not `play`, `pause` or `seek`.
     pub fn media_command(&self, node: u32, command: &str, value: f64) -> bool {

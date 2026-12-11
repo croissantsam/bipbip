@@ -13,6 +13,9 @@ import CoreText
 final class PageSurfaceView: NSView {
     private var image: CGImage?
     private var cs = CGColorSpaceCreateDeviceRGB()
+    /// The platform player's layers, one per video box (ADR 0066). They sit
+    /// above the page's pixels, inside a layer that clips them to the view.
+    private let media = MediaPlayerLayers()
     private var runs: [TextRun] = []
     private var engineSize = (w: 1, h: 1)
     var onKey: ((NSEvent) -> ())?
@@ -77,6 +80,19 @@ final class PageSurfaceView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.white.cgColor
+        media.container.frame = bounds
+        layer?.addSublayer(media.container)
+    }
+
+    /// Put the platform player on each video box the engine reports, and follow
+    /// its playhead (ADR 0066). The engine's rect is in viewport pixels, so the
+    /// player scales it the way the frame is scaled.
+    func presentMedia(_ elements: [MediaElement]) {
+        media.present(
+            elements,
+            in: bounds,
+            engineSize: CGSize(width: engineSize.w, height: engineSize.h)
+        )
     }
 
     required init?(coder: NSCoder) {

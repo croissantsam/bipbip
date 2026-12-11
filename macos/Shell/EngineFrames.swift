@@ -34,6 +34,9 @@ struct EngineFrame {
     /// cannot patch, so the frame was copied whole.
     let shift: Int32
     let textRunsJSON: String?
+    /// The media elements of the frame's document, as JSON, so the shell can
+    /// place its own player without a second engine round-trip (ADR 0066).
+    let mediaJSON: String?
     let title: String
     let displayItems: Int
     let nodeCount: Int
@@ -94,6 +97,7 @@ extension Page {
         guard width > 0, height > 0 else { return nil }
         let title = sf_page_title(handle).map { String(cString: $0) } ?? ""
         let runs = sf_page_text_runs_json(handle).map { String(cString: $0) }
+        let media = mediaSnapshot(handle)
         let items = Int(sf_page_display_items(handle))
         let nodes = Int(sf_page_node_count(handle))
         let shift = sf_page_damage_shift(handle)
@@ -112,7 +116,7 @@ extension Page {
         if rects.isEmpty || shift != 0 {
             return frame(
                 handle: handle, width: width, height: height, shift: shift,
-                textRunsJSON: runs, title: title, items: items, nodes: nodes
+                textRunsJSON: runs, mediaJSON: media, title: title, items: items, nodes: nodes
             )
         }
         var storage = Data()
@@ -135,15 +139,15 @@ extension Page {
             guard copied == bytes else {
                 return frame(
                     handle: handle, width: width, height: height, shift: shift,
-                    textRunsJSON: runs, title: title, items: items, nodes: nodes
+                    textRunsJSON: runs, mediaJSON: media, title: title, items: items, nodes: nodes
                 )
             }
             pieces.append(.init(rect: rect, offset: offset, bytesPerRow: bytesPerRow))
         }
         return EngineFrame(
             width: width, height: height, whole: nil, pieces: pieces, pixels: storage,
-            shift: shift, textRunsJSON: runs, title: title, displayItems: items,
-            nodeCount: nodes
+            shift: shift, textRunsJSON: runs, mediaJSON: media, title: title,
+            displayItems: items, nodeCount: nodes
         )
     }
 
@@ -154,6 +158,7 @@ extension Page {
         height: UInt32,
         shift: Int32,
         textRunsJSON: String?,
+        mediaJSON: String?,
         title: String,
         items: Int,
         nodes: Int
@@ -168,8 +173,17 @@ extension Page {
         guard copied == count else { return nil }
         return EngineFrame(
             width: width, height: height, whole: pixels, pieces: [], pixels: Data(),
-            shift: shift, textRunsJSON: textRunsJSON, title: title,
-            displayItems: items, nodeCount: nodes
+            shift: shift, textRunsJSON: textRunsJSON, mediaJSON: mediaJSON,
+            title: title, displayItems: items, nodeCount: nodes
         )
+    }
+
+    /// The media elements of the document, as JSON, copied into Swift inside
+    /// this engine job: the engine's string does not outlive the call.
+    private static func mediaSnapshot(_ handle: OpaquePointer) -> String? {
+        var json: UnsafeMutablePointer<CChar>?
+        guard sf_page_media_json(handle, &json).code == 0, let json else { return nil }
+        defer { sf_string_free(json) }
+        return String(cString: json)
     }
 }

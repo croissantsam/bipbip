@@ -1,8 +1,9 @@
 # 0066 — Media plays through the platform player
 
-Status: accepted (2026-12-11). Implemented: nothing yet. This ADR settles where a
-`<video>` plays, and the phases that get there. Phase 1 (the engine's media
-snapshot on the FFI boundary) is the next change.
+Status: accepted (2026-12-11). Implemented: phases 1 and 2 (2026-12-11). This
+ADR settles where a `<video>` plays, and the phases that get there. Phase 1 (the
+engine's media snapshot on the FFI boundary) and phase 2 (the shell's
+`AVPlayerLayer` on the box) are in.
 
 ## Context
 

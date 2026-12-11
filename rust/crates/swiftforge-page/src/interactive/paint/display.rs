@@ -40,7 +40,13 @@ impl InteractivePage {
         add_canvas_paints(painted, &mut list, &mut keys, &canvases);
         // A video paints the picture its playhead is on, decoded by the media
         // layer and keyed by the version of that picture.
-        let videos = self.ctx.video_snapshots();
+        // A page that hands its videos to the shell's player decodes nothing:
+        // the box is a hole the native layer paints (ADR 0066).
+        let videos = if self.video_paint {
+            self.ctx.video_snapshots()
+        } else {
+            Vec::new()
+        };
         add_video_paints(painted, &mut list, &mut keys, &videos);
         self.key_frame_images(&list, &mut keys);
         // The caret, the selected range and the keyboard focus ring are not the

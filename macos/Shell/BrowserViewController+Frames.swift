@@ -67,6 +67,9 @@ extension BrowserViewController {
                 if self.contentView.apply(frame) {
                     self.framesPresented += 1
                     self.writeDump(frame)
+                    // The video boxes are the platform player's to paint, and the
+                    // snapshot travelled with the frame (ADR 0066).
+                    self.contentView.presentMedia(MediaElement.parse(frame.mediaJSON))
                 } else if !whole {
                     // The view holds no frame of this size yet: copy one whole.
                     self.frameWhole = true

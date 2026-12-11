@@ -176,6 +176,9 @@ impl Renderer {
                 self.url = url.clone();
                 self.origin = Origin::from_page_url(url).header_value();
                 let mut page = InteractivePage::new(&html, self.viewport());
+                // The shell plays the videos with the platform player (ADR 0066);
+                // this confined process never asks the codec service.
+                page.set_video_paint(false);
                 page.set_prefers_dark(self.prefers_dark);
                 // Give the page its URL: `document.URL`, `location.href`, script
                 // `fetch` and relative-link resolution all read it, and a page
@@ -227,6 +230,7 @@ impl Renderer {
                 // from the source and the stylesheets we already have.
                 if let Some(html) = &self.html {
                     let mut page = InteractivePage::new(html, self.viewport());
+                    page.set_video_paint(false);
                     page.set_prefers_dark(self.prefers_dark);
                     page.set_page_url(self.url.clone());
                     page.apply_meta_csp();
