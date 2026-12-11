@@ -69,6 +69,13 @@ pub trait NodeAccess {
     fn wrapped(&self, v: &Value) -> Option<(usize, NodeId)>;
     /// The document a docKey names, when it exists.
     fn document(&self, doc_key: usize) -> Option<SharedDom>;
+
+    /// The picture a `<video>` element shows right now, as `(width, height,
+    /// straight RGBA)`, decoded by the host. `None` when it shows none: the
+    /// host answers, this crate does not decode video.
+    fn video_pixels(&self, _doc_key: usize, _node: NodeId) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
 }
 
 pub(crate) fn canvas_size(w: u32, h: u32) -> (u32, u32) {
