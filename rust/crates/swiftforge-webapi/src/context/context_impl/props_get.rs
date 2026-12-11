@@ -344,6 +344,9 @@ fn document_node_prop(ctx: &WebContext, doc_key: usize, key: &str) -> Option<Val
         "fullscreenElement" => Some(crate::fullscreen::element(ctx, doc_key)),
         "fullscreenEnabled" => Some(Value::Bool(true)),
         "exitFullscreen" => Some(crate::fullscreen::exit_method(ctx, doc_key)),
+        "pictureInPictureEnabled" => Some(Value::Bool(true)),
+        "pictureInPictureElement" => Some(crate::picture_in_picture::element(ctx, doc_key)),
+        "exitPictureInPicture" => Some(crate::picture_in_picture::exit_method(ctx, doc_key)),
         _ => None,
     }
 }

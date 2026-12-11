@@ -535,9 +535,10 @@ fn selection_object(host: &HostRef, doc_key: usize) -> Value {
     }
     {
         let l = live.clone();
+        let h = host.clone();
         accessor(&obj, "anchorNode", move |_i, _t, _a| {
             Ok(l()
-                .map(|s| host.wrap_node(s.start.doc, s.start.node))
+                .map(|s| h.wrap_node(s.start.doc, s.start.node))
                 .unwrap_or(Value::Null))
         });
     }
@@ -549,9 +550,10 @@ fn selection_object(host: &HostRef, doc_key: usize) -> Value {
     }
     {
         let l = live.clone();
+        let h = host.clone();
         accessor(&obj, "focusNode", move |_i, _t, _a| {
             Ok(l()
-                .map(|s| host.wrap_node(s.end.doc, s.end.node))
+                .map(|s| h.wrap_node(s.end.doc, s.end.node))
                 .unwrap_or(Value::Null))
         });
     }

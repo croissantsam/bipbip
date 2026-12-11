@@ -1,5 +1,19 @@
 use super::*;
 
+/// Whether a value holds a BigInt anywhere: `JSON.stringify` refuses one
+/// rather than write a number that lost its precision.
+pub(crate) fn json_holds_bigint(v: &Value) -> bool {
+    match v {
+        Value::BigInt(_) => true,
+        Value::Object(o) => {
+            let o = o.borrow();
+            o.elements.iter().any(json_holds_bigint)
+                || o.ordered().iter().any(|(_, v)| json_holds_bigint(v))
+        }
+        _ => false,
+    }
+}
+
 /// Minimal JSON.stringify for numbers, strings, arrays, and plain objects.
 pub(crate) fn json_stringify(v: &Value) -> String {
     match v {

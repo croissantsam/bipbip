@@ -389,7 +389,12 @@ pub(crate) fn pure_read(e: &Expr) -> bool {
     match e {
         // Reading a name, `this` or a literal twice costs nothing.
         Expr::Ident(_) | Expr::IdentAt(_, _) | Expr::This => true,
-        Expr::Number(_) | Expr::String(_) | Expr::Bool(_) | Expr::Null | Expr::Undefined => true,
+        Expr::Number(_)
+        | Expr::BigInt(_)
+        | Expr::String(_)
+        | Expr::Bool(_)
+        | Expr::Null
+        | Expr::Undefined => true,
         // A member chain is as safe as what it is read from, and a computed
         // key must be safe on its own (`o[k()]` runs `k`).
         Expr::Member {

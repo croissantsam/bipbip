@@ -31,6 +31,16 @@ pub struct BigInt {
     mag: Vec<u32>,
 }
 
+/// A BigInt prints as its decimal digits, the same text `toString()` gives.
+impl std::fmt::Display for BigInt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.to_string_radix(10) {
+            Some(text) => f.write_str(&text),
+            None => Err(std::fmt::Error),
+        }
+    }
+}
+
 impl PartialOrd for BigInt {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))

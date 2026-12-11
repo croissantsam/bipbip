@@ -78,6 +78,9 @@ struct Element {
     /// The handle the next request gets. A handle is never reused, as the spec
     /// says, so a cancelled one stays dead.
     next_frame_callback: u64,
+    /// Whether the page asked for picture-in-picture and the shell has not
+    /// answered yet: the shell reads it and shows the window (ADR 0067).
+    picture_in_picture: bool,
     /// Pictures presented so far, the `presentedFrames` the metadata names.
     presented: u64,
     /// The version of the last picture presented, so a repaint of the same
@@ -110,6 +113,7 @@ impl Element {
             tried: false,
             frame_callbacks: Vec::new(),
             next_frame_callback: 1,
+            picture_in_picture: false,
             presented: 0,
             presented_version: 0,
         }
@@ -595,6 +599,8 @@ pub fn is_media_key(key: &str) -> bool {
             | "canPlayType"
             | "requestVideoFrameCallback"
             | "cancelVideoFrameCallback"
+            | "requestPictureInPicture"
+            | "disablePictureInPicture"
     )
 }
 
@@ -706,6 +712,40 @@ fn present_frame(
     }
 }
 
+/// A `NotSupportedError` as the promise rejection a page sees.
+fn not_supported() -> Value {
+    let object = Value::object();
+    {
+        let mut o = object.as_object().borrow_mut();
+        o.class = "DOMException".to_string();
+        o.set("name", Value::string("NotSupportedError"));
+        o.set(
+            "message",
+            Value::string("picture-in-picture needs a video element that allows it".to_string()),
+        );
+    }
+    object
+}
+
+/// One element at a time: every other element of this document leaves
+/// picture-in-picture, with the event a page listens for.
+fn clear_picture_in_picture(dom: &SharedDom, keep: NodeId) {
+    let key = Rc::as_ptr(dom) as usize;
+    let others = ELEMENTS.with(|e| {
+        e.borrow()
+            .iter()
+            .filter(|((doc, node), el)| {
+                *doc == key && *node != keep.0 as usize && el.borrow().picture_in_picture
+            })
+            .map(|((_, node), _)| NodeId(*node as u32))
+            .collect::<Vec<_>>()
+    });
+    for other in others {
+        element_for(dom, other).borrow_mut().picture_in_picture = false;
+        queue_event(dom, other, "leavepictureinpicture", 0.0);
+    }
+}
+
 /// `VideoFrameCallbackMetadata`, the second argument of the callback.
 fn frame_metadata(
     now_ms: f64,
@@ -768,6 +808,17 @@ pub fn element_property(
         }
         "ended" => Some(Value::Bool(el.borrow().ended)),
         "volume" => Some(Value::Number(el.borrow().volume)),
+        // Not a page surface: the name is not in `is_media_key`, and the shell's
+        // snapshot reads it. The page's own surface is
+        // `document.pictureInPictureElement`.
+        "pictureInPicture" => Some(Value::Bool(el.borrow().picture_in_picture)),
+        "disablePictureInPicture" => Some(Value::Bool(
+            dom.borrow()
+                .node(node)
+                .attributes()
+                .get("disablepictureinpicture")
+                .is_some(),
+        )),
         "muted" => Some(Value::Bool(el.borrow().muted)),
         "loop" => Some(Value::Bool(el.borrow().looped)),
         "autoplay" => Some(Value::Bool(el.borrow().autoplay)),
@@ -889,6 +940,20 @@ pub fn transport(dom: &SharedDom, node: NodeId, command: &str, value: f64) -> Op
         "seek" => Some(
             set_property(dom, node, "currentTime", &Value::Number(value)) == Some(true),
         ),
+        // The shell's window closed, or the page left: the element leaves too,
+        // and fires the event a player listens for.
+        "pip-exit" => {
+            let was = {
+                let mut e = element_for(dom, node).borrow_mut();
+                let was = e.picture_in_picture;
+                e.picture_in_picture = false;
+                was
+            };
+            if was {
+                queue_event(dom, node, "leavepictureinpicture", 0.0);
+            }
+            Some(true)
+        }
         _ => None,
     }
 }
@@ -974,6 +1039,28 @@ pub fn method(
         "canPlayType" => {
             let kind = args.first().map(|v| v.to_string()).unwrap_or_default();
             Some(Ok(Value::string(can_play(tag, &kind))))
+        }
+        "requestPictureInPicture" => {
+            // One element at a time, as the spec says: the request takes it
+            // from whichever element held it. An `<audio>` element has no
+            // picture, so it refuses instead of pretending.
+            let Some(mut it) = interp else {
+                return Some(Ok(Value::Undefined));
+            };
+            let promise = it.new_promise();
+            let disabled = matches!(
+                element_property(dom, node, "disablePictureInPicture"),
+                Some(Value::Bool(true))
+            );
+            if tag != "video" || disabled {
+                let _ = it.reject_promise(promise.clone(), not_supported());
+                return Some(Ok(Value::Promise(promise)));
+            }
+            clear_picture_in_picture(dom, node);
+            el.borrow_mut().picture_in_picture = true;
+            queue_event(dom, node, "enterpictureinpicture", 0.0);
+            let _ = it.resolve_promise(promise.clone(), Value::Undefined);
+            Some(Ok(Value::Promise(promise)))
         }
         _ => None,
     }

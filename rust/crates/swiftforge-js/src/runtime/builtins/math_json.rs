@@ -118,6 +118,9 @@ impl<'a> Interpreter<'a> {
             "stringify",
             Value::Function(crate::runtime::gc::function(Function::Native(Box::new(|_i, _t, a| {
                 let v = a.first().cloned().unwrap_or(Value::Undefined);
+                if crate::runtime::json::json_holds_bigint(&v) {
+                    return Err(Error::new("TypeError: Do not know how to serialize a BigInt"));
+                }
                 Ok(Value::string(json_stringify(&v)))
             })))),
         );

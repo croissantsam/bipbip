@@ -447,6 +447,13 @@ impl Value {
         Value::String(Rc::from(s.into()))
     }
 
+    /// A `BigInt` from its decimal digits, for a host that carries one as
+    /// text (the structured clone of a worker message does).
+    pub fn bigint(decimal: &str) -> Value {
+        let value = BigInt::parse(decimal, 10).unwrap_or_else(BigInt::zero);
+        Value::BigInt(Rc::new(value))
+    }
+
     pub fn object() -> Value {
         Value::Object(crate::runtime::gc::object(Object::new("Object")))
     }

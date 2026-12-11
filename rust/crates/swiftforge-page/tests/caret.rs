@@ -100,6 +100,42 @@ fn the_caret_is_painted_where_the_document_says() {
 }
 
 #[test]
+fn a_contenteditable_range_paints_between_its_carets() {
+    let mut page = page(
+        "<html><body style='margin:0'>\
+         <div id='e' contenteditable style='font-family:monospace;font-size:20px;line-height:24px'>abcdef</div>\
+         </body></html>",
+    );
+    // The click puts the caret after `b`; two shift+rights select `cd`.
+    page.click_at(27.0, 8.0);
+    assert!(page.key("Shift+ArrowRight"));
+    assert!(page.key("Shift+ArrowRight"));
+    page.render();
+    let paint = Paint::of(&page);
+    let columns = paint.columns(SELECTION);
+    assert!(
+        !columns.is_empty(),
+        "a selected range in an editable host must paint a band"
+    );
+    let (lo, hi) = (
+        *columns.iter().min().unwrap(),
+        *columns.iter().max().unwrap(),
+    );
+    let span = (hi + 1 - lo) as f32;
+    assert!(
+        (span - 24.1).abs() <= 2.0,
+        "two 12 px glyphs are selected, not {span} px"
+    );
+    // A typed character replaces the range.
+    assert!(page.key("X"), "the editable host must take the key");
+    let text = page
+        .run_script("document.getElementById('e').textContent")
+        .expect("text")
+        .to_string();
+    assert_eq!(text, "abXef", "the character replaces the selected range");
+}
+
+#[test]
 fn a_selection_band_is_painted_between_its_end_points() {
     let mut page = page(
         "<html><body style='margin:0'>\

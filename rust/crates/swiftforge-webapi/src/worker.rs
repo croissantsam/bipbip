@@ -68,6 +68,9 @@ pub(crate) enum Plain {
     Null,
     Bool(bool),
     Number(f64),
+    /// A `BigInt`, carried as its decimal digits: the value is exact, and the
+    /// other realm rebuilds it (a BigInt cannot be split into limbs here).
+    BigInt(String),
     Text(String),
     Array(Vec<Plain>),
     Object(Vec<(String, Plain)>),
@@ -562,6 +565,7 @@ pub(crate) fn encode(value: &Value, depth: usize) -> swiftforge_js::Result<Plain
         Value::Null => Plain::Null,
         Value::Bool(b) => Plain::Bool(*b),
         Value::Number(n) => Plain::Number(*n),
+        Value::BigInt(b) => Plain::BigInt(b.to_string()),
         Value::String(s) => Plain::Text(s.to_string()),
         Value::Symbol(..) => {
             return Err(Error::new(
@@ -624,6 +628,7 @@ pub(crate) fn decode(plain: &Plain) -> Value {
         Plain::Null => Value::Null,
         Plain::Bool(b) => Value::Bool(*b),
         Plain::Number(n) => Value::Number(*n),
+        Plain::BigInt(digits) => Value::bigint(digits),
         Plain::Text(s) => Value::string(s.clone()),
         Plain::Array(items) => Value::array(items.iter().map(decode).collect()),
         Plain::Object(entries) => {
