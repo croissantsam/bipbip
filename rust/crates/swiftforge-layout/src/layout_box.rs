@@ -47,6 +47,28 @@ pub struct Shadow {
     pub inset: bool,
 }
 
+/// One grid track before it is resolved against the container: its minimum, a
+/// fixed size, or a share of the free space (`fr`). A plain `100px` track is a
+/// fixed size that is also its minimum; `1fr` is a flex share with no minimum;
+/// `auto` is neither; `minmax(80px, 1fr)` is a minimum plus a flex share.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridTrack {
+    /// The track's minimum size in px.
+    pub min: f32,
+    /// A fixed size in px, already resolved against the container width. 0 when
+    /// the track has no fixed size.
+    pub fixed: f32,
+    /// The `fr` weight. 0 when the track has no flex share.
+    pub flex: f32,
+}
+
+impl GridTrack {
+    /// A track with no authored size: it shares the free space, as `auto` does.
+    pub fn auto() -> Self {
+        GridTrack { min: 0.0, fixed: 0.0, flex: 0.0 }
+    }
+}
+
 /// One axis of `transform-origin`: a fraction of the box's border box, or an
 /// offset in px from its start edge. `50%` is a fraction, `2px` an offset.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -163,8 +185,16 @@ pub struct LayoutBox {
     pub grid_columns: u32,
     /// For grid items: how many column tracks this item spans (`grid-column`).
     pub grid_span: u32,
-    /// Resolved grid-template-columns track sizes (px). Empty = use grid_columns.
-    pub grid_tracks: Vec<f32>,
+    /// `grid-template-columns` track specs, resolved to px / `fr` weights.
+    /// Empty = use grid_columns auto tracks.
+    pub grid_tracks: Vec<GridTrack>,
+    /// `grid-template-rows` track specs. Empty = every row sizes to its content.
+    pub grid_row_tracks: Vec<GridTrack>,
+    /// `grid-template-areas` as a row-major matrix of area names; `.` is an
+    /// empty cell. Empty when the container declares no areas.
+    pub grid_areas: Vec<Vec<String>>,
+    /// For grid items: the `grid-area` name, or empty when it names none.
+    pub grid_area: String,
     /// For grid containers: column gap px.
     pub grid_col_gap: f32,
     /// For grid containers: row gap px.
@@ -282,6 +312,9 @@ impl LayoutBox {
             grid_columns: 1,
             grid_span: 1,
             grid_tracks: Vec::new(),
+            grid_row_tracks: Vec::new(),
+            grid_areas: Vec::new(),
+            grid_area: String::new(),
             grid_col_gap: 0.0,
             grid_row_gap: 0.0,
             image_src: String::new(),

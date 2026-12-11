@@ -121,7 +121,8 @@ impl<'a> Builder<'a> {
     }
 
     /// The width a child is built at, and the grid column the next one starts
-    /// at. A grid container measures its child against the tracks it takes.
+    /// at. A grid container measures its child against the tracks it takes; an
+    /// item naming an area is measured across that area's columns.
     fn grid_child_width(
         &self,
         child: NodeId,
@@ -133,6 +134,14 @@ impl<'a> Builder<'a> {
             return (ctx.metrics.sizing.width, grid_col);
         }
         let cols = grid_sizes.len();
+        if let Some((span, start)) = self.grid_area_cells(child, ctx, cols) {
+            let take = span.min(cols - start);
+            let width = grid_sizes[start..start + take].iter().sum::<f32>()
+                + ctx.metrics.grid.col_gap * (take.saturating_sub(1)) as f32;
+            // An explicitly placed item does not advance the auto-placement
+            // cursor: `position_grid` fills the cells it left free.
+            return (width, grid_col);
+        }
         let span = parse_grid_span(self.style(child).and_then(|s| s.get("grid-column")))
             .clamp(1, cols as u32) as usize;
         // Wrap exactly as `position_grid` does: an item that does not fit the
@@ -181,16 +190,29 @@ impl<'a> Builder<'a> {
         if ctx.display != "grid" || ctx.metrics.sizing.width <= 0.0 {
             return Vec::new();
         }
+        let areas = parse_grid_areas(ctx.style.get("grid-template-areas"));
+        let area_columns = areas.iter().map(|row| row.len()).max().unwrap_or(0) as u32;
         resolved_track_sizes(
             &parse_grid_tracks(
                 ctx.style.get("grid-template-columns"),
                 ctx.metrics.font_size,
                 ctx.pct_basis,
             ),
-            ctx.metrics.grid.columns,
+            ctx.metrics.grid.columns.max(area_columns),
             ctx.metrics.sizing.width,
             ctx.metrics.grid.col_gap,
         )
+    }
+
+    /// The column span and start column of an item that names a template area.
+    fn grid_area_cells(&self, child: NodeId, ctx: &BoxCtx, cols: usize) -> Option<(usize, usize)> {
+        let areas = parse_grid_areas(ctx.style.get("grid-template-areas"));
+        if areas.is_empty() || cols == 0 {
+            return None;
+        }
+        let name = grid_area_name(self.style(child));
+        let area = area_rect(&areas, &name)?;
+        Some((area.columns.clamp(1, cols), area.column.min(cols - 1)))
     }
 
     /// Whether a box already knows its own width, so its children cannot widen
