@@ -198,7 +198,26 @@ qu'après trois pixels, donc un clic place encore le caret et suit un lien. Le c
 (`sf_page_caret_rect`) : `NSTextInputClient.firstRect` place la liste de
 candidats à cet endroit, au lieu du milieu de la surface. Tests :
 `caret.rs::dragging_across_text_selects_the_range_it_covers`,
-`the_caret_box_answers_where_the_caret_paints`.
+`the_caret_box_answers_where_the_caret_paints`,
+`CaretWindowTests::testTheCandidateWindowOpensAtTheCaret` (le rectangle renvoyé
+par `firstRect`, en coordonnées écran).
+
+Vérifié dans l'app lancée sur une page locale, avec de vrais événements souris :
+un clic place le caret, un glisser sélectionne la plage, un `Shift`+clic l'étend,
+et une touche remplace la plage. La même app, avec le clavier japonais
+« Romaji », affiche le texte marqué, le convertit, ouvre la liste de candidats
+au caret et pose le texte choisi dans la page.
+
+**Le texte marqué arrive en `NSAttributedString` (2026-12-11).** Kotoeri remet
+le texte marqué et le commit sous forme d'`NSAttributedString`, pas de `String`.
+`PageSurfaceView` ne lisait que `String` : chaque touche devenait une mise à
+jour vide, donc rien ne s'affichait pendant la composition. Le client lit
+maintenant les deux formes
+(`IMEClientTests::testAnAttributedMarkedCandidateReachesThePage`).
+
+Une limite reste : un test unitaire ne peut pas piloter un `NSGestureRecognizer`.
+Hors d'une vraie session d'événements, l'état reste `possible` même quand on lui
+remet les événements à la main.
 
 Reste ouvert et écrit dans la matrice : `beforeinput` annulable, Entrée comme
 paragraphe, `bold`/`italic`/`insertParagraph`, un script qui déplace le caret

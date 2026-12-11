@@ -614,11 +614,21 @@ private enum TextRunAttrs {
 // An isolated conformance: the input context calls these on the main thread,
 // and the view is main-actor isolated (Swift 6.2, `ConformanceIsolation`).
 extension PageSurfaceView: @MainActor NSTextInputClient {
+    /// The text of what the input method handed over. An input method sends a
+    /// plain `String` or an attributed one, and the marked candidate arrives as
+    /// the second kind: reading only `String` turns every keystroke into an
+    /// empty update, so nothing appears in the page.
+    private static func plainText(_ string: Any) -> String {
+        if let text = string as? String { return text }
+        if let attributed = string as? NSAttributedString { return attributed.string }
+        return ""
+    }
+
     /// Text the input method produced. While it was composing, this is the
     /// commit of the marked text and arrives once; otherwise it is plain typed
     /// input.
     func insertText(_ string: Any, replacementRange: NSRange) {
-        let text = string as? String ?? ""
+        let text = Self.plainText(string)
         guard !text.isEmpty else { return }
         if hasMarkedText() {
             markedText = ""
@@ -632,7 +642,7 @@ extension PageSurfaceView: @MainActor NSTextInputClient {
     /// Each update replaces the previous one, and an empty string cancels the
     /// composition.
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        let text = string as? String ?? ""
+        let text = Self.plainText(string)
         markedText = text
         onComposition?(text, text.isEmpty)
     }
