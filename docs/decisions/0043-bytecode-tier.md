@@ -1,8 +1,10 @@
 # 0043 — A bytecode tier for the pure computational subset, all-or-nothing per program
 
-Status: accepted (2026-12-10). The tier exists and is tested; `Interpreter::run`
-still uses the tree walker, so this is a second engine that must agree with the
-first, not yet the default path.
+Status: accepted (2026-12-10). The tier exists and is tested. Since ADR 0050 step 1,
+`Interpreter::run_program` runs it for every program the compiler accepts and the
+tree walker for the rest, so the two engines must answer the same value for every
+program both accept; the walker still runs modules and the constructs the compiler
+refuses.
 
 ## Context
 

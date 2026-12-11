@@ -1,8 +1,10 @@
 # ADR 0010 — Process isolation, origin model, and target profile
 
-Status: **Accepted**; phases 1–3 implemented, phase 4 implemented except
-out-of-process iframes (each phase's status section records what is enforced and
-what is still open)
+Status: **Accepted**; phases 1–3 implemented, phase 4 implemented, including
+out-of-process iframes as an embedder opt-in (the frame part of this phase is the
+one ADR 0057, still proposed, would move from an opt-in to a browser rule); phase 5
+partial. Each phase's status section records what is enforced and what is still
+open.
 Date: 2026-12-02
 Relates to: `docs/security/threat-model.md`, ADR 0009 (M10 usability & security)
 
