@@ -2117,6 +2117,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftforge-host-tests"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-capture",
+ "swiftforge-dom",
+ "swiftforge-editing",
+ "swiftforge-html",
+ "swiftforge-js",
+ "swiftforge-media-codec",
+ "swiftforge-net",
+ "swiftforge-origin",
+ "swiftforge-webapi",
+]
+
+[[package]]
 name = "swiftforge-html"
 version = "0.1.0"
 dependencies = [
@@ -2360,7 +2375,6 @@ dependencies = [
  "swiftforge-indexeddb",
  "swiftforge-js",
  "swiftforge-media",
- "swiftforge-media-codec",
  "swiftforge-net",
  "swiftforge-opfs",
  "swiftforge-origin",

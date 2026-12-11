@@ -1,0 +1,30 @@
+[package]
+name = "swiftforge-host-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+# The page host's binding tests. They install each family through `WebContext`
+# and check what a page sees, so they need the host itself: that is why they
+# cannot live in the crate of the family they cover (ADR 0075). The crate has
+# no code of its own; `src/lib.rs` is a doc comment.
+[dependencies]
+
+[dev-dependencies]
+swiftforge-webapi = { path = "../swiftforge-webapi" }
+swiftforge-dom = { path = "../swiftforge-dom" }
+swiftforge-html = { path = "../swiftforge-html" }
+swiftforge-js = { path = "../swiftforge-js" }
+swiftforge-net = { path = "../swiftforge-net", default-features = false }
+swiftforge-origin = { path = "../swiftforge-origin" }
+# The edit model and the capture family: a test names them directly now that the
+# host keeps no re-export of either (ADR 0071).
+swiftforge-editing = { path = "../swiftforge-editing" }
+swiftforge-capture = { path = "../swiftforge-capture" }
+# The WebCodecs test reads the fixture's `avcC` record and its first sample
+# through the same demuxer a page's container would use.
+swiftforge-media-codec = { path = "../swiftforge-media-codec" }

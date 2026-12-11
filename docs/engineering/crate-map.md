@@ -11,7 +11,8 @@ crate holds one family; the row for a crate names it in one line.
 | `swiftforge-js-bigint` | Arbitrary-precision integers: limbs, addition, Knuth division, powers, two's-complement bit operations, `asIntN`/`asUintN` and radix text. A leaf with no dependency; `swiftforge-js` owns the `Value` variant and the operator rules and depends on it (ADR 0067). |
 | `swiftforge-js-intl` | The pure formatting behind the JavaScript built-ins: the civil calendar, the IANA zone table, percent and base64 codecs, collation, and number and date formatting. A leaf with no dependency; `swiftforge-js` owns the `Value` plumbing and depends on it (ADR 0072). |
 | `swiftforge-wasm` | WebAssembly decoder, instantiator and interpreter. A host module of the engine, not a second runtime: `swiftforge-wasm/src/lib.rs` installs the global into an `Interpreter`. |
-| `swiftforge-webapi` | The page host: it turns the names a page uses into calls on the crates below, and owns no web API of its own. The `window` and `document` globals, the DOM bindings, events, timers, the event loop, frames and forms. Start at `rust/crates/swiftforge-webapi/src/context.rs` and `rust/crates/swiftforge-webapi/src/dom/`. It still carries six families that the row does not name — the worker, the service worker, the WebSocket object, the device APIs, the WebGPU binding and the observers — and is over the crate cap because of them: ADR 0071 is the ordered queue that pays it. |
+| `swiftforge-webapi` | The page host: it turns the names a page uses into calls on the crates below, and owns no web API of its own. The `window` and `document` globals, the DOM bindings, events, timers, the event loop, frames and forms. Start at `rust/crates/swiftforge-webapi/src/context.rs` and `rust/crates/swiftforge-webapi/src/dom/`. It still carries six families that the row does not name — the worker, the service worker, the WebSocket object, the device APIs, the WebGPU binding and the observers — They put it over the crate cap; ADR 0075 moved its binding tests out and ADR 0071 is the ordered queue that moves the families out. |
+| `swiftforge-host-tests` | The page host's binding tests: each file installs one family through `WebContext` and reads back what a page sees. A test that needs the host cannot live in the crate of the family it covers, so it lives here; the crate has no code of its own (ADR 0075). |
 | `swiftforge-editing` | The edit model of a text control and a `contenteditable` host: a control's own UTF-16 selection, a host's anchor/focus carets, an IME composition, and the `beforeinput` → mutation → `input` order. It reads a document and nothing else, so it depends on `swiftforge-dom` alone, and the host and the page name the crate directly (ADR 0071). |
 | `swiftforge-webgpu` | WebGPU: the object model a page's code names (a `Device` that numbers buffers, pipelines, textures, views, encoders, passes and command buffers), the WGSL subset with the info log that says why a shader is outside it, and the paint into a drawing buffer through the canvas rasterizer. A page reaches it through `navigator.gpu` and `getContext("webgpu")`, which the binding in `swiftforge-webapi/src/webgpu.rs` installs. |
 | `swiftforge-canvas` | HTML canvas 2D and WebGL 1: the surface registry, the JS context objects, paths, text, gradients and the software triangle fill. `rust/crates/swiftforge-canvas/src/lib.rs` holds the surface and the `NodeAccess` contract. |
@@ -71,9 +72,10 @@ The shared JS test host lives in `swiftforge-js/tests/support/mod.rs`.
 the crate cap after the front-end and formatting moves: ADR 0053 records the
 residual and the moves that pay it, and ADR 0072 moved the formatting family
 out, so no other crate takes on lines to work around it.
-`swiftforge-webapi` is over the crate cap as well: its row above names the one
-family it keeps and the seven it still holds, and ADR 0071 records the queue
-that pays it, with the measured line counts. The limits themselves are written
+`swiftforge-webapi` was over the crate cap as well: its row above names the one
+family it keeps and the six it still holds. It is inside the cap again since
+ADR 0075 moved its binding tests to `swiftforge-host-tests`, and ADR 0071
+records the queue that moves the families out. The limits themselves are written
 only in `docs/engineering/rust-guidelines.md`.
 
 Tests live in each crate's `tests/` directory as integration tests; unit tests

@@ -17,7 +17,7 @@ contract; `AGENTS.md` points here and does not repeat the commands.
 | Find what depends on a crate | `cargo tree -i -p swiftforge-css -e normal,build,dev` |
 | Run the whole Rust test suite (before merge, CI) | `cargo test --workspace --no-fail-fast` |
 | Run one crate | `cargo test -p swiftforge-js` |
-| Run one test file | `cargo test -p swiftforge-webapi --test events` |
+| Run one test file | `cargo test -p swiftforge-host-tests --test events` |
 | Run one test | `cargo test -p swiftforge-layout --test position a_fixed_box` |
 | Run the macOS unit tests | `xcodebuild test -project macos/SwiftForge.xcodeproj -scheme SwiftForge` |
 | Check a release binary's fail-closed path | `./scripts/smoke-release.sh` |

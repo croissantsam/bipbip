@@ -47,8 +47,4 @@ swiftforge-capture = { path = "../swiftforge-capture" }
 swiftforge-selection = { path = "../swiftforge-selection" }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
-[dev-dependencies]
-swiftforge-html = { path = "../swiftforge-html" }
-# The WebCodecs test reads the fixture's `avcC` record and its first sample
-# through the same demuxer a page's container would use.
-swiftforge-media-codec = { path = "../swiftforge-media-codec" }
+

@@ -5,7 +5,10 @@ Status: accepted (2026-12-11). Implemented: the map row, this queue, and move 1
 measured 29 996 lines after the move (`src/` 17 860 + `tests/` 12 136); the
 figure keeps moving while other work lands in that crate. The host keeps no
 re-export of the old name: every caller names the new crate. Moves 2 to 7 are
-not started. Each move is its own change with its own tests.
+not started; move 2 is blocked on two seams, named below. ADR 0075 already took
+the host's binding tests out of the crate, which puts it inside the cap before
+move 2: it is 17 881 lines of `src` and no `tests/`. Each move is its own change
+with its own tests.
 
 ## Context
 
@@ -65,6 +68,24 @@ that checks the family's own rules moves with it.
 | 7 | observers | `swiftforge-observers` | 597 | 1 050 | 1 647 | 19 200 |
 
 After move 7 the crate is 19 200 lines, inside the cap.
+
+**The `tests` column above is superseded by ADR 0075.** It assumed a family's
+tests leave with it. Measured: every one of the 12 230 test lines of this crate
+drives `WebContext` or `WebState`, so no test can leave with a family. ADR 0075
+moves them to `swiftforge-host-tests`, and the host is then inside the cap
+without a single family move.
+
+**Move 2 is blocked, and move 3 waits for it.** The worker family does not only
+read the host: its thread *builds* one. `realm_thread` calls `WebContext::new()`
+and runs the worker's script through `EventLoop::run` and
+`run_module_source` — the host's realm machinery, with no crate below it — and
+its `fetch` (`worker_fetch.rs`) uses the CORS, mixed-content and preflight rules
+of `context/install/fetch_policy.rs`, which no crate below owns either. Moving
+the worker out therefore needs two seams first: a realm the host hands to the
+family (a factory the worker thread calls, carrying plain data only), and an
+owner for the fetch policy below both. Each is its own decision, so the queue
+can go on with the moves that need neither, in this order: device APIs (5), the
+WebSocket object (4), observers (7), the WebGPU binding (6).
 
 Move 1 is done. The host crate measured 29 996 lines after it, not the 29 333
 this table predicted, because other work added lines to the same crate on the
