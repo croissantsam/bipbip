@@ -3,6 +3,13 @@
 
 use super::*;
 
+/// A grid container's resolved column widths and its named-area matrix, read
+/// once per container instead of once per child.
+struct GridShape {
+    sizes: Vec<f32>,
+    areas: Vec<Vec<String>>,
+}
+
 impl<'a> Builder<'a> {
     /// Lay out every child of `id` and return the vertical space they used, with
     /// adjoining margins collapsed.
@@ -25,7 +32,7 @@ impl<'a> Builder<'a> {
         // Track widths for grid auto-placement (a grid item is laid out against
         // the tracks it occupies, not the container width: e.g. a
         // `lg:col-span-2` hero panel).
-        let grid_sizes = self.grid_track_sizes(ctx);
+        let grid = self.grid_shape(ctx);
         let mut grid_col = 0usize;
         let child_ids: Vec<NodeId> = self.doc.node(id).children().to_vec();
         for child in child_ids {
@@ -38,7 +45,7 @@ impl<'a> Builder<'a> {
                 continue;
             }
             self.flush_stream(layout, &mut inline_buf, &mut inline_runs, ctx, &mut cursor_y);
-            let (child_avail, next_col) = self.grid_child_width(child, &grid_sizes, grid_col, ctx);
+            let (child_avail, next_col) = self.grid_child_width(child, &grid, grid_col, ctx);
             grid_col = next_col;
             let child_box =
                 self.build_box(child, child_avail, cursor_y, ctx.pct_basis, ctx.measure);
@@ -126,15 +133,16 @@ impl<'a> Builder<'a> {
     fn grid_child_width(
         &self,
         child: NodeId,
-        grid_sizes: &[f32],
+        grid: &GridShape,
         grid_col: usize,
         ctx: &BoxCtx,
     ) -> (f32, usize) {
+        let grid_sizes = &grid.sizes;
         if grid_sizes.is_empty() {
             return (ctx.metrics.sizing.width, grid_col);
         }
         let cols = grid_sizes.len();
-        if let Some((span, start)) = self.grid_area_cells(child, ctx, cols) {
+        if let Some((span, start)) = self.grid_area_cells(child, &grid.areas, cols) {
             let take = span.min(cols - start);
             let width = grid_sizes[start..start + take].iter().sum::<f32>()
                 + ctx.metrics.grid.col_gap * (take.saturating_sub(1)) as f32;
@@ -185,33 +193,41 @@ impl<'a> Builder<'a> {
         used
     }
 
-    /// The track widths of a grid container, when it has a width to split.
-    fn grid_track_sizes(&self, ctx: &BoxCtx) -> Vec<f32> {
+    /// The track widths and named areas of a grid container, when it has a
+    /// width to split.
+    fn grid_shape(&self, ctx: &BoxCtx) -> GridShape {
         if ctx.display != "grid" || ctx.metrics.sizing.width <= 0.0 {
-            return Vec::new();
+            return GridShape {
+                sizes: Vec::new(),
+                areas: Vec::new(),
+            };
         }
         let areas = parse_grid_areas(ctx.style.get("grid-template-areas"));
-        let area_columns = areas.iter().map(|row| row.len()).max().unwrap_or(0) as u32;
-        resolved_track_sizes(
+        let sizes = resolved_track_sizes(
             &parse_grid_tracks(
                 ctx.style.get("grid-template-columns"),
                 ctx.metrics.font_size,
                 ctx.pct_basis,
             ),
-            ctx.metrics.grid.columns.max(area_columns),
+            ctx.metrics.grid.columns.max(area_columns(&areas)),
             ctx.metrics.sizing.width,
             ctx.metrics.grid.col_gap,
-        )
+        );
+        GridShape { sizes, areas }
     }
 
     /// The column span and start column of an item that names a template area.
-    fn grid_area_cells(&self, child: NodeId, ctx: &BoxCtx, cols: usize) -> Option<(usize, usize)> {
-        let areas = parse_grid_areas(ctx.style.get("grid-template-areas"));
+    fn grid_area_cells(
+        &self,
+        child: NodeId,
+        areas: &[Vec<String>],
+        cols: usize,
+    ) -> Option<(usize, usize)> {
         if areas.is_empty() || cols == 0 {
             return None;
         }
         let name = grid_area_name(self.style(child));
-        let area = area_rect(&areas, &name)?;
+        let area = area_rect(areas, &name)?;
         Some((area.columns.clamp(1, cols), area.column.min(cols - 1)))
     }
 

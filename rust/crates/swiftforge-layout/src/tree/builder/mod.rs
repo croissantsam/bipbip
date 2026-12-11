@@ -274,8 +274,8 @@ impl<'a> Builder<'a> {
         let areas = parse_grid_areas(ctx.style.get("grid-template-areas"));
         // A template can imply its column count with no `grid-template-columns`:
         // `"head head" "side main"` is two columns.
-        let area_columns = areas.iter().map(|row| row.len()).max().unwrap_or(0) as u32;
-        layout.grid_columns = ctx.metrics.grid.columns.max(area_columns).max(1);
+        let area_cols = area_columns(&areas);
+        layout.grid_columns = ctx.metrics.grid.columns.max(area_cols).max(1);
         layout.grid_areas = areas;
         layout.grid_area = grid_area_name(Some(&ctx.style));
         layout.grid_span = ctx.metrics.grid.span;

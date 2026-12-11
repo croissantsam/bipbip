@@ -111,41 +111,15 @@ pub(crate) fn area_rect(areas: &[Vec<String>], name: &str) -> Option<AreaRect> {
     })
 }
 
-/// Parse `grid-template-columns` into a column count (basic subset).
+/// The number of columns `grid-template-columns` names, or one. Neither basis
+/// changes a track count, so the tracks are parsed and dropped.
 pub(crate) fn parse_grid_columns(value: Option<&swiftforge_css::Value>) -> u32 {
-    let Some(v) = value else { return 1; };
-    let s = match v {
-        swiftforge_css::Value::Ident(s) => s.clone(),
-        swiftforge_css::Value::Raw(s) => s.clone(),
-        swiftforge_css::Value::Length(_, _) => return 1,
-        _ => return 1,
-    };
-    let s = s.trim();
-    if s.is_empty() { return 1; }
-    // repeat(N, ...)
-    if s.starts_with("repeat(") && s.ends_with(')') {
-        let inner = &s[7..s.len() - 1];
-        if let Some(comma) = inner.find(',') {
-            let n: u32 = inner[..comma].trim().parse().unwrap_or(1);
-            return n.max(1);
-        }
-    }
-    // count space-separated tracks (ignoring function groups)
-    let mut count = 0u32;
-    let mut depth: u32 = 0;
-    let mut in_track = false;
-    for ch in s.chars() {
-        match ch {
-            '(' => { depth += 1; in_track = true; }
-            ')' => { depth = depth.saturating_sub(1); if depth == 0 { in_track = false; count += 1; } }
-            c if c.is_whitespace() && depth == 0 => {
-                if in_track { count += 1; in_track = false; }
-            }
-            _ => { if !in_track { in_track = true; } }
-        }
-    }
-    if in_track { count += 1; }
-    count.max(1)
+    parse_grid_tracks(value, 0.0, 0.0).len().max(1) as u32
+}
+
+/// The column count a `grid-template-areas` matrix asks for: its widest row.
+pub(crate) fn area_columns(areas: &[Vec<String>]) -> u32 {
+    areas.iter().map(|row| row.len()).max().unwrap_or(0) as u32
 }
 
 /// Position grid children into resolved column tracks. Items that name a

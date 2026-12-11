@@ -17,7 +17,7 @@ use tiny_skia::{FilterQuality, Mask, Pixmap, PixmapPaint, Rect, Transform};
 
 use swiftforge_js::{Object, Value};
 
-use crate::image::{premultiplied, source_pixels};
+use crate::image::{clamped_array, premultiplied, source_pixels};
 use crate::*;
 
 /// The class tag a pattern object carries.
@@ -68,11 +68,7 @@ pub(crate) fn create(
         let mut o = obj.borrow_mut();
         o.set("__w", Value::Number(f64::from(w)));
         o.set("__h", Value::Number(f64::from(h)));
-        let data = Value::array(pixels.iter().map(|b| Value::Number(f64::from(*b))).collect());
-        if let Value::Object(array) = &data {
-            array.borrow_mut().class = "Uint8ClampedArray".to_string();
-        }
-        o.set("__pixels", data);
+        o.set("__pixels", clamped_array(pixels));
         o.set("__repetition", Value::string(match Repetition::parse(repetition) {
             Repetition::Repeat => "repeat",
             Repetition::RepeatX => "repeat-x",
@@ -115,9 +111,6 @@ pub(crate) fn tile(
     mask: &Mask,
 ) {
     let (tw, th) = (pat.width() as f32, pat.height() as f32);
-    if tw <= 0.0 || th <= 0.0 {
-        return;
-    }
     let (x0, x1) = (bounds.left() / tw, bounds.right() / tw);
     let (y0, y1) = (bounds.top() / th, bounds.bottom() / th);
     let (tx0, tx1) = (x0.floor() as i64, x1.ceil() as i64);

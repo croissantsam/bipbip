@@ -54,10 +54,6 @@ impl Session {
     /// Load frame documents for cross-site `<iframe>`s through this callback,
     /// and turn out-of-process frames on for this document. Without it, frames
     /// of other sites stay in this renderer (the default).
-
-    /// Load frame documents for cross-site `<iframe>`s through this callback,
-    /// and turn out-of-process frames on for this document. Without it, frames
-    /// of other sites stay in this renderer (the default).
     pub fn set_frame_loader(
         &mut self,
         loader: Box<dyn FnMut(&FrameRequest) -> Result<(String, ResourceReply), String>>,

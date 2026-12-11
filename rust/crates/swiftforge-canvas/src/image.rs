@@ -73,13 +73,24 @@ pub(super) fn premultiplied(w: u32, h: u32, rgba: &[u8]) -> Option<Pixmap> {
     Pixmap::from_vec(data, IntSize::from_wh(w, h)?)
 }
 
-/// An `ImageData` value: `{ width, height, data }`, `data` a
-/// `Uint8ClampedArray` of straight RGBA.
-pub(super) fn image_data(width: u32, height: u32, bytes: Vec<u8>) -> Value {
-    let data = Value::array(bytes.iter().map(|b| Value::Number(f64::from(*b))).collect());
+/// 8-bit bytes as a `Uint8ClampedArray`, the array type a canvas hands a page.
+pub(super) fn clamped_array(bytes: impl IntoIterator<Item = u8>) -> Value {
+    let data = Value::array(
+        bytes
+            .into_iter()
+            .map(|b| Value::Number(f64::from(b)))
+            .collect(),
+    );
     if let Value::Object(o) = &data {
         o.borrow_mut().class = "Uint8ClampedArray".to_string();
     }
+    data
+}
+
+/// An `ImageData` value: `{ width, height, data }`, `data` a
+/// `Uint8ClampedArray` of straight RGBA.
+pub(super) fn image_data(width: u32, height: u32, bytes: Vec<u8>) -> Value {
+    let data = clamped_array(bytes);
     let obj = Value::object();
     {
         let mut o = obj.as_object().borrow_mut();

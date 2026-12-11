@@ -61,7 +61,7 @@ animations, transforms), layout complexe, images/SVG, fonts, réseau robuste, pe
 
 - [x] Cascade complète (combinators, pseudo-classes, pseudo-elements).
 - [x] Flexbox (wrap, grow, shrink, alignment, gap).
-- [x] Grid (pistes explicites et `span` ; pas de `grid-template-areas` ni de `minmax()`).
+- [x] Grid (pistes explicites, `span`, `grid-template-areas`/`grid-area`, lignes explicites et `minmax()` ; pas d'`auto-flow` ni de `grid-column` avec ligne de départ).
 - [x] Positioning (absolute, fixed, sticky).
 - [ ] Transitions ; `transform` limité à `translate`/`scale`.
 - [x] Media queries.

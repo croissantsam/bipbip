@@ -334,10 +334,9 @@ impl Draw {
             return self.paint_pattern(pixmap, path, kind, pattern);
         }
         if kind == PaintKind::Fill {
-            if let Some(gradient) = &self.style.fill_gradient {
-                if let Some(radial) = gradient::inner_radial(gradient, self.style.alpha) {
-                    return self.paint_inner_radial(pixmap, path, &radial);
-                }
+            if let Some(radial) = gradient.and_then(|g| gradient::inner_radial(g, self.style.alpha))
+            {
+                return self.paint_inner_radial(pixmap, path, &radial);
             }
         }
         let Some(paint) = self.paint(gradient, colour, false) else {
