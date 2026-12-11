@@ -323,3 +323,115 @@ navigator.gpu.requestAdapter().then(function (adapter) {
         "if (outcome.indexOf('multisample.count: 8') < 0) { throw new Error('the refusal does not name the count: ' + outcome); }",
     );
 }
+
+#[test]
+fn a_second_instance_paints_a_moved_copy() {
+    let stepped = r#"
+@vertex
+fn vs(@location(0) p: vec3f, @builtin(instance_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(p + vec3f(f32(i) * 1.0, 0.0, 0.0), 1.0);
+}
+
+@fragment
+fn fs() -> @location(0) vec4f {
+    return vec4f(0.0, 0.0, 1.0, 1.0);
+}
+"#;
+    let (ctx, mut interp) = setup("<canvas id='c' width='8' height='8'></canvas>");
+    let script = format!(
+        r#"
+var outcome = 'pending';
+navigator.gpu.requestAdapter().then(function (adapter) {{
+  return adapter.requestDevice();
+}}).then(function (device) {{
+  var gpu = document.getElementById('c').getContext('webgpu');
+  gpu.configure({{ device: device, format: 'bgra8unorm' }});
+  var module = device.createShaderModule({{ code: {code} }});
+  var pipeline = device.createRenderPipeline({{
+    vertex: {{ module: module, entryPoint: 'vs', buffers: [{{ arrayStride: 12, attributes: [{{ shaderLocation: 0, offset: 0, format: 'float32x3' }}] }}] }},
+    fragment: {{ module: module, entryPoint: 'fs', targets: [{{ format: 'bgra8unorm' }}] }}
+  }});
+  var vertices = new Float32Array([-1.0, -1.0, 0.0, -0.5, -1.0, 0.0, -1.0, 0.9, 0.0]);
+  var buffer = device.createBuffer({{ size: vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }});
+  device.queue.writeBuffer(buffer, 0, vertices);
+  var encoder = device.createCommandEncoder();
+  var pass = encoder.beginRenderPass({{ colorAttachments: [{{
+    view: gpu.getCurrentTexture().createView(),
+    clearValue: {{ r: 0.0, g: 0.0, b: 0.0, a: 1.0 }},
+    loadOp: 'clear',
+    storeOp: 'store'
+  }}] }});
+  pass.setPipeline(pipeline);
+  pass.setVertexBuffer(0, buffer);
+  pass.draw(3, 2);
+  pass.end();
+  device.queue.submit([encoder.finish()]);
+  outcome = 'painted';
+}}).catch(function (e) {{ outcome = 'failed: ' + (e && e.message ? e.message : e); }});
+"#,
+        code = format!("{stepped:?}"),
+    );
+    run(&ctx, &mut interp, &script);
+    run(
+        &ctx,
+        &mut interp,
+        "if (outcome !== 'painted') { throw new Error(String(outcome)); }",
+    );
+    let snapshots = ctx.canvas_snapshots();
+    let (_, _, _, _, pixels) = &snapshots[0];
+    let at = |x: usize, y: usize| {
+        let i = (y * 8 + x) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    };
+    assert_eq!(at(1, 6), [0, 0, 255, 255], "the first copy stays on the left");
+    assert_eq!(at(5, 6), [0, 0, 255, 255], "the second copy sits on the right");
+}
+
+#[test]
+fn an_error_scope_captures_a_bad_pipeline() {
+    let (ctx, mut interp) = setup("<canvas id='c' width='4' height='4'></canvas>");
+    let script = r#"
+var outcome = 'pending';
+navigator.gpu.requestAdapter().then(function (adapter) {
+  return adapter.requestDevice();
+}).then(function (device) {
+  device.pushErrorScope('validation');
+  var module = device.createShaderModule({ code: '@vertex fn vs() -> @builtin(position) vec4f { return vec4f(0.0, 0.0, 0.0, 1.0); }' });
+  var made = device.createRenderPipeline({
+    vertex: { module: module, entryPoint: 'nope', buffers: [] },
+    fragment: { module: module, entryPoint: 'nope' }
+  });
+  if (made !== undefined) { throw new Error('a scope should make the call return undefined'); }
+  return device.popErrorScope();
+}).then(function (captured) {
+  outcome = captured === null ? 'no-error' : captured.class + ': ' + captured.message;
+}).catch(function (e) { outcome = 'failed: ' + (e && e.message ? e.message : e); });
+"#;
+    run(&ctx, &mut interp, script);
+    run(
+        &ctx,
+        &mut interp,
+        "if (outcome.indexOf('GPUValidationError') < 0) { throw new Error('no error was captured: ' + outcome); }
+if (outcome.indexOf('entry point') < 0) { throw new Error('the message does not name the fault: ' + outcome); }",
+    );
+    // A second scope with nothing wrong in it captures nothing.
+    run(
+        &ctx,
+        &mut interp,
+        r#"
+var clean = 'pending';
+navigator.gpu.requestAdapter().then(function (adapter) {
+  return adapter.requestDevice();
+}).then(function (device) {
+  device.pushErrorScope('validation');
+  return device.popErrorScope();
+}).then(function (captured) { clean = captured === null ? 'clean' : 'captured'; })
+  .catch(function (e) { clean = 'failed: ' + (e && e.message ? e.message : e); });
+"#,
+    );
+    run(
+        &ctx,
+        &mut interp,
+        "if (clean !== 'clean') { throw new Error(String(clean)); }",
+    );
+}

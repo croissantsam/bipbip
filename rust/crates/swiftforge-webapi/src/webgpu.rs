@@ -216,7 +216,50 @@ fn device(shared: &Shared) -> Value {
         "createRenderPipeline",
         method(move |_it, args| {
             let desc = args.first().cloned().unwrap_or(Value::Undefined);
-            build_pipeline(&create_pipeline, &desc)
+            let built = build_pipeline(&create_pipeline, &desc);
+            scoped(&create_pipeline, built)
+        }),
+    );
+
+    // `pushErrorScope` and `popErrorScope`: the faults of the calls between
+    // them, which a page reads back as an Error object.
+    let push_state = shared.clone();
+    b.set(
+        "pushErrorScope",
+        method(move |_it, args| {
+            let filter = args
+                .first()
+                .map(|value| value.to_string())
+                .unwrap_or_default();
+            if !matches!(filter.as_str(), "validation" | "out-of-memory" | "internal") {
+                return Err(invalid(format!(
+                    "`pushErrorScope('{filter}')` is not `validation`, `out-of-memory` or `internal`"
+                )));
+            }
+            push_state.borrow_mut().device.push_scope();
+            Ok(Value::Undefined)
+        }),
+    );
+    let pop_state = shared.clone();
+    b.set(
+        "popErrorScope",
+        method(move |it, _args| {
+            let promise = it.new_promise();
+            let captured = pop_state.borrow_mut().device.pop_scope();
+            let value = match captured {
+                None => Value::Null,
+                Some(message) => {
+                    let error = Value::object();
+                    {
+                        let mut b = error.as_object().borrow_mut();
+                        b.class = "GPUValidationError".to_string();
+                        b.set("message", Value::String(message.into()));
+                    }
+                    error
+                }
+            };
+            it.resolve_promise(promise.clone(), value)?;
+            Ok(Value::Promise(promise))
         }),
     );
 
@@ -274,12 +317,11 @@ fn queue(shared: &Shared) -> Value {
             let Some(values) = args.get(2).and_then(numbers) else {
                 return Err(invalid("`writeBuffer` needs an array or a typed array"));
             };
-            write_state
+            let written = write_state
                 .borrow_mut()
                 .device
-                .write_buffer(buffer, offset, &values)
-                .map_err(invalid)?;
-            Ok(Value::Undefined)
+                .write_buffer(buffer, offset, &values);
+            guard(&write_state, written)
         }),
     );
     let submit_state = shared.clone();
@@ -290,16 +332,69 @@ fn queue(shared: &Shared) -> Value {
                 return Err(invalid("`submit` needs an array of command buffers"));
             };
             let ids: Vec<u32> = list.borrow().elements.iter().filter_map(id_of).collect();
-            submit_state
-                .borrow_mut()
-                .device
-                .submit(&ids)
-                .map_err(invalid)?;
-            Ok(Value::Undefined)
+            let submitted = submit_state.borrow_mut().device.submit(&ids);
+            guard(&submit_state, submitted)
         }),
     );
     drop(b);
     q
+}
+
+/// A call that failed: the fault goes to the open scope, which makes the call
+/// return `undefined`; with no scope open it throws, as WebGPU does.
+fn scoped(shared: &Shared, result: Result<Value>) -> Result<Value> {
+    let message = match &result {
+        Ok(_) => return result,
+        Err(error) => error.message.clone(),
+    };
+    let mut gpu = shared.borrow_mut();
+    gpu.device.capture(&message);
+    let open = gpu.device.scope_open();
+    drop(gpu);
+    if open {
+        Ok(Value::Undefined)
+    } else {
+        result
+    }
+}
+
+/// A call with no result that failed: the fault goes to the open scope, which
+/// makes the call answer `undefined`; with no scope open it throws.
+fn guard(shared: &Shared, result: std::result::Result<(), String>) -> Result<Value> {
+    let message = match result {
+        Ok(()) => return Ok(Value::Undefined),
+        Err(message) => message,
+    };
+    let mut gpu = shared.borrow_mut();
+    gpu.device.capture(&message);
+    let open = gpu.device.scope_open();
+    drop(gpu);
+    if open {
+        Ok(Value::Undefined)
+    } else {
+        Err(invalid(message))
+    }
+}
+
+/// The same, for a call that hands back an id.
+fn scoped_id<T>(
+    shared: &Shared,
+    result: std::result::Result<T, String>,
+) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(message) => {
+            let mut gpu = shared.borrow_mut();
+            gpu.device.capture(&message);
+            let open = gpu.device.scope_open();
+            drop(gpu);
+            if open {
+                Ok(None)
+            } else {
+                Err(invalid(message))
+            }
+        }
+    }
 }
 
 /// Build a pipeline from a JS descriptor and a WGSL module.
@@ -473,18 +568,17 @@ fn encoder(shared: &Shared, id: u32) -> Value {
                     }
                     _ => None,
                 };
-                let pass = begin_state
-                    .borrow_mut()
-                    .device
-                    .begin_render_pass(
-                        id,
-                        view,
-                        PassDesc {
-                            clear,
-                            clear_depth,
-                        },
-                    )
-                    .map_err(invalid)?;
+                let opened = begin_state.borrow_mut().device.begin_render_pass(
+                    id,
+                    view,
+                    PassDesc {
+                        clear,
+                        clear_depth,
+                    },
+                );
+                let Some(pass) = scoped_id(&begin_state, opened)? else {
+                    return Ok(Value::Undefined);
+                };
                 Ok(pass_object(&begin_state, pass))
             }),
         );
@@ -492,11 +586,10 @@ fn encoder(shared: &Shared, id: u32) -> Value {
         b.set(
             "finish",
             method(move |_it, _args| {
-                let id = finish_state
-                    .borrow_mut()
-                    .device
-                    .finish(id)
-                    .map_err(invalid)?;
+                let finished = finish_state.borrow_mut().device.finish(id);
+                let Some(id) = scoped_id(&finish_state, finished)? else {
+                    return Ok(Value::Undefined);
+                };
                 Ok(wrapper("GPUCommandBuffer", id))
             }),
         );
@@ -560,15 +653,10 @@ fn pass_object(shared: &Shared, id: u32) -> Value {
                 let count = args.first().map(|v| v.to_number() as u32).unwrap_or(0);
                 let instances = args.get(1).map(|v| v.to_number() as u32).unwrap_or(1);
                 let first = args.get(2).map(|v| v.to_number() as u32).unwrap_or(0);
-                if instances > 1 {
-                    return Err(invalid(
-                        "this subset draws one instance; `draw` with a second instance is refused",
-                    ));
-                }
                 draw_state
                     .borrow_mut()
                     .device
-                    .draw(id, first, count)
+                    .draw(id, first, count, instances)
                     .map_err(invalid)?;
                 Ok(Value::Undefined)
             }),

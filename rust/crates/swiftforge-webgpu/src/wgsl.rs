@@ -2,10 +2,12 @@
 //! page reads back when it does not.
 //!
 //! The subset is deliberately small and completely specified here: one
-//! `@vertex` entry point that reads `@location(k)` `vec2f`/`vec3f` inputs and
-//! returns `@builtin(position) vec4f`, and one `@fragment` entry point that
-//! returns `@location(0) vec4f`. A body is a single `return vec4f(...)`, whose
-//! arguments are numbers or the name of a vertex input.
+//! `@vertex` entry point that reads `@location(k)` `vec2f`/`vec3f` inputs, may
+//! read `@builtin(instance_index) i: u32`, and returns
+//! `@builtin(position) vec4f`, and one `@fragment` entry point that returns
+//! `@location(0) vec4f`. A body is a single `return vec4f(...)`, whose
+//! arguments are numbers, the name of a vertex input, or that input plus a
+//! per-instance step (`vec4f(p + vec3f(f32(i) * k, 0.0, 0.0), 1.0)`).
 //!
 //! Everything else — `@compute`, `let`, `if`, a `mat4x4f` input, a storage
 //! buffer, a helper function — is refused with a message that names the
@@ -52,6 +54,24 @@ pub struct Input {
     pub kind: Kind,
 }
 
+/// One component of a per-instance step: a fixed number, or a number times
+/// `f32(instance_index)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Fixed(f32),
+    PerInstance(f32),
+}
+
+impl Step {
+    /// The value of this component for one instance.
+    pub fn at(self, instance: u32) -> f32 {
+        match self {
+            Step::Fixed(value) => value,
+            Step::PerInstance(scale) => scale * instance as f32,
+        }
+    }
+}
+
 /// Where a vertex's clip-space position comes from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Position {
@@ -59,6 +79,9 @@ pub enum Position {
     FromInput(usize),
     /// Four numbers, in the order a page wrote them.
     Constant([f32; 4]),
+    /// `vec4f(p + vec3f(a, b, c), 1.0)`: the input plus a step that depends on
+    /// the instance, which is how one draw paints many copies.
+    Stepped(usize, [Step; 3]),
 }
 
 /// What an entry point returns.
@@ -75,6 +98,9 @@ pub struct Entry {
     pub stage: Stage,
     pub name: String,
     pub inputs: Vec<Input>,
+    /// The name of the `@builtin(instance_index)` parameter, when the entry
+    /// point reads one.
+    pub instance: Option<String>,
     pub output: Output,
 }
 
@@ -239,8 +265,9 @@ fn parse_entry(after: &str, stage: Stage) -> Result<(Entry, &str), String> {
     }
     let (body, consumed) = balanced(rest, '{', '}')
         .ok_or_else(|| format!("the body of `{name}` is never closed"))?;
+    let mut instance = None;
     let inputs = match stage {
-        Stage::Vertex => parse_inputs(&params, &name)?,
+        Stage::Vertex => parse_inputs(&params, &name, &mut instance)?,
         Stage::Fragment => {
             if !params.trim().is_empty() {
                 return Err(
@@ -251,12 +278,13 @@ fn parse_entry(after: &str, stage: Stage) -> Result<(Entry, &str), String> {
             Vec::new()
         }
     };
-    let output = parse_body(&body, stage, &inputs, &name)?;
+    let output = parse_body(&body, stage, &inputs, &name, instance.as_deref())?;
     Ok((
         Entry {
             stage,
             name,
             inputs,
+            instance,
             output,
         },
         &rest[consumed..],
@@ -271,11 +299,35 @@ fn stage_name(stage: Stage) -> &'static str {
 }
 
 /// `@location(0) p: vec3f` parameters, in source order.
-fn parse_inputs(params: &str, entry: &str) -> Result<Vec<Input>, String> {
+fn parse_inputs(
+    params: &str,
+    entry: &str,
+    instance: &mut Option<String>,
+) -> Result<Vec<Input>, String> {
     let mut inputs: Vec<Input> = Vec::new();
     for raw in params.split(',') {
         let param = raw.trim();
         if param.is_empty() {
+            continue;
+        }
+        // `@builtin(instance_index) i: u32`: the only builtin input this
+        // subset reads besides the returned position.
+        if let Some(after) = param.strip_prefix("@builtin(instance_index)") {
+            let Some((name, kind)) = after.trim().split_once(':') else {
+                return Err(format!("the input `{param}` has no type"));
+            };
+            if tight(kind) != "u32" {
+                return Err(format!(
+                    "`@builtin(instance_index)` is a `u32`; `{name}` is a `{}`",
+                    kind.trim()
+                ));
+            }
+            if instance.is_some() {
+                return Err(format!(
+                    "the entry point `{entry}` reads `@builtin(instance_index)` twice"
+                ));
+            }
+            *instance = Some(name.trim().to_string());
             continue;
         }
         let Some(after) = param.strip_prefix("@location(") else {
@@ -317,12 +369,128 @@ fn parse_inputs(params: &str, entry: &str) -> Result<Vec<Input>, String> {
     Ok(inputs)
 }
 
+/// Split a call's arguments on the commas that are not nested in brackets.
+fn split_args(args: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut current = String::new();
+    for c in args.chars() {
+        match c {
+            '(' | '[' | '<' => depth += 1,
+            ')' | ']' | '>' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(std::mem::take(&mut current));
+                continue;
+            }
+            _ => {}
+        }
+        current.push(c);
+    }
+    if !current.trim().is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Read `p + vec3f(a, b, c), 1.0` into a stepped position. `None` means the
+/// arguments are not that form, and the caller reports the usual message.
+fn parse_step(
+    args: &str,
+    inputs: &[Input],
+    instance: &str,
+) -> Option<Result<Position, String>> {
+    let parts = split_args(args);
+    if parts.len() != 2 {
+        return None;
+    }
+    let (head, tail) = (parts[0].trim(), parts[1].trim());
+    if !head.contains('+') || tail != "1.0" {
+        return None;
+    }
+    let (name, rest) = head.split_once('+')?;
+    let name = name.trim();
+    let index = inputs.iter().position(|input| input.name == name)?;
+    if inputs[index].kind != Kind::Float3 {
+        return Some(Err(format!(
+            "`vec4f({name} + …)` needs a `vec3f` input; `{name}` is a `{}`",
+            inputs[index].kind.wgsl()
+        )));
+    }
+    let rest = rest.trim();
+    let Some(call) = rest.strip_prefix("vec3f") else {
+        return Some(Err(format!(
+            "this subset steps a position with `vec3f(a, b, c)`; `{rest}` is refused"
+        )));
+    };
+    let Some((inner, _)) = balanced(call, '(', ')') else {
+        return Some(Err("the `vec3f` of the stepped position is never closed".to_string()));
+    };
+    let components = split_args(&inner);
+    if components.len() != 3 {
+        return Some(Err(format!(
+            "`vec3f` takes three components; {} given",
+            components.len()
+        )));
+    }
+    let mut steps = [Step::Fixed(0.0); 3];
+    for (slot, text) in steps.iter_mut().zip(components.iter()) {
+        match step_of(text.trim(), instance) {
+            Ok(step) => *slot = step,
+            Err(message) => return Some(Err(message)),
+        }
+    }
+    Some(Ok(Position::Stepped(index, steps)))
+}
+
+/// One stepped component: a number, `f32(i)`, or `f32(i) * k` (either order).
+fn step_of(text: &str, instance: &str) -> Result<Step, String> {
+    if let Ok(value) = text.parse::<f32>() {
+        return Ok(Step::Fixed(value));
+    }
+    let read_instance = |text: &str| -> Option<f32> {
+        // `f32(i)` reads one; anything else is not a step this subset reads.
+        let inner = text.trim().strip_prefix("f32(")?.strip_suffix(')')?;
+        if inner.trim() == instance {
+            Some(1.0)
+        } else {
+            None
+        }
+    };
+    if let Some(scale) = read_instance(text) {
+        return Ok(Step::PerInstance(scale));
+    }
+    if let Some((left, right)) = text.split_once('*') {
+        if let Some(scale) = read_instance(left) {
+            return right
+                .trim()
+                .parse::<f32>()
+                .map(Step::PerInstance)
+                .map_err(|_| step_message(text));
+        }
+        if let Some(scale) = read_instance(right) {
+            return left
+                .trim()
+                .parse::<f32>()
+                .map(Step::PerInstance)
+                .map_err(|_| step_message(text));
+        }
+    }
+    Err(step_message(text))
+}
+
+fn step_message(text: &str) -> String {
+    format!(
+        "this subset steps a position with a number, `f32(instance_index)` or `f32(instance_index) * k`; `{text}` is refused"
+    )
+}
+
 /// The single `return vec4f(...)` a body carries.
 fn parse_body(
     body: &str,
     stage: Stage,
     inputs: &[Input],
     entry: &str,
+    instance: Option<&str>,
 ) -> Result<Output, String> {
     let body = body.trim();
     let Some(rest) = body.strip_prefix("return") else {
@@ -346,9 +514,16 @@ fn parse_body(
             first_words(call[consumed..].trim())
         ));
     }
+    // `vec4f(p + vec3f(…), 1.0)`: a stepped position, which needs its own
+    // expression reader because the inner list also carries commas.
+    if let (Stage::Vertex, Some(instance)) = (stage, instance) {
+        if let Some(position) = parse_step(&args, inputs, instance) {
+            return position.map(Output::Position);
+        }
+    }
     let mut numbers: Vec<f32> = Vec::new();
     let mut names: Vec<String> = Vec::new();
-    for raw in args.split(',') {
+    for raw in split_args(&args) {
         let arg = raw.trim();
         if arg.is_empty() {
             continue;
@@ -417,5 +592,47 @@ mod tests {
         assert_eq!(entries[0].inputs[0].kind, Kind::Float3);
         assert_eq!(entries[0].output, Output::Position(Position::FromInput(0)));
         assert_eq!(entries[1].output, Output::Colour([0.25, 0.5, 0.75, 1.0]));
+    }
+
+    #[test]
+    fn an_instance_index_steps_the_position() {
+        let code = r#"
+            @vertex
+            fn vs(@location(0) p: vec3f, @builtin(instance_index) i: u32) -> @builtin(position) vec4f {
+                return vec4f(p + vec3f(f32(i) * 0.5, 0.0, 0.0), 1.0);
+            }
+            @fragment
+            fn fs() -> @location(0) vec4f {
+                return vec4f(0.0, 0.0, 1.0, 1.0);
+            }
+        "#;
+        let entries = parse(code).expect("parses");
+        assert_eq!(entries[0].instance.as_deref(), Some("i"));
+        assert_eq!(
+            entries[0].output,
+            Output::Position(Position::Stepped(
+                0,
+                [Step::PerInstance(0.5), Step::Fixed(0.0), Step::Fixed(0.0)]
+            ))
+        );
+    }
+
+    #[test]
+    fn a_step_that_names_no_instance_is_refused() {
+        let code = r#"
+            @vertex
+            fn vs(@location(0) p: vec3f) -> @builtin(position) vec4f {
+                return vec4f(p + vec3f(f32(i) * 0.5, 0.0, 0.0), 1.0);
+            }
+            @fragment
+            fn fs() -> @location(0) vec4f {
+                return vec4f(0.0, 0.0, 1.0, 1.0);
+            }
+        "#;
+        let message = parse(code).expect_err("`i` is not a parameter");
+        assert!(
+            message.contains("is not an input"),
+            "the message names it: {message}"
+        );
     }
 }

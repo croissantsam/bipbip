@@ -59,8 +59,11 @@ Rust 1.80, and `cmake` is a documented build requirement.
    Promises, `getContext("webgpu")`, one WGSL `@vertex`/`@fragment` pair, a
    render pipeline, one vertex buffer, a render pass that paints at
    `queue.submit`, indexed draws, several draws per pass, a depth test and
-   `samples: 4` (`swiftforge-webapi/tests/webgpu.rs`). What is left:
-   textures and bind groups, compute, instancing, error scopes.
+   `samples: 4`, instancing with `@builtin(instance_index)`, and
+   `pushErrorScope`/`popErrorScope` (`swiftforge-webapi/tests/webgpu.rs`).
+   What is left: textures and bind groups (they need varyings and a
+   sampler in the WGSL subset), and compute (it needs storage buffers and
+   statements).
 3. **A radial gradient's inner radius**, glyph outlines (text paints one block
    per advance), `repeat-x`/`repeat-y` tiling in one direction only, and
    `OffscreenCanvas`, `Path2D` and `ImageBitmap`.

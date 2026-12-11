@@ -23,10 +23,10 @@
 //! device.submit(&[commands])?;      // the pixels change here, not before
 //! ```
 //!
-//! Clear, triangles, indexed draws, several draws in one pass, a depth test and
-//! `samples: 4` coverage anti-aliasing. A texture, a bind group, a compute pass
-//! and more than one instance per draw are absent, and the matrix says so.
-//! Validation
+//! Clear, triangles, indexed draws, several draws in one pass, a depth test,
+//! `samples: 4` coverage anti-aliasing, instancing, and error scopes that
+//! capture a fault instead of throwing. A texture, a bind group and a compute
+//! pass are absent, and the matrix says so. Validation
 //! is not trimmed away with them: a draw with no pipeline, a buffer that cannot
 //! feed it, or a count that is not whole triangles is an error that names the
 //! fault, and the surface keeps the pixels it had (AGENTS.md rule 2).
@@ -96,12 +96,45 @@ pub struct Device {
     pub(crate) passes: HashMap<PassId, render::OpenPass>,
     pub(crate) commands: HashMap<CommandBufferId, CommandList>,
     pub(crate) textures: HashMap<TextureId, Texture>,
+    /// The open error scopes, innermost last.
+    pub(crate) scopes: Vec<Vec<String>>,
+    /// The faults no scope captured, which `onuncapturederror` reports.
+    pub(crate) uncaptured: Vec<String>,
     pub(crate) views: HashMap<ViewId, TextureView>,
 }
 
 impl Device {
     pub fn new() -> Device {
         Device::default()
+    }
+
+    /// `pushErrorScope`: faults the calls below it records land here.
+    pub fn push_scope(&mut self) {
+        self.scopes.push(Vec::new());
+    }
+
+    /// Whether a scope is open, which is when a fault is captured and the call
+    /// returns nothing instead of throwing.
+    pub fn scope_open(&self) -> bool {
+        !self.scopes.is_empty()
+    }
+
+    /// `popErrorScope`: the first fault the innermost scope captured.
+    pub fn pop_scope(&mut self) -> Option<String> {
+        self.scopes.pop().and_then(|scope| scope.into_iter().next())
+    }
+
+    /// Record a fault: into the open scope, or as one no scope captured.
+    pub fn capture(&mut self, message: &str) {
+        match self.scopes.last_mut() {
+            Some(scope) => scope.push(message.to_string()),
+            None => self.uncaptured.push(message.to_string()),
+        }
+    }
+
+    /// The faults no scope captured, taken once, as `onuncapturederror` wants.
+    pub fn take_uncaptured(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.uncaptured)
     }
 
     /// The next id of any family. One counter keeps a mixed-up id from landing
@@ -329,14 +362,25 @@ impl Device {
             buffer: pass.buffer,
             indices: Some((buffer, first_index)),
             range: (first_index, count),
+            instances: 1,
         };
         pass.draws.push(draw);
         Ok(())
     }
 
-    /// `draw(first, count)`: `count` vertices from `first`, three at a time.
-    /// WebGPU validates a draw when it is issued, so this does too.
-    pub fn draw(&mut self, pass: PassId, first: u32, count: u32) -> Result<(), String> {
+    /// `draw(first, count, instances)`: `count` vertices from `first`, three at
+    /// a time, repeated once per instance index. WebGPU validates a draw when
+    /// it is issued, so this does too.
+    pub fn draw(
+        &mut self,
+        pass: PassId,
+        first: u32,
+        count: u32,
+        instances: u32,
+    ) -> Result<(), String> {
+        if instances == 0 {
+            return Err("`draw` needs at least one instance".to_string());
+        }
         let Some(pipeline) = self.pass_mut(pass)?.pipeline else {
             return Err(
                 "a draw needs a pipeline; call `setPipeline` before `draw`".to_string(),
@@ -373,6 +417,7 @@ impl Device {
             buffer: pass.buffer,
             indices: None,
             range: (first, count),
+            instances,
         };
         pass.draws.push(draw);
         Ok(())

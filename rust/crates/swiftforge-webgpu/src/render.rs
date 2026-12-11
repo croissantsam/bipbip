@@ -242,6 +242,8 @@ pub(crate) struct Draw {
     pub(crate) buffer: Option<BufferId>,
     pub(crate) indices: Option<(BufferId, u32)>,
     pub(crate) range: (u32, u32),
+    /// How many copies of the range the draw paints, one per instance index.
+    pub(crate) instances: u32,
 }
 
 /// One render pass a page has opened and not yet ended.
@@ -353,28 +355,31 @@ fn paint_draw(
     if state.antialias {
         surface.begin_draw();
     }
-    for triangle in 0..order.len() / 3 {
-        let mut corners: [ShadedVertex; 3] = Default::default();
-        let mut kept = true;
-        for (corner, slot) in corners.iter_mut().enumerate() {
-            let index = order[triangle * 3 + corner];
-            match vertex_at(
-                &pipeline.vertex,
-                &pipeline.attributes,
-                values,
-                index,
-                stride,
-                width,
-                height,
-            )? {
-                Some(vertex) => *slot = vertex,
-                // A triangle with a corner behind the eye is dropped: slice 2
-                // does not clip, and half a triangle would be a guess.
-                None => kept = false,
+    for instance in 0..draw.instances {
+        for triangle in 0..order.len() / 3 {
+            let mut corners: [ShadedVertex; 3] = Default::default();
+            let mut kept = true;
+            for (corner, slot) in corners.iter_mut().enumerate() {
+                let index = order[triangle * 3 + corner];
+                match vertex_at(
+                    &pipeline.vertex,
+                    &pipeline.attributes,
+                    values,
+                    index,
+                    stride,
+                    width,
+                    height,
+                    instance,
+                )? {
+                    Some(vertex) => *slot = vertex,
+                    // A triangle with a corner behind the eye is dropped:
+                    // slice 2 does not clip, and half a triangle is a guess.
+                    None => kept = false,
+                }
             }
-        }
-        if kept {
-            surface.shade_triangle(&corners, &state, &mut |_| pipeline.colour);
+            if kept {
+                surface.shade_triangle(&corners, &state, &mut |_| pipeline.colour);
+            }
         }
     }
     if state.antialias {
@@ -393,32 +398,49 @@ fn vertex_at(
     stride: usize,
     width: f32,
     height: f32,
+    instance: u32,
 ) -> Result<Option<ShadedVertex>, String> {
+    // The three components the shader reads for this vertex, whichever form
+    // the position takes.
+    let read = |input: usize| -> Result<[f32; 3], String> {
+        let location = entry.inputs[input].location;
+        let Some(attribute) = attributes
+            .iter()
+            .find(|attribute| attribute.location == location)
+        else {
+            return Err(format!(
+                "`@location({location})` has no attribute in the vertex buffer layout"
+            ));
+        };
+        let offset = attribute.offset as usize / 4;
+        let mut value = [0.0f32; 4];
+        value[3] = 1.0;
+        for component in 0..attribute.format.width() as usize {
+            value[component] = match vertices.get(index * stride + offset + component) {
+                Some(v) => *v,
+                None => {
+                    return Err(format!(
+                        "the vertex {index} ends before its `@location({location})`"
+                    ))
+                }
+            };
+        }
+        Ok([value[0], value[1], value[2]])
+    };
     let clip = match entry.output {
         Output::Position(Position::FromInput(input)) => {
-            let location = entry.inputs[input].location;
-            let Some(attribute) = attributes
-                .iter()
-                .find(|attribute| attribute.location == location)
-            else {
-                return Err(format!(
-                    "`@location({location})` has no attribute in the vertex buffer layout"
-                ));
-            };
-            let offset = attribute.offset as usize / 4;
-            let mut value = [0.0f32; 4];
-            value[3] = 1.0;
-            for component in 0..attribute.format.width() as usize {
-                value[component] = match vertices.get(index * stride + offset + component) {
-                    Some(v) => *v,
-                    None => {
-                        return Err(format!(
-                            "the vertex {index} ends before its `@location({location})`"
-                        ))
-                    }
-                };
-            }
-            value
+            let value = read(input)?;
+            [value[0], value[1], value[2], 1.0]
+        }
+        Output::Position(Position::Stepped(input, steps)) => {
+            // The three steps are what `@builtin(instance_index)` moves.
+            let value = read(input)?;
+            [
+                value[0] + steps[0].at(instance),
+                value[1] + steps[1].at(instance),
+                value[2] + steps[2].at(instance),
+                1.0,
+            ]
         }
         Output::Position(Position::Constant(value)) => value,
         Output::Colour(_) => {

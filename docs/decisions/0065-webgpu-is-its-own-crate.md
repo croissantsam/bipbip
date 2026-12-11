@@ -14,8 +14,17 @@ names the fault (`swiftforge-webapi/tests/webgpu.rs::a_navigator_gpu_triangle_re
 Slice 2 adds, in the same crate: indexed draws (`set_index_buffer`,
 `draw_indexed`), several draws per pass, a depth attachment
 (`DepthState`, `Compare`, `PassDesc::clear_depth`), and `samples: 4` as
-the rasterizer's coverage anti-aliasing. What is left: textures and bind
-groups, compute, more than one instance per draw, and error scopes. The crate numbers
+the rasterizer's coverage anti-aliasing.
+
+Slice 3 adds instancing and error scopes. `draw(count, instances)` repeats
+the range once per instance index, and the WGSL subset reads
+`@builtin(instance_index)` in the one form it can act on:
+`vec4f(p + vec3f(a, b, c), 1.0)`, where a component is a number,
+`f32(i)` or `f32(i) * k` (`Position::Stepped`). `Device` holds the error
+scope stack, so a fault goes to the open scope and the call answers
+`undefined` instead of throwing. What is left: textures and bind groups,
+compute, `onuncapturederror`, and the capture of the faults that
+`setPipeline`, `draw` and the buffer setters raise. The crate numbers
 every object (`BufferId`, `PipelineId`, `TextureId`, `ViewId`, `EncoderId`,
 `PassId`, `CommandBufferId`), so a pass survives the separate calls a page
 makes, and it paints at `submit`, not at `end`: a recorded pass that is
