@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use swiftforge_canvas::shading::{DrawState, ShadedVertex};
+use swiftforge_canvas::shading::{DrawState, ShadedVertex, ALWAYS, EQUAL, GEQUAL, GREATER, LEQUAL, LESS};
 use swiftforge_canvas::CanvasSurface;
 
 use super::wgsl;
@@ -35,6 +35,80 @@ impl Attribute {
     }
 }
 
+/// How a fragment compares its depth against the depth buffer. Slice 2 knows
+/// the six comparisons a page uses; `always` runs every fragment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compare {
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    Equal,
+    Always,
+}
+
+impl Compare {
+    /// Read the `depthCompare` string a page writes.
+    pub fn from_name(name: &str) -> Result<Compare, String> {
+        Ok(match name {
+            "less" => Compare::Less,
+            "less-equal" => Compare::LessEqual,
+            "greater" => Compare::Greater,
+            "greater-equal" => Compare::GreaterEqual,
+            "equal" => Compare::Equal,
+            "always" => Compare::Always,
+            other => {
+                return Err(format!(
+                    "`depthCompare: '{other}'` is not one of `less`, `less-equal`, `greater`, `greater-equal`, `equal`, `always`"
+                ))
+            }
+        })
+    }
+
+    /// The rasterizer's `DEPTH_FUNC` value for this comparison.
+    fn func(self) -> u32 {
+        match self {
+            Compare::Less => LESS,
+            Compare::LessEqual => LEQUAL,
+            Compare::Greater => GREATER,
+            Compare::GreaterEqual => GEQUAL,
+            Compare::Equal => EQUAL,
+            Compare::Always => ALWAYS,
+        }
+    }
+}
+
+/// What a pipeline asks of the depth attachment: whether the test writes, and
+/// how it compares.
+#[derive(Clone, Copy, Debug)]
+pub struct DepthState {
+    pub write: bool,
+    pub compare: Compare,
+}
+
+impl DepthState {
+    pub fn new(write: bool, compare: Compare) -> DepthState {
+        DepthState { write, compare }
+    }
+}
+
+/// What `beginRenderPass` asked for: the colour the pass clears to, the depth
+/// it clears to, and the sample count the pass paints at.
+#[derive(Clone, Copy, Debug)]
+pub struct PassDesc {
+    pub clear: [f32; 4],
+    pub clear_depth: Option<f32>,
+}
+
+impl Default for PassDesc {
+    fn default() -> PassDesc {
+        PassDesc {
+            clear: [0.0, 0.0, 0.0, 1.0],
+            clear_depth: None,
+        }
+    }
+}
+
 /// A render pipeline: the vertex entry point, the colour the fragment entry
 /// point returns, and the vertex buffer layout between them.
 ///
@@ -47,6 +121,8 @@ pub struct RenderPipeline {
     colour: [f32; 4],
     stride: u32,
     attributes: Vec<Attribute>,
+    depth: Option<DepthState>,
+    samples: u32,
 }
 
 impl RenderPipeline {
@@ -58,7 +134,14 @@ impl RenderPipeline {
         fragment_entry: &str,
         stride: u32,
         attributes: Vec<Attribute>,
+        depth: Option<DepthState>,
+        samples: u32,
     ) -> Result<RenderPipeline, String> {
+        if samples != 1 && samples != 4 {
+            return Err(format!(
+                "`multisample.count: {samples}` is not supported; a pass paints at 1 or 4 samples"
+            ));
+        }
         let entries = wgsl::parse(code)?;
         let vertex = entries
             .iter()
@@ -135,6 +218,8 @@ impl RenderPipeline {
             colour,
             stride,
             attributes,
+            depth,
+            samples,
         })
     }
 
@@ -149,23 +234,35 @@ impl RenderPipeline {
     }
 }
 
+/// One draw a pass recorded: the pipeline and buffers that were bound when the
+/// page issued it, and the range it reads.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Draw {
+    pub(crate) pipeline: PipelineId,
+    pub(crate) buffer: Option<BufferId>,
+    pub(crate) indices: Option<(BufferId, u32)>,
+    pub(crate) range: (u32, u32),
+}
+
 /// One render pass a page has opened and not yet ended.
 pub(crate) struct OpenPass {
     pub(crate) encoder: EncoderId,
     pub(crate) surface: Rc<RefCell<CanvasSurface>>,
-    pub(crate) clear: [f32; 4],
+    pub(crate) desc: PassDesc,
     pub(crate) pipeline: Option<PipelineId>,
     pub(crate) buffer: Option<BufferId>,
-    pub(crate) draw: Option<(u32, u32)>,
+    pub(crate) indices: Option<(BufferId, u32)>,
+    pub(crate) draws: Vec<Draw>,
 }
 
 /// One recorded pass: plain data, painted when its command buffer is submitted.
 pub(crate) struct Command {
     pub(crate) surface: Rc<RefCell<CanvasSurface>>,
-    pub(crate) clear: [f32; 4],
+    pub(crate) desc: PassDesc,
     pub(crate) pipeline: Option<PipelineId>,
     pub(crate) buffer: Option<BufferId>,
-    pub(crate) draw: Option<(u32, u32)>,
+    pub(crate) indices: Option<(BufferId, u32)>,
+    pub(crate) draws: Vec<Draw>,
 }
 
 /// Paint one recorded command into its surface.
@@ -175,21 +272,33 @@ pub(crate) fn paint(
     buffers: &HashMap<BufferId, Buffer>,
 ) -> Result<(), String> {
     let mut surface = command.surface.borrow_mut();
-    surface.clear(command.clear);
-    let Some((first, count)) = command.draw else {
-        // A pass with no draw is a clear, which WebGPU allows.
-        return Ok(());
-    };
-    let Some(pipeline_id) = command.pipeline else {
-        return Err("a draw needs a pipeline; call `setPipeline` before `draw`".to_string());
-    };
+    surface.clear(command.desc.clear);
+    if let Some(depth) = command.desc.clear_depth {
+        surface.clear_depth(depth);
+    }
+    // A pass with no draw is a clear, which WebGPU allows.
+    for draw in &command.draws {
+        paint_draw(&mut surface, draw, pipelines, buffers)?;
+    }
+    Ok(())
+}
+
+/// Paint one recorded draw: its pipeline's state, its buffers, its range.
+fn paint_draw(
+    surface: &mut CanvasSurface,
+    draw: &Draw,
+    pipelines: &HashMap<PipelineId, RenderPipeline>,
+    buffers: &HashMap<BufferId, Buffer>,
+) -> Result<(), String> {
+    let (first, count) = draw.range;
+    let pipeline_id = draw.pipeline;
     let Some(pipeline) = pipelines.get(&pipeline_id) else {
         return Err(format!("there is no render pipeline {pipeline_id}"));
     };
     let stride = pipeline.floats_per_vertex();
     // A buffer can be rewritten between the draw and the submit, so the length
     // is checked again here rather than trusted from the recording.
-    let values: &[f32] = match (pipeline.reads_vertices(), command.buffer) {
+    let values: &[f32] = match (pipeline.reads_vertices(), draw.buffer) {
         (false, _) => &[],
         (true, Some(buffer)) => match buffers.get(&buffer) {
             Some(buffer) => &buffer.values,
@@ -199,25 +308,56 @@ pub(crate) fn paint(
             return Err("a draw needs a vertex buffer; call `setVertexBuffer`".to_string())
         }
     };
-    let needed = (first as usize + count as usize) * stride;
+    // The vertices this draw visits, in order: the range itself, or the
+    // indices the index buffer names.
+    let order: Vec<usize> = match draw.indices {
+        Some((buffer, first_index)) => {
+            let Some(buffer) = buffers.get(&buffer) else {
+                return Err(format!("there is no index buffer {buffer}"));
+            };
+            let start = first_index as usize;
+            let end = start + count as usize;
+            if buffer.values.len() < end {
+                return Err(format!(
+                    "the draw reads {end} indices and the index buffer holds {}",
+                    buffer.values.len()
+                ));
+            }
+            buffer.values[start..end]
+                .iter()
+                .map(|index| *index as usize)
+                .collect()
+        }
+        None => (first as usize..first as usize + count as usize).collect(),
+    };
+    let needed = order.iter().copied().max().map_or(0, |last| last + 1) * stride;
     if values.len() < needed {
         return Err(format!(
-            "the draw reads {needed} floats and the vertex buffer holds {}",
+            "the draw reads vertex {} and the vertex buffer holds {} floats",
+            needed / stride,
             values.len()
         ));
     }
     let (width, height) = (surface.width() as f32, surface.height() as f32);
-    // Slice 1 carries no multisampling, so a pass samples each pixel's centre,
-    // which is what `samples: 1` asks a GPU for.
-    let state = DrawState {
-        antialias: false,
+    // `samples: 4` turns the rasterizer's coverage anti-aliasing on: each pixel
+    // collects the four samples its triangle edges cover, once per draw call.
+    let mut state = DrawState {
+        antialias: pipeline.samples > 1,
         ..DrawState::default()
     };
-    for triangle in 0..count as usize / 3 {
+    if let Some(depth) = pipeline.depth {
+        state.depth_test = true;
+        state.depth_write = depth.write;
+        state.depth_func = depth.compare.func();
+    }
+    if state.antialias {
+        surface.begin_draw();
+    }
+    for triangle in 0..order.len() / 3 {
         let mut corners: [ShadedVertex; 3] = Default::default();
         let mut kept = true;
         for (corner, slot) in corners.iter_mut().enumerate() {
-            let index = first as usize + triangle * 3 + corner;
+            let index = order[triangle * 3 + corner];
             match vertex_at(
                 &pipeline.vertex,
                 &pipeline.attributes,
@@ -228,7 +368,7 @@ pub(crate) fn paint(
                 height,
             )? {
                 Some(vertex) => *slot = vertex,
-                // A triangle with a corner behind the eye is dropped: slice 1
+                // A triangle with a corner behind the eye is dropped: slice 2
                 // does not clip, and half a triangle would be a guess.
                 None => kept = false,
             }
@@ -236,6 +376,9 @@ pub(crate) fn paint(
         if kept {
             surface.shade_triangle(&corners, &state, &mut |_| pipeline.colour);
         }
+    }
+    if state.antialias {
+        surface.end_draw();
     }
     Ok(())
 }

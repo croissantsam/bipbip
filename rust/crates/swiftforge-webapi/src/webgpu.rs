@@ -20,7 +20,7 @@ use std::cell::Cell;
 
 use swiftforge_canvas::CanvasSurface;
 use swiftforge_js::{Error, Function, Interpreter, Object, Result, Value};
-use swiftforge_webgpu::{Attribute, Device, Kind};
+use swiftforge_webgpu::{Compare, DepthState, PassDesc, Attribute, Device, Kind};
 
 /// The device and the shader modules of one WebGPU context.
 struct Gpu {
@@ -363,10 +363,44 @@ fn build_pipeline(shared: &Shared, desc: &Value) -> Result<Value> {
             }
         }
     }
+    // `depthStencil` turns the depth test on; `multisample.count: 4` turns the
+    // rasterizer's coverage anti-aliasing on.
+    let depth = match d.get("depthStencil") {
+        Some(Value::Object(ds)) => {
+            let ds = ds.borrow();
+            let compare = match ds.get("depthCompare") {
+                Some(value) => Compare::from_name(&value.to_string()).map_err(invalid)?,
+                None => Compare::Less,
+            };
+            let write = match ds.get("depthWriteEnabled") {
+                Some(Value::Bool(write)) => *write,
+                Some(Value::Number(number)) => *number != 0.0,
+                _ => true,
+            };
+            Some(DepthState::new(write, compare))
+        }
+        _ => None,
+    };
+    let samples = match d.get("multisample") {
+        Some(Value::Object(ms)) => ms
+            .borrow()
+            .get("count")
+            .map(|v| v.to_number() as u32)
+            .unwrap_or(1),
+        _ => 1,
+    };
     let id = shared
         .borrow_mut()
         .device
-        .create_pipeline(&code, &vertex_entry, &fragment_entry, stride, attributes)
+        .create_pipeline(
+            &code,
+            &vertex_entry,
+            &fragment_entry,
+            stride,
+            attributes,
+            depth,
+            samples,
+        )
         .map_err(invalid)?;
     Ok(wrapper("GPURenderPipeline", id))
 }
@@ -413,10 +447,43 @@ fn encoder(shared: &Shared, id: u32) -> Value {
                     ],
                     None => [0.0, 0.0, 0.0, 1.0],
                 };
+                // Held by value: the descriptor's borrow ends with this line.
+                let depth_attachment = match &desc {
+                    Value::Object(d) => d.borrow().get("depthStencilAttachment").cloned(),
+                    _ => None,
+                };
+                // A depth attachment clears depth, which is what makes the
+                // depth test repeat the same result frame after frame.
+                let clear_depth = match depth_attachment {
+                    Some(Value::Object(cell)) => {
+                        let attachment = cell.borrow();
+                        let loads_clear = matches!(
+                            attachment.get("depthLoadOp"),
+                            Some(Value::String(op)) if op.as_ref() == "clear"
+                        );
+                        if !loads_clear {
+                            return Err(invalid(
+                                "this subset clears depth; `depthLoadOp` must be `clear`",
+                            ));
+                        }
+                        match attachment.get("depthClearValue") {
+                            Some(Value::Number(value)) => Some(*value as f32),
+                            _ => Some(1.0),
+                        }
+                    }
+                    _ => None,
+                };
                 let pass = begin_state
                     .borrow_mut()
                     .device
-                    .begin_render_pass(id, view, clear)
+                    .begin_render_pass(
+                        id,
+                        view,
+                        PassDesc {
+                            clear,
+                            clear_depth,
+                        },
+                    )
                     .map_err(invalid)?;
                 Ok(pass_object(&begin_state, pass))
             }),
@@ -502,6 +569,38 @@ fn pass_object(shared: &Shared, id: u32) -> Value {
                     .borrow_mut()
                     .device
                     .draw(id, first, count)
+                    .map_err(invalid)?;
+                Ok(Value::Undefined)
+            }),
+        );
+        let index_state = shared.clone();
+        b.set(
+            "setIndexBuffer",
+            method(move |_it, args| {
+                // `setIndexBuffer(buffer, format)`: the format names how the
+                // indices are stored, and this subset reads them as floats.
+                let buffer = args
+                    .first()
+                    .and_then(id_of)
+                    .ok_or_else(|| invalid("`setIndexBuffer` needs a buffer"))?;
+                index_state
+                    .borrow_mut()
+                    .device
+                    .set_index_buffer(id, buffer)
+                    .map_err(invalid)?;
+                Ok(Value::Undefined)
+            }),
+        );
+        let indexed_state = shared.clone();
+        b.set(
+            "drawIndexed",
+            method(move |_it, args| {
+                let count = args.first().map(|v| v.to_number() as u32).unwrap_or(0);
+                let first_index = args.get(1).map(|v| v.to_number() as u32).unwrap_or(0);
+                indexed_state
+                    .borrow_mut()
+                    .device
+                    .draw_indexed(id, first_index, count)
                     .map_err(invalid)?;
                 Ok(Value::Undefined)
             }),

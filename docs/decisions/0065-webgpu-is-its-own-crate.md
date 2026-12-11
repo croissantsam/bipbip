@@ -9,7 +9,13 @@ in `swiftforge-webapi/src/webgpu.rs`: `navigator.gpu`, the two Promises,
 `Float32Array` into `writeBuffer`, and a `GPUValidationError` whose message
 names the fault (`swiftforge-webapi/tests/webgpu.rs::a_navigator_gpu_triangle_reaches_the_canvas_pixels`,
 `a_wgsl_shader_outside_the_subset_is_a_validation_error`,
-`a_canvas_that_has_webgl_answers_null_for_webgpu`). The crate numbers
+`a_canvas_that_has_webgl_answers_null_for_webgpu`).
+
+Slice 2 adds, in the same crate: indexed draws (`set_index_buffer`,
+`draw_indexed`), several draws per pass, a depth attachment
+(`DepthState`, `Compare`, `PassDesc::clear_depth`), and `samples: 4` as
+the rasterizer's coverage anti-aliasing. What is left: textures and bind
+groups, compute, more than one instance per draw, and error scopes. The crate numbers
 every object (`BufferId`, `PipelineId`, `TextureId`, `ViewId`, `EncoderId`,
 `PassId`, `CommandBufferId`), so a pass survives the separate calls a page
 makes, and it paints at `submit`, not at `end`: a recorded pass that is

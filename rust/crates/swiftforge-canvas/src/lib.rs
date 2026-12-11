@@ -152,7 +152,9 @@ impl CanvasSurface {
     /// Forget the coverage the previous draw accumulated. The buffers are
     /// allocated on the first draw that antialiases, so a context that turns it
     /// off never pays for them.
-    pub(crate) fn begin_draw(&mut self) {
+    /// Start accumulating one draw call's edge coverage. A renderer outside
+    /// WebGL (WebGPU with `samples: 4`) calls it, then `end_draw`.
+    pub fn begin_draw(&mut self) {
         let pixels = (self.pixmap.width() * self.pixmap.height()) as usize;
         if self.cover.len() != pixels {
             self.cover = vec![0; pixels];
@@ -204,7 +206,9 @@ impl CanvasSurface {
     /// Composite the coverage the draw accumulated over the buffer: each pixel
     /// becomes its covered colour plus the part of the buffer the draw did not
     /// cover, which is what a resolved sample buffer holds.
-    pub(crate) fn end_draw(&mut self) {
+    /// Composite the coverage `begin_draw` accumulated, once, so a pixel two
+    /// triangles share is not blended twice.
+    pub fn end_draw(&mut self) {
         if self.covered.is_empty() {
             return;
         }

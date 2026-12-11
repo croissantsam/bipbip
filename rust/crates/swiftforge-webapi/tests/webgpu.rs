@@ -143,3 +143,183 @@ if (c.getContext('webgpu') !== null) { throw new Error('a canvas that has webgl 
 "#,
     );
 }
+
+#[test]
+fn an_index_buffer_and_a_second_draw_paint_in_one_pass() {
+    let (ctx, mut interp) = setup("<canvas id='c' width='8' height='8'></canvas>");
+    let script = format!(
+        r#"
+var outcome = 'pending';
+navigator.gpu.requestAdapter().then(function (adapter) {{
+  return adapter.requestDevice();
+}}).then(function (device) {{
+  var gpu = document.getElementById('c').getContext('webgpu');
+  gpu.configure({{ device: device, format: 'bgra8unorm' }});
+  var module = device.createShaderModule({{ code: {code} }});
+  var pipeline = device.createRenderPipeline({{
+    vertex: {{ module: module, entryPoint: 'vs', buffers: [{{ arrayStride: 12, attributes: [{{ shaderLocation: 0, offset: 0, format: 'float32x3' }}] }}] }},
+    fragment: {{ module: module, entryPoint: 'fs', targets: [{{ format: 'bgra8unorm' }}] }}
+  }});
+  // Three vertices on one point paint nothing; the next three form the triangle.
+  var vertices = new Float32Array([0.5, 0.5, 0.0, 0.5, 0.5, 0.0, 0.5, 0.5, 0.0, -1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0, 0.0]);
+  var buffer = device.createBuffer({{ size: vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }});
+  device.queue.writeBuffer(buffer, 0, vertices);
+  var indices = new Float32Array([3.0, 4.0, 5.0]);
+  var indexBuffer = device.createBuffer({{ size: indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST }});
+  device.queue.writeBuffer(indexBuffer, 0, indices);
+  var encoder = device.createCommandEncoder();
+  var pass = encoder.beginRenderPass({{ colorAttachments: [{{
+    view: gpu.getCurrentTexture().createView(),
+    clearValue: {{ r: 0.0, g: 0.0, b: 0.0, a: 1.0 }},
+    loadOp: 'clear',
+    storeOp: 'store'
+  }}] }});
+  pass.setPipeline(pipeline);
+  pass.setVertexBuffer(0, buffer);
+  pass.setIndexBuffer(indexBuffer, 'uint32');
+  pass.drawIndexed(3);
+  pass.draw(3, 1, 3);
+  pass.end();
+  device.queue.submit([encoder.finish()]);
+  outcome = 'painted';
+}}).catch(function (e) {{ outcome = 'failed: ' + (e && e.message ? e.message : e); }});
+"#,
+        code = format!("{WGSL:?}"),
+    );
+    run(&ctx, &mut interp, &script);
+    run(
+        &ctx,
+        &mut interp,
+        "if (outcome !== 'painted') { throw new Error(String(outcome)); }",
+    );
+    let snapshots = ctx.canvas_snapshots();
+    let (_, _, _, _, pixels) = &snapshots[0];
+    let i = (4 * 8 + 4) * 4;
+    assert_eq!(pixels[i..i + 4], [0, 0, 255, 255], "both draws painted the triangle");
+}
+
+#[test]
+fn a_depth_attachment_keeps_the_nearer_triangle() {
+    let (ctx, mut interp) = setup("<canvas id='c' width='8' height='8'></canvas>");
+    let red = format!(
+        "{}",
+        r#"
+@vertex
+fn vs(@location(0) p: vec3f) -> @builtin(position) vec4f {
+    return vec4f(p, 1.0);
+}
+
+@fragment
+fn fs() -> @location(0) vec4f {
+    return vec4f(1.0, 0.0, 0.0, 1.0);
+}
+"#
+    );
+    let blue = format!(
+        "{}",
+        r#"
+@vertex
+fn vs(@location(0) p: vec3f) -> @builtin(position) vec4f {
+    return vec4f(p, 1.0);
+}
+
+@fragment
+fn fs() -> @location(0) vec4f {
+    return vec4f(0.0, 0.0, 1.0, 1.0);
+}
+"#
+    );
+    let script = format!(
+        r#"
+var outcome = 'pending';
+navigator.gpu.requestAdapter().then(function (adapter) {{
+  return adapter.requestDevice();
+}}).then(function (device) {{
+  var gpu = document.getElementById('c').getContext('webgpu');
+  gpu.configure({{ device: device, format: 'bgra8unorm' }});
+  function build(code) {{
+    var module = device.createShaderModule({{ code: code }});
+    return device.createRenderPipeline({{
+      vertex: {{ module: module, entryPoint: 'vs', buffers: [{{ arrayStride: 12, attributes: [{{ shaderLocation: 0, offset: 0, format: 'float32x3' }}] }}] }},
+      fragment: {{ module: module, entryPoint: 'fs', targets: [{{ format: 'bgra8unorm' }}] }},
+      depthStencil: {{ format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' }}
+    }});
+  }}
+  function bufferAt(z) {{
+    var data = new Float32Array([-1.0, -1.0, z, 1.0, -1.0, z, 0.0, 1.0, z]);
+    var buffer = device.createBuffer({{ size: data.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST }});
+    device.queue.writeBuffer(buffer, 0, data);
+    return buffer;
+  }}
+  var near = build({near});
+  var far = build({far});
+  var nearBuffer = bufferAt(0.2);
+  var farBuffer = bufferAt(0.9);
+  var view = gpu.getCurrentTexture().createView();
+  var encoder = device.createCommandEncoder();
+  var pass = encoder.beginRenderPass({{
+    colorAttachments: [{{ view: view, clearValue: {{ r: 0.0, g: 0.0, b: 0.0, a: 1.0 }}, loadOp: 'clear', storeOp: 'store' }}],
+    depthStencilAttachment: {{ view: view, depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store' }}
+  }});
+  pass.setPipeline(near);
+  pass.setVertexBuffer(0, nearBuffer);
+  pass.draw(3);
+  pass.setPipeline(far);
+  pass.setVertexBuffer(0, farBuffer);
+  pass.draw(3);
+  pass.end();
+  device.queue.submit([encoder.finish()]);
+  outcome = 'painted';
+}}).catch(function (e) {{ outcome = 'failed: ' + (e && e.message ? e.message : e); }});
+"#,
+        near = format!("{red:?}"),
+        far = format!("{blue:?}"),
+    );
+    run(&ctx, &mut interp, &script);
+    run(
+        &ctx,
+        &mut interp,
+        "if (outcome !== 'painted') { throw new Error(String(outcome)); }",
+    );
+    let snapshots = ctx.canvas_snapshots();
+    let (_, _, _, _, pixels) = &snapshots[0];
+    let i = (4 * 8 + 4) * 4;
+    assert_eq!(
+        pixels[i..i + 4],
+        [255, 0, 0, 255],
+        "the far blue triangle loses the depth test"
+    );
+}
+
+#[test]
+fn multisample_four_builds_and_eight_is_refused() {
+    let (ctx, mut interp) = setup("<canvas id='c' width='4' height='4'></canvas>");
+    let script = r#"
+var outcome = 'pending';
+navigator.gpu.requestAdapter().then(function (adapter) {
+  return adapter.requestDevice();
+}).then(function (device) {
+  function pipelineFor(count) {
+    var module = device.createShaderModule({ code: '@vertex fn vs(@location(0) p: vec3f) -> @builtin(position) vec4f { return vec4f(p, 1.0); } @fragment fn fs() -> @location(0) vec4f { return vec4f(0.0, 0.0, 1.0, 1.0); }' });
+    return device.createRenderPipeline({
+      vertex: { module: module, entryPoint: 'vs', buffers: [{ arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] }] },
+      fragment: { module: module, entryPoint: 'fs', targets: [{ format: 'bgra8unorm' }] },
+      multisample: { count: count }
+    });
+  }
+  pipelineFor(4);
+  try {
+    pipelineFor(8);
+    outcome = 'accepted-eight';
+  } catch (e) {
+    outcome = 'refused: ' + (e && e.message ? e.message : e);
+  }
+}).catch(function (e) { outcome = 'failed: ' + (e && e.message ? e.message : e); });
+"#;
+    run(&ctx, &mut interp, script);
+    run(
+        &ctx,
+        &mut interp,
+        "if (outcome.indexOf('multisample.count: 8') < 0) { throw new Error('the refusal does not name the count: ' + outcome); }",
+    );
+}

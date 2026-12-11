@@ -1,4 +1,4 @@
-//! WebGPU, slice 1: a software device that records render commands and paints
+//! WebGPU, slice 2: a software device that records render commands and paints
 //! them into a drawing buffer when the queue is submitted.
 //!
 //! A page does not hold Rust borrows: `beginRenderPass`, `setPipeline`,
@@ -13,7 +13,8 @@
 //! let pipeline = device.create_pipeline(code, "vs", "fs", 12, attributes)?;
 //! let buffer = device.create_buffer(&vertices);
 //! let encoder = device.create_encoder();
-//! let pass = device.begin_render_pass(encoder, surface, [0.0, 0.0, 0.0, 1.0])?;
+//! let desc = PassDesc::default();
+//! let pass = device.begin_render_pass(encoder, surface, desc)?;
 //! device.set_pipeline(pass, pipeline)?;
 //! device.set_vertex_buffer(pass, buffer)?;
 //! device.draw(pass, 0, 3)?;
@@ -22,8 +23,10 @@
 //! device.submit(&[commands])?;      // the pixels change here, not before
 //! ```
 //!
-//! Clear and triangles only. A texture, a bind group, a compute pass, a depth
-//! attachment and multisampling are absent, and the matrix says so. Validation
+//! Clear, triangles, indexed draws, several draws in one pass, a depth test and
+//! `samples: 4` coverage anti-aliasing. A texture, a bind group, a compute pass
+//! and more than one instance per draw are absent, and the matrix says so.
+//! Validation
 //! is not trimmed away with them: a draw with no pipeline, a buffer that cannot
 //! feed it, or a count that is not whole triangles is an error that names the
 //! fault, and the surface keeps the pixels it had (AGENTS.md rule 2).
@@ -40,7 +43,7 @@ use std::rc::Rc;
 
 use swiftforge_canvas::CanvasSurface;
 
-pub use render::{Attribute, RenderPipeline};
+pub use render::{Attribute, Compare, DepthState, PassDesc, RenderPipeline};
 pub use wgsl::{Kind, Output, Position, Stage};
 
 /// A vertex buffer, as `createBuffer` numbered it.
@@ -147,6 +150,8 @@ impl Device {
         fragment_entry: &str,
         stride: u32,
         attributes: Vec<Attribute>,
+        depth: Option<DepthState>,
+        samples: u32,
     ) -> Result<PipelineId, String> {
         let pipeline = RenderPipeline::create(
             code,
@@ -154,6 +159,8 @@ impl Device {
             fragment_entry,
             stride,
             attributes,
+            depth,
+            samples,
         )?;
         let id = self.alloc();
         self.pipelines.insert(id, pipeline);
@@ -192,7 +199,7 @@ impl Device {
         &mut self,
         encoder: EncoderId,
         view: ViewId,
-        clear: [f32; 4],
+        desc: PassDesc,
     ) -> Result<PassId, String> {
         if !self.encoders.contains_key(&encoder) {
             return Err(format!("there is no encoder {encoder}"));
@@ -210,10 +217,11 @@ impl Device {
             render::OpenPass {
                 encoder,
                 surface,
-                clear,
+                desc,
                 pipeline: None,
                 buffer: None,
-                draw: None,
+                indices: None,
+                draws: Vec::new(),
             },
         );
         Ok(id)
@@ -240,6 +248,89 @@ impl Device {
             return Err(format!("there is no buffer {buffer}"));
         }
         self.pass_mut(pass)?.buffer = Some(buffer);
+        Ok(())
+    }
+
+    /// `setIndexBuffer` on an open pass. The indices sit in a buffer of floats:
+    /// a page writes them from a `Float32Array`, and `drawIndexed` reads them
+    /// back as whole vertex numbers.
+    pub fn set_index_buffer(&mut self, pass: PassId, buffer: BufferId) -> Result<(), String> {
+        if !self.buffers.contains_key(&buffer) {
+            return Err(format!("there is no buffer {buffer}"));
+        }
+        self.pass_mut(pass)?.indices = Some((buffer, 0));
+        Ok(())
+    }
+
+    /// `drawIndexed(count, firstIndex)`: `count` indices from the index buffer,
+    /// three at a time. Every index must name a vertex the buffer holds.
+    pub fn draw_indexed(
+        &mut self,
+        pass: PassId,
+        first_index: u32,
+        count: u32,
+    ) -> Result<(), String> {
+        let Some(pipeline) = self.pass_mut(pass)?.pipeline else {
+            return Err(
+                "`drawIndexed` needs a pipeline; call `setPipeline` before `drawIndexed`"
+                    .to_string(),
+            );
+        };
+        if count % 3 != 0 {
+            return Err(format!(
+                "`drawIndexed({first_index}, {count})` is not a whole number of `triangle-list` triangles"
+            ));
+        }
+        let Some((buffer, _)) = self.pass_mut(pass)?.indices else {
+            return Err(
+                "`drawIndexed` needs an index buffer; call `setIndexBuffer` before it".to_string(),
+            );
+        };
+        let (reads_vertices, floats_per_vertex) = match self.pipelines.get(&pipeline) {
+            Some(pipeline) => (pipeline.reads_vertices(), pipeline.floats_per_vertex()),
+            None => return Err(format!("there is no render pipeline {pipeline}")),
+        };
+        let indices = self
+            .buffers
+            .get(&buffer)
+            .ok_or_else(|| format!("there is no index buffer {buffer}"))?;
+        let start = first_index as usize;
+        let end = start + count as usize;
+        if indices.values.len() < end {
+            return Err(format!(
+                "`drawIndexed` reads {end} indices and the index buffer holds {}",
+                indices.values.len()
+            ));
+        }
+        let last = indices.values[start..end]
+            .iter()
+            .copied()
+            .fold(0.0f32, f32::max);
+        if reads_vertices {
+            let vertex_buffer = self.pass_mut(pass)?.buffer.ok_or_else(|| {
+                "`drawIndexed` needs a vertex buffer; call `setVertexBuffer`".to_string()
+            })?;
+            let values = self
+                .buffers
+                .get(&vertex_buffer)
+                .ok_or_else(|| format!("there is no buffer {vertex_buffer}"))?;
+            let needed = (last as usize + 1) * floats_per_vertex;
+            if values.values.len() < needed {
+                return Err(format!(
+                    "the index buffer names vertex {} and the vertex buffer holds {} vertices",
+                    last as usize,
+                    values.values.len() / floats_per_vertex
+                ));
+            }
+        }
+        let pass = self.pass_mut(pass)?;
+        let draw = render::Draw {
+            pipeline,
+            buffer: pass.buffer,
+            indices: Some((buffer, first_index)),
+            range: (first_index, count),
+        };
+        pass.draws.push(draw);
         Ok(())
     }
 
@@ -276,7 +367,14 @@ impl Device {
                 ));
             }
         }
-        self.pass_mut(pass)?.draw = Some((first, count));
+        let pass = self.pass_mut(pass)?;
+        let draw = render::Draw {
+            pipeline,
+            buffer: pass.buffer,
+            indices: None,
+            range: (first, count),
+        };
+        pass.draws.push(draw);
         Ok(())
     }
 
@@ -288,10 +386,11 @@ impl Device {
             .ok_or_else(|| format!("there is no open render pass {pass}"))?;
         let command = render::Command {
             surface: open.surface,
-            clear: open.clear,
+            desc: open.desc,
             pipeline: open.pipeline,
             buffer: open.buffer,
-            draw: open.draw,
+            indices: open.indices,
+            draws: open.draws,
         };
         match self.encoders.get_mut(&open.encoder) {
             Some(encoder) => {
