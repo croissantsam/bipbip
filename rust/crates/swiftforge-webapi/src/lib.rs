@@ -12,6 +12,7 @@ mod eventloop;
 mod geolocation;
 mod indexed_db_host;
 mod media_host;
+mod messaging;
 mod notifications;
 mod observers;
 pub mod editing;
@@ -23,6 +24,7 @@ pub mod sourcemap;
 mod storage_host;
 mod timers;
 mod timing;
+mod websocket;
 
 pub use context::{NavigationRequest, WebContext, WebState};
 pub use timing::{dom_nanos, dom_ops, set_dom_timing};

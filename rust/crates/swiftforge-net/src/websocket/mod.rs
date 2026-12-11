@@ -164,6 +164,14 @@ impl WebSocket {
         self.subprotocol.as_deref()
     }
 
+    /// Set how long [`WebSocket::recv`] waits before it reports
+    /// [`crate::FetchError::Timeout`]. A host that owns the socket in a thread of
+    /// its own uses this to look for work between reads; `None` waits forever,
+    /// which is what [`WebSocket::connect`] leaves in place.
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<(), FetchError> {
+        self.socket.set_read_timeout(timeout).map_err(io_error)
+    }
+
     pub fn send_text(&mut self, text: &str) -> Result<(), FetchError> {
         self.send(frame::Opcode::Text, text.as_bytes())
     }

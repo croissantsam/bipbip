@@ -188,7 +188,12 @@ Deux défauts de la première passe, chacun fermé par un test.
 
 Vérifié : `cargo test -p swiftforge-webapi --test forms` → 6 verts ;
 `cargo test -p swiftforge-page --test focus_order` → 2 verts ; puis
-`cargo test -p swiftforge-webapi -p swiftforge-page --no-fail-fast` → tout vert.
+`cargo test -p swiftforge-webapi -p swiftforge-layout --no-fail-fast` → 75
+cibles vertes, et `cargo test -p swiftforge-page` sur toutes les cibles sauf
+`tests/compositor.rs` → 76 cibles vertes. `tests/compositor.rs` est un fichier
+non suivi d'un autre travail en cours : il appelle `InteractivePage::last_scroll_paint`,
+qui n'existe pas encore, donc `cargo test -p swiftforge-page` seul ne compile
+pas aujourd'hui. Ce n'est pas ce changement.
 
 ## WebSocket transport, and the HTTP/3 row corrected (2026-12-11)
 

@@ -330,6 +330,10 @@ pub struct WebState {
     /// context over the same state (`InteractivePage` keeps one for the host
     /// and one for the interpreter) and they must see the same pixels.
     pub(crate) canvases: crate::dom::SharedCanvases,
+    /// `WebSocket` objects that are still open. Their reader threads queue
+    /// messages here, and the event-loop pump delivers them on this thread
+    /// (`websocket.rs`).
+    pub(crate) sockets: RefCell<Vec<crate::websocket::Binding>>,
 }
 
 /// Record the document's URL: the origin it belongs to, and the `location`

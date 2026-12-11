@@ -19,7 +19,6 @@
 //! that never answers holds the page for the handshake timeout (30 s); a real
 //! browser would open it in the background.
 
-use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
@@ -79,29 +78,22 @@ const CLOSED: f64 = 3.0;
 
 impl WebContext {
     /// Install `WebSocket` as a global and as a `window` property.
-    pub(crate) fn install_websocket(&self, global: &swiftforge_js::runtime::Env, window: &Value) {
+    pub(crate) fn install_websocket(
+        &self,
+        interp: &mut Interpreter,
+        global: &swiftforge_js::runtime::Env,
+        window: &Value,
+    ) {
         let state = self.state.clone();
         let constructor = Value::Function(Rc::new(Function::Native(Box::new(
-            move |it, _this, args| {
+            move |_it, _this, args| {
                 let raw = args.first().map(|v| v.to_string()).unwrap_or_default();
-                build(it, &state, &raw, args.get(1).cloned())
+                build(&state, &raw, args.get(1).cloned())
             },
         ))));
-        // The constants a page reads before a socket exists.
-        if let Value::Function(f) = &constructor {
-            let _ = f;
-        }
-        for (name, value) in [
-            ("CONNECTING", CONNECTING),
-            ("OPEN", OPEN),
-            ("CLOSING", CLOSING),
-            ("CLOSED", CLOSED),
-        ] {
-            // A function's statics live in the interpreter's table, which is
-            // only reachable from `set_function_property`; the caller below
-            // does that, so this loop is served there instead.
-            let _ = (name, value);
-        }
+        // `WebSocket.OPEN` and its three neighbours, read before any socket
+        // exists.
+        install_constants(interp, &constructor);
         global
             .borrow_mut()
             .define("WebSocket".to_string(), constructor.clone());
@@ -115,7 +107,6 @@ impl WebContext {
 /// returned: `new WebSocket(url)` answers a socket that is already open (or
 /// already failed, in which case `error` and `close` are queued).
 fn build(
-    it: &mut Interpreter,
     state: &Rc<WebState>,
     raw: &str,
     protocols: Option<Value>,
@@ -266,7 +257,6 @@ fn build(
         target: target.clone(),
         done: false,
     });
-    let _ = it;
     Ok(target)
 }
 

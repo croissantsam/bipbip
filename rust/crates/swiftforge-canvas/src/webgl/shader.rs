@@ -1,6 +1,7 @@
 //! The GLSL ES subset a page's shader must fit in: declarations, `void main()`,
-//! assignments to `gl_Position` and `gl_FragColor`, and expressions with
-//! numbers, declared names, `vec2`/`vec3`/`vec4` and `+ - * /`.
+//! assignments to `gl_Position`, `gl_FragColor` and the varyings, and
+//! expressions with numbers, declared names, `vec2`/`vec3`/`vec4` swizzles,
+//! `texture2D`, a few built-ins and `+ - * /`.
 //!
 //! A shader outside the subset is a compile error with an info log that names
 //! the construct it did not understand — never a silently empty program. That
@@ -21,6 +22,7 @@ pub(crate) enum Stage {
 pub(crate) enum Expr {
     Num(f32),
     Var(String),
+    Swizzle(Box<Expr>, String),
     Call(String, Vec<Expr>),
     Bin(char, Box<Expr>, Box<Expr>),
     Neg(Box<Expr>),
@@ -32,8 +34,11 @@ pub(crate) struct Parsed {
     pub stage: Stage,
     pub uniforms: Vec<String>,
     pub attributes: Vec<String>,
+    /// The varyings the shader declares, in source order. The vertex stage
+    /// writes them; the fragment stage reads them.
+    pub varyings: Vec<String>,
     /// `(destination, expression)`, in source order. The destination is
-    /// `gl_Position` or `gl_FragColor`.
+    /// `gl_Position`, `gl_FragColor` or a varying.
     pub statements: Vec<(String, Expr)>,
 }
 
@@ -45,6 +50,29 @@ impl Parsed {
             .rev()
             .find(|(dest, _)| dest == name)
             .map(|(_, e)| e)
+    }
+}
+
+/// What an expression can read: the values the caller supplies, and the
+/// texture a sampler uniform names.
+///
+/// The draw path passes the uniform map and, per pixel, the interpolated
+/// varyings; the unit tests pass a plain map. Neither case needs to know how
+/// the other resolves a name.
+pub(crate) struct Ctx<'a> {
+    pub lookup: &'a dyn Fn(&str) -> Option<Vec<f32>>,
+    /// `(sampler uniform name, u, v)` → straight RGBA. An unbound sampler
+    /// answers the black a GPU supplies for an incomplete texture.
+    pub sample: &'a dyn Fn(&str, f32, f32) -> [f32; 4],
+}
+
+impl<'a> Ctx<'a> {
+    /// A context for a shader that never samples a texture, over a uniform map.
+    pub(crate) fn uniforms(map: &'a HashMap<String, Vec<f32>>) -> Ctx<'a> {
+        Ctx {
+            lookup: &|name: &str| map.get(name).cloned(),
+            sample: &|_, _, _| [0.0, 0.0, 0.0, 1.0],
+        }
     }
 }
 
@@ -75,22 +103,24 @@ fn strip_comments(src: &str) -> String {
 /// Parse a shader source. The error is the info log a page reads back.
 pub(crate) fn parse(source: &str, stage: Stage) -> Result<Parsed, String> {
     let src = strip_comments(source);
-    let (uniforms, attributes) = declarations(&src, stage)?;
+    let (uniforms, attributes, varyings) = declarations(&src, stage)?;
     let body = main_body(&src)?;
-    let statements = main_statements(&body, stage)?;
+    let statements = main_statements(&body, stage, &varyings)?;
     Ok(Parsed {
         stage,
         uniforms,
         attributes,
+        varyings,
         statements,
     })
 }
 
-/// The `uniform` and `attribute` names a shader declares outside `main`, in
-/// source order, after the checks this subset makes on them.
-fn declarations(src: &str, stage: Stage) -> Result<(Vec<String>, Vec<String>), String> {
+/// The `uniform`, `attribute` and `varying` names a shader declares outside
+/// `main`, in source order, after the checks this subset makes on them.
+fn declarations(src: &str, stage: Stage) -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
     let mut uniforms = Vec::new();
     let mut attributes = Vec::new();
+    let mut varyings = Vec::new();
 
     // Declarations live outside `main`. `precision` and `const` carry nothing
     // this subset needs, so they are read and dropped.
@@ -104,13 +134,14 @@ fn declarations(src: &str, stage: Stage) -> Result<(Vec<String>, Vec<String>), S
         match words[0] {
             "uniform" => uniforms.push(name.to_string()),
             "attribute" => attributes.push(name.to_string()),
-            // A varying carries a value the rasterizer interpolates between the
-            // vertices. This subset has none, so it refuses the declaration by
-            // name rather than painting one vertex's value flat.
             "varying" => {
-                return Err(format!(
-                    "`varying {name}` is not part of this subset: a fragment colour comes from a uniform"
-                ))
+                if stage == Stage::Vertex {
+                    // A vertex shader may write a varying; the rasterizer
+                    // interpolates it to every covered pixel.
+                }
+                if !varyings.iter().any(|n| n == name) {
+                    varyings.push(name.to_string());
+                }
             }
             "precision" | "const" => {}
             _ => {}
@@ -119,12 +150,16 @@ fn declarations(src: &str, stage: Stage) -> Result<(Vec<String>, Vec<String>), S
     if stage == Stage::Fragment && !attributes.is_empty() {
         return Err("a fragment shader cannot declare an attribute".to_string());
     }
-    Ok((uniforms, attributes))
+    Ok((uniforms, attributes, varyings))
 }
 
 /// The assignments `body` makes, in source order, each checked against the
 /// stage it runs in.
-fn main_statements(body: &str, stage: Stage) -> Result<Vec<(String, Expr)>, String> {
+fn main_statements(
+    body: &str,
+    stage: Stage,
+    varyings: &[String],
+) -> Result<Vec<(String, Expr)>, String> {
     let mut statements = Vec::new();
     for raw in split_statements(body) {
         let stmt = raw.trim();
@@ -145,12 +180,19 @@ fn main_statements(body: &str, stage: Stage) -> Result<Vec<(String, Expr)>, Stri
             .map(|_| "gl_FragColor")
             .unwrap_or(&dest)
             .to_string();
+        let writes_varying = varyings.iter().any(|name| *name == dest);
         match dest.as_str() {
             "gl_Position" if stage == Stage::Vertex => {}
             "gl_FragColor" if stage == Stage::Fragment => {}
+            _ if writes_varying && stage == Stage::Vertex => {}
+            _ if writes_varying => {
+                return Err(format!(
+                    "`{dest}` is a varying, and a fragment shader reads a varying but cannot write it"
+                ))
+            }
             other => {
                 return Err(format!(
-                    "unsupported assignment target `{other}`: this subset writes only gl_Position and gl_FragColor"
+                    "unsupported assignment target `{other}`: this subset writes gl_Position and the varyings in the vertex stage, and gl_FragColor in the fragment stage"
                 ))
             }
         }
@@ -160,6 +202,15 @@ fn main_statements(body: &str, stage: Stage) -> Result<Vec<(String, Expr)>, Stri
 
     if stage == Stage::Vertex && !statements.iter().any(|(d, _)| d == "gl_Position") {
         return Err("the vertex shader never assigns gl_Position".to_string());
+    }
+    if stage == Stage::Vertex {
+        for name in varyings {
+            if !statements.iter().any(|(d, _)| d == name) {
+                return Err(format!(
+                    "the vertex shader declares `varying {name}` and never writes it"
+                ));
+            }
+        }
     }
     Ok(statements)
 }
@@ -244,6 +295,17 @@ fn is_assignable_target(text: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '[' | ']'))
 }
 
+/// The component index of one swizzle letter.
+fn component(letter: char) -> Option<usize> {
+    match letter {
+        'x' | 'r' | 's' => Some(0),
+        'y' | 'g' | 't' => Some(1),
+        'z' | 'b' | 'p' => Some(2),
+        'w' | 'a' | 'q' => Some(3),
+        _ => None,
+    }
+}
+
 struct Parser<'a> {
     src: &'a [u8],
     pos: usize,
@@ -311,7 +373,29 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             return Ok(Expr::Neg(Box::new(self.parse_unary()?)));
         }
-        self.parse_primary()
+        self.parse_postfix()
+    }
+
+    /// A primary expression, then any `.xyzw` swizzle applied to it.
+    fn parse_postfix(&mut self) -> Result<Expr, String> {
+        let mut expr = self.parse_primary()?;
+        while self.peek() == Some(b'.') {
+            self.pos += 1;
+            let start = self.pos;
+            while let Some(d) = self.src.get(self.pos).copied() {
+                if d.is_ascii_alphanumeric() {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+            let letters = String::from_utf8_lossy(&self.src[start..self.pos]).to_string();
+            if letters.is_empty() || !letters.chars().all(|c| component(c).is_some()) {
+                return Err(format!("`{letters}` is not a swizzle"));
+            }
+            expr = Expr::Swizzle(Box::new(expr), letters);
+        }
+        Ok(expr)
     }
 
     fn parse_primary(&mut self) -> Result<Expr, String> {
@@ -357,23 +441,6 @@ impl<'a> Parser<'a> {
                 }
             }
             let name = String::from_utf8_lossy(&self.src[start..self.pos]).to_string();
-            // `aPos.xy` selects components of a vector. This subset has no
-            // swizzle, so the name is reported: reading it as the whole vector
-            // would paint a value the page never asked for.
-            if self.src.get(self.pos) == Some(&b'.') {
-                let mut end = self.pos + 1;
-                while let Some(d) = self.src.get(end).copied() {
-                    if d.is_ascii_alphanumeric() || d == b'_' {
-                        end += 1;
-                    } else {
-                        break;
-                    }
-                }
-                let member = String::from_utf8_lossy(&self.src[self.pos + 1..end]).to_string();
-                return Err(format!(
-                    "`{name}.{member}` selects components, which is not part of this subset"
-                ));
-            }
             if self.peek() == Some(b'(') {
                 let args = self.parse_args(&name)?;
                 return Ok(Expr::Call(name, args));
@@ -408,17 +475,27 @@ impl<'a> Parser<'a> {
 
 /// Evaluate one expression. A vector of length 1 broadcasts against any other
 /// length, which is how GLSL mixes a `float` with a `vec4`.
-pub(crate) fn eval(expr: &Expr, env: &HashMap<String, Vec<f32>>) -> Result<Vec<f32>, String> {
+pub(crate) fn eval(expr: &Expr, ctx: &Ctx) -> Result<Vec<f32>, String> {
     match expr {
         Expr::Num(n) => Ok(vec![*n]),
-        Expr::Var(name) => env
-            .get(name)
-            .cloned()
+        Expr::Var(name) => (ctx.lookup)(name)
             .ok_or_else(|| format!("`{name}` is not declared")),
-        Expr::Neg(inner) => Ok(eval(inner, env)?.iter().map(|v| -v).collect()),
+        Expr::Neg(inner) => Ok(eval(inner, ctx)?.iter().map(|v| -v).collect()),
+        Expr::Swizzle(inner, letters) => {
+            let value = eval(inner, ctx)?;
+            let mut out = Vec::with_capacity(letters.len());
+            for c in letters.chars() {
+                let index = component(c).ok_or_else(|| format!("`{c}` is not a swizzle"))?;
+                let v = value
+                    .get(index)
+                    .ok_or_else(|| format!("`{c}` reads a component the value does not have"))?;
+                out.push(*v);
+            }
+            Ok(out)
+        }
         Expr::Bin(op, l, r) => {
-            let a = eval(l, env)?;
-            let b = eval(r, env)?;
+            let a = eval(l, ctx)?;
+            let b = eval(r, ctx)?;
             let len = a.len().max(b.len());
             if a.len() != b.len() && a.len() != 1 && b.len() != 1 {
                 return Err(format!(
@@ -441,27 +518,102 @@ pub(crate) fn eval(expr: &Expr, env: &HashMap<String, Vec<f32>>) -> Result<Vec<f
             }
             Ok(out)
         }
-        Expr::Call(name, args) => {
-            let mut flat = Vec::new();
-            for a in args {
-                flat.extend(eval(a, env)?);
+        Expr::Call(name, args) => call(name, args, ctx),
+    }
+}
+
+/// A built-in call: the constructors, `texture2D`, and the functions a page's
+/// shader uses most. An unknown name is reported, not ignored.
+fn call(name: &str, args: &[Expr], ctx: &Ctx) -> Result<Vec<f32>, String> {
+    if name == "texture2D" {
+        let [sampler, uv] = args else {
+            return Err("`texture2D` takes a sampler and a coordinate".to_string());
+        };
+        let Expr::Var(sampler) = sampler else {
+            return Err("`texture2D` needs a sampler uniform as its first argument".to_string());
+        };
+        let uv = eval(uv, ctx)?;
+        let u = uv.first().copied().unwrap_or(0.0);
+        let v = uv.get(1).copied().unwrap_or(0.0);
+        return Ok((ctx.sample)(sampler, u, v).to_vec());
+    }
+
+    let mut flat = Vec::new();
+    for a in args {
+        flat.extend(eval(a, ctx)?);
+    }
+    let arity = |n: usize| -> Result<(), String> {
+        if flat.len() < n {
+            Err(format!("`{name}` needs {n} components, got {}", flat.len()))
+        } else {
+            Ok(())
+        }
+    };
+    match name {
+        "vec2" | "vec3" | "vec4" => {
+            // `vec4` is four components: the digit after `vec`.
+            let len = name.chars().nth(3).and_then(|c| c.to_digit(10)).unwrap_or(4) as usize;
+            if flat.len() == 1 {
+                return Ok(vec![flat[0]; len]);
             }
-            match name.as_str() {
-                "vec2" | "vec3" | "vec4" => {
-                    // `vec4` is four components: the digit after `vec`.
-                    let len = name.chars().nth(3).and_then(|c| c.to_digit(10)).unwrap_or(4) as usize;
-                    if flat.len() == 1 {
-                        return Ok(vec![flat[0]; len]);
-                    }
-                    if flat.len() < len {
-                        return Err(format!("`{name}` needs {len} components, got {}", flat.len()));
-                    }
-                    Ok(flat[..len].to_vec())
-                }
-                "float" => Ok(vec![*flat.first().unwrap_or(&0.0)]),
-                other => Err(format!("`{other}()` is not part of this subset")),
+            if flat.len() < len {
+                return Err(format!("`{name}` needs {len} components, got {}", flat.len()));
+            }
+            Ok(flat[..len].to_vec())
+        }
+        "float" => Ok(vec![*flat.first().unwrap_or(&0.0)]),
+        "mix" => {
+            arity(3)?;
+            let (a, b, t) = (flat[0], flat[1], flat[2]);
+            Ok(vec![a * (1.0 - t) + b * t])
+        }
+        "clamp" => {
+            arity(3)?;
+            let (x, lo, hi) = (flat[0], flat[1], flat[2]);
+            Ok(vec![x.max(lo).min(hi)])
+        }
+        "min" => {
+            arity(2)?;
+            Ok(vec![flat[0].min(flat[1])])
+        }
+        "max" => {
+            arity(2)?;
+            Ok(vec![flat[0].max(flat[1])])
+        }
+        "step" => {
+            arity(2)?;
+            Ok(vec![if flat[1] < flat[0] { 0.0 } else { 1.0 }])
+        }
+        "pow" => {
+            arity(2)?;
+            Ok(vec![flat[0].powf(flat[1])])
+        }
+        "abs" => Ok(flat.iter().map(|v| v.abs()).collect()),
+        "floor" => Ok(flat.iter().map(|v| v.floor()).collect()),
+        "fract" => Ok(flat.iter().map(|v| v - v.floor()).collect()),
+        "sin" => Ok(flat.iter().map(|v| v.sin()).collect()),
+        "cos" => Ok(flat.iter().map(|v| v.cos()).collect()),
+        "sqrt" => Ok(flat.iter().map(|v| v.max(0.0).sqrt()).collect()),
+        "length" => Ok(vec![flat.iter().map(|v| v * v).sum::<f32>().sqrt()]),
+        "dot" => {
+            // `dot` needs two vectors of the same length; the flat list is the
+            // two of them back to back.
+            if flat.len() % 2 != 0 {
+                return Err("`dot` needs two vectors of the same length".to_string());
+            }
+            let half = flat.len() / 2;
+            let sum: f32 = (0..half).map(|i| flat[i] * flat[i + half]).sum();
+            Ok(vec![sum])
+        }
+        "normalize" => {
+            let len = flat.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if len == 0.0 {
+                Ok(vec![0.0; flat.len()])
+            } else {
+                Ok(flat.iter().map(|v| v / len).collect())
             }
         }
+        other => Err(format!("`{other}()` is not part of this subset")),
     }
 }
 
@@ -483,9 +635,11 @@ mod tests {
 
     const VERTEX: &str = "\
 attribute vec2 aPos;
-uniform vec4 uOffset;
+uniform vec2 uShift;
+varying vec2 vUv;
 void main() {
-  gl_Position = vec4(aPos + uOffset.xy, 0.0, 1.0);
+  vUv = aPos + uShift;
+  gl_Position = vec4(aPos, 0.0, 1.0);
 }";
 
     #[test]
@@ -503,8 +657,49 @@ void main() {
     }
 
     #[test]
-    fn a_swizzle_is_reported_rather_than_ignored() {
-        let err = parse(VERTEX, Stage::Vertex).expect_err("a swizzle is not in the subset");
-        assert!(err.contains("subset"), "{err}");
+    fn a_varying_is_interpolated_from_the_vertex_stage() {
+        let parsed = parse(VERTEX, Stage::Vertex).expect("the varying parses");
+        assert_eq!(parsed.varyings, vec!["vUv".to_string()]);
+        assert!(parsed.assignment("vUv").is_some());
+    }
+
+    #[test]
+    fn a_fragment_shader_cannot_write_a_varying() {
+        let err = parse(
+            "varying vec2 vUv; void main() { vUv = vec2(1.0); gl_FragColor = vec4(1.0); }",
+            Stage::Fragment,
+        )
+        .expect_err("a varying is read-only in the fragment stage");
+        assert!(err.contains("reads a varying"), "{err}");
+    }
+
+    #[test]
+    fn a_swizzle_reads_the_components_it_names() {
+        let Parsed { statements, .. } = parse(VERTEX, Stage::Vertex).expect("parses");
+        let mut map = HashMap::new();
+        map.insert("aPos".to_string(), vec![0.25, 0.5]);
+        map.insert("uShift".to_string(), vec![0.0, 0.0]);
+        let (_, expr) = statements
+            .iter()
+            .find(|(d, _)| d == "vUv")
+            .expect("the varying is assigned");
+        let value = eval(&Expr::Swizzle(Box::new(expr.clone()), "xy".to_string()), &Ctx::uniforms(&map))
+            .expect("evaluates");
+        assert_eq!(value, vec![0.25, 0.5]);
+    }
+
+    #[test]
+    fn a_texture_sample_reads_through_the_sampler() {
+        let sample = |_name: &str, u: f32, v: f32| [u, v, 0.0, 1.0];
+        let lookup = |_name: &str| None;
+        let ctx = Ctx {
+            lookup: &lookup,
+            sample: &sample,
+        };
+        let expr = Parser::new("texture2D(uTex, vec2(0.5, 0.25))")
+            .parse_all()
+            .expect("parses");
+        let value = eval(&expr, &ctx).expect("evaluates");
+        assert_eq!(value, vec![0.5, 0.25, 0.0, 1.0]);
     }
 }

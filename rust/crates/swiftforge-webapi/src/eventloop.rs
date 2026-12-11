@@ -132,6 +132,9 @@ impl EventLoop {
         // Observers report on the geometry the page just produced, so they run
         // after the pump's scripts and timers, once per pump.
         ctx.flush_observers(interp)?;
+        // A socket's reader thread only queues; its messages are delivered
+        // here, on the page's thread, at this task boundary.
+        crate::websocket::poll(interp, &ctx.state)?;
         Ok(())
     }
 

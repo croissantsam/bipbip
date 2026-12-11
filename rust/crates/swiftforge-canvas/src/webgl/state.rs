@@ -8,8 +8,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::CanvasSurface;
 use super::shader::Parsed;
+use crate::{CanvasSurface, NodeAccess, SharedCanvases};
 
 // The constants below are the values the WebGL specification fixes. A page
 // reads them off the context object.
@@ -51,10 +51,30 @@ pub(crate) const ACTIVE_UNIFORMS: u32 = 0x8B86;
 pub(crate) const ACTIVE_ATTRIBUTES: u32 = 0x8B89;
 pub(crate) const SHADER_TYPE: u32 = 0x8B4F;
 pub(crate) const RGBA: u32 = 0x1908;
+// Textures and depth: the values the WebGL specification fixes.
+pub(crate) const TEXTURE_2D: u32 = 0x0DE1;
+pub(crate) const TEXTURE0: u32 = 0x84C0;
+pub(crate) const TEXTURE_MIN_FILTER: u32 = 0x2801;
+pub(crate) const TEXTURE_MAG_FILTER: u32 = 0x2800;
+pub(crate) const TEXTURE_WRAP_S: u32 = 0x2802;
+pub(crate) const TEXTURE_WRAP_T: u32 = 0x2803;
+pub(crate) const NEAREST: u32 = 0x2600;
+pub(crate) const LINEAR: u32 = 0x2601;
+pub(crate) const REPEAT: u32 = 0x2901;
+pub(crate) const CLAMP_TO_EDGE: u32 = 0x812F;
+pub(crate) const DEPTH_FUNC: u32 = 0x0B74;
+pub(crate) const DEPTH_WRITEMASK: u32 = 0x0B72;
+pub(crate) const DEPTH_CLEAR_VALUE: u32 = 0x0B73;
+pub(crate) const MAX_TEXTURE_IMAGE_UNITS: u32 = 0x8872;
+pub(crate) const MAX_COMBINED_TEXTURE_IMAGE_UNITS: u32 = 0x8B4D;
 pub(crate) const NO_ERROR: u32 = 0;
 pub(crate) const INVALID_ENUM: u32 = 0x0500;
 pub(crate) const INVALID_VALUE: u32 = 0x0501;
 pub(crate) const INVALID_OPERATION: u32 = 0x0502;
+
+/// The texture units this context carries. A page binds one texture per unit,
+/// and a sampler uniform names the unit it reads.
+pub(crate) const TEXTURE_UNITS: usize = 8;
 
 /// One `createBuffer` result: the data `bufferData` stored.
 pub(crate) struct Buffer {
@@ -72,6 +92,87 @@ pub(crate) struct Attr {
     pub buffer: Option<u32>,
     pub stride: i32,
     pub offset: i32,
+}
+
+/// One `createTexture` result: the pixels `texImage2D` stored and the sampling
+/// state `texParameteri` set.
+pub(crate) struct Texture {
+    pub width: u32,
+    pub height: u32,
+    /// Straight RGBA, `width * height * 4` bytes.
+    pub pixels: Vec<u8>,
+    pub min_filter: u32,
+    pub mag_filter: u32,
+    pub wrap_s: u32,
+    pub wrap_t: u32,
+    /// Whether `texImage2D` ever filled it. An unfilled texture samples black,
+    /// which is what GL leaves an incomplete texture as.
+    pub defined: bool,
+}
+
+impl Texture {
+    pub(crate) fn new() -> Texture {
+        Texture {
+            width: 0,
+            height: 0,
+            pixels: Vec::new(),
+            min_filter: NEAREST,
+            mag_filter: LINEAR,
+            wrap_s: REPEAT,
+            wrap_t: REPEAT,
+            defined: false,
+        }
+    }
+
+    /// The straight RGBA colour at `(u, v)`, with the wrap and filter the page
+    /// set. Sampling is in GL's texture space: `v` counts from the bottom.
+    pub(crate) fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+        if !self.defined || self.pixels.is_empty() || self.width == 0 || self.height == 0 {
+            return [0.0, 0.0, 0.0, 1.0];
+        }
+        let wrap = |value: f32, wrap: u32| -> f32 {
+            if wrap == CLAMP_TO_EDGE {
+                value.clamp(0.0, 1.0)
+            } else {
+                value - value.floor()
+            }
+        };
+        let u = wrap(u, self.wrap_s);
+        let v = wrap(v, self.wrap_t);
+        let (w, h) = (self.width as f32, self.height as f32);
+        let px = |x: i64, y: i64| -> [f32; 4] {
+            let x = x.rem_euclid(self.width as i64) as usize;
+            let y = y.rem_euclid(self.height as i64) as usize;
+            let i = (y * self.width as usize + x) * 4;
+            [
+                f32::from(self.pixels[i]) / 255.0,
+                f32::from(self.pixels[i + 1]) / 255.0,
+                f32::from(self.pixels[i + 2]) / 255.0,
+                f32::from(self.pixels[i + 3]) / 255.0,
+            ]
+        };
+        if self.mag_filter == NEAREST {
+            let x = (u * w).floor() as i64;
+            let y = (v * h).floor() as i64;
+            return px(x.min(self.width as i64 - 1), y.min(self.height as i64 - 1));
+        }
+        // Linear: the four texels around the sample point, weighted.
+        let x = u * w - 0.5;
+        let y = v * h - 0.5;
+        let x0 = x.floor() as i64;
+        let y0 = y.floor() as i64;
+        let fx = x - x.floor();
+        let fy = y - y.floor();
+        let (c00, c10) = (px(x0, y0), px(x0 + 1, y0));
+        let (c01, c11) = (px(x0, y0 + 1), px(x0 + 1, y0 + 1));
+        let mut out = [0.0; 4];
+        for k in 0..4 {
+            let top = c00[k] * (1.0 - fx) + c10[k] * fx;
+            let bottom = c01[k] * (1.0 - fx) + c11[k] * fx;
+            out[k] = top * (1.0 - fy) + bottom * fy;
+        }
+        out
+    }
 }
 
 /// A shader object and what its source parsed to.
@@ -94,10 +195,17 @@ pub(crate) struct Program {
 /// The whole context state of one `<canvas>` element.
 pub(crate) struct GlState {
     pub surface: Rc<RefCell<CanvasSurface>>,
+    /// The surfaces and documents a texture source needs: `texImage2D` reads a
+    /// canvas, an `<img>` the host decoded, or an `ImageData`.
+    pub canvases: SharedCanvases,
+    pub nodes: Rc<dyn NodeAccess>,
     pub clear_colour: [f32; 4],
+    pub clear_depth: f32,
     pub viewport: [i32; 4],
     pub blend: bool,
     pub depth_test: bool,
+    pub depth_write: bool,
+    pub depth_func: u32,
     pub color_mask: [bool; 4],
     /// The first error since the last `getError`, as the spec's sticky flag.
     pub error: u32,
@@ -105,6 +213,12 @@ pub(crate) struct GlState {
     pub shaders: HashMap<u32, Shader>,
     pub programs: HashMap<u32, Program>,
     pub buffers: HashMap<u32, Buffer>,
+    /// The textures a page created, keyed by id.
+    pub textures: HashMap<u32, Rc<Texture>>,
+    /// The texture bound to each unit, as `bindTexture` set it.
+    pub bound_textures: [Option<u32>; TEXTURE_UNITS],
+    /// The unit `activeTexture` selected; the default is `TEXTURE0`.
+    pub active_unit: usize,
     pub attrs: Vec<Attr>,
     pub current_program: Option<u32>,
     pub array_buffer: Option<u32>,
@@ -114,23 +228,35 @@ pub(crate) struct GlState {
 }
 
 impl GlState {
-    pub fn new(surface: Rc<RefCell<CanvasSurface>>) -> GlState {
+    pub fn new(
+        surface: Rc<RefCell<CanvasSurface>>,
+        canvases: SharedCanvases,
+        nodes: Rc<dyn NodeAccess>,
+    ) -> GlState {
         let (w, h) = {
             let s = surface.borrow();
             (s.width() as i32, s.height() as i32)
         };
         GlState {
             surface,
+            canvases,
+            nodes,
             clear_colour: [0.0, 0.0, 0.0, 0.0],
+            clear_depth: 1.0,
             viewport: [0, 0, w, h],
             blend: false,
             depth_test: false,
+            depth_write: true,
+            depth_func: super::shading::LESS,
             color_mask: [true; 4],
             error: NO_ERROR,
             next_id: 1,
             shaders: HashMap::new(),
             programs: HashMap::new(),
             buffers: HashMap::new(),
+            textures: HashMap::new(),
+            bound_textures: [None; TEXTURE_UNITS],
+            active_unit: 0,
             attrs: vec![Attr::default(); 16],
             current_program: None,
             array_buffer: None,
