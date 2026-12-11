@@ -31,7 +31,11 @@ jobs:
       # with cmake, and libaom refuses to configure on x86_64 without an
       # assembler: "Unable to find assembler. Install 'yasm' or 'nasm.'".
       - name: Install nasm for libaom
-        run: sudo apt-get update && sudo apt-get install -y nasm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm
+          which -a nasm || true
+          nasm -v || true
 
       - name: Cache cargo and target
         uses: Swatinem/rust-cache@v2
