@@ -8,9 +8,9 @@
 //!
 //! Limits, stated rather than hidden: a gradient with no usable stop paints
 //! nothing rather than falling back to black, which is the specification's rule;
-//! a radial gradient's inner radius is ignored, because the rasterizer builds a
-//! two-point conical shape with one radius; and `createPattern` does not exist
-//! yet.
+//! a radial gradient's inner radius is honoured only when the two circles are
+//! concentric (see [`inner_radial`]), because the rasterizer's own radial shader
+//! takes one radius; and `createPattern` lives in `pattern.rs`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -90,12 +90,9 @@ pub(crate) fn create(kind: &'static str, coords: [f32; 6]) -> Value {
     value
 }
 
-/// The shader a style write left behind, with `alpha` (the context's
-/// `globalAlpha`) folded into every stop.
-///
-/// `None` when the gradient has no stop the rasterizer can use: a fill with it
-/// then paints nothing, as a browser's does.
-pub(crate) fn shader(v: &Value, alpha: f32) -> Option<Shader<'static>> {
+/// The kind, geometry and stops of one gradient object, with `alpha` (the
+/// context's `globalAlpha`) folded into every stop. The stops come sorted.
+fn read(v: &Value, alpha: f32) -> Option<(String, [f32; 6], Vec<(f32, Color)>)> {
     let Value::Object(o) = v else { return None };
     let (kind, coords, mut stops) = {
         let o = o.borrow();
@@ -132,10 +129,20 @@ pub(crate) fn shader(v: &Value, alpha: f32) -> Option<Shader<'static>> {
         }
         (kind, coords, stops)
     };
+    stops.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    Some((kind, coords, stops))
+}
+
+/// The shader a style write left behind, with `alpha` (the context's
+/// `globalAlpha`) folded into every stop.
+///
+/// `None` when the gradient has no stop the rasterizer can use: a fill with it
+/// then paints nothing, as a browser's does.
+pub(crate) fn shader(v: &Value, alpha: f32) -> Option<Shader<'static>> {
+    let (kind, coords, stops) = read(v, alpha)?;
     if stops.is_empty() {
         return None;
     }
-    stops.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let stops: Vec<GradientStop> = stops
         .into_iter()
         .map(|(at, colour)| GradientStop::new(at, colour))
@@ -160,4 +167,70 @@ pub(crate) fn shader(v: &Value, alpha: f32) -> Option<Shader<'static>> {
         ),
         _ => None,
     }
+}
+
+/// A radial gradient whose inner circle has a real radius: the rasterizer's own
+/// radial shader takes one radius, so the drawing state paints this one itself.
+pub(crate) struct InnerRadial {
+    pub(crate) cx: f32,
+    pub(crate) cy: f32,
+    pub(crate) r0: f32,
+    pub(crate) r1: f32,
+    pub(crate) stops: Vec<(f32, Color)>,
+}
+
+/// The two circles of a radial gradient with a non-zero inner radius, or `None`
+/// when the ordinary radial shader already expresses it.
+///
+/// Only concentric circles are handled: the colour then depends on the distance
+/// alone, which is the shape almost every page writes (`createRadialGradient(x,
+/// y, r0, x, y, r1)`). A gradient with two different centres keeps the
+/// rasterizer's one-radius shape, and `docs/standards/compat.md` says so.
+pub(crate) fn inner_radial(v: &Value, alpha: f32) -> Option<InnerRadial> {
+    let (kind, coords, stops) = read(v, alpha)?;
+    if kind != "radial" || stops.is_empty() {
+        return None;
+    }
+    let [x0, y0, x1, y1, r0, r1] = coords;
+    if !(r0 > 0.0) || !(r1 > r0) {
+        return None;
+    }
+    if (x1 - x0).abs() > f32::EPSILON || (y1 - y0).abs() > f32::EPSILON {
+        return None;
+    }
+    Some(InnerRadial {
+        cx: x0,
+        cy: y0,
+        r0,
+        r1,
+        stops,
+    })
+}
+
+/// The colour at `t` along a sorted stop list, interpolated in straight RGBA.
+pub(crate) fn sample(stops: &[(f32, Color)], t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    let first = stops[0];
+    if t <= first.0 {
+        return first.1;
+    }
+    for pair in stops.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if t <= b.0 {
+            let span = b.0 - a.0;
+            let k = if span > 0.0 { (t - a.0) / span } else { 0.0 };
+            // `Color`'s channels are 0..1; the stop list is interpolated in
+            // straight RGBA and written back as 8-bit channels.
+            let mix = |from: f32, to: f32| ((from + (to - from) * k) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            return Color::from_rgba8(
+                mix(a.1.red(), b.1.red()),
+                mix(a.1.green(), b.1.green()),
+                mix(a.1.blue(), b.1.blue()),
+                mix(a.1.alpha(), b.1.alpha()),
+            );
+        }
+    }
+    stops[stops.len() - 1].1
 }

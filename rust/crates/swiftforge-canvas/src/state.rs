@@ -8,11 +8,12 @@
 use std::rc::Rc;
 
 use tiny_skia::{
-    BlendMode, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Rect as SkRect, Shader, Stroke,
-    Transform,
+    BlendMode, FillRule, FilterQuality, Mask, Paint, Path, PathBuilder, Pixmap, Point, Rect as SkRect,
+    Shader, SpreadMode, Stroke, Transform,
 };
 
 use crate::gradient;
+use crate::pattern;
 use crate::text::TextPaint;
 use crate::*;
 
@@ -33,8 +34,19 @@ pub(crate) struct Style {
     /// page's object; `None` means the solid colour applies.
     fill_gradient: Option<Value>,
     stroke_gradient: Option<Value>,
+    /// The pattern a page assigned to `fillStyle`/`strokeStyle`. A pattern and
+    /// a gradient are mutually exclusive: the last assignment wins.
+    fill_pattern: Option<Value>,
+    stroke_pattern: Option<Value>,
     line_width: f32,
     pub(crate) alpha: f32,
+}
+
+/// Which of the two styles a call paints with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaintKind {
+    Fill,
+    Stroke,
 }
 
 // `Draw` is read by `canvas.rs` for the pieces a drawing call needs (the
@@ -91,6 +103,8 @@ impl Draw {
                 stroke: [0.0, 0.0, 0.0, 1.0],
                 fill_gradient: None,
                 stroke_gradient: None,
+                fill_pattern: None,
+                stroke_pattern: None,
                 line_width: 1.0,
                 alpha: 1.0,
             },
@@ -112,17 +126,27 @@ impl Draw {
             "fillStyle" => {
                 if gradient::is_gradient(v) {
                     self.style.fill_gradient = Some(v.clone());
+                    self.style.fill_pattern = None;
+                } else if pattern::is_pattern(v) {
+                    self.style.fill_pattern = Some(v.clone());
+                    self.style.fill_gradient = None;
                 } else if let Some(c) = parse_colour(v) {
                     self.style.fill = c;
                     self.style.fill_gradient = None;
+                    self.style.fill_pattern = None;
                 }
             }
             "strokeStyle" => {
                 if gradient::is_gradient(v) {
                     self.style.stroke_gradient = Some(v.clone());
+                    self.style.stroke_pattern = None;
+                } else if pattern::is_pattern(v) {
+                    self.style.stroke_pattern = Some(v.clone());
+                    self.style.stroke_gradient = None;
                 } else if let Some(c) = parse_colour(v) {
                     self.style.stroke = c;
                     self.style.stroke_gradient = None;
+                    self.style.stroke_pattern = None;
                 }
             }
             "lineWidth" => {
@@ -255,49 +279,223 @@ impl Draw {
         pb.finish()
     }
 
-    pub(crate) fn fill_rect(&self, pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, clear: bool) -> bool {
+    pub(crate) fn fill_rect(
+        &self,
+        pixmap: &mut Pixmap,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        clear: bool,
+    ) -> bool {
         let Some(path) = self.rect_path(x, y, w, h) else { return false };
-        let Some(paint) = self.paint(self.style.fill_gradient.as_ref(), self.style.fill, clear) else {
-            return false;
-        };
-        pixmap.fill_path(&path, &paint, FillRule::Winding, self.matrix(), self.mask());
-        true
+        self.paint_path(pixmap, &path, PaintKind::Fill, clear)
     }
 
     pub(crate) fn stroke_rect(&self, pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32) -> bool {
         let Some(path) = self.rect_path(x, y, w, h) else { return false };
-        let Some(paint) = self.paint(self.style.stroke_gradient.as_ref(), self.style.stroke, false)
-        else {
-            return false;
-        };
-        let stroke = Stroke {
-            width: self.style.line_width,
-            ..Stroke::default()
-        };
-        pixmap.stroke_path(&path, &paint, &stroke, self.matrix(), self.mask());
-        true
+        self.paint_path(pixmap, &path, PaintKind::Stroke, false)
     }
 
     pub(crate) fn fill(&self, pixmap: &mut Pixmap) -> bool {
         let Some(path) = self.path() else { return false };
-        let Some(paint) = self.paint(self.style.fill_gradient.as_ref(), self.style.fill, false) else {
-            return false;
-        };
-        pixmap.fill_path(&path, &paint, FillRule::Winding, self.matrix(), self.mask());
-        true
+        self.paint_path(pixmap, &path, PaintKind::Fill, false)
     }
 
     pub(crate) fn stroke(&self, pixmap: &mut Pixmap) -> bool {
         let Some(path) = self.path() else { return false };
-        let Some(paint) = self.paint(self.style.stroke_gradient.as_ref(), self.style.stroke, false)
-        else {
+        self.paint_path(pixmap, &path, PaintKind::Stroke, false)
+    }
+
+    /// Paint one path with the style the page set: a pattern, a gradient (with
+    /// a real inner radius for a concentric radial), or the solid colour.
+    /// `clear` is `clearRect`, which erases instead of painting.
+    fn paint_path(&self, pixmap: &mut Pixmap, path: &Path, kind: PaintKind, clear: bool) -> bool {
+        if clear {
+            let Some(paint) = self.paint(None, self.style.fill, true) else {
+                return false;
+            };
+            pixmap.fill_path(path, &paint, FillRule::Winding, self.matrix(), self.mask());
+            return true;
+        }
+        let (pattern, gradient, colour) = match kind {
+            PaintKind::Fill => (
+                self.style.fill_pattern.as_ref(),
+                self.style.fill_gradient.as_ref(),
+                self.style.fill,
+            ),
+            PaintKind::Stroke => (
+                self.style.stroke_pattern.as_ref(),
+                self.style.stroke_gradient.as_ref(),
+                self.style.stroke,
+            ),
+        };
+        if let Some(pattern) = pattern {
+            return self.paint_pattern(pixmap, path, kind, pattern);
+        }
+        if kind == PaintKind::Fill {
+            if let Some(gradient) = &self.style.fill_gradient {
+                if let Some(radial) = gradient::inner_radial(gradient, self.style.alpha) {
+                    return self.paint_inner_radial(pixmap, path, &radial);
+                }
+            }
+        }
+        let Some(paint) = self.paint(gradient, colour, false) else {
             return false;
         };
-        let stroke = Stroke {
-            width: self.style.line_width,
-            ..Stroke::default()
+        match kind {
+            PaintKind::Fill => {
+                pixmap.fill_path(path, &paint, FillRule::Winding, self.matrix(), self.mask())
+            }
+            PaintKind::Stroke => {
+                let stroke = Stroke {
+                    width: self.style.line_width,
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(path, &paint, &stroke, self.matrix(), self.mask());
+            }
+        }
+        true
+    }
+
+    /// The coverage the path covers, intersected with the clip already in force.
+    /// A pattern fill uses it as the mask every tile is drawn through.
+    fn coverage(&self, pixmap: &Pixmap, path: &Path) -> Option<Mask> {
+        let mut mask = Mask::new(pixmap.width(), pixmap.height())?;
+        mask.fill_path(path, FillRule::Winding, true, self.matrix());
+        if let Some(old) = &self.clip {
+            for (a, b) in mask.data_mut().iter_mut().zip(old.data()) {
+                *a = ((u16::from(*a) * u16::from(*b)) / 255) as u8;
+            }
+        }
+        Some(mask)
+    }
+
+    /// Fill or stroke a path with a canvas pattern. `repeat` goes through the
+    /// rasterizer's own shader; the axis-limited modes tile explicitly.
+    fn paint_pattern(
+        &self,
+        pixmap: &mut Pixmap,
+        path: &Path,
+        kind: PaintKind,
+        value: &Value,
+    ) -> bool {
+        let Some((pat, repetition)) = pattern::build(value) else {
+            return false;
         };
-        pixmap.stroke_path(&path, &paint, &stroke, self.matrix(), self.mask());
+        if kind == PaintKind::Stroke {
+            // A stroke's coverage is not a fill mask: lay the stroke down in an
+            // offscreen surface, then read its alpha as the mask for the tiles.
+            let Some(mut layer) = Pixmap::new(pixmap.width(), pixmap.height()) else {
+                return false;
+            };
+            let mut paint = Paint::default();
+            paint.set_color(tiny_skia::Color::WHITE);
+            paint.anti_alias = true;
+            let stroke = Stroke {
+                width: self.style.line_width,
+                ..Stroke::default()
+            };
+            layer.stroke_path(path, &paint, &stroke, self.matrix(), self.mask());
+            let mask = Mask::from_pixmap(layer.as_ref(), tiny_skia::MaskType::Alpha);
+            pattern::tile(
+                pixmap,
+                &pat,
+                repetition,
+                self.matrix(),
+                path.bounds(),
+                self.style.alpha,
+                &mask,
+            );
+            return true;
+        }
+        let Some(mask) = self.coverage(pixmap, path) else {
+            return false;
+        };
+        if repetition == pattern::Repetition::Repeat {
+            let shader = tiny_skia::Pattern::new(
+                pat.as_ref(),
+                SpreadMode::Repeat,
+                FilterQuality::Bilinear,
+                self.style.alpha.clamp(0.0, 1.0),
+                self.matrix(),
+            );
+            let paint = Paint {
+                shader,
+                blend_mode: BlendMode::SourceOver,
+                anti_alias: true,
+                force_hq_pipeline: false,
+            };
+            pixmap.fill_path(path, &paint, FillRule::Winding, self.matrix(), Some(&mask));
+            return true;
+        }
+        pattern::tile(
+            pixmap,
+            &pat,
+            repetition,
+            self.matrix(),
+            path.bounds(),
+            self.style.alpha,
+            &mask,
+        );
+        true
+    }
+
+    /// A concentric radial gradient with an inner radius: the region inside `r0`
+    /// stays unpainted and the first stop sits on `r0`. The rasterizer's radial
+    /// shader takes one radius, so the colour is sampled per covered pixel.
+    fn paint_inner_radial(
+        &self,
+        pixmap: &mut Pixmap,
+        path: &Path,
+        radial: &gradient::InnerRadial,
+    ) -> bool {
+        let Some(mask) = self.coverage(pixmap, path) else {
+            return false;
+        };
+        let Some(inverse) = self.matrix().invert() else {
+            return false;
+        };
+        let (w, h) = (pixmap.width(), pixmap.height());
+        let data = pixmap.data_mut();
+        for y in 0..h {
+            for x in 0..w {
+                let coverage = mask.data()[(y * w + x) as usize];
+                if coverage == 0 {
+                    continue;
+                }
+                let mut point = Point::from_xy(x as f32 + 0.5, y as f32 + 0.5);
+                inverse.map_point(&mut point);
+                let distance = ((point.x - radial.cx).powi(2)
+                    + (point.y - radial.cy).powi(2))
+                    .sqrt();
+                // Inside the inner circle the gradient paints nothing: the first
+                // stop sits on `r0`, it does not fill the disc.
+                if distance < radial.r0 {
+                    continue;
+                }
+                let t = ((distance - radial.r0) / (radial.r1 - radial.r0)).clamp(0.0, 1.0);
+                // `tiny-skia`'s colour accessors answer 0..1, premultiplied for
+                // this type. The stops already carry `globalAlpha`; the mask
+                // adds the path's anti-aliased coverage.
+                let colour = gradient::sample(&radial.stops, t).premultiply();
+                let scale = f32::from(coverage) / 255.0;
+                let src_a = colour.alpha() * scale;
+                let i = ((y * w + x) * 4) as usize;
+                for (channel, src) in [colour.red(), colour.green(), colour.blue()]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let src = src * 255.0 * scale;
+                    let dst = f32::from(data[i + channel]);
+                    data[i + channel] = (src + dst * (1.0 - src_a)).round().clamp(0.0, 255.0) as u8;
+                }
+                let dst_a = f32::from(data[i + 3]);
+                data[i + 3] = (colour.alpha() * 255.0 * scale + dst_a * (1.0 - src_a))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
+        }
         true
     }
 

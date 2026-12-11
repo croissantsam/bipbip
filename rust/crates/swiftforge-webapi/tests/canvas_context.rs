@@ -384,6 +384,114 @@ if (px[3] !== 0) { throw new Error('an empty gradient painted alpha ' + px[3]); 
 }
 
 #[test]
+fn a_repeated_pattern_tiles_its_source_across_the_fill() {
+    // A 2x2 tile whose top row is red and bottom row blue must repeat on both
+    // axes: the source lands at its own size, not stretched once over the fill.
+    let (ctx, mut interp) = setup(
+        "<canvas id='c' width='8' height='4'></canvas>\
+         <canvas id='s' width='2' height='2'></canvas>",
+    );
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var s = document.getElementById('s').getContext('2d');
+s.fillStyle = '#ff0000';
+s.fillRect(0, 0, 2, 1);
+s.fillStyle = '#0000ff';
+s.fillRect(0, 1, 2, 1);
+var g = document.getElementById('c').getContext('2d');
+var p = g.createPattern(document.getElementById('s'), 'repeat');
+if (!p) { throw new Error('createPattern answered ' + p); }
+g.fillStyle = p;
+g.fillRect(0, 0, 8, 4);
+var red = g.getImageData(0, 0, 1, 1).data;
+if (red[0] !== 255 || red[2] !== 0 || red[3] !== 255) { throw new Error('the first tile row is ' + red); }
+var next = g.getImageData(2, 0, 1, 1).data;
+if (next[0] !== 255 || next[2] !== 0) { throw new Error('the tile did not repeat across: ' + next); }
+var blue = g.getImageData(1, 1, 1, 1).data;
+if (blue[2] !== 255 || blue[0] !== 0) { throw new Error('the second source row is ' + blue); }
+var down = g.getImageData(0, 2, 1, 1).data;
+if (down[0] !== 255 || down[2] !== 0) { throw new Error('the tile did not repeat down: ' + down); }
+",
+    );
+}
+
+#[test]
+fn a_repeat_x_pattern_tiles_across_but_not_down() {
+    let (ctx, mut interp) = setup(
+        "<canvas id='c' width='6' height='4'></canvas>\
+         <canvas id='s' width='2' height='2'></canvas>",
+    );
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var s = document.getElementById('s').getContext('2d');
+s.fillStyle = '#ff0000';
+s.fillRect(0, 0, 2, 2);
+var g = document.getElementById('c').getContext('2d');
+g.fillStyle = g.createPattern(document.getElementById('s'), 'repeat-x');
+g.fillRect(0, 0, 6, 4);
+var near = g.getImageData(3, 0, 1, 1).data;
+if (near[0] !== 255 || near[3] !== 255) { throw new Error('repeat-x did not tile across: ' + near); }
+var below = g.getImageData(3, 3, 1, 1).data;
+if (below[3] !== 0) { throw new Error('repeat-x painted below the tile: alpha ' + below[3]); }
+",
+    );
+}
+
+#[test]
+fn a_no_repeat_pattern_paints_the_tile_once() {
+    let (ctx, mut interp) = setup(
+        "<canvas id='c' width='6' height='6'></canvas>\
+         <canvas id='s' width='2' height='2'></canvas>",
+    );
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var s = document.getElementById('s').getContext('2d');
+s.fillStyle = '#ff0000';
+s.fillRect(0, 0, 2, 2);
+var g = document.getElementById('c').getContext('2d');
+g.fillStyle = g.createPattern(document.getElementById('s'), 'no-repeat');
+g.fillRect(0, 0, 6, 6);
+var tile = g.getImageData(1, 1, 1, 1).data;
+if (tile[0] !== 255 || tile[3] !== 255) { throw new Error('the tile did not paint: ' + tile); }
+var after = g.getImageData(3, 3, 1, 1).data;
+if (after[3] !== 0) { throw new Error('no-repeat painted past its tile: alpha ' + after[3]); }
+",
+    );
+}
+
+#[test]
+fn a_radial_gradient_with_an_inner_radius_is_hollow_at_its_centre() {
+    // The first stop sits on r0, so the disc inside r0 is not painted at all.
+    // A gradient that ignored r0 would paint white at the centre instead.
+    let (ctx, mut interp) = setup("<canvas id='c' width='21' height='21'></canvas>");
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var g = document.getElementById('c').getContext('2d');
+var grad = g.createRadialGradient(10.5, 10.5, 4, 10.5, 10.5, 10);
+grad.addColorStop(0, '#ffffff');
+grad.addColorStop(1, '#000000');
+g.fillStyle = grad;
+g.fillRect(0, 0, 21, 21);
+var centre = g.getImageData(10, 10, 1, 1).data;
+if (centre[3] !== 0) { throw new Error('the inner disc is painted: alpha ' + centre[3]); }
+var ring = g.getImageData(10, 3, 1, 1).data;
+if (ring[3] !== 255) { throw new Error('the ring is not painted: alpha ' + ring[3]); }
+if (ring[0] < 60 || ring[0] > 160) { throw new Error('the ring colour is ' + ring[0]); }
+var corner = g.getImageData(0, 0, 1, 1).data;
+if (corner[3] !== 255 || corner[0] > 20) { throw new Error('past r1 the colour is ' + corner); }
+",
+    );
+}
+
+#[test]
 fn an_out_of_range_stop_offset_is_refused() {
     let (ctx, mut interp) = setup("<canvas id='c' width='4' height='4'></canvas>");
     run(

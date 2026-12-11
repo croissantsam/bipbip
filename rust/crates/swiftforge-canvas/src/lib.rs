@@ -14,10 +14,10 @@
 //! bindings; this crate never reads `__nodeId` itself.
 //!
 //! Text goes through `text.rs`, which shapes with `swiftforge-text` — the same
-//! shaper layout uses. Gradients are in `gradient.rs`, the drawing state in
-//! `state.rs`. Deliberately absent (documented in `docs/standards/compat.md`):
-//! `createPattern`. WebGL has its own subset in `webgl/`; it paints through the
-//! same surface, so a WebGL draw reaches the page like a 2D one.
+//! shaper layout uses. Gradients are in `gradient.rs`, patterns in
+//! `pattern.rs`, the drawing state in `state.rs`. WebGL has its own subset in
+//! `webgl/`; it paints through the same surface, so a WebGL draw reaches the
+//! page like a 2D one.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -29,6 +29,7 @@ use tiny_skia::{BlendMode, Pixmap, Transform};
 mod context;
 mod gradient;
 mod image;
+mod pattern;
 mod registry;
 mod state;
 mod text;
