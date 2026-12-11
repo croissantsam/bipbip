@@ -131,6 +131,58 @@ fn an_unchanged_frame_reports_zero_rects() {
     sf_engine_destroy(engine);
 }
 
+/// The rects the getters report and the pixels a copy reads must describe the
+/// same frame: a host patches those rects into the frame it shows, so a copy
+/// from a later frame would leave the first one's pixels on screen.
+///
+/// ADR 0055 (D6) holds this with a weaker rule than "one job": the render
+/// happens inside the input call, and the read and the copy share one job, so no
+/// call in between can render. This test pins that: nothing runs between the
+/// read and the copy, and both agree with a full copy of the frame.
+#[test]
+fn a_damage_read_its_copy_and_a_full_copy_agree() {
+    let engine = make_engine();
+    let page = sf_page_create(engine);
+    let path = fixture();
+    assert_eq!(sf_page_load_file(engine, page, path.as_ptr()).code, 0);
+    let script = cstr("document.getElementById('b').style.background = '#0000ff'");
+    assert_eq!(sf_page_eval(page, script.as_ptr()).code, 0, "{}", last_err());
+
+    // The read: every rect of the frame the eval produced.
+    let count = sf_page_damage_count(page);
+    assert_eq!(count, 1, "one box changed");
+    let rect = rect_of(page, 0);
+
+    // The copy: the same rect, into a buffer of its own.
+    let row = rect.width as usize * 4;
+    let mut patched = vec![0u8; row * rect.height as usize];
+    let copied = sf_page_copy_pixels_rect(
+        page, rect.x, rect.y, rect.width, rect.height, row,
+        patched.as_mut_ptr(), patched.len(),
+    );
+    assert_eq!(copied, patched.len(), "the rect copies whole: {}", last_err());
+
+    // The frame itself: if a render had landed between the read and the copy,
+    // the rect would no longer match these pixels.
+    let (w, h) = (sf_page_width(page), sf_page_height(page));
+    let mut whole = vec![0u8; (w * h * 4) as usize];
+    assert_eq!(
+        sf_page_copy_pixels(page, whole.as_mut_ptr(), whole.len()),
+        whole.len()
+    );
+    for y in 0..rect.height as usize {
+        let src = ((rect.y as usize + y) * w as usize + rect.x as usize) * 4;
+        assert_eq!(
+            &patched[y * row..(y + 1) * row],
+            &whole[src..src + row],
+            "row {y} of the read and the copy are the same frame"
+        );
+    }
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}
+
 /// A rect copy fills the caller's rows at the caller's stride, leaves the
 /// padding alone, and matches the same pixels in the full frame.
 #[test]

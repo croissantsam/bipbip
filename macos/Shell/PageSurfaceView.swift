@@ -190,7 +190,7 @@ final class PageSurfaceView: NSView {
         // `drawText` skips the runs outside it, so the CoreText walk no longer
         // grows with the document.
         let scale = bounds.width / CGFloat(engineSize.w)
-        lastDirtyRects = patched.map { $0.inView(scale: scale) }
+        lastDirtyRects = patched.map { $0.inView(scale: scale, viewHeight: bounds.height) }
         for rect in lastDirtyRects {
             setNeedsDisplay(rect)
         }

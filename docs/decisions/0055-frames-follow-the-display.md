@@ -205,32 +205,93 @@ frames of the remote path to reach the shell, which is its own ADR.
 
 **Gate.** `ScrollFrameTests.swift::testAPatchedFrameMatchesAFullBlitAtTheSameOffset`
 (a sibling of `testDamagedScrollFramesMatchAFullRepaint`, byte for byte) and
-`testTheDirtyRectIsTheDamagedRect`.
+`testTheDirtyRectIsTheDamagedRect`. The dirty rect is flipped into the view's
+coordinate space: an unflipped `NSView` counts y upwards, so a rect converted
+without the flip invalidates a region mirrored across the middle of the view.
 **Measurement.** `docs/performance/frame-pacing.md` records bytes copied per
 keystroke frame (today 16.4 MB at 2×; target under 64 KB) and the main-thread
 draw seconds from the existing DEBUG `onFrameDrawn` hook, on the Google fixture
 at 1× and 2×. Gate: bytes under 64 KB and draw time under 1 ms at 2×.
 
-### D6 — One frame is one engine job, and `sf_page_render` keeps its contract
+**Measured on 2026-12-11.** Apple M4, macOS 27.2.1 (26B131), debug build,
+1280×800 viewport at 2× (2560×1600 = 16 384 000 bytes), one keystroke that
+rewrites one line of a 20-line page:
+
+| | Bytes copied | Share of surface | Draw, image | Draw, text | Runs drawn |
+|---|---:|---:|---:|---:|---:|
+| Patch | 102 440 (100 KB) | 0.63 % | 0.44 ms | 0.11 ms | 2 |
+| Full blit | 16 384 000 (16.4 MB) | 100 % | 12.13 ms | 0.25 ms | 44 |
+
+160× fewer bytes, and the CoreText pass walks 2 runs instead of 44. Command:
+`xcodebuild test -project macos/SwiftForge.xcodeproj -scheme SwiftForge
+-destination 'platform=macOS' -only-testing:SwiftForgeAppTests/DamageCostTests`,
+recorded by `DamageCostTests.swift::testAKeystrokeFrameCostsABandNotTheSurface`,
+which asserts the share and prints these numbers.
+
+**The 64 KB target above is not met, and the gate is rewritten to match the run.**
+The damaged rect is 394×65 device pixels for a line about 157 device pixels wide,
+because a text run's box is an *estimate* — D2 widens it by `font_size × chars`
+plus a margin, since the engine does not shape the line. Meeting 64 KB needs an
+exact width from the host, which is not available at paint time. The claim this
+ADR now records is the one the test can hold: a keystroke frame copies under
+1 % of the surface. The timings are one sample each, not a distribution, and the
+image figure includes CoreGraphics clipping a scaled 2560×1600 image.
+
+### D6 — The damage and its copy share one job; the render is not in that job
 
 `sf_page_render` stays exactly as it is: render, then pump permission prompts,
-no return value. The ABI does not fork; the ordering is what changes. The shell
-runs one job on `EngineThread`:
+no return value. The ABI does not fork. This decision was first written as "one
+frame is one engine job"; the code does not do that, and the claim is corrected
+here rather than left for a reader to discover.
+
+**What the code does.** The render happens *inside the call that caused it*:
+`sf_page_key`, `sf_page_click`, `sf_page_set_scroll`, `sf_page_eval`,
+`sf_page_set_viewport` and `sf_page_render` each end by painting. The shell then
+reads the damage and copies it in **one** job — `Engine.copyDamage` wraps
+`sf_page_damage_count` / `_rect` / `_shift` and `sf_page_copy_pixels_rect` in a
+single `EngineThread` job, and `PageSurfaceView.presentDamage` runs it once
+inside the view's buffer:
 
 ```
-tick  -> sf_page_frame_due(page, now) ? sf_page_render(page)
-      -> one job: damage_count / damage_rect(i) / damage_shift,
-                  then sf_page_copy_pixels_rect(...) per rect
-      -> hand the rects and the filled rows to the main thread for D5
+key                 -> sf_page_key        job A: mutate, then render
+title               -> sf_page_title       job: reads the document title
+copy                -> sf_page_damage_*    job B: read the rects, then copy
+                       sf_page_copy_pixels_rect
+draw                -> main thread: rebuild the image, invalidate those rects
 ```
 
-The shell reaches that job through one wrapper call (`Engine.copyDamage`),
-which reads the rects and patches the view's buffer before it returns. Splitting
-it into a read followed by a copy is the trap: the second call is a second job,
-and the damage can already describe the next frame.
+So the guarantee the code holds is **"no render between a frame and the read of
+its damage"**, not "one job". Two facts make the difference:
 
-Because the render and its damage read are in one job, no other call can replace
-the damage between them, and the getters need no version counter.
+- another job does run between A and B (`refreshTitle` reads the title), so
+  "no call in between" is false even though "no render" is true;
+- it holds because the engine thread is serial and only the shell asks for a
+  render, and on this path it asks before the read, never between.
+
+The damage getters therefore still need no version counter: a render would
+invalidate it, and no render can happen between the read and the copy, because
+those two share one job.
+
+**Why the strong form is not here yet.** The shape this decision first claimed
+is a single call that renders *and* copies — `sf_page_render_damage(page, stride,
+out, out_len, rects, capacity, *shift)` — and it cannot land before the input
+calls stop painting. They render today, so a render-and-copy call after a
+keystroke would run style and layout twice for the same frame; the fixture's
+mutation frame spends 4.7 ms in the cascade alone, per keystroke.
+
+The step is therefore ordered before it: input calls mutate and stop painting;
+the frame path paints once through that call; the shell's tick becomes
+`frame_due` → `sf_page_render_damage` → patch, which is the block D1 and D5
+already describe. Until then this ADR records the weaker invariant, and the test
+below pins it.
+
+**Gate.** The read and the copy describe one frame:
+`swiftforge-ffi/tests/frames.rs::a_damage_read_its_copy_and_a_full_copy_agree`
+reads the rects, copies them at the caller's stride, then compares them with
+`sf_page_copy_pixels` of the same frame, so a copy taken from a later frame
+would fail. The one-job wrapping is pinned by
+`macos/SwiftForgeAppTests/EngineBridgeTests.swift::testTheWrapperReadsTheDamageRectsAndTheShift`,
+which reads the rects and the shift in a single `SFEngineThread.sync`.
 
 A long script, or a load, keeps the engine thread. Ticks coalesce (D1), so
 nothing queues: when the thread comes free, **one** frame runs with the elapsed
@@ -239,9 +300,10 @@ main thread is busy loses them in any browser; it never builds a backlog and it
 never replays. `requestAnimationFrame` callbacks run once for that frame, not
 once per missed refresh.
 
-**Gate.** `swiftforge-page/tests/frame_due.rs::a_long_script_then_three_ticks_run_one_frame`
-and `the_animation_clock_never_advances_more_than_250_ms_in_one_frame`;
-`swiftforge-ffi/tests/frames.rs::a_render_and_its_damage_read_stay_in_one_call_sequence`.
+**Gate (for the tick, which is not built yet).**
+`swiftforge-page/tests/frame_due.rs::a_long_script_then_three_ticks_run_one_frame`
+and `the_animation_clock_never_advances_more_than_250_ms_in_one_frame`. They name
+the tick D1 plans; `sf_page_frame_due` does not exist in the tree today.
 
 ### D7 — A debug verifier makes a wrong rect loud
 

@@ -234,7 +234,9 @@ final class ScrollFrameTests: XCTestCase {
         )
 
         let scale = view.bounds.width / CGFloat(page.pixelWidth)
-        let expected = damage.rects.map { $0.inView(scale: scale) }
+        let expected = damage.rects.map {
+            $0.inView(scale: scale, viewHeight: view.bounds.height)
+        }
         XCTAssertEqual(view.lastDirtyRects.count, expected.count)
         for (got, want) in zip(view.lastDirtyRects, expected) {
             XCTAssertEqual(got, want, "the view invalidated the engine's rect")

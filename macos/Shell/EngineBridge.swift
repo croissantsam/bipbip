@@ -51,11 +51,17 @@ struct DamageRect: Equatable {
     var height: UInt32
 
     /// The same rect in a view's points, for `setNeedsDisplay`.
-    func inView(scale: CGFloat) -> CGRect {
-        CGRect(x: CGFloat(x) * scale,
-               y: CGFloat(y) * scale,
-               width: CGFloat(width) * scale,
-               height: CGFloat(height) * scale)
+    ///
+    /// The engine counts y downwards from the top of the frame; an unflipped
+    /// `NSView` counts it upwards from the bottom. Converting without the flip
+    /// invalidates a region mirrored across the middle of the view, so the
+    /// pixels that changed are never redrawn and unrelated ones are.
+    func inView(scale: CGFloat, viewHeight: CGFloat) -> CGRect {
+        let height = CGFloat(height) * scale
+        return CGRect(x: CGFloat(x) * scale,
+                      y: viewHeight - CGFloat(y) * scale - height,
+                      width: CGFloat(width) * scale,
+                      height: height)
     }
 }
 
