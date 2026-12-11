@@ -132,12 +132,6 @@ fn tight(text: &str) -> String {
 /// subset. The message is the info log a page would read.
 pub fn parse(code: &str) -> Result<Vec<Entry>, String> {
     let src = strip_comments(code);
-    if src.contains("@compute") {
-        return Err(
-            "this subset carries `@vertex` and `@fragment` only; a `@compute` entry point is refused"
-                .to_string(),
-        );
-    }
     let mut entries: Vec<Entry> = Vec::new();
     let mut rest = src.as_str();
     while let Some((at, word)) = entry_point_at(rest) {
@@ -145,10 +139,7 @@ pub fn parse(code: &str) -> Result<Vec<Entry>, String> {
         // read: a helper function, a `const`, a struct.
         let before = &rest[..at];
         if !before.trim().is_empty() {
-            return Err(format!(
-                "this subset carries one `@vertex` and one `@fragment` entry point and nothing else; `{}` is refused",
-                first_words(before.trim())
-            ));
+            return Err(stray(before));
         }
         let after = &rest[at + word.len()..];
         let stage = match word {
@@ -169,10 +160,7 @@ pub fn parse(code: &str) -> Result<Vec<Entry>, String> {
         rest = next;
     }
     if !rest.trim().is_empty() {
-        return Err(format!(
-            "this subset carries one `@vertex` and one `@fragment` entry point and nothing else; `{}` is refused",
-            first_words(rest.trim())
-        ));
+        return Err(stray(rest));
     }
     if entries.is_empty() {
         return Err("a shader needs a `@vertex` entry point".to_string());
@@ -192,10 +180,23 @@ fn entry_point_at(src: &str) -> Option<(usize, &'static str)> {
     }
 }
 
-/// The first few words of a stray piece of source, for an error message.
+/// The first words of a piece of source, for an error message.
 fn first_words(text: &str) -> String {
-    let line: String = text.lines().next().unwrap_or(text).trim().chars().take(40).collect();
-    line
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    line.chars().take(40).collect()
+}
+
+/// The message for source the subset does not read: a helper function, a
+/// `const`, a struct, a `@compute` entry point.
+fn stray(text: &str) -> String {
+    let first = first_words(text);
+    format!(
+        "this subset carries one `@vertex` and one `@fragment` entry point and nothing else; `{first}` is refused"
+    )
 }
 
 /// Read `fn name(params) -> type { body }` after a stage marker.
