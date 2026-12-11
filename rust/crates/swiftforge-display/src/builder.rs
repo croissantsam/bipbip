@@ -28,15 +28,18 @@ pub enum Paint {
         /// One radius pair per corner; a mixed or elliptical radius paints as
         /// authored instead of collapsing to its largest value.
         corners: Corners,
+        /// `filter: blur()` on the box, in px: the shape's edge fades over this
+        /// distance instead of stepping.
+        blur: f32,
         opacity: f32,
     },
     /// Paint a `background-image` gradient layer over the box's background.
     Gradient {
         rect: Rect,
         gradient: swiftforge_css::Gradient,
-        /// A gradient follows the box's largest corner radius; a mixed or
-        /// elliptical radius is not sampled per corner.
         corners: Corners,
+        /// A blurred box fades its gradient's edge out the same way as its fill.
+        blur: f32,
         opacity: f32,
     },
     /// Paint one `box-shadow` layer: the box's silhouette, grown by `spread`,
@@ -66,6 +69,8 @@ pub enum Paint {
         rect: Rect,
         colors: [(u8, u8, u8, f32); 4],
         corners: Corners,
+        /// A blurred box softens both edges of its ring.
+        blur: f32,
         top: f32,
         right: f32,
         bottom: f32,

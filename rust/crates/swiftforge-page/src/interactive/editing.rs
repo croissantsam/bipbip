@@ -293,6 +293,7 @@ fn insert_item(
             rect,
             color,
             corners: Default::default(),
+            blur: 0.0,
             opacity: 1.0,
         },
         clip: None,

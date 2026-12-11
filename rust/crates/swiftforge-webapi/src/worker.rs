@@ -23,9 +23,10 @@
 //!
 //! What a worker has: `self`, `postMessage`, `onmessage`, `close`, `console`,
 //! `setTimeout`/`setInterval`/`clearTimeout` (on the worker's own clock),
-//! `importScripts`, `fetch` under the document's own CORS, `connect-src` and
-//! mixed-content rules (`worker_fetch.rs`, so a worker is not a way around the
-//! page's policy), and — when the document is cross-origin isolated —
+//! `fetch`, `importScripts` and a module worker's `import` under the document's
+//! own CORS, `connect-src` and mixed-content rules
+//! (`worker_fetch.rs`, so a worker is not a way around the page's policy), and —
+//! when the document is cross-origin isolated —
 //! a `SharedArrayBuffer` that is the *same* memory on both sides, because the
 //! message carries the `Arc` and not a copy: a write through `Atomics` in the
 //! worker is the write the page reads
@@ -37,7 +38,7 @@
 //! buffer as a message (send the buffer), and a process of its own — a fault in
 //! native code would still take the page with it.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::Duration;
@@ -46,7 +47,7 @@ use swiftforge_js::{Error, Function, Interpreter, Value};
 
 use crate::context::{resolve_against, WebContext, WebState};
 use crate::messaging;
-use crate::worker_fetch::{install_fetch, FetchPolicy};
+use crate::worker_fetch::{install_fetch, FetchPolicy, PolicyFetcher};
 
 /// How many workers one document may keep alive at once.
 const MAX_WORKERS: usize = 32;
@@ -239,6 +240,8 @@ fn spawn(
         origin: state.document_origin.borrow().clone(),
         connect: state.connect_policy.borrow().clone(),
         document_url: page.clone(),
+        referrer: state.referrer_policy.borrow().unwrap_or_default(),
+        file_root: file_root.clone(),
     };
     std::thread::Builder::new()
         .name("swiftforge-worker".to_string())
@@ -290,9 +293,10 @@ fn realm_thread(
         worker_ctx.set_cross_origin_isolated(&mut interp, true);
     }
     // A module worker's `import` resolves over the network, so the realm gets a
-    // transport of its own.
+    // transport of its own. That transport is the policy: an import goes through
+    // the same CORS, mixed-content and `connect-src` checks as `fetch`.
     if module {
-        worker_ctx.set_fetcher(Rc::new(swiftforge_net::UreqFetcher::new()));
+        worker_ctx.set_fetcher(Rc::new(PolicyFetcher::new(policy.clone())));
     }
     let state = worker_ctx.state.clone();
     let closed = Rc::new(Cell::new(false));
@@ -300,7 +304,6 @@ fn realm_thread(
         &mut interp,
         &state,
         &script_url,
-        &file_root,
         module,
         policy,
         to_page.clone(),
@@ -381,7 +384,6 @@ fn install_worker_globals(
     interp: &mut Interpreter,
     state: &Rc<WebState>,
     script_url: &str,
-    file_root: &str,
     module: bool,
     policy: FetchPolicy,
     to_page: Sender<ToPage>,
@@ -473,8 +475,8 @@ fn install_worker_globals(
     // which is what makes their globals visible to the worker's own script.
     let imports = to_page.clone();
     let base = script_url.to_string();
-    let root = file_root.to_string();
     let import_global = self_object.clone();
+    let import_policy = policy.clone();
     global.borrow_mut().define(
         "importScripts".to_string(),
         Value::Function(Rc::new(Function::Native(Box::new(
@@ -486,8 +488,13 @@ fn install_worker_globals(
                 }
                 for arg in &args {
                     let url = resolve_against(&base, &arg.to_string());
-                    let source = fetch_source(&url, &root)
-                        .map_err(|why| Error::new(format!("NetworkError: {url}: {why}")))?;
+                    // A cross-origin script needs CORS, and `connect-src` and
+                    // mixed content apply first, as for `fetch`.
+                    let source = import_policy.load(&url).ok_or_else(|| {
+                        Error::new(format!(
+                            "NetworkError: importScripts({url}) is blocked by the document's policy"
+                        ))
+                    })?;
                     let program = swiftforge_js::parse(&source).map_err(|e| {
                         Error::new(format!("SyntaxError: {url} did not parse: {e}"))
                     })?;
@@ -516,7 +523,7 @@ fn install_worker_globals(
     // `fetch`, under the document's own rules: CORS, `connect-src` and mixed
     // content live in `worker_fetch.rs`, and they are the same helpers the
     // page's `fetch` uses. A worker is not a way around the page's policy.
-    install_fetch(&global, script_url, file_root, policy);
+    install_fetch(&global, script_url, policy);
     self_object
 }
 

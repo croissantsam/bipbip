@@ -32,7 +32,10 @@ A dedicated `Worker` landed on 2026-12-11 in `swiftforge-webapi/src/worker.rs`:
 a second realm with `postMessage`, `onmessage`, `terminate`, a structured clone,
 `setTimeout`/`setInterval` on its own clock, `importScripts`, `fetch`, module
 workers with their `import`s, and one shared `SharedArrayBuffer` with the page
-(`swiftforge-webapi/tests/worker.rs`, 14 tests). The realm runs on a thread of
+(`swiftforge-webapi/tests/worker.rs`, 17 tests). Imported scripts —
+`importScripts` and a module worker's `import` — follow the same CORS,
+mixed-content and `connect-src` rules as `fetch`; a cross-origin script without
+`Access-Control-Allow-Origin` is refused and its body never runs. The realm runs on a thread of
 its own and fetches its script there, so neither a loop nor a slow server
 blocks the page (`a_looping_worker_does_not_block_the_page`,
 `a_slow_worker_script_does_not_block_the_constructor`). Limits: no shared or

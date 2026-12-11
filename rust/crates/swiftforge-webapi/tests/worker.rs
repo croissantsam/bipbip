@@ -558,7 +558,7 @@ fn a_worker_fetch_follows_the_same_cors_policy_as_the_page() {
     );
     let msgs = eval(&ctx, &mut interp, "globalThis.__msgs.join('|')");
     assert!(
-        msgs.contains("blocked by CORS"),
+        msgs.contains("blocked:TypeError: Failed to fetch"),
         "a cross-origin body without Access-Control-Allow-Origin is refused, got {msgs}"
     );
     assert!(
@@ -610,13 +610,180 @@ fn a_worker_fetch_obeys_the_page_connect_src() {
     );
     let why = eval(&ctx, &mut interp, "String(globalThis.__got)");
     assert!(
-        why.contains("connect-src"),
-        "the refusal names connect-src, got {why}"
+        why.contains("TypeError: Failed to fetch"),
+        "the refused promise settles as a network error, got {why}"
     );
     assert_eq!(
         probe.hits(),
         0,
         "a destination the policy refuses is never contacted"
+    );
+}
+
+#[test]
+fn a_worker_fetch_carries_the_document_origin_and_referer() {
+    // The document is served by `scripts`; the request goes to another port.
+    let target = Scripts::cors(
+        vec![("/data.json", "{\"name\":\"origin\"}")],
+        Duration::ZERO,
+    );
+    let body = format!(
+        "onmessage = function () {{\n\
+           fetch('{}').then(function (r) {{ return r.text(); }})\n\
+             .then(function () {{ postMessage('ok'); }})\n\
+             .catch(function (e) {{ postMessage('failed:' + e); }});\n\
+         }};",
+        target.url("/data.json")
+    );
+    let scripts = Scripts::start(vec![("/worker.js", &body)], Duration::ZERO);
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
+
+    run(
+        &ctx,
+        &mut interp,
+        "globalThis.__got = '';\n\
+         globalThis.__w = new Worker('worker.js');\n\
+         globalThis.__w.onmessage = function (e) { globalThis.__got = e.data; };\n\
+         globalThis.__w.postMessage(null);",
+    );
+    assert!(
+        wait_for(
+            &ctx,
+            &mut interp,
+            |ctx, interp| eval(ctx, interp, "globalThis.__got") == "ok",
+            Duration::from_secs(5),
+        ),
+        "the worker's fetch settles"
+    );
+
+    let heads = target.heads();
+    let head = heads
+        .iter()
+        .find(|head| head.starts_with("GET /data.json"))
+        .unwrap_or_else(|| panic!("the fetch reached the server, heads: {heads:?}"));
+    let head = head.to_ascii_lowercase();
+    assert!(
+        head.contains(&format!("\r\norigin: {}\r\n", scripts.base)),
+        "the request carries the document's origin, head: {head}"
+    );
+    // The default policy (`strict-origin-when-cross-origin`) sends the origin
+    // and not the full URL of the document.
+    assert!(
+        head.contains(&format!("\r\nreferer: {}\r\n", scripts.base)),
+        "the request carries the document's referer, head: {head}"
+    );
+    assert!(
+        !head.contains("/app"),
+        "the referer is the origin, not the document's full URL, head: {head}"
+    );
+}
+
+#[test]
+fn a_cross_origin_import_script_without_cors_is_refused() {
+    let closed = Scripts::start(
+        vec![("/other.js", "globalThis.__imported = 'closed';")],
+        Duration::ZERO,
+    );
+    let open = Scripts::cors(
+        vec![("/other.js", "globalThis.__imported = 'open';")],
+        Duration::ZERO,
+    );
+    let body = format!(
+        "onmessage = function () {{\n\
+           try {{\n\
+             importScripts('{}');\n\
+             postMessage('loaded:' + globalThis.__imported);\n\
+           }} catch (e) {{\n\
+             postMessage('blocked:' + e);\n\
+           }}\n\
+           importScripts('{}');\n\
+           postMessage('open:' + globalThis.__imported);\n\
+         }};",
+        closed.url("/other.js"),
+        open.url("/other.js")
+    );
+    let scripts = Scripts::start(vec![("/worker.js", &body)], Duration::ZERO);
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
+
+    run(
+        &ctx,
+        &mut interp,
+        "globalThis.__msgs = [];\n\
+         globalThis.__w = new Worker('worker.js');\n\
+         globalThis.__w.onmessage = function (e) { globalThis.__msgs.push(e.data); };\n\
+         globalThis.__w.postMessage(null);",
+    );
+    assert!(
+        wait_for(
+            &ctx,
+            &mut interp,
+            |ctx, interp| eval(ctx, interp, "globalThis.__msgs.length") == "2",
+            Duration::from_secs(5),
+        ),
+        "both importScripts calls settle"
+    );
+
+    let msgs = eval(&ctx, &mut interp, "globalThis.__msgs.join('|')");
+    assert!(
+        msgs.contains("NetworkError: importScripts"),
+        "a cross-origin script without Access-Control-Allow-Origin is refused, got {msgs}"
+    );
+    assert!(
+        !msgs.contains("loaded"),
+        "the refused script never runs, got {msgs}"
+    );
+    assert!(
+        msgs.contains("open:open"),
+        "the same script with Access-Control-Allow-Origin runs, got {msgs}"
+    );
+    assert_eq!(
+        closed.hits(),
+        1,
+        "the refused script was requested once, then its body was refused"
+    );
+}
+
+#[test]
+fn a_module_import_from_another_origin_without_cors_is_refused() {
+    let closed = Scripts::start(
+        vec![("/other.js", "export const value = 'secret';")],
+        Duration::ZERO,
+    );
+    let body = format!(
+        "import {{ value }} from '{}';\npostMessage(value);",
+        closed.url("/other.js")
+    );
+    let scripts = Scripts::start(vec![("/main.js", &body)], Duration::ZERO);
+    let (ctx, mut interp) = setup(&scripts.url("/app"));
+
+    run(
+        &ctx,
+        &mut interp,
+        "globalThis.__err = '';\n\
+         globalThis.__got = '';\n\
+         globalThis.__w = new Worker('main.js', { type: 'module' });\n\
+         globalThis.__w.onerror = function (e) { globalThis.__err = String(e.message); };\n\
+         globalThis.__w.onmessage = function (e) { globalThis.__got = e.data; };",
+    );
+    assert!(
+        wait_for(
+            &ctx,
+            &mut interp,
+            |ctx, interp| !eval(ctx, interp, "globalThis.__err").is_empty(),
+            Duration::from_secs(5),
+        ),
+        "the module graph fails to load and the page hears an error"
+    );
+
+    assert_eq!(
+        eval(&ctx, &mut interp, "globalThis.__got"),
+        "",
+        "the module body never runs"
+    );
+    assert_eq!(
+        closed.hits(),
+        1,
+        "the refused import is requested once, not twice: the loader asks for the same key only once"
     );
 }
 
@@ -628,6 +795,9 @@ struct Scripts {
     /// How many connections the server accepted: a refused request must never
     /// reach this count.
     hits: Arc<AtomicUsize>,
+    /// The request head of every connection, in order, so a test can read the
+    /// headers the engine sent.
+    heads: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Scripts {
@@ -646,6 +816,14 @@ impl Scripts {
         self.hits.load(Ordering::Relaxed)
     }
 
+    /// The request head of every connection, in order.
+    fn heads(&self) -> Vec<String> {
+        self.heads
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
     fn serve(routes: Vec<(&str, &str)>, delay: Duration, cors: bool) -> Scripts {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         listener
@@ -656,6 +834,8 @@ impl Scripts {
         let stopping = stop.clone();
         let hits = Arc::new(AtomicUsize::new(0));
         let counted = hits.clone();
+        let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = heads.clone();
         let routes: Vec<(String, String)> = routes
             .into_iter()
             .map(|(path, body)| (path.to_string(), body.to_string()))
@@ -667,6 +847,10 @@ impl Scripts {
                         counted.fetch_add(1, Ordering::Relaxed);
                         let _ = socket.set_nonblocking(false);
                         let head = read_head(&mut socket);
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .push(head.clone());
                         let path = head
                             .split_whitespace()
                             .nth(1)
@@ -710,6 +894,7 @@ impl Scripts {
             stop,
             handle: Some(handle),
             hits,
+            heads,
         }
     }
 

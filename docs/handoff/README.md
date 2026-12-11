@@ -374,18 +374,57 @@ Le `fetch` du worker ne contourne plus CORS ni la CSP. Il vit dans
   origine ;
 - `Access-Control-Allow-Origin` exigé pour lire une réponse d'une autre origine.
 
-Un refus est une promesse rejetée qui nomme la raison (`blocked by CORS`,
-`blocked by connect-src`, `blocked by mixed content`) : le corps n'arrive jamais
-dans le worker. La politique ne peut pas être empruntée depuis un autre fil, donc
-`FetchPolicy` est un instantané (origine, `connect-src`, URL du document) pris au
-démarrage du worker ; il ne porte aucune poignée vers la page.
+Un refus est une promesse rejetée avec la chaîne exacte de la page,
+`TypeError: Failed to fetch` : le corps n'arrive jamais dans le worker, et le
+script ne lit pas la raison du refus, comme dans un navigateur. Une panne de
+transport donne la même réponse vide que pour la page. La requête porte l'en-tête
+`Origin` et le `Referer` que la `Referrer-Policy` du document demande. La politique
+ne peut pas être empruntée depuis un autre fil, donc `FetchPolicy` est un
+instantané (origine, `connect-src`, URL du document, politique de referrer) pris
+au démarrage du worker ; il ne porte aucune poignée vers la page.
 
 Tests : `worker.rs::a_worker_fetch_follows_the_same_cors_policy_as_the_page` (une
 origine sans en-tête est refusée et son corps ne passe pas ; la même requête vers
 un serveur qui envoie `*` se lit) et
 `a_worker_fetch_obeys_the_page_connect_src` (destination refusée et zéro connexion
-acceptée par le serveur). Vérifié :
-`cargo test -p swiftforge-webapi --test worker` → 14 verts.
+acceptée par le serveur). Un troisième lit les en-têtes reçus par le serveur :
+`a_worker_fetch_carries_the_document_origin_and_referer` prouve que la requête
+porte `Origin: <origine du document>` et le `Referer` de la politique par défaut,
+c'est-à-dire l'origine seule et pas l'URL complète.
+
+## Worker : scripts importés sous la même politique (2026-12-11)
+
+`importScripts` et les `import` d'un worker module suivent maintenant les mêmes
+règles que `fetch` (`worker_fetch.rs`) :
+
+- `FetchPolicy::load` sert `importScripts` : contenu mixte, `connect-src`, puis
+  `Access-Control-Allow-Origin` pour lire le corps. Un refus lève une
+  `NetworkError` et le script importé ne s'exécute pas.
+- `PolicyFetcher` est le transport du graphe de modules : même contrôles, et un
+  refus est une erreur de transport. Le module ne se charge donc pas et le worker
+  ne démarre pas ; la page reçoit un événement `error`.
+
+Tests : `a_cross_origin_import_script_without_cors_is_refused` (le script d'une
+autre origine sans en-tête CORS lève une `NetworkError`, et le même script servi
+avec `Access-Control-Allow-Origin: *` s'exécute) et
+`a_module_import_from_another_origin_without_cors_is_refused` (import refusé,
+le corps ne tourne pas, la page reçoit `error`). Vérifié :
+`cargo test -p swiftforge-webapi --test worker` → 17 verts.
+
+### Un import refusé était demandé deux fois (2026-12-11)
+
+Le test du module worker comptait deux connexions pour un seul import. Cause :
+`exec_import` (`swiftforge-js/src/runtime/modules.rs`) demandait la source au
+contexte sous la clé résolue, puis sous la clé brute si la première rendait
+`None`. Pour un spécificateur absolu les deux clés sont la même URL. Un import
+qui réussit est mis en cache, donc le second appel ne coûtait rien ; un import
+refusé n'est pas mis en cache, donc le second appel refaisait la requête.
+
+Le chargeur ne demande plus qu'une clé distincte : le repli sur `spec` n'a lieu
+que si `resolved != spec`. Même correction dans l'`import()` dynamique
+(`runtime/builtins/collections.rs`), qui avait le même repli. Le test du worker
+compte maintenant une seule connexion : `closed.hits() == 1` dans
+`a_module_import_from_another_origin_without_cors_is_refused`.
 
 ## Étape 3 de la parité : `object-fit` et polices web (2026-12-11)
 
@@ -486,3 +525,49 @@ swiftforge-display --no-fail-fast` → vert ; `cargo test -p swiftforge-page
 --test border_radii --test rounded_clip --test rounded_background --test
 rounded_border --test overflow_hidden --test images --test object_fit --test
 device_scale --test damage --no-fail-fast` → 38 verts.
+
+## `filter: blur()` sur le fond d'une boîte (2026-12-11)
+
+`filter: blur(<n>px)` est lu dans `metrics.rs` (`filter_blur`) et porté par
+`LayoutBox::filter_blur`. Le display builder peint alors le fond de la boîte
+comme une silhouette à bord doux : c'est une `box-shadow` sans décalage ni
+spread, donc le chemin testé de `fill_shadow` fait le travail. Le bord net
+devient une rampe centrée sur l'arête, qui déborde un peu hors de la boîte.
+
+Test : `swiftforge-page/tests/filters.rs::a_blur_softens_the_edge_of_a_box`.
+
+Limites : seuls les fonds (couleur unie) sont floutés. Les enfants, la bordure
+et le texte gardent un bord net ; `brightness()`, `grayscale()` et `opacity()`
+sont ignorés ; pas de `backdrop-filter`.
+
+Vérifié : `cargo test -p swiftforge-layout -p swiftforge-display
+--no-fail-fast` → vert ; `cargo test -p swiftforge-page --test filters --test
+background_shorthand --test rounded_background --test box_shadow --test damage
+--test device_scale --test border_radii --no-fail-fast` → 29 verts.
+
+## `filter: blur()` couvre aussi la bordure et le dégradé (2026-12-11)
+
+Relecture et simplification, puis extension du flou.
+
+- Le fond flou n'est plus peint comme une `BoxShadow` détournée : `blur` est un
+  champ des opérations `FillRect`, `Gradient` et `BorderRect`. Un seul
+  mécanisme couvre les trois, et le builder transmet `b.filter_blur`.
+- `fit_corners` et `corner_at` sortent la logique de coin dupliquée :
+  `inside_corners` et le nouveau `corners_distance` la partagent.
+- `soft_coverage` remplace le calcul de rampe copié dans `fill_shadow` et dans
+  l'ombre `inset`.
+- Le dégradé n'a plus de rayon unique : il lit les mêmes coins que le fond.
+
+Tests : `swiftforge-page/tests/filters.rs::a_blur_softens_the_edge_of_a_box`,
+`a_blur_softens_the_border_too`, `a_blur_softens_the_gradient_too`.
+
+Limites : les enfants, le texte et une ombre `inset` ne sont pas floutés ;
+`brightness()`, `grayscale()` et `opacity()` sont ignorés ; pas de
+`backdrop-filter`.
+
+Vérifié : `cargo test -p swiftforge-render -p swiftforge-oracle -p
+swiftforge-display -p swiftforge-renderer --no-fail-fast` → vert ; `cargo test
+-p swiftforge-page --test filters --test rounded_border --test border_radii
+--test box_shadow --test background_shorthand --test damage --no-fail-fast`
+→ 26 verts, puis `--test filters --test box_shadow --test rounded_border` → 16
+verts après la factorisation de `soft_coverage`.

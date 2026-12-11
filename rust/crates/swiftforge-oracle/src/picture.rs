@@ -108,12 +108,21 @@ fn paint(pixmap: &mut Pixmap, op: &Paint) {
             rect,
             color,
             corners,
+            blur,
             opacity,
-        } => fill(pixmap, &rounded_rect(rect, corners.max()), *color, *opacity),
+        } => {
+            assert!(
+                *blur == 0.0,
+                "the oracle cannot express a blur: the engine's edge is a linear \
+                 stand-in for a gaussian"
+            );
+            fill(pixmap, &rounded_rect(rect, corners.max()), *color, *opacity)
+        }
         Paint::BorderRect {
             rect,
             colors,
             corners,
+            blur,
             top,
             right,
             bottom,
@@ -121,6 +130,10 @@ fn paint(pixmap: &mut Pixmap, op: &Paint) {
             opacity,
             styles,
         } => {
+            assert!(
+                *blur == 0.0,
+                "the oracle cannot express a blurred ring: both of its edges fade"
+            );
             assert!(
                 *top == *right && *right == *bottom && *bottom == *left,
                 "the oracle cannot express a ring whose sides differ in width: \

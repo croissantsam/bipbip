@@ -15,10 +15,15 @@ impl<'a> Interpreter<'a> {
     pub(crate)     fn exec_import(&mut self, spec: &str, bindings: &ImportBindings, env: &Env) -> Result<()> {
         // Resolve relative specifiers against the current module URL.
         let resolved = self.resolve_specifier(spec);
-        let source = self
-            .ctx
-            .get_module_source(&resolved)
-            .or_else(|| self.ctx.get_module_source(spec))
+        // One lookup per distinct key. For an absolute specifier the resolved
+        // URL *is* the specifier, so asking for `spec` after `resolved` asks the
+        // context for the same module twice — and when the fetch fails nothing
+        // is cached, so that second ask is a second request on the wire.
+        let mut source = self.ctx.get_module_source(&resolved);
+        if source.is_none() && resolved != spec {
+            source = self.ctx.get_module_source(spec);
+        }
+        let source = source
             .ok_or_else(|| Error::new(format!("module not found: {spec} (resolved {resolved})")))?;
         // Evaluate the imported module with its own URL as the base so its
         // relative imports resolve correctly. Cached by URL so circular
