@@ -338,6 +338,7 @@ fn paint_bounds(paint: &Paint, width: u32, height: u32) -> Option<Rect> {
         Paint::FillRect { rect, .. }
         | Paint::Gradient { rect, .. }
         | Paint::BorderRect { rect, .. }
+        | Paint::BackdropBlur { rect, .. }
         | Paint::Image { rect, .. } => (rect.x, rect.y, rect.width, rect.height),
         // An outer shadow reaches past the box by its offset, spread and blur;
         // an inset one is contained by the padding box it is handed.

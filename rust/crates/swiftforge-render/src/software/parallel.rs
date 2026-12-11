@@ -1,9 +1,14 @@
 //! Tiles: the serial paint loop, split by rows across threads.
 //!
 //! Every paint op computes its coverage from the display list and composites into
-//! the one destination pixel it owns; no op reads a pixel another op owns. Split
-//! the frame into row bands, give each worker its own buffer, and the pixels are
-//! the serial ones exactly — not approximately. There is no second mode.
+//! the one destination pixel it owns. Split the frame into row bands, give each
+//! worker its own buffer, and the pixels are the serial ones exactly — not
+//! approximately. There is no second mode.
+//!
+//! Two ops break that rule, and a frame holding either stays serial: a turned box
+//! is rasterized into a tile of its own that reaches past its band, and a
+//! `backdrop-filter` reads the pixels painted before it, including rows that
+//! belong to the next band (`tests/tile_backdrop.rs`).
 //!
 //! Each worker paints the **whole list** into its band. It cannot skip an op that
 //! crosses the band, and it does not need to: clipping to the band is what makes
@@ -12,7 +17,7 @@
 
 use std::thread;
 
-use swiftforge_display::DisplayList;
+use swiftforge_display::{DisplayList, Paint};
 
 use super::{paint::paint_list, Canvas};
 
@@ -32,6 +37,14 @@ pub fn paint_without_text_parallel(canvas: &mut Canvas, list: &DisplayList, thre
         .iter()
         .enumerate()
         .any(|(i, _)| list.rotation_at(i).is_some_and(|r| r.angle != 0.0));
+    // A backdrop filter reads pixels painted before it, and its samples reach
+    // past the box: across a band boundary that margin belongs to a band this
+    // worker does not hold, and would be averaged unpainted. Such a frame stays
+    // serial too, for the same reason a turned one does.
+    let backdrop = list
+        .items
+        .iter()
+        .any(|item| matches!(item.paint, Paint::BackdropBlur { .. }));
     let (width, scale, background) = (canvas.width, canvas.scale, canvas.background);
     let damage = canvas.damage.clone();
     // Only the damaged rows are copied in and out. Copying the whole frame made a
@@ -52,7 +65,7 @@ pub fn paint_without_text_parallel(canvas: &mut Canvas, list: &DisplayList, thre
     // Bands start on a multiple of 8 rows so a gradient's 2x2 or 4x4 sample block
     // keeps the same phase in every band: the serial frame's phase.
     let rows = (row1 - row0).div_ceil(threads).div_ceil(8) * 8;
-    if threads < 2 || rows < 16 || turned {
+    if threads < 2 || rows < 16 || turned || backdrop {
         super::paint_without_text(canvas, list);
         return;
     }

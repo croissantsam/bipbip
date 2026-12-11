@@ -52,6 +52,7 @@ pub fn item_rect(item: &DisplayItem) -> Rect {
         | Paint::Gradient { rect, .. }
         | Paint::BorderRect { rect, .. }
         | Paint::BoxShadow { rect, .. }
+        | Paint::BackdropBlur { rect, .. }
         | Paint::Image { rect, .. } => *rect,
         Paint::TextRun {
             x,

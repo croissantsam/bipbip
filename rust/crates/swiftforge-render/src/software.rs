@@ -5,6 +5,7 @@
 //! a rounded shape covers, `paint` walks the display list, `text` extracts the
 //! runs the host shapes, and `cache` holds decoded images.
 
+mod backdrop;
 mod border;
 mod cache;
 mod fill;

@@ -25,8 +25,10 @@ the shell.
 | A slow resource answered off the browser's pump loop (ADR 0056 step 3) | `swiftforge-renderer/tests/parallel_resources.rs::a_slow_subresource_does_not_hold_the_pump` |
 | `Alt-Svc: h3` makes the next request to that authority try QUIC (ADR 0064) | `tests/http3_altsvc.rs::an_alt_svc_answer_makes_the_next_request_use_http_3` |
 | A document's module scripts go out as one batch, then run in document order (ADR 0056 D4) | `swiftforge-page/tests/modules.rs::the_documents_module_scripts_go_out_together` |
+| A module's own imports are fetched one level at a time (ADR 0056 D4) | `swiftforge-page/tests/modules.rs::a_modules_imports_are_fetched_together` |
+| A closed document wakes every waiting fetch worker (ADR 0056 step 2) | `swiftforge-renderer/src/brokered.rs::closing_a_document_wakes_every_waiter` |
 | One six-per-host budget for a whole browser session and its frames (ADR 0056 D3) | `swiftforge-browser/src/resources.rs::one_host_never_has_more_than_six_requests_from_two_documents` |
-| A script `fetch` runs on a worker, so the statement after it runs first (ADR 0056 step 2) | `swiftforge-webapi/tests/fetch_async.rs::a_statement_after_fetch_runs_before_the_answer`, `an_awaited_fetch_answers` |
+| A script `fetch` runs on a worker, so the statement after it runs first (ADR 0056 step 2) | `swiftforge-webapi/tests/fetch_async.rs::a_statement_after_fetch_runs_before_the_answer`, `an_awaited_fetch_answers`; on the load path `swiftforge-page/tests/fetch_async.rs::a_statement_after_fetch_runs_before_the_answer_on_the_load_path`, in a renderer process `swiftforge-renderer/tests/process_scripts.rs::a_script_fetch_does_not_hold_the_script` |
 | WebSocket RFC 6455 over `ws`/`wss`, on by default (`websocket`) | `tests/websocket.rs::a_sent_message_comes_back_through_the_socket`, `a_ping_is_answered_with_a_pong`, `a_fragmented_message_is_joined`, `a_handshake_with_the_wrong_accept_key_is_refused`, `an_answer_that_is_not_101_is_refused`, `a_secure_socket_handshakes_over_tls` |
 
 The HTTP/2 dependencies are behind the `http2` default feature, licences written

@@ -4,11 +4,13 @@ Status: accepted (2026-12-11). Implemented: ISO base media (`.mp4`) demuxing in
 `swiftforge-media-codec`, H.264, HEVC, VP9 and AV1 decoding through macOS
 VideoToolbox in `swiftforge-video-decode`, `<video>` metadata and transport over
 an MP4 in `swiftforge-media`, and the picture painted inside the element's box
-(`swiftforge-page`). Not implemented: the audio track of an MP4 (no AAC or Opus
-decode, no output device), WebM/Matroska demuxing, Media Source Extensions,
-EME/DRM, `captureStream`, WebCodecs, and video decoding on any target that is
-not macOS. Next: the audio track and an output device in the shell, then MSE on
-top of the same sample path.
+(`swiftforge-page`). Playback later moved to the shell's platform player for the
+picture and the audio track (ADR 0066); this crate keeps the container read
+(`canPlayType`, `videoWidth`, `videoHeight`, `duration`) and the decoder the
+tests prove. Not implemented here: AAC or Opus decoding in Rust, an output
+device in Rust, WebM/Matroska demuxing, Media Source Extensions, EME/DRM,
+`captureStream`, WebCodecs, and video decoding on any target that is not macOS.
+Next: MSE on top of the same sample path.
 
 ## Context
 

@@ -70,7 +70,17 @@ impl EventLoop {
         program: &swiftforge_js::ast::Program,
     ) -> swiftforge_js::Result<Value> {
         // A classic script's top level runs with `this === window`.
-        let result = interp.run_with_this(program, ctx.active_window())?;
+        //
+        // A script is not a place to wait: an `await` inside an async function
+        // returns a pending promise and lets the rest of the script run. The
+        // continuation resumes at a later task, when the pump has an answer
+        // (ADR 0056, step 2). Host pumping on `await` stays for a host that has
+        // no event loop to pump (a worker, a bare interpreter).
+        let previous = interp.pump_host_on_await;
+        interp.pump_host_on_await = false;
+        let result = interp.run_with_this(program, ctx.active_window());
+        interp.pump_host_on_await = previous;
+        let result = result?;
         Self::pump(interp, ctx)?;
         Ok(result)
     }
@@ -140,6 +150,7 @@ impl EventLoop {
         // messages cross realms at the same boundary.
         crate::websocket::poll(interp, &ctx.state)?;
         crate::worker::poll(interp, &ctx.state)?;
+        crate::service_worker::poll(interp, &ctx.state)?;
         Ok(())
     }
 

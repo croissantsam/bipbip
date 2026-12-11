@@ -33,9 +33,14 @@ case "$(uname -m)" in
   *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;;
 esac
 cargo build --release -p swiftforge-renderer --target "$TRIPLE"
+# ADR 0058, D2: the worker's realm runs in a process of its own, which the
+# browser owns and keeps after a tab closes.
+echo "==> Bundling the worker host (swiftforge-worker-host)"
+cargo build --release -p swiftforge-worker-host --target "$TRIPLE"
 RESOURCES="$APP/Contents/Resources"
 mkdir -p "$RESOURCES"
 cp "target/$TRIPLE/release/swiftforge-renderer" "$RESOURCES/swiftforge-renderer"
+cp "target/$TRIPLE/release/swiftforge-worker-host" "$RESOURCES/swiftforge-worker-host"
 # Adding a file invalidates the app's signature; re-sign ad-hoc so the local
 # build still launches. Distribution signing is a separate concern.
 #
@@ -47,6 +52,12 @@ cp "target/$TRIPLE/release/swiftforge-renderer" "$RESOURCES/swiftforge-renderer"
 codesign --force --sign - \
   --entitlements "$ROOT/macos/SwiftForgeRenderer.entitlements" \
   "$RESOURCES/swiftforge-renderer"
+# The host gets the renderer's empty entitlement set for the same reason: its
+# confinement is meant to be its own seatbelt profile, not the browser's
+# authority.
+codesign --force --sign - \
+  --entitlements "$ROOT/macos/SwiftForgeRenderer.entitlements" \
+  "$RESOURCES/swiftforge-worker-host"
 codesign --force --sign - \
   --entitlements "$ROOT/macos/SwiftForge.entitlements" \
   "$APP" || echo "warning: ad-hoc re-sign of the app failed"

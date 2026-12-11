@@ -27,6 +27,7 @@ pub(super) fn emit_self(
         sticky_paint,
     };
     paint.mark_sticky();
+    paint.backdrop();
     paint.outer_shadows();
     paint.background();
     paint.gradients();
@@ -52,6 +53,20 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
             node: self.b.node.0,
             clip: self.clip,
             paint,
+        });
+    }
+
+    /// `backdrop-filter` runs before anything the box paints: it softens the
+    /// frame the box is about to sit on, which is what a browser shows.
+    fn backdrop(&mut self) {
+        let b = self.b;
+        if b.hidden || b.backdrop <= 0.0 {
+            return;
+        }
+        self.push(Paint::BackdropBlur {
+            rect: to_rect(b.border_rect()),
+            corners: b.border_corners,
+            blur: b.backdrop,
         });
     }
 
@@ -252,11 +267,16 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
     /// Text lines. One line may paint several runs (a bold span, a link), an
     /// ellipsis where it was cut, and the underline `text-decoration` asks for.
     fn text(&mut self) {
+        // The marker belongs to the list item's own box, which holds no line of
+        // its text (that is a child box), so it paints before the early return.
+        self.marker();
         let b = self.b;
         if b.hidden || (b.kind != BoxKind::Text && b.lines.is_empty()) {
             return;
         }
-        for line in &b.lines {
+        for (index, line) in b.lines.iter().enumerate() {
+            // `::first-line` and `::first-letter` reach the first line only.
+            let first = index == 0;
             // The line's own baseline offset (half-leading, then the ascent);
             // generated content and older boxes fall back to 0.8 em.
             let baseline = b.rect.y
@@ -274,9 +294,9 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
                 _ => b.rect.x,
             };
             if line.pieces.is_empty() {
-                self.single_run(line.start, line.end, line_x, baseline);
+                self.single_run(line.start, line.end, line_x, baseline, first);
             } else {
-                self.piece_runs(&line.pieces, line_x, baseline);
+                self.piece_runs(&line.pieces, line_x, baseline, first);
             }
             if line.ellipsis {
                 self.ellipsis(&line.pieces, line_x + line.ellipsis_x, baseline);
@@ -287,44 +307,177 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
         }
     }
 
+    /// `::marker`: the bullet or number a list item paints in the gutter its
+    /// own padding leaves, on the first line's baseline. The box's text is
+    /// untouched, so the item keeps its own colour and face.
+    fn marker(&mut self) {
+        let b = self.b;
+        let Some((text, colour)) = &b.marker else {
+            return;
+        };
+        if b.hidden {
+            return;
+        }
+        // The marker hangs a small gap left of the content box, as a browser
+        // puts it; a list with no room on the left keeps it inside the box.
+        let width = swiftforge_layout::measure_run(&b.font, b.font_size, text, 0.0, 0.0);
+        let x = (b.rect.x - width - 8.0).max(0.0);
+        let baseline = b.rect.y + b.font_size * 0.8;
+        self.push_run(
+            x,
+            baseline,
+            b.font_size,
+            b.font.clone(),
+            b.filter.colour(*colour),
+            text.clone(),
+            0.0,
+            0.0,
+        );
+    }
+
     /// One face for the whole line: the box's own (generated content and any line
     /// that was never split into runs).
-    fn single_run(&mut self, start: usize, end: usize, line_x: f32, baseline: f32) {
+    fn single_run(&mut self, start: usize, end: usize, line_x: f32, baseline: f32, first: bool) {
         let b = self.b;
         let Some(text) = visible_slice(&b.text, start, end) else {
             return;
         };
-        self.push(Paint::TextRun {
-            x: line_x,
-            baseline_y: baseline,
-            font_size: b.font_size,
-            font: b.font.clone(),
-            color: b.filter.colour(b.color),
-            text: text.to_string(),
-            letter_spacing: b.letter_spacing,
-            word_spacing: b.word_spacing,
-        });
+        let colour = self.first_line_colour(b.color, first);
+        let letter = if first { b.first_letter } else { None };
+        let (font, font_size, letter_spacing, word_spacing) = (
+            b.font.clone(),
+            b.font_size,
+            b.letter_spacing,
+            b.word_spacing,
+        );
+        self.stretch(
+            line_x,
+            baseline,
+            font,
+            font_size,
+            colour,
+            letter,
+            text,
+            letter_spacing,
+            word_spacing,
+        );
     }
 
     /// Each stretch in its own face and colour: this is what keeps a bold span
     /// inside a paragraph bold, and a link red.
-    fn piece_runs(&mut self, pieces: &[TextPiece], line_x: f32, baseline: f32) {
+    fn piece_runs(&mut self, pieces: &[TextPiece], line_x: f32, baseline: f32, first: bool) {
         let b = self.b;
-        for piece in pieces {
+        for (index, piece) in pieces.iter().enumerate() {
             let Some(text) = visible_slice(&b.text, piece.start, piece.end) else {
                 continue;
             };
-            self.push(Paint::TextRun {
-                x: line_x + piece.x,
-                baseline_y: baseline,
-                font_size: piece.font_size,
-                font: piece.font.clone(),
-                color: b.filter.colour(piece.color),
-                text: text.to_string(),
-                letter_spacing: piece.letter_spacing,
-                word_spacing: piece.word_spacing,
-            });
+            let colour = self.first_line_colour(piece.color, first);
+            // `::first-letter` styles the first letter of the box, which is the
+            // first stretch of the first line.
+            let letter = if first && index == 0 { b.first_letter } else { None };
+            self.stretch(
+                line_x + piece.x,
+                baseline,
+                piece.font.clone(),
+                piece.font_size,
+                colour,
+                letter,
+                text,
+                piece.letter_spacing,
+                piece.word_spacing,
+            );
         }
+    }
+
+    /// Paint one stretch of text, in one or two runs: `::first-letter` splits
+    /// its first character off so it can take its own colour.
+    #[allow(clippy::too_many_arguments)]
+    fn stretch(
+        &mut self,
+        x: f32,
+        baseline: f32,
+        font: swiftforge_text::FontSpec,
+        font_size: f32,
+        colour: (u8, u8, u8),
+        letter: Option<(u8, u8, u8)>,
+        text: &str,
+        letter_spacing: f32,
+        word_spacing: f32,
+    ) {
+        let colour = self.b.filter.colour(colour);
+        match letter.map(|c| (c, after_first_char(text))) {
+            Some((letter_colour, Some(at))) => {
+                let (head, tail) = text.split_at(at);
+                self.push_run(
+                    x,
+                    baseline,
+                    font_size,
+                    font.clone(),
+                    self.b.filter.colour(letter_colour),
+                    head.to_string(),
+                    letter_spacing,
+                    word_spacing,
+                );
+                if !tail.is_empty() {
+                    let advance =
+                        swiftforge_layout::measure_run(&font, font_size, head, letter_spacing, word_spacing);
+                    self.push_run(
+                        x + advance,
+                        baseline,
+                        font_size,
+                        font,
+                        colour,
+                        tail.to_string(),
+                        letter_spacing,
+                        word_spacing,
+                    );
+                }
+            }
+            _ => self.push_run(
+                x,
+                baseline,
+                font_size,
+                font,
+                colour,
+                text.to_string(),
+                letter_spacing,
+                word_spacing,
+            ),
+        }
+    }
+
+    /// The colour a stretch of text takes: `::first-line` on the box's first
+    /// line, the authored colour everywhere else.
+    fn first_line_colour(&self, colour: (u8, u8, u8), first: bool) -> (u8, u8, u8) {
+        match first {
+            true => self.b.first_line.unwrap_or(colour),
+            false => colour,
+        }
+    }
+
+    /// Push one text run.
+    #[allow(clippy::too_many_arguments)]
+    fn push_run(
+        &mut self,
+        x: f32,
+        baseline: f32,
+        font_size: f32,
+        font: swiftforge_text::FontSpec,
+        color: (u8, u8, u8),
+        text: String,
+        letter_spacing: f32,
+        word_spacing: f32,
+    ) {
+        self.push(Paint::TextRun {
+            x,
+            baseline_y: baseline,
+            font_size,
+            font,
+            color,
+            text,
+            letter_spacing,
+            word_spacing,
+        });
     }
 
     /// `text-overflow: ellipsis` kept a prefix of the line: the `…` paints where
@@ -385,6 +538,14 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
             img_height: frame.height,
         });
     }
+}
+
+/// The byte offset just past the first character of `text`, for the run split
+/// `::first-letter` needs. `None` for empty text.
+fn after_first_char(text: &str) -> Option<usize> {
+    let mut chars = text.char_indices();
+    chars.next()?;
+    Some(chars.next().map(|(at, _)| at).unwrap_or(text.len()))
 }
 
 /// The text a line actually paints: its slice of the box's text, or nothing when

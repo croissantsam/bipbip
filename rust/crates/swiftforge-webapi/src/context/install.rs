@@ -109,6 +109,7 @@ impl WebContext {
             pending_fetches: RefCell::new(std::collections::HashMap::new()),
             next_fetch_id: std::cell::Cell::new(1),
             fetch_done: crate::fetch_async::done_queue(),
+            fetch_signal: std::sync::Arc::new(crate::fetch_async::FetchSignal::default()),
             sourcemaps: RefCell::new(std::collections::HashMap::new()),
             window_handlers: RefCell::new(Vec::new()),
             documents: documents.clone(),
@@ -143,6 +144,7 @@ impl WebContext {
             fullscreen: RefCell::new(None),
             workers: RefCell::new(Vec::new()),
             service_workers: RefCell::new(None),
+            service_worker_target: RefCell::new(None),
         });
         // A new page starts with nothing focused: focus is per thread, so a
         // previous page's element must not answer `document.activeElement`.

@@ -37,6 +37,10 @@ impl InteractivePage {
         // animation frame is what tells the host to draw the next one; it stops
         // by itself when the last transition reaches its value.
         if swiftforge_css::has_running_transitions() {
+            // A step changes a computed style while the document and the sheet
+            // stay put, which is exactly what the style cache treats as "nothing
+            // moved". Dropping it gives the cascade the full walk a step needs.
+            self.style_cache = Default::default();
             let noop = swiftforge_js::Value::Function(std::rc::Rc::new(
                 swiftforge_js::Function::Native(Box::new(|_it, _t, _a| {
                     Ok(swiftforge_js::Value::Undefined)

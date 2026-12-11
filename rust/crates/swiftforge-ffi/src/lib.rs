@@ -46,6 +46,11 @@ pub struct SFEngine {
     /// tab it creates, so a registration outlives the tab that made it
     /// (ADR 0058, D5).
     service_workers: std::sync::Arc<swiftforge_browser::ServiceWorkerStore>,
+    /// The worker hosts this browser owns, one process per origin, shared by
+    /// every tab: that is what lets a worker outlive the tab that registered it
+    /// (ADR 0058, D2). `None` when no host binary is installed, and then the
+    /// renderer's own realm answers, as before.
+    worker_hosts: Option<std::rc::Rc<swiftforge_browser::worker_host::WorkerHosts>>,
     /// Whether this engine may honor the in-process test escape. Development
     /// and test shells set it; a production binary leaves it false.
     allow_in_process: bool,
@@ -199,9 +204,17 @@ pub extern "C" fn sf_engine_create(config: *const SFEngineConfig) -> *mut SFEngi
         user_agent,
         diagnostics: cfg.diagnostics,
     });
+    let service_workers = swiftforge_browser::ServiceWorkerStore::new();
+    let worker_hosts = crate::remote::locate_worker_host().map(|program| {
+        swiftforge_browser::worker_host::WorkerHosts::with_program(
+            service_workers.clone(),
+            program,
+        )
+    });
     Box::into_raw(Box::new(SFEngine {
         browser,
-        service_workers: swiftforge_browser::ServiceWorkerStore::new(),
+        service_workers,
+        worker_hosts,
         allow_in_process: false,
         owner: std::thread::current().id(),
     }))
@@ -344,7 +357,14 @@ pub extern "C" fn sf_page_create(engine: *mut SFEngine) -> *mut SFPage {
         None
     } else {
         match RemotePage::spawn_with_service_workers(1280, 800, engine.service_workers.clone()) {
-            Ok(page) => Some(Backend::Remote(page)),
+            Ok(mut page) => {
+                // Every tab of this browser uses the same host processes, so a
+                // worker survives this page being closed (ADR 0058, D2).
+                if let Some(hosts) = engine.worker_hosts.clone() {
+                    page.set_worker_hosts(hosts);
+                }
+                Some(Backend::Remote(page))
+            }
             Err(e) => {
                 let message = format!("renderer unavailable: {e}");
                 set_error(&message);

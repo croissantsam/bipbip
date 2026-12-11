@@ -12,3 +12,5 @@ workspace = true
 swiftforge-ipc = { path = "../swiftforge-ipc" }
 swiftforge-net = { path = "../swiftforge-net", default-features = false }
 swiftforge-origin = { path = "../swiftforge-origin" }
+# The worker host process the browser owns (ADR 0058, D2).
+swiftforge-worker-host = { path = "../swiftforge-worker-host" }

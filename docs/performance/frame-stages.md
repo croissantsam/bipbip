@@ -373,3 +373,36 @@ a larger change than this one.
 **Rejected earlier, still rejected.** Writing a declaration only when the key is
 absent measured 6.56 → 6.67 ms before interning; the key no longer costs
 anything at `set`, so there is nothing left for that change to save.
+
+## 2026-12-11 — what a frame costs while a transition runs
+
+Not a `frame_stages.rs` pass: this measures `rust/crates/swiftforge-page/tests/transition_cost.rs`,
+which pins the animation clock and reads `InteractivePage::last_frame_stages`.
+Release build, median of 9 frames, `--test-threads=1`. The page holds N small
+blocks of one class; `SF_TRANSITION_CELLS` sets N.
+
+```sh
+SF_TRANSITION_CELLS=400  cargo test --release -p swiftforge-page --test transition_cost the_cost -- --nocapture --test-threads=1
+SF_TRANSITION_CELLS=1600 cargo test --release -p swiftforge-page --test transition_cost the_cost -- --nocapture --test-threads=1
+```
+
+| State | N | cascade | layout | display | raster | total |
+|---|---|---|---|---|---|---|
+| quiet frame (style cache hit) | 400 | 0.01 | 0.73 | 0.02 | 0.00 | 0.77 ms |
+| frame with a transition running | 400 | 0.67 | 0.71 | 0.02 | 0.00 | 1.41 ms |
+| full cascade, same page, no transition | 400 | 0.41 | 0.69 | 0.02 | 0.00 | 1.12 ms |
+| quiet frame (style cache hit) | 1600 | 0.02 | 2.85 | 0.09 | 0.01 | 2.97 ms |
+| frame with a transition running | 1600 | 2.64 | 2.78 | 0.09 | 0.01 | 5.52 ms |
+| full cascade, same page, no transition | 1600 | 1.75 | 2.92 | 0.10 | 0.01 | 4.81 ms |
+
+What the rows say:
+
+- A transition step is a full cascade, because the frame drops the style cache
+  for it: 0.01 → 0.67 ms at 400 boxes, 0.02 → 2.64 ms at 1600.
+- Layout, display and raster do not move. The rule always excluded any change to
+  them: the same boxes at the same size.
+- The transition engine itself costs the difference to a full cascade reached
+  another way (a class toggle): 0.26 ms at 400 boxes and 0.89 ms at 1600, about
+  0.5–0.6 µs per element. That is the interpolation and the per-node table.
+- The baseline is a class toggle on `<body>`, which changes the document hash and
+  so misses the same cache; it is the honest "a full cascade happened" row.

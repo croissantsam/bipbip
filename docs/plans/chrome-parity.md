@@ -302,9 +302,33 @@ seulement à moins d'un tiers de sa propre taille en `proximity`. Tests :
 `swiftforge-page/tests/scroll_snap.rs` (3). Limites : le document lui-même
 n'a pas de snap, et seuls les enfants directs sont des points.
 
-**Reste ouvert dans cette étape** : `backdrop-filter` et le reste de `filter`,
-`::placeholder`/`::marker`/`::selection` peints, transitions, `float`. La fusion des marges, nommée par
-l'étape, était déjà en place et testée
+**Les quatre autres trous (2026-12-11).**
+
+- `backdrop-filter: blur()` : une opération `Paint::BackdropBlur` est émise avant
+  le fond de la boîte ; le rasteriseur lit la zone (avec une marge autour), la
+  floute par somme glissante (deux passes) et réécrit les pixels dans la boîte,
+  coins arrondis compris (`swiftforge-render/src/software/backdrop.rs`). Tests :
+  `swiftforge-page/tests/backdrop_filter.rs` (3).
+- `transition` : durée, propriété, courbe et délai lus par
+  `swiftforge-css/src/transition.rs` ; la valeur interpolée est écrite dans le
+  style calculé avant que la cascade rende la main, et la page continue de
+  peindre tant qu'une transition tourne. Tests :
+  `swiftforge-css/tests/transitions.rs` (3),
+  `swiftforge-page/tests/transitions.rs` (1).
+- `float` : shrink-to-fit, au bord gauche ou droit, lignes et blocs rétrécis à
+  côté (`swiftforge-layout/src/tree/floats.rs`). Tests :
+  `swiftforge-layout/tests/float.rs` (4). Sans `clear`, et un flottant dans un
+  item de grille ou une boîte fixe n'est pas traité.
+- `subgrid` : une boîte de grille prend les pistes de colonnes du parent sur
+  les colonnes qu'elle couvre (`tree/grid.rs`). Tests :
+  `swiftforge-layout/tests/subgrid.rs` (4). Une seule profondeur.
+- Pseudo-éléments : `::marker` peint la puce ou le numéro dans la gouttière,
+  `::first-line` recolore la première ligne, `::first-letter` isole la première
+  lettre. Tests : `swiftforge-page/tests/pseudo_paint.rs` (5). Restent non
+  peints : la couleur de `::selection`, `::placeholder`, et la taille d'une
+  `::first-letter` (seule la couleur est appliquée).
+
+La fusion des marges, nommée par l'étape, était déjà en place et testée
 (`swiftforge-layout/tests/margin_collapsing.rs`).
 
 ## Étape 4 — Réseau : HTTP/2, parallélisme, cache disque

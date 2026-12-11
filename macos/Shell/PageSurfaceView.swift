@@ -81,19 +81,28 @@ final class PageSurfaceView: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.white.cgColor
         media.container.frame = bounds
+        media.onCommand = { [weak self] node, command, value in
+            self?.onMediaCommand?(node, command, value)
+        }
         layer?.addSublayer(media.container)
     }
 
     /// Put the platform player on each video box the engine reports, and follow
     /// its playhead (ADR 0066). The engine's rect is in viewport pixels, so the
     /// player scales it the way the frame is scaled.
-    func presentMedia(_ elements: [MediaElement]) {
+    func presentMedia(_ elements: [MediaElement], title: String) {
         media.present(
             elements,
             in: bounds,
-            engineSize: CGSize(width: engineSize.w, height: engineSize.h)
+            engineSize: CGSize(width: engineSize.w, height: engineSize.h),
+            title: title
         )
     }
+
+    /// Called when the Mac's media keys, Control Center or the Now Playing
+    /// panel ask for a transport change. The controller sends it to the engine,
+    /// so the element's `paused` and `currentTime` follow (ADR 0066).
+    var onMediaCommand: ((UInt32, String, Double) -> Void)?
 
     required init?(coder: NSCoder) {
         return nil

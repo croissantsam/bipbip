@@ -718,3 +718,138 @@ paused=false // no error`. Le serveur de test doit répondre aux requêtes
 
 Reste : le son (piste AAC non lue), Now Playing et les touches média, PiP, le
 retrait de `add_video_paints` pour une page dessinée dans un canvas.
+
+## Fin de la liste « CSS visible » : backdrop-filter, transitions, float, sous-grille, pseudo-éléments (2026-12-11)
+
+Les quatre trous restants sont fermés, et les pseudo-éléments sont peints.
+
+- **`backdrop-filter: blur()`** : nouvelle opération `Paint::BackdropBlur`,
+  émise avant le fond de la boîte. Le rasteriseur lit la zone avec une marge de
+  rayon, la floute (deux passes de somme glissante), puis réécrit les pixels
+  dans la boîte, découpés par ses coins arrondis et le clip
+  (`swiftforge-render/src/software/backdrop.rs`). Le flou lit la fenêtre déjà
+  peinte : sur une image de défilement, c'est l'image décalée qui est floutée.
+- **`transition`** : `swiftforge-css/src/transition.rs` garde la valeur
+  précédente par nœud et par propriété et écrit la valeur interpolée dans le
+  style calculé ; `cascade.rs` appelle le moteur en fin de nœud. La page vide
+  le cache de styles et garde une image en file pendant la durée.
+- **`float: left/right`** : `swiftforge-layout/src/tree/floats.rs` place le
+  flottant, rétrécit les blocs et recoupe le texte ligne par ligne ; une boîte
+  de texte est scindée quand la place change de côté.
+- **`grid-template-columns: subgrid`** : la boîte prend les pistes de colonnes
+  du parent sur les colonnes qu'elle couvre (`tree/grid.rs`).
+- **Pseudo-éléments** : `::marker` peint la puce (`•`) ou le numéro (`n.`) dans
+  la gouttière, `::first-line` recolore les morceaux de la première ligne et
+  `::first-letter` isole la première lettre dans son propre morceau. Ils lisent
+  les couleurs stockées par la cascade (`__marker:color`, `__first-line:color`,
+  `__first-letter:color`) et les passent aux boîtes de texte enfants.
+
+Tests : `swiftforge-page/tests/backdrop_filter.rs` (3), `pseudo_paint.rs` (5),
+`transitions.rs` (1) ; `swiftforge-layout/tests/float.rs` (4), `subgrid.rs` (4) ;
+`swiftforge-css/tests/transitions.rs` (3).
+
+Vérifié : `cargo test -p swiftforge-layout -p swiftforge-css -p
+swiftforge-display -p swiftforge-render` → vert ; `cargo test -p
+swiftforge-page` → 338 verts, 0 échec ; `cargo check --workspace --all-targets`
+→ exit 0.
+
+Limites : `clear` absent ; un flottant dans un item de grille ou une boîte fixe
+n'est pas flotté ; sous-grille sur une seule profondeur ; `backdrop-filter`
+seulement en `blur()` ; `transition` prend la première durée de la liste et
+`all` surveille un ensemble fixe ; `::selection`, `::placeholder` et la taille
+d'une `::first-letter` ne peignent pas encore.
+
+## Now Playing, les touches média et AirPlay sur le lecteur de la page (2026-12-11)
+
+Le lecteur posé sur le rect (ADR 0066, phase 2) porte maintenant les services de
+la plateforme, et son audio vient de la piste du fichier.
+
+- `macos/Shell/NowPlaying.swift` : `MPNowPlayingInfoCenter` reçoit le titre de la
+  page, la durée et la position de l'élément, et l'état lecture/pause. Le
+  dictionnaire est une fonction pure (`NowPlayingController.info`) pour les tests.
+- `MPRemoteCommandCenter` : `play`, `pause`, `togglePlayPause` et
+  `changePlaybackPosition` sont branchés ; `next`/`previous` restent désactivés
+  parce qu'une page n'a pas de piste suivante.
+- `macos/Shell/MediaPlayerLayers.swift` : l'élément que les touches pilotent est
+  la première vidéo prête de la page (sinon le premier audio). Une commande
+  bouge le lecteur **et** envoie `play`/`pause`/`seek` au moteur par
+  `Page.mediaCommand` (`EngineBridge+Media.swift`), donc `paused`,
+  `currentTime`, `play`/`pause`/`timeupdate` suivent.
+- AirPlay : `AVPlayer.allowsExternalPlayback = true` sur chaque lecteur, donc la
+  route AirPlay du panneau et de Control Center passe par ce lecteur.
+- Le lecteur est l'horloge : `sync` ne recale plus sur le playhead du moteur
+  pendant la lecture (le moteur avance par images, le joueur en temps réel). Le
+  shell renvoie la position du lecteur au moteur (`seek`), et
+  `swiftforge-media` recale `anchor_ms` quand `currentTime` change pendant la
+  lecture, sinon la tête sautait du temps écoulé depuis l'ancrage.
+
+Audio : un MP4 de test `testsrc2` + `sine` AAC (8 s) se joue dans la fenêtre, et
+le lecteur rapporte `audio_tracks=1 muted=false volume=1.0 external=true`
+(`SF_MEDIA_LOG=1`). C'est la même `AVPlayer` que celle qui peint l'image, donc
+la piste AAC sort de ce lecteur, pas du moteur. Je ne l'ai pas écoutée.
+
+Tests : `NowPlayingTests` (4) et `MediaPlayerLayersTests` (4, dont
+`testARemoteCommandMovesThePlayerAndTellsThePage`) verts. Les tests Rust média
+restent verts (webapi 4, page 2, ffi 6).
+
+Reste : une pastille `AVRoutePickerView` dans la barre (le panneau et Control
+Center suffisent pour choisir une route AirPlay) ; le son n'est pas coupé quand
+la page met `muted`, puisque le snapshot ne porte pas encore `muted`/`volume`.
+
+## `backdrop-filter` sous le raster en tuiles, et le coût d'une image en transition (2026-12-11)
+
+**Le trou trouvé dans les tuiles.** Le raster parallèle découpe l'image en bandes
+de lignes et promet les mêmes pixels que le chemin série. Une opération
+`BackdropBlur` lit les pixels déjà peints, avec une marge autour de la boîte :
+à cheval sur une frontière de bande, cette marge appartient à une bande que le
+worker ne tient pas, et il moyenne des lignes non peintes. Mesuré avant
+correction : avec 2 workers, le premier pixel différent est (0, 98) — 157 en
+série, 170 en tuiles.
+
+Correction : une image qui contient un `BackdropBlur` reste série, par la même
+règle qu'une boîte tournée (`swiftforge-render/src/software/parallel.rs`). Le
+module et son test disent pourquoi. Tests :
+`swiftforge-render/tests/tile_backdrop.rs::a_backdrop_blur_frame_matches_between_serial_and_tiled`
+(2, 4 et 8 workers), `the_blur_itself_is_not_a_flat_frame` (garde-fou : sans
+flou, les deux images diffèrent, donc la fixture prouve quelque chose).
+`tile_switch.rs` et `parallel_raster.rs` restent verts.
+
+**Coût d'une image pendant une transition.** Mesure dans
+`swiftforge-page/tests/transition_cost.rs` (horloge épinglée, `last_frame_stages`,
+release, médiane de 9 images, `SF_TRANSITION_CELLS` pour la taille). Détail et
+table dans `docs/performance/frame-stages.md` (2026-12-11).
+
+- 400 boîtes : image calme 0.77 ms, image en transition 1.41 ms, cascade pleine
+  sans transition 1.12 ms.
+- 1600 boîtes : 2.97 ms, 5.52 ms, 4.81 ms.
+- La cascade est la seule part qui bouge (0.01 → 0.67 ms ; 0.02 → 2.64 ms) ;
+  layout, display et raster ne changent pas. Le moteur de transition coûte
+  ~0.5–0.6 µs par élément de plus qu'une cascade pleine ordinaire.
+
+Réserve : les nombres viennent de fixtures sur cette machine, pas d'un site ni
+d'un banc ; d'autres agents compilaient en même temps. `cargo test --release -p
+swiftforge-page --test transition_cost --test transitions` → vert ;
+`cargo test -p swiftforge-render --test tile_backdrop --test parallel_raster` →
+vert.
+
+## `muted` et `volume` dans l'instantané, et une page muette est muette (2026-12-11)
+
+Le snapshot média porte maintenant `muted` et `volume`, et le lecteur les suit.
+
+- Moteur : `MediaElement` (`swiftforge-webapi/src/context/media_state.rs`) lit
+  `element_property` `muted`/`volume` (volume borné à 0..1) ; le JSON de
+  `swiftforge-page/src/interactive/media_state.rs` ajoute `"muted"` et
+  `"volume"`. L'attribut `muted` du balisage est lu au premier chargement de la
+  source et ne fait que couper le son : un `v.muted = true` écrit par un script
+  n'est jamais annulé par un rechargement.
+- Shell : `MediaElement` lit les deux champs, et `MediaPlayerLayers` applique
+  `player.isMuted` et `player.volume` à chaque image.
+- Test nommé : `MediaPlayerLayersTests.swift::testAMutedVideoPlaysNoSound`
+  (« une page qui met sa vidéo en sourdine ne joue plus de son »), plus
+  `testThePageVolumeReachesThePlayer`, `MediaElementTests.swift::testTheSnapshotCarriesThePagesMuteAndVolume`
+  et `swiftforge-ffi/tests/media.rs::a_page_that_mutes_its_video_says_so_in_the_snapshot`.
+
+Vérifié à l'écran (`SF_MEDIA_LOG=1`, page `muted.html`, MP4 avec piste AAC) :
+`page_muted=true page_volume=1.0` dans l'instantané, et le lecteur rapporte
+`audio_tracks=1 muted=true volume=1.0`. Les tests : ffi média 7, webapi 4, page
+2, et côté shell 8 tests média verts.

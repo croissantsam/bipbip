@@ -31,6 +31,10 @@ pub struct PlacedMedia {
     /// (an `<audio>` paints no box).
     pub rect: Rect,
     pub paused: bool,
+    /// Whether the page made the element silent.
+    pub muted: bool,
+    /// The element's gain, 0 to 1.
+    pub volume: f64,
     pub time: f64,
     pub duration: f64,
     pub width: u32,
@@ -59,6 +63,8 @@ impl InteractivePage {
                         height: 0.0,
                     }),
                 paused: m.paused,
+                muted: m.muted,
+                volume: m.volume,
                 time: m.time,
                 duration: m.duration,
                 width: m.width,
@@ -127,7 +133,8 @@ impl PlacedMedia {
         format!(
             "{{\"node\":{},\"tag\":\"{}\",\"url\":\"{}\",\
              \"rect\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}},\
-             \"paused\":{},\"time\":{},\"duration\":{},\
+             \"paused\":{},\"muted\":{},\"volume\":{},\
+             \"time\":{},\"duration\":{},\
              \"width\":{},\"height\":{},\"ready\":{}}}",
             self.node,
             self.tag,
@@ -137,6 +144,8 @@ impl PlacedMedia {
             num(f64::from(self.rect.width)),
             num(f64::from(self.rect.height)),
             self.paused,
+            self.muted,
+            num(self.volume),
             num(self.time),
             num(self.duration),
             self.width,

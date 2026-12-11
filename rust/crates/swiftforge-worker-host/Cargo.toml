@@ -1,0 +1,18 @@
+[package]
+name = "swiftforge-worker-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "swiftforge-worker-host"
+path = "src/main.rs"
+
+[dependencies]
+# The worker's realm: one interpreter, its globals, and the fetch events it
+# answers (ADR 0058, D2). The host owns the realm; the browser owns the host.
+swiftforge-webapi = { path = "../swiftforge-webapi" }
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }

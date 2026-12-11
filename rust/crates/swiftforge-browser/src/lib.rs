@@ -488,6 +488,7 @@ pub use swiftforge_origin::service_worker::ServiceWorkerStore;
 /// The registry's verbs and the interception of a controlled request live in
 /// their own module (ADR 0058, D5 and D6).
 pub mod service_workers;
+pub mod worker_host;
 
 /// A notification a renderer page was granted and showed, waiting for the
 /// browser's notification centre.

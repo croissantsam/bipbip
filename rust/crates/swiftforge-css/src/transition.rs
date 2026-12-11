@@ -252,20 +252,13 @@ pub(crate) fn prune(seen: &[NodeId]) {
 ///
 /// A host draws a frame while this answers `true`, and stops when it answers
 /// `false`: the page then becomes idle again, as before any transition existed.
+///
+/// A row stays until the cascade that reads it is finalised, which costs one
+/// frame at the end: the frame that drops the row is also the frame that has to
+/// paint the target value, and a host that stopped drawing one frame early would
+/// leave the last painted colour short of the target.
 pub fn has_running_transitions() -> bool {
-    let now = clock();
-    STATE.with(|state| {
-        let mut state = state.borrow_mut();
-        let mut running = false;
-        for runs in state.runs.values_mut() {
-            runs.retain(|_, run| {
-                let live = progress(run, now) < 1.0;
-                running |= live;
-                live
-            });
-        }
-        running
-    })
+    STATE.with(|state| !state.borrow().runs.is_empty())
 }
 
 /// Forget every running transition and every remembered value.

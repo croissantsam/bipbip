@@ -35,6 +35,7 @@ impl Renderer {
             shared: None,
             shared_counter: 0,
             link: None,
+            fetch_router: std::sync::Arc::new(crate::brokered::FetchRouter::new()),
             target: 0,
             isolate_frames: false,
             prefers_dark: false,
@@ -58,11 +59,35 @@ impl Renderer {
         self.link = Some(link);
     }
 
+    /// Share the router the message loop answers fetch workers with, so a
+    /// `fetch` that already left the interpreter can be settled (ADR 0056).
+    pub fn set_fetch_router(&mut self, router: std::sync::Arc<crate::brokered::FetchRouter>) {
+        self.fetch_router = router;
+    }
+
+    /// This document is closed: wake every fetch worker waiting on it instead
+    /// of letting it hold a thread for an answer that will never be routed.
+    pub fn close_fetches(&mut self) {
+        self.fetch_router.close();
+    }
+
     /// Install the page's fetcher: brokered when a link exists, denied otherwise.
     fn install_fetcher(&self, page: &mut InteractivePage) {
         match &self.link {
             Some(link) => {
-                page.set_fetcher(Rc::new(BrokeredFetch::new(link.clone(), self.target)))
+                page.set_fetcher(Rc::new(BrokeredFetch::new(link.clone(), self.target)));
+                // Page script's own `fetch` runs on a worker: the request goes
+                // out on the shared writer, the loop routes the answer back
+                // (ADR 0056, step 2). The inline fetcher above stays for the
+                // paths that load a module from inside the page.
+                let async_fetch = crate::brokered::AsyncBrokeredFetch::new(
+                    link.writer(),
+                    self.target,
+                    self.fetch_router.clone(),
+                );
+                page.set_fetch_dispatch(std::sync::Arc::new(
+                    move |req: &swiftforge_net::FetchRequest| async_fetch.request(req),
+                ));
             }
             None => page.set_fetcher(Rc::new(NoNetwork)),
         }

@@ -125,6 +125,10 @@ impl<'a> Builder<'a> {
             );
         }
         let cursor_y = self.fill_children(id, &ctx, &mut layout);
+        // `::first-line` and `::first-letter` style the element's text, and that
+        // text lives in a child text box: the box that paints the glyphs is the
+        // one that must carry the colours.
+        Builder::inherit_pseudo(&mut layout);
         self.finish_box(id, &ctx, &mut layout, cursor_y);
         layout
     }
@@ -206,7 +210,26 @@ impl<'a> Builder<'a> {
         layout
     }
 
-    /// The `src` an image or an inline SVG box carries; empty for anything else.
+    /// Hand an element's `::first-line`/`::first-letter` colours down to the text
+/// boxes it holds. A descendant that names its own pseudo-element keeps its own
+/// colour, because it already carries one.
+fn inherit_pseudo(parent: &mut LayoutBox) {
+    let (first_line, first_letter) = (parent.first_line, parent.first_letter);
+    if first_line.is_none() && first_letter.is_none() {
+        return;
+    }
+    for child in &mut parent.children {
+        if child.first_line.is_none() {
+            child.first_line = first_line;
+        }
+        if child.first_letter.is_none() {
+            child.first_letter = first_letter;
+        }
+        Builder::inherit_pseudo(child);
+    }
+}
+
+/// The `src` an image or an inline SVG box carries; empty for anything else.
     fn image_source(&self, id: NodeId) -> String {
         let node = self.doc.node(id);
         if node.tag() == Some("img") {

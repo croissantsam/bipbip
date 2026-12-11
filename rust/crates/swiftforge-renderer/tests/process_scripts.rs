@@ -100,12 +100,22 @@ fn script_fetch_goes_through_the_browser() {
     );
     drop(seen);
 
-    let body = session
-        .query(
-            SessionQuery::EvalString("window.text".into()),
-            Duration::from_secs(5),
-        )
-        .unwrap();
+    // A `fetch` settles at a later task now (ADR 0056, step 2), so the answer
+    // reaches the page after a pump, not inside the call.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let body = loop {
+        let _ = session.pump(Duration::from_millis(50));
+        let body = session
+            .query(
+                SessionQuery::EvalString("window.text".into()),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        if body == SessionValue::Text("hello from the browser".into()) {
+            break body;
+        }
+        assert!(Instant::now() < deadline, "the answer never arrived: {body:?}");
+    };
     // The renderer has no network of its own; this text can only come from the
     // browser's answer to its brokered fetch.
     assert_eq!(body, SessionValue::Text("hello from the browser".into()));
@@ -114,6 +124,77 @@ fn script_fetch_goes_through_the_browser() {
         "the fetch path logged errors: {:?}",
         session.console()
     );
+}
+
+/// A script's `fetch` does not hold the renderer's script (ADR 0056, step 2):
+/// the statement after it has run while the browser still holds the answer.
+#[test]
+fn a_script_fetch_does_not_hold_the_script() {
+    use std::sync::{Arc, Condvar, Mutex};
+    use swiftforge_browser::{ResourceReply, SessionQuery, SessionValue};
+
+    let mut session = Session::spawn(command()).expect("spawn renderer");
+    // The browser holds the answer until the test lets it go, so "before" and
+    // "after" are a fact of the test, not a duration.
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let handler_gate = gate.clone();
+    session.set_resource_handler(Box::new(move |request| {
+        if request.url.ends_with("/slow.txt") {
+            let (lock, ready) = &*handler_gate;
+            let mut open = lock.lock().expect("the gate");
+            while !*open {
+                open = ready.wait(open).expect("the gate");
+            }
+            Ok(ResourceReply::new("text/plain", b"answer".to_vec()))
+        } else {
+            Err(format!("no route for {}", request.url))
+        }
+    }));
+
+    session
+        .load(
+            "https://site.test/",
+            b"<html><body><div style='height:40px'></div><script>\
+              window.trace = '';\
+              fetch('/slow.txt').then(function (r) { return r.text(); })\
+                .then(function () { window.trace += 'answer'; });\
+              window.trace += 'after';\
+              </script></body></html>",
+        )
+        .expect("load");
+
+    // The browser has not answered yet: the script still reached its next line.
+    assert_eq!(
+        session
+            .query(
+                SessionQuery::EvalString("window.trace".into()),
+                Duration::from_secs(5)
+            )
+            .unwrap(),
+        SessionValue::Text("after".into()),
+        "the renderer's script waited for the fetch answer"
+    );
+
+    // Let the answer through: it settles the promise at a later task.
+    {
+        let (lock, ready) = &*gate;
+        *lock.lock().expect("the gate") = true;
+        ready.notify_all();
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let _ = session.pump(Duration::from_millis(50));
+        let trace = session
+            .query(
+                SessionQuery::EvalString("window.trace".into()),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        if trace == SessionValue::Text("afteranswer".into()) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the answer never arrived: {trace:?}");
+    }
 }
 
 #[test]

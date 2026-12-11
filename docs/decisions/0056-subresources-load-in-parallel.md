@@ -2,8 +2,8 @@
 
 Status: accepted (2026-12-11). Steps 1, 2 and 3 of the "Order" section have
 landed, and the browser-wide six-per-host ceiling of D3 is now one budget for
-one session (see "What landed" at the end); the module graph below a script's
-own imports, and wire-level abort, are still open.
+one session (see "What landed" at the end); the renderer's own import graph,
+and wire-level abort, are still open.
 
 ## Context
 
@@ -299,17 +299,44 @@ Measured with `wc -l` on 2026-12-11:
   paths call, so a worker and this thread cannot disagree. Tests:
   `swiftforge-webapi/tests/fetch_async.rs::a_statement_after_fetch_runs_before_the_answer`
   (a 300 ms transport; the statement after `fetch` runs first, the `then`
-  later) and `an_awaited_fetch_answers`.
+  later), `an_awaited_fetch_answers`, and
+  `swiftforge-page/tests/fetch_async.rs::a_statement_after_fetch_runs_before_the_answer_on_the_load_path`
+  — a navigated page whose `fetch('/data')` takes 800 ms: its next statement
+  has already run when the answer lands.
 - **The blocking `await` waits for a worker.** The interpreter's `await` is a
   loop, not a suspension: it used to end when no timer was due. `Context` now
-  has `poll_async` and `has_async_work`, and the two await loops (the plain
-  one and the coroutine driver) settle answered fetches and wait while one is
-  in flight, bounded at 30 s. An `await fetch` therefore still holds the
-  script that awaited it; a `fetch` whose promise is not awaited does not.
-- **Not done.** The module graph below a script's own imports (a specifier is
-  known only after its parent's source arrives, and `load_module_graph` keeps
-  its fetcher generic, so it cannot share one across threads), and wire-level
-  abort (D7). The renderer's own transport (`BrokeredFetch`) reads the pipe
-  inline and is not `Send + Sync`, so it installs no dispatch: a page in a
-  renderer process still waits inside `fetch`. Each is named where it is
+  has `poll_async`, `has_async_work` and `wait_async`, and the two await loops
+  (the plain one and the coroutine driver) settle answered fetches and sleep
+  while one is in flight. The sleep is a condition variable the worker signals
+  after it queues its answer, not a poll: a 250 ms timeout only covers a
+  worker that dies without signalling, and the whole wait is bounded at 30 s.
+  An `await fetch` therefore still holds the script that awaited it; a `fetch`
+  whose promise is not awaited does not.
+- **Waiters do not outlive their document.** `FetchRouter::close` clears the
+  waiters when a target closes or the connection ends, so a blocked worker
+  returns at once instead of holding a thread for 60 s, and a request made
+  after the close fails fast. Test:
+  `swiftforge-renderer/src/brokered.rs::closing_a_document_wakes_every_waiter`.
+- **The module graph, one level at a time.** `register_module_graph` walks a
+  module's imports breadth first: a level is fetched through the same
+  scheduler batch as the stylesheets, then registered, then its own imports are
+  collected. The interpreter no longer fetches an import one at a time while it
+  evaluates. Test:
+  `swiftforge-page/tests/modules.rs::a_modules_imports_are_fetched_together`
+  (two imports of one module, 150 ms each, two requests on the wire at once).
+- **Step 2 in the renderer process.** `LinkWriter` shares only the writing end
+  of the pipe (an `Arc<Mutex<…>>`, frames written whole), so exactly one reader
+  stays on the loop's thread. `AsyncBrokeredFetch` sends `RequestResource`
+  from a worker and waits on a channel; `FetchRouter` holds the waiters by
+  request id, and `Documents` hands `ResourceReady`/`ResourceFailed` to the
+  router before the document sees them. That is the pending map this ADR asked
+  for. Test:
+  `swiftforge-renderer/tests/process_scripts.rs::a_script_fetch_does_not_hold_the_script`
+  — a real renderer process and a real browser pool: the handler holds the
+  answer until the test releases it, and the page's `window.trace` is already
+  `after` before the release; after it, the value becomes `afteranswer`.
+- **Not done.** The renderer's own import graph (its message loop owns the
+  pipe reader and the graph is walked inside `run_module_scripts` on that
+  thread, so a batch would need the loop to send a level first and route the
+  answers it reads), and wire-level abort (D7). Each is named where it is
   missing in `docs/standards/networking.md`.

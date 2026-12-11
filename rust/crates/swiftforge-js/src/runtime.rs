@@ -229,6 +229,13 @@ pub trait Context {
     fn has_async_work(&self) -> bool {
         false
     }
+
+    /// Block until host-level work may have an answer, or `timeout` passes.
+    ///
+    /// The blocking `await` loop sleeps here when a request is in flight: a
+    /// host that can wake it on an answer does so, and the timeout only bounds
+    /// a wait for a worker that died without signalling.
+    fn wait_async(&self, _timeout: std::time::Duration) {}
     /// Host factory used by `new` on a registered custom element class.
     fn create_element(&self, _tag: &str) -> Option<Value> { None }
     /// The propagation path of a host node: the node first, then each ancestor

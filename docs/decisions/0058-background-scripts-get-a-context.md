@@ -106,10 +106,40 @@ alike, so a page can pre-cache its shell and its worker answers from it
 `importScripts` loads a helper into the worker's own realm under the document's
 policy (`…::an_imported_script_runs_in_the_worker_scope`).
 
-What this does not do: the worker lives in the document's process rather than in
-a host process of its own (D2); the page's own `fetch()` is still decided in the
-page's process rather than by the broker; and `postMessage`, push and Background
-Sync are absent.
+**The two realms talk (2026-12-11).** `controller.postMessage(data)` reaches the
+worker as a `message` event, and `clients.matchAll()[0].postMessage(data)`
+reaches the page at its next task; the value crosses as a structured clone
+(`swiftforge-webapi/tests/service_worker_script.rs::the_page_and_the_worker_swap_messages`).
+The worker sees the document that controls it as one client, named by its URL.
+
+**The worker has a host process of its own (2026-12-11).** D2 is built:
+`swiftforge-worker-host` is a process that owns one realm, and the browser owns
+the process, one per origin (`swiftforge_browser::worker_host::WorkerHosts`).
+The browser fetches the worker's script for it, sends it with `Init`, and offers
+every controlled request before the network; the answer comes back as one frame.
+A host outlives every tab, so a worker answers a later tab with the network off
+(`swiftforge-renderer/tests/service_worker_host.rs::the_worker_answers_after_the_tab_that_used_it_is_gone`,
+which closes the first tab, stops the server, and still gets the script from the
+worker in a second tab). A host that cannot start leaves the request to the
+network.
+
+The shell uses it (2026-12-11): the engine owns one registry
+(`SFEngine.worker_hosts`, chosen by `locate_worker_host`) and gives it to every
+tab at `sf_page_create`, so every tab of the browser shares the same host
+processes and a navigation is offered to the host before the network
+(`swiftforge-ffi/tests/service_worker_host.rs::a_worker_answers_a_later_tab_after_the_tab_that_used_it_closed`,
+which registers in one tab, closes it, stops the server, and still gets the
+document and its script in a second tab). The app bundle ships and signs the
+host beside the renderer (`scripts/build-app.sh`).
+
+What this does not do: a host starts on the first controlled request, so the
+browser must fetch its script while the network is up (an origin whose first
+controlled load is offline has none); the host has no sandbox profile of its own yet, and its
+`fetch`/`importScripts` use the engine transport rather than the browser's pipe,
+so they carry no cookies; `postMessage` between the page and a host is the
+in-process queue until the protocol grows that verb; the page's own `fetch()` is
+still decided in the page's process rather than by the broker; and push and
+Background Sync are absent.
 
 ## Context
 

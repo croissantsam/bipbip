@@ -110,7 +110,9 @@ pub(super) fn drive_coroutine(
                     if interp.ctx.has_async_work()
                         && async_started.elapsed() < std::time::Duration::from_secs(30)
                     {
-                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        // Sleep until the worker signals: no polling while a
+                        // fetch is in flight.
+                        interp.ctx.wait_async(std::time::Duration::from_millis(250));
                         guard += 1;
                         if guard > 100_000 {
                             break;

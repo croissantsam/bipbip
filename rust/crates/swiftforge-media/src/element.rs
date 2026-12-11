@@ -301,6 +301,7 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
     }
     {
         let mut e = el.borrow_mut();
+        let first_load = !e.tried;
         e.tried = true;
         e.loaded_src = src.clone();
         e.source = Source::None;
@@ -308,6 +309,13 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
         e.position = 0.0;
         e.paused = true;
         e.ended = false;
+        // The `muted` content attribute is the element's initial mute: it turns
+        // silence on, and never off. A script that wrote `video.muted = true`
+        // before the source loaded already answered, and reloading the source
+        // must not undo it (the shell's player follows the element, ADR 0066).
+        if first_load {
+            e.muted = e.muted || dom.borrow().node(node).attributes().get("muted").is_some();
+        }
     }
     if src.is_empty() {
         return;
@@ -676,12 +684,19 @@ pub fn set_property(
         "currentTime" => {
             ensure_loaded(dom, node);
             let duration = el.borrow().duration();
+            let now = host().map(|h| h.now_ms()).unwrap_or(0.0);
             let mut e = el.borrow_mut();
             e.position = if duration > 0.0 {
                 number.max(0.0).min(duration)
             } else {
                 number.max(0.0)
             };
+            // A playing element keeps playing from the new position: the clock
+            // anchor moves with it, or the playhead would jump by the time
+            // since the last anchor (a page's seek, or the shell's report).
+            if !e.paused {
+                e.anchor_ms = now;
+            }
             e.ended = false;
             Some(true)
         }

@@ -284,7 +284,13 @@ fn position_children_with(
             position_children_with(child, cx, cy, child_cb_height, ctx);
             // It was built at the room it had; its own text now wraps for the
             // width it kept.
-            floats::rebreak(child, &[], ctx);
+            floats::rebreak(
+                child,
+                &[],
+                ctx,
+                child.rect.x,
+                child.rect.x + child.rect.width,
+            );
             apply_translate_offsets(child);
             floats.push(placed);
             continue;
@@ -325,9 +331,17 @@ fn position_children_with(
         let child_content_y = child.rect.y;
         position_children_with(child, child_content_x, child_content_y, child_cb_height, ctx);
         // The text it holds re-breaks line by line around the floats, and the
-        // block grows when the narrower lines need more of them.
+        // block grows when the narrower lines need more of them. The room the
+        // floats measure against is this block's own content box, not the
+        // narrowed one the child got.
         if !floats.is_empty() {
-            floats::rebreak(child, &floats, ctx);
+            floats::rebreak(
+                child,
+                &floats,
+                ctx,
+                content_x,
+                content_x + plant.rect.width,
+            );
         }
         // transform (translate/scale) applies to the rendered box. A `%`
         // translate is a share of the box's own border box, known only here.

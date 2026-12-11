@@ -24,6 +24,11 @@ struct MediaElement: Equatable {
     /// y growing downwards. Empty for an `<audio>`.
     let rect: CGRect
     let paused: Bool
+    /// Whether the page made the element silent: `<video muted>` is the page's
+    /// decision about sound, and the shell's player must follow it.
+    let muted: Bool
+    /// The element's gain, 0 to 1.
+    let volume: Double
     /// The playhead, in seconds.
     let time: Double
     /// The source's length, in seconds.
@@ -71,6 +76,8 @@ struct MediaElement: Equatable {
                     height: number(box["height"])
                 ),
                 paused: (dict["paused"] as? NSNumber)?.boolValue ?? true,
+                muted: (dict["muted"] as? NSNumber)?.boolValue ?? false,
+                volume: number(dict["volume"]),
                 time: number(dict["time"]),
                 duration: number(dict["duration"]),
                 naturalWidth: Int(number(dict["width"])),

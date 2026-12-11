@@ -128,3 +128,46 @@ fn the_documents_module_scripts_go_out_together() {
     let out = page.eval_for_test("document.getElementById('a').textContent");
     assert_eq!(out, "12", "modules run in document order");
 }
+
+/// A module's own imports leave as one batch once its source is known, so the
+/// interpreter does not fetch them one at a time while it evaluates.
+#[test]
+fn a_modules_imports_are_fetched_together() {
+    let f = Slow::new(150)
+        .route(
+            "http://site.test/",
+            "text/html",
+            "<html><body><div id='a'></div>\
+             <script type='module' src='/main.js'></script></body></html>",
+        )
+        .route(
+            "http://site.test/main.js",
+            "application/javascript",
+            "import './one.js'; import './two.js';\
+             document.getElementById('a').textContent = 'done';",
+        )
+        .route(
+            "http://site.test/one.js",
+            "application/javascript",
+            "window.one = 'yes';",
+        )
+        .route(
+            "http://site.test/two.js",
+            "application/javascript",
+            "window.two = 'yes';",
+        );
+    let (mut page, report) = navigate(&f, "http://site.test/", vp()).unwrap();
+
+    assert!(report.failed.is_empty(), "failures: {:?}", report.failed);
+    assert_eq!(
+        f.peak(),
+        2,
+        "both imports of one module must be on the wire at the same time"
+    );
+    assert_eq!(
+        page.eval_for_test("window.one + window.two"),
+        "yesyes",
+        "both imports ran"
+    );
+    assert_eq!(page.eval_for_test("document.getElementById('a').textContent"), "done");
+}

@@ -23,12 +23,14 @@
 //! the thread that built them (ADR 0045).
 //!
 //! Cache Storage is the process's store (one `StorageManager` per process), so a
-//! page and its worker see each other's entries, and `importScripts` loads
-//! helper scripts into the same realm. What this step does not do, named rather
-//! than hidden: the worker lives in the process that hosts the document (a
-//! browser keeps one in a host process of its own, which is the next step), a
-//! navigation's own document bytes are still the browser's, and there is no
-//! `postMessage`, push or Background Sync.
+//! page and its worker see each other's entries, `importScripts` loads helper
+//! scripts into the same realm, and `postMessage` crosses the two: the page's
+//! controller posts a `message` event here, and `clients.matchAll()[0]
+//! .postMessage` queues one for the page's next task. What this step does not
+//! do, named rather than hidden: the worker lives in the process that hosts the
+//! document (a browser keeps one in a host process of its own, which is the next
+//! step), a navigation's own document bytes are still the browser's, and there
+//! is no push or Background Sync.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -38,6 +40,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use swiftforge_js::{Context, Function, Interpreter, Value};
+
+use crate::worker::Plain;
 use swiftforge_origin::Origin;
 
 use crate::context::resolve_against;
@@ -85,6 +89,8 @@ enum Event {
         method: String,
         answer: Sender<Answer>,
     },
+    /// `controller.postMessage(data)`, from the page that controls this worker.
+    Message(Plain),
 }
 
 /// One origin's registration in this process, and its realm once it started.
@@ -93,6 +99,8 @@ struct Entry {
     script_url: String,
     scope: String,
     runtime: Option<Rc<Runtime>>,
+    /// What this worker posted to its page, waiting for the page's next task.
+    inbox: Arc<Mutex<Vec<Plain>>>,
 }
 
 thread_local! {
@@ -115,6 +123,7 @@ pub(crate) fn note_registration(script_url: &str, scope: &str) {
             script_url: script_url.to_string(),
             scope: scope.to_string(),
             runtime: None,
+            inbox: Arc::new(Mutex::new(Vec::new())),
         });
     });
 }
@@ -142,20 +151,24 @@ pub(crate) fn controller_for(
 ) -> Option<Rc<Runtime>> {
     let origin = Origin::from_page_url(url).key();
     let path = path_of(url);
-    let (script_url, scope) = WORKERS.with(|workers| {
+    let (script_url, scope, inbox) = WORKERS.with(|workers| {
         let workers = workers.borrow();
         let entry = workers.iter().find(|entry| entry.origin == origin)?;
         if !swiftforge_origin::service_worker::scope_covers(&path_of(&entry.scope), &path) {
             return None;
         }
-        Some((entry.script_url.clone(), entry.scope.clone()))
+        Some((
+            entry.script_url.clone(),
+            entry.scope.clone(),
+            entry.inbox.clone(),
+        ))
     })?;
     if let Some(runtime) = running(&origin) {
         return Some(runtime);
     }
     // The load can ask this very registry for the worker (a renderer's fetcher
     // is a pipe round-trip), so no borrow is held across it.
-    let runtime = start_worker(&script_url, &scope, &origin, policy, fetcher.as_ref())?;
+    let runtime = start_worker(&script_url, &scope, &origin, &inbox, policy, fetcher.as_ref())?;
     remember(&origin, &script_url, &runtime);
     Some(runtime)
 }
@@ -169,17 +182,23 @@ pub(crate) fn start_registered(
     fetcher: Rc<dyn swiftforge_net::Fetcher>,
 ) {
     let origin = Origin::from_page_url(script_url).key();
-    let Some((script, scope)) = WORKERS.with(|workers| {
+    let Some((script, scope, inbox)) = WORKERS.with(|workers| {
         let workers = workers.borrow();
         let entry = workers.iter().find(|entry| entry.origin == origin)?;
-        Some((entry.script_url.clone(), entry.scope.clone()))
+        Some((
+            entry.script_url.clone(),
+            entry.scope.clone(),
+            entry.inbox.clone(),
+        ))
     }) else {
         return;
     };
     if running(&origin).is_some() {
         return;
     }
-    if let Some(runtime) = start_worker(&script, &scope, &origin, policy, Some(&fetcher)) {
+    if let Some(runtime) =
+        start_worker(&script, &scope, &origin, &inbox, policy, Some(&fetcher))
+    {
         remember(&origin, &script, &runtime);
     }
 }
@@ -215,6 +234,7 @@ fn start_worker(
     script_url: &str,
     scope: &str,
     origin: &str,
+    inbox: &Arc<Mutex<Vec<Plain>>>,
     policy: FetchPolicy,
     fetcher: Option<&Rc<dyn swiftforge_net::Fetcher>>,
 ) -> Option<Rc<Runtime>> {
@@ -233,8 +253,54 @@ fn start_worker(
         source,
         scope,
         origin.to_string(),
+        inbox.clone(),
         policy,
     ))
+}
+
+/// Start a realm that belongs to a host process of its own (ADR 0058, D2).
+///
+/// No page state, no registry entry, and no script load: the browser already
+/// fetched the script and sends it here. The realm answers fetch events for the
+/// life of the host, so it outlives every tab.
+pub(crate) fn hosted(
+    script_url: &str,
+    source: String,
+    scope: &str,
+    origin: &str,
+    page_url: &str,
+    inbox: Arc<Mutex<Vec<Plain>>>,
+) -> Rc<Runtime> {
+    let policy = FetchPolicy {
+        origin: Some(Origin::from_page_url(page_url)),
+        connect: None,
+        document_url: page_url.to_string(),
+        referrer: swiftforge_origin::ReferrerPolicy::default(),
+        file_root: String::new(),
+    };
+    Runtime::spawn(
+        script_url,
+        source,
+        scope,
+        origin.to_string(),
+        inbox,
+        policy,
+    )
+}
+
+/// What a worker posted to the page it controls, waiting for the page's next
+/// task. Only a realm already running in this process has an inbox.
+pub(crate) fn inbox_for(page_url: &str) -> Option<Arc<Mutex<Vec<Plain>>>> {
+    let path = path_of(page_url);
+    WORKERS.with(|workers| {
+        workers
+            .borrow()
+            .iter()
+            .find(|entry| {
+                swiftforge_origin::service_worker::scope_covers(&path_of(&entry.scope), &path)
+            })
+            .map(|entry| entry.inbox.clone())
+    })
 }
 
 /// The document a running worker answers for `url`, when one controls it. A
@@ -266,42 +332,6 @@ pub(crate) fn fetch_for(url: &str, method: &str) -> Option<Answer> {
     Some(worker.fetch(url, method))
 }
 
-/// The realm behind `entry`, starting it from its script when it has none. The
-/// source comes from the page's fetcher, or from the engine transport when the
-/// page has none; a script that could not be loaded starts nothing, and the
-/// next request tries again.
-fn start_entry(
-    entry: &mut Entry,
-    policy: FetchPolicy,
-    fetcher: Option<&Rc<dyn swiftforge_net::Fetcher>>,
-) -> Option<Rc<Runtime>> {
-    if let Some(runtime) = &entry.runtime {
-        if runtime.alive() {
-            return Some(runtime.clone());
-        }
-    }
-    let source = match fetcher {
-        Some(fetcher) => swiftforge_net::Fetcher::fetch(
-            fetcher.as_ref(),
-            &entry.script_url,
-            swiftforge_net::RedirectPolicy::default(),
-        )
-        .ok()
-        .map(|response| response.into_resource().text()),
-        None => policy.load(&entry.script_url),
-    };
-    let source = source?;
-    let runtime = Runtime::spawn(
-        &entry.script_url,
-        source,
-        &entry.scope,
-        entry.origin.clone(),
-        policy,
-    );
-    entry.runtime = Some(runtime.clone());
-    Some(runtime)
-}
-
 impl Runtime {
     /// Start the worker for `script_url` in `scope`, running `source` on its
     /// thread. The host loaded the text before the call, on the page's thread,
@@ -311,6 +341,7 @@ impl Runtime {
         source: String,
         scope: &str,
         origin: String,
+        inbox: Arc<Mutex<Vec<Plain>>>,
         policy: FetchPolicy,
     ) -> Rc<Runtime> {
         let (events, commands) = channel();
@@ -325,7 +356,9 @@ impl Runtime {
         let spawned = std::thread::Builder::new()
             .name("swiftforge-service-worker".to_string())
             .spawn(move || {
-                if let Err(why) = serve(&script, &source, &scope, origin, policy, &lines, commands) {
+                if let Err(why) =
+                    serve(&script, &source, &scope, origin, inbox, policy, &lines, commands)
+                {
                     lines
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -348,7 +381,7 @@ impl Runtime {
     }
 
     /// Whether the worker's thread is still running.
-    fn alive(&self) -> bool {
+    pub(crate) fn alive(&self) -> bool {
         self.alive.load(Ordering::Relaxed)
     }
 
@@ -375,6 +408,11 @@ impl Runtime {
         }
     }
 
+    /// Hand the worker a `message` event from its page.
+    pub(crate) fn post_message(&self, data: Plain) {
+        let _ = self.events.send(Event::Message(data));
+    }
+
     /// Take the console lines the worker wrote since the last read.
     pub(crate) fn take_logs(&self) -> Vec<String> {
         std::mem::take(&mut *self.logs.lock().unwrap_or_else(|e| e.into_inner()))
@@ -388,6 +426,7 @@ fn serve(
     source: &str,
     scope: &str,
     origin: String,
+    inbox: Arc<Mutex<Vec<Plain>>>,
     policy: FetchPolicy,
     logs: &Arc<Mutex<Vec<String>>>,
     commands: Receiver<Event>,
@@ -398,7 +437,7 @@ fn serve(
         logs: logs.clone(),
     });
     let mut interp = Interpreter::new(&*realm);
-    let globals = install_globals(&mut interp, script_url, scope, &origin, policy, logs);
+    let globals = install_globals(&mut interp, script_url, scope, &origin, policy, logs, inbox);
     let program =
         swiftforge_js::parse(source).map_err(|error| format!("SyntaxError: {error}"))?;
     interp
@@ -407,8 +446,24 @@ fn serve(
     dispatch_lifecycle(&mut interp, &globals, "install");
     dispatch_lifecycle(&mut interp, &globals, "activate");
 
-    while let Ok(Event::Fetch { url, method, answer }) = commands.recv() {
-        let _ = answer.send(answer_fetch(&mut interp, &globals, &url, &method));
+    while let Ok(event) = commands.recv() {
+        match event {
+            Event::Fetch { url, method, answer } => {
+                let _ = answer.send(answer_fetch(&mut interp, &globals, &url, &method));
+            }
+            // The page posted to the worker: one `message` task.
+            Event::Message(plain) => {
+                let event = crate::messaging::message_event(
+                    &globals,
+                    "message",
+                    crate::worker::decode(&plain),
+                    "",
+                );
+                let _ =
+                    crate::messaging::dispatch_object(&mut interp, &globals, "message", event);
+                let _ = interp.drain_microtasks();
+            }
+        }
     }
     Ok(())
 }
@@ -449,6 +504,7 @@ fn install_globals(
     origin: &str,
     policy: FetchPolicy,
     logs: &Arc<Mutex<Vec<String>>>,
+    inbox: Arc<Mutex<Vec<Plain>>>,
 ) -> Value {
     let global = it.global();
     let scope = Value::object();
@@ -498,17 +554,63 @@ fn install_globals(
         .borrow_mut()
         .define("registration".to_string(), registration);
 
-    // `clients.claim()` and `clients.matchAll()`: the document that asked this
-    // worker is the one it controls, and no other document is visible from here
-    // yet.
+    // `clients`: the document that asked this worker is the one client it sees,
+    // named by its URL. `matchAll()` answers it, `get(id)` finds it by that id,
+    // and `postMessage` queues a `message` for the page's next task.
+    let page_url = policy.document_url.clone();
+    let client = Value::object();
+    {
+        let mut b = client.as_object().borrow_mut();
+        b.set("id", Value::string(page_url.clone()));
+        b.set("url", Value::string(page_url.clone()));
+        b.set("type", Value::string("window"));
+        b.set("frameType", Value::string("top-level"));
+    }
+    {
+        let reply = inbox.clone();
+        client.as_object().borrow_mut().set(
+            "postMessage",
+            Value::Function(Rc::new(Function::Native(Box::new(move |_it, _this, args| {
+                let data = args.first().cloned().unwrap_or(Value::Undefined);
+                let plain = crate::worker::encode(&data, 0)?;
+                reply
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(plain);
+                Ok(Value::Undefined)
+            })))),
+        );
+    }
     let clients = Value::object();
-    for (name, array) in [("claim", false), ("matchAll", true)] {
+    clients.as_object().borrow_mut().set(
+        "claim",
+        Value::Function(Rc::new(Function::Native(Box::new(|it, _this, _args| {
+            let promise = it.new_promise();
+            it.resolve_promise(promise.clone(), Value::Undefined)?;
+            Ok(Value::Promise(promise))
+        })))),
+    );
+    {
+        let all = client.clone();
         clients.as_object().borrow_mut().set(
-            name,
+            "matchAll",
             Value::Function(Rc::new(Function::Native(Box::new(move |it, _this, _args| {
                 let promise = it.new_promise();
-                let value = if array {
-                    Value::array(Vec::new())
+                it.resolve_promise(promise.clone(), Value::array(vec![all.clone()]))?;
+                Ok(Value::Promise(promise))
+            })))),
+        );
+    }
+    {
+        let found = client.clone();
+        let id = page_url.clone();
+        clients.as_object().borrow_mut().set(
+            "get",
+            Value::Function(Rc::new(Function::Native(Box::new(move |it, _this, args| {
+                let asked = args.first().map(|v| v.to_string()).unwrap_or_default();
+                let promise = it.new_promise();
+                let value = if asked == id {
+                    found.clone()
                 } else {
                     Value::Undefined
                 };
@@ -568,6 +670,23 @@ fn install_globals(
     // `fetch` under the document's own policy: the same helpers the page's
     // `fetch` uses, so a worker is not a way around CORS or `connect-src`.
     install_fetch(&global, script_url, policy);
+
+    // A worker script reads `self.clients` as often as bare `clients`, and the
+    // object it calls `self` is the scope: both spellings must find one value.
+    for name in [
+        "skipWaiting",
+        "registration",
+        "clients",
+        "console",
+        "location",
+        "caches",
+        "importScripts",
+        "fetch",
+    ] {
+        if let Some(value) = global.borrow().get(name) {
+            scope.as_object().borrow_mut().set(name, value);
+        }
+    }
     let _ = origin;
     scope
 }

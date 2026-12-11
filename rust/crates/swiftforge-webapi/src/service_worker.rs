@@ -61,13 +61,24 @@ fn resolve(it: &mut Interpreter, value: Value) -> swiftforge_js::Result<Value> {
 }
 
 /// The `ServiceWorker` object a registration reports.
-fn worker_object(script_url: &str, scope: &str) -> Value {
+fn worker_object(state: &Rc<WebState>, script_url: &str, scope: &str) -> Value {
     let worker = Value::object();
     let mut b = worker.as_object().borrow_mut();
     b.set("scriptURL", Value::string(script_url.to_string()));
     b.set("scope", Value::string(scope.to_string()));
     b.set("state", Value::string("activated"));
     drop(b);
+    // `controller.postMessage(data)`: the worker hears a `message` event.
+    let st = state.clone();
+    let post_state = st.clone();
+    worker.as_object().borrow_mut().set(
+        "postMessage",
+        Value::Function(Rc::new(Function::Native(Box::new(move |_it, _this, args| {
+            let data = args.first().cloned().unwrap_or(Value::Undefined);
+            post_to_worker(&post_state, &data).map_err(swiftforge_js::Error::new)?;
+            Ok(Value::Undefined)
+        })))),
+    );
     worker
 }
 
@@ -88,14 +99,14 @@ fn make_registration(
             if active {
                 Value::Null
             } else {
-                worker_object(script_url, scope)
+                worker_object(state, script_url, scope)
             },
         );
         b.set("waiting", Value::Null);
         b.set(
             "active",
             if active {
-                worker_object(script_url, scope)
+                worker_object(state, script_url, scope)
             } else {
                 Value::Null
             },
@@ -153,6 +164,58 @@ pub fn controlled_fetch(url: &str, method: &str) -> Option<Result<(u16, String, 
         runtime::Answer::Failed(reason) => Some(Err(reason)),
         runtime::Answer::Fallback | runtime::Answer::Timeout => None,
     }
+}
+
+/// Deliver every message the page's service worker posted. The event-loop pump
+/// calls this after its timers, so a message reaches the page at the next task
+/// and never from the worker's thread.
+pub(crate) fn poll(
+    interp: &mut Interpreter,
+    state: &Rc<WebState>,
+) -> swiftforge_js::Result<()> {
+    let Some(inbox) = runtime::inbox_for(&state.page_url.borrow()) else {
+        return Ok(());
+    };
+    let messages: Vec<crate::worker::Plain> =
+        std::mem::take(&mut *inbox.lock().unwrap_or_else(|e| e.into_inner()));
+    if messages.is_empty() {
+        return Ok(());
+    }
+    let target = state.service_worker_target.borrow().clone();
+    let Some(target) = target else {
+        return Ok(());
+    };
+    for plain in messages {
+        let event = crate::messaging::message_event(
+            &target,
+            "message",
+            crate::worker::decode(&plain),
+            "",
+        );
+        crate::messaging::dispatch_object(interp, &target, "message", event)?;
+    }
+    Ok(())
+}
+
+/// `controller.postMessage(data)`: copy the value into plain form and hand it to
+/// the worker's thread. A controller that is not running starts here, as the
+/// fetch path starts it.
+fn post_to_worker(state: &Rc<WebState>, data: &Value) -> Result<(), String> {
+    let plain = crate::worker::encode(data, 0)
+        .map_err(|e| format!("DataCloneError: {e}"))?;
+    let page = state.page_url.borrow().clone();
+    let policy = crate::worker_fetch::FetchPolicy {
+        origin: state.document_origin.borrow().clone(),
+        connect: state.connect_policy.borrow().clone(),
+        document_url: page.clone(),
+        referrer: state.referrer_policy.borrow().unwrap_or_default(),
+        file_root: state.mirror_root.borrow().clone(),
+    };
+    let fetcher = state.fetcher.borrow().clone();
+    let worker = runtime::controller_for(&page, policy, fetcher)
+        .ok_or_else(|| "InvalidStateError: no running service worker controls this document".to_string())?;
+    worker.post_message(plain);
+    Ok(())
 }
 
 /// The registration this origin already has, for `getRegistration()`.
@@ -249,7 +312,7 @@ pub fn install(interp: &mut Interpreter, state: &Rc<WebState>, navigator: &Value
                         };
                         runtime::start_registered(&script_for_task, policy, fetcher);
                     }
-                    let worker = worker_object(&script_for_task, &scope_for_task);
+                    let worker = worker_object(&state_for_task, &script_for_task, &scope_for_task);
                     {
                         let mut b = target.as_object().borrow_mut();
                         b.set("installing", Value::Null);
@@ -294,7 +357,7 @@ pub fn install(interp: &mut Interpreter, state: &Rc<WebState>, navigator: &Value
         };
         let page = st.page_url.borrow().clone();
         Ok(match host.controller_for(&origin, &page) {
-            Ok(Some(record)) => worker_object(&record.script_url, &record.scope),
+            Ok(Some(record)) => worker_object(&st, &record.script_url, &record.scope),
             Ok(None) => Value::Null,
             // The property cannot throw, so the failure goes to the console: a
             // browser that never answered must not read as `no controller`.
@@ -310,6 +373,13 @@ pub fn install(interp: &mut Interpreter, state: &Rc<WebState>, navigator: &Value
         .as_object()
         .borrow_mut()
         .set_accessor("controller", controller);
+    // A worker's `postMessage` arrives on this object, at the page's next task.
+    crate::messaging::install_event_target(&service_worker);
+    service_worker
+        .as_object()
+        .borrow_mut()
+        .set("onmessage", Value::Null);
+    *state.service_worker_target.borrow_mut() = Some(service_worker.clone());
     service_worker
         .as_object()
         .borrow_mut()

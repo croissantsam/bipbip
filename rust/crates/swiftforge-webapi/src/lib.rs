@@ -21,6 +21,7 @@ pub mod editing;
 pub mod permissions;
 mod selection_host;
 pub mod service_worker;
+pub mod worker_host;
 pub mod forms;
 pub mod sourcemap;
 mod storage_host;

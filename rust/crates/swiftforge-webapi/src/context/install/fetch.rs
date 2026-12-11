@@ -169,6 +169,7 @@ impl WebContext {
                         },
                     );
                     let done = state.fetch_done.clone();
+                    let signal = state.fetch_signal.clone();
                     let origin = origin.clone();
                     let unsafe_headers = unsafe_headers.clone();
                     std::thread::spawn(move || {
@@ -183,6 +184,8 @@ impl WebContext {
                         if let Ok(mut queue) = done.lock() {
                             queue.push((id, answer));
                         }
+                        // Wake a blocking `await` that is sleeping on this page.
+                        signal.notify();
                     });
                     return Ok(Value::Promise(promise));
                 }

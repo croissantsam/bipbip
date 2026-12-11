@@ -490,7 +490,9 @@ impl<'a> Interpreter<'a> {
                                         && async_started.elapsed()
                                             < std::time::Duration::from_secs(30)
                                     {
-                                        std::thread::sleep(std::time::Duration::from_millis(1));
+                                        // Sleep until the worker signals: no
+                                        // polling while a fetch is in flight.
+                                        self.ctx.wait_async(std::time::Duration::from_millis(250));
                                         continue;
                                     }
                                     if let Some(id) = await_id {

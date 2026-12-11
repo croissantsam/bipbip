@@ -19,36 +19,71 @@ final class MediaPlayerLayers {
 
         init(url: URL) {
             self.url = url
-            player = AVPlayer(url: url)
+            player = Played.makePlayer(url: url)
             layer.player = player
             layer.videoGravity = .resize
             layer.backgroundColor = NSColor.black.cgColor
         }
 
+        /// The player every element gets: its own audio track, and AirPlay.
+        /// External playback is the route the AirPlay menu and the Now Playing
+        /// panel use, so it is on (ADR 0066).
+        static func makePlayer(url: URL) -> AVPlayer {
+            let player = AVPlayer(url: url)
+            player.allowsExternalPlayback = true
+            return player
+        }
+
         func replace(url: URL) {
             self.url = url
             player.pause()
-            player = AVPlayer(url: url)
+            player = Played.makePlayer(url: url)
             layer.player = player
         }
 
+        /// Whether the element was paused when its state was last applied.
+        private var wasPaused = true
+
+        /// Follow the page's sound: a `<video muted>` is heard as silence, and
+        /// `volume` is the gain the element asked for.
+        func applySound(muted: Bool, volume: Double) {
+            player.isMuted = muted
+            player.volume = Float(min(max(volume, 0), 1))
+        }
+
         /// Follow the engine's transport: its `paused` decides play or pause, and
-        /// a playhead that drifted (a seek, a new frame after a stall) is put
-        /// back where the page says it is.
-        func sync(time: Double, paused: Bool) {
+        /// the element's playhead is where the picture starts again.
+        ///
+        /// The player runs in real time, the engine's clock advances with the
+        /// page's frames, so the two cannot be compared every frame: a drift
+        /// while playing is the engine lagging, not a seek. The playhead is
+        /// taken from the engine when playback starts and whenever the page is
+        /// paused; the shell reports the player's time back through `report`.
+        func sync(time: Double, paused: Bool, report: (Double) -> Void) {
+            let now = player.currentTime().seconds
             if paused {
                 if player.rate != 0 { player.pause() }
-            } else if player.rate == 0 {
-                player.play()
+                if now.isFinite, abs(now - time) > 0.5 {
+                    seek(to: time)
+                }
+            } else {
+                if wasPaused {
+                    if !now.isFinite || abs(now - time) > 0.5 { seek(to: time) }
+                    player.play()
+                } else if player.rate == 0 {
+                    player.play()
+                }
+                report(now.isFinite ? now : time)
             }
-            let now = player.currentTime().seconds
-            if now.isFinite, abs(now - time) > 0.5 {
-                player.seek(
-                    to: CMTime(seconds: time, preferredTimescale: 600),
-                    toleranceBefore: .zero,
-                    toleranceAfter: .zero
-                )
-            }
+            wasPaused = paused
+        }
+
+        private func seek(to time: Double) {
+            player.seek(
+                to: CMTime(seconds: time, preferredTimescale: 600),
+                toleranceBefore: .zero,
+                toleranceAfter: .zero
+            )
         }
     }
 
@@ -58,9 +93,76 @@ final class MediaPlayerLayers {
 
     private var played: [UInt32: Played] = [:]
 
+    /// The Now Playing panel and the Mac's media keys, on this page's player.
+    private let nowPlaying = NowPlayingController()
+
+    /// Where a command goes besides the player: the engine, so the element's own
+    /// `paused`, `currentTime` and events follow the Mac's controls.
+    var onCommand: ((UInt32, String, Double) -> Void)?
+
+    /// The element the Mac's controls act on: the first ready video, else the
+    /// first ready audio, in document order.
+    private var primary: UInt32?
+    /// What the player has for a debug run: its own audio track and the state
+    /// the platform services read. `SF_MEDIA_LOG=1` prints it once per element.
+    /// The MP4's audio track comes out of this player, not out of the engine
+    /// (ADR 0066), so this is where it is checked.
+    private func logAudio(_ player: AVPlayer, node: UInt32) {
+        guard let asset = player.currentItem?.asset else { return }
+        Task {
+            let audio = (try? await asset.loadTracks(withMediaType: .audio))?.count ?? 0
+            let line = "media: node=\(node) audio_tracks=\(audio) muted=\(player.isMuted) "
+                + "volume=\(player.volume) external=\(player.allowsExternalPlayback)\n"
+            FileHandle.standardError.write(Data(line.utf8))
+        }
+    }
+
+    /// The last snapshot, so a command can republish the panel with the
+    /// element's length without waiting for the next frame.
+    private var lastElements: [UInt32: MediaElement] = [:]
+    /// The page's title, from the frame the snapshot came with.
+    private var title = ""
+
     init() {
         container.masksToBounds = true
         container.backgroundColor = NSColor.clear.cgColor
+        nowPlaying.onCommand = { [weak self] command, value in
+            self?.remoteCommand(command, value: value)
+        }
+    }
+
+    /// A command from the panel or the keyboard: move the player and tell the
+    /// engine, in that order, so the next snapshot already agrees.
+    func remoteCommand(_ command: String, value: Double = 0) {
+        guard let node = primary, let entry = played[node] else { return }
+        switch command {
+        case "play":
+            entry.player.play()
+            onCommand?(node, "play", 0)
+        case "pause":
+            entry.player.pause()
+            onCommand?(node, "pause", 0)
+        case "toggle":
+            if entry.player.rate > 0 {
+                entry.player.pause()
+                onCommand?(node, "pause", 0)
+            } else {
+                entry.player.play()
+                onCommand?(node, "play", 0)
+            }
+        case "seek":
+            entry.player.seek(
+                to: CMTime(seconds: value, preferredTimescale: 600),
+                toleranceBefore: .zero,
+                toleranceAfter: .zero
+            )
+            onCommand?(node, "seek", value)
+        default:
+            break
+        }
+        if let element = lastElements[node] {
+            nowPlaying.publish(title: title, element: element, player: entry.player)
+        }
     }
 
     /// Put one layer on each ready element's box and drive its transport.
@@ -70,11 +172,23 @@ final class MediaPlayerLayers {
     /// and engine y grows downwards, so each box is flipped into view space.
     /// Elements this frame no longer reports lose their layer: a page that
     /// removed a video leaves no picture behind.
-    func present(_ elements: [MediaElement], in bounds: CGRect, engineSize: CGSize) {
+    func present(
+        _ elements: [MediaElement],
+        in bounds: CGRect,
+        engineSize: CGSize,
+        title: String = ""
+    ) {
+        self.title = title
+        lastElements = Dictionary(
+            elements.map { ($0.node, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        primary = primaryNode(in: elements)
         if ProcessInfo.processInfo.environment["SF_MEDIA_LOG"] != nil {
             for element in elements {
                 let line = "media: node=\(element.node) ready=\(element.ready) "
                     + "url=\(element.url) box=\(element.rect) paused=\(element.paused) "
+                    + "page_muted=\(element.muted) page_volume=\(element.volume) "
                     + "t=\(element.time) view=\(bounds) engine=\(engineSize)\n"
                 FileHandle.standardError.write(Data(line.utf8))
             }
@@ -97,16 +211,40 @@ final class MediaPlayerLayers {
                 entry = Played(url: url)
                 container.addSublayer(entry.layer)
                 played[element.node] = entry
+                if ProcessInfo.processInfo.environment["SF_MEDIA_LOG"] != nil {
+                    logAudio(entry.player, node: element.node)
+                }
             }
             let box = MediaGeometry.viewBox(element.rect, in: bounds, scale: scale)
             entry.layer.frame = box
             entry.layer.isHidden = box.isEmpty
-            entry.sync(time: element.time, paused: element.paused)
+            entry.applySound(muted: element.muted, volume: element.volume)
+            entry.sync(time: element.time, paused: element.paused) { seconds in
+                // The shell executes the transport, so it reports the playhead
+                // back: the element's `currentTime` and its `timeupdate` events
+                // then follow the player (ADR 0066).
+                self.onCommand?(element.node, "seek", seconds)
+            }
         }
         for node in played.keys where !seen.contains(node) {
             played[node]?.layer.removeFromSuperlayer()
             played[node] = nil
         }
+        // The panel shows the element the Mac's controls act on, and stops
+        // showing anything when the page has no player left.
+        if let node = primary, let entry = played[node], let element = lastElements[node] {
+            nowPlaying.publish(title: title, element: element, player: entry.player)
+        } else {
+            nowPlaying.clear()
+        }
+    }
+
+    /// The first ready video of the frame, else the first ready audio. A page
+    /// with several videos gives the Mac's play/pause key the first one, which
+    /// is the one a reader means by "the video on the page".
+    private func primaryNode(in elements: [MediaElement]) -> UInt32? {
+        let playable = elements.filter { $0.ready && $0.playableURL != nil }
+        return (playable.first { $0.tag == "video" } ?? playable.first)?.node
     }
 
     /// Drop every player. Called when the page goes away: nothing may keep
@@ -123,5 +261,12 @@ final class MediaPlayerLayers {
     /// reads to check the box, and what a future overlay can ask for.
     func layerFrame(_ node: UInt32) -> CGRect? {
         played[node]?.layer.frame
+    }
+
+    /// What the player does with sound, or nil when the node has no player:
+    /// what a test reads to check that a muted page is silent.
+    func sound(_ node: UInt32) -> (muted: Bool, volume: Float)? {
+        guard let entry = played[node] else { return nil }
+        return (entry.player.isMuted, entry.player.volume)
     }
 }

@@ -69,7 +69,14 @@ extension BrowserViewController {
                     self.writeDump(frame)
                     // The video boxes are the platform player's to paint, and the
                     // snapshot travelled with the frame (ADR 0066).
-                    self.contentView.presentMedia(MediaElement.parse(frame.mediaJSON))
+                    self.contentView.presentMedia(MediaElement.parse(frame.mediaJSON), title: frame.title)
+                    if self.contentView.onMediaCommand == nil {
+                        // The Mac's media keys and the Now Playing panel go to
+                        // the page too, so its element stays the source of truth.
+                        self.contentView.onMediaCommand = { [weak self] node, command, value in
+                            _ = self?.page?.mediaCommand(node: node, command: command, value: value)
+                        }
+                    }
                 } else if !whole {
                     // The view holds no frame of this size yet: copy one whole.
                     self.frameWhole = true

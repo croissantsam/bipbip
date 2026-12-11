@@ -173,6 +173,9 @@ impl RenderPipeline {
             // `textureSample`: the fragment reads the bound texture, so its
             // colour comes from the pass, not from a constant.
             Output::Sampled => [0.0; 4],
+            Output::Writes(_) => {
+                return Err("a fragment entry point cannot write a storage buffer".to_string())
+            }
             Output::Position(_) => {
                 return Err("a fragment entry point cannot return a position".to_string())
             }
@@ -391,8 +394,11 @@ fn paint_draw(
         let Some(group) = bind_groups.get(&bind) else {
             return Err(format!("there is no bind group {bind}"));
         };
-        let Some(view) = views.get(&group.view) else {
-            return Err(format!("there is no texture view {}", group.view));
+        let Some(view_id) = group.view else {
+            return Err("the bind group names a buffer, not a texture".to_string());
+        };
+        let Some(view) = views.get(&view_id) else {
+            return Err(format!("there is no texture view {view_id}"));
         };
         match textures.get(&view.texture) {
             Some(Texture::Image(image)) => Some(image),
@@ -520,6 +526,9 @@ fn vertex_at(
         Output::Position(Position::Constant(value)) => value,
         Output::Sampled => {
             return Err("`textureSample` belongs to a fragment entry point".to_string())
+        }
+        Output::Writes(_) => {
+            return Err("a vertex entry point cannot write a storage buffer".to_string())
         }
         Output::Colour(_) => {
             return Err("a vertex entry point cannot return a colour".to_string())

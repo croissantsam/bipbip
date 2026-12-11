@@ -2014,6 +2014,7 @@ dependencies = [
  "swiftforge-ipc",
  "swiftforge-net",
  "swiftforge-origin",
+ "swiftforge-worker-host",
 ]
 
 [[package]]
@@ -2342,6 +2343,15 @@ name = "swiftforge-webgpu"
 version = "0.1.0"
 dependencies = [
  "swiftforge-canvas",
+]
+
+[[package]]
+name = "swiftforge-worker-host"
+version = "0.1.0"
+dependencies = [
+ "postcard",
+ "serde",
+ "swiftforge-webapi",
 ]
 
 [[package]]

@@ -15,6 +15,8 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 use swiftforge_js::{Interpreter, Value};
 
@@ -83,6 +85,9 @@ pub(crate) fn response_object(url: &str, status: u16, ok: bool, text: &str) -> V
 /// settled from a worker, so a page sees answers in task order, exactly like
 /// a timer.
 pub(crate) fn poll(interp: &mut Interpreter, state: &Rc<WebState>) -> swiftforge_js::Result<()> {
+    // Whatever the flag said is now stale: the answers below are the ones this
+    // poll sees, and the next wait must block again if nothing is left.
+    state.fetch_signal.clear();
     let answers: Vec<(u64, Answer)> = match state.fetch_done.lock() {
         Ok(mut queue) => std::mem::take(&mut *queue),
         // A worker that panicked must not take the page down with it: the
@@ -111,6 +116,46 @@ pub(crate) fn poll(interp: &mut Interpreter, state: &Rc<WebState>) -> swiftforge
         }
     }
     interp.drain_microtasks()
+}
+
+/// Wakes the page's thread when a fetch worker has an answer.
+///
+/// The blocking `await` loop used to poll every millisecond. It now sleeps on
+/// this condition variable: a worker signals after it pushes, so the loop
+/// wakes when there is something to settle, not on a timer.
+#[derive(Default)]
+pub(crate) struct FetchSignal {
+    ready: Mutex<bool>,
+    condvar: Condvar,
+}
+
+impl FetchSignal {
+    /// A worker queued an answer.
+    pub(crate) fn notify(&self) {
+        *self.ready.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+        self.condvar.notify_all();
+    }
+
+    /// The answers were taken: the next wait blocks.
+    pub(crate) fn clear(&self) {
+        *self.ready.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+    }
+
+    /// Block until a worker has an answer, or `timeout` passes.
+    ///
+    /// The timeout is a safety net only: it covers a worker that dies without
+    /// signalling, and it is what lets the caller re-check its own deadline.
+    pub(crate) fn wait(&self, timeout: Duration) {
+        let mut ready = self.ready.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*ready {
+            let (guard, _) = self
+                .condvar
+                .wait_timeout(ready, timeout)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            ready = guard;
+        }
+        *ready = false;
+    }
 }
 
 /// The queue a worker pushes into, shared with the page.

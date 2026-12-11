@@ -3,9 +3,11 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
+use std::sync::Arc;
 
 use swiftforge_ipc::{IpcError, Message};
 
+use crate::brokered::FetchRouter;
 use crate::link::Link;
 use crate::sandbox;
 use crate::Renderer;
@@ -26,12 +28,15 @@ impl Default for ServeOptions {
 }
 
 /// Serve one browser connection until the pipe closes or `Shutdown` arrives.
-pub fn serve<R: Read + 'static, W: Write + 'static>(reader: R, writer: W) -> Result<(), IpcError> {
+pub fn serve<R: Read + 'static, W: Write + Send + 'static>(
+    reader: R,
+    writer: W,
+) -> Result<(), IpcError> {
     serve_with(reader, writer, ServeOptions::default())
 }
 
 /// Serve with explicit options (tests use this to force copied frames).
-pub fn serve_with<R: Read + 'static, W: Write + 'static>(
+pub fn serve_with<R: Read + 'static, W: Write + Send + 'static>(
     reader: R,
     writer: W,
     options: ServeOptions,
@@ -71,6 +76,8 @@ pub fn serve_with<R: Read + 'static, W: Write + 'static>(
             }
         }
     }
+    // A fetch worker with no answer in flight must not outlive the connection.
+    documents.shutdown();
     Ok(())
 }
 
@@ -85,6 +92,10 @@ struct Documents {
     token: Option<String>,
     shared_frames: bool,
     targets: HashMap<u64, Renderer>,
+    /// Answers for the workers that page script's `fetch` runs on: this loop
+    /// owns the reader, so it is the only place an answer can be handed back
+    /// (ADR 0056, step 2).
+    fetch_router: Arc<FetchRouter>,
 }
 
 impl Documents {
@@ -94,6 +105,7 @@ impl Documents {
             token: None,
             shared_frames: options.shared_frames,
             targets: HashMap::new(),
+            fetch_router: Arc::new(FetchRouter::new()),
         }
     }
 
@@ -107,9 +119,20 @@ impl Documents {
     }
 
     fn close(&mut self, target: u64) {
+        // A worker waiting on this document's fetch must not hold its thread
+        // for an answer no one will route: closing wakes it now.
+        if let Some(mut renderer) = self.targets.remove(&target) {
+            renderer.close_fetches();
+        }
         // Dropping the renderer drops its shared buffer, and the creator
         // unlinks it, so a closed tab leaves no object behind.
-        self.targets.remove(&target);
+    }
+
+    /// The connection is over: no document here will route an answer again.
+    fn shutdown(&mut self) {
+        for (_, mut renderer) in self.targets.drain() {
+            renderer.close_fetches();
+        }
     }
 
     /// Send `msg` on behalf of `target`. Everything but target 0 is scoped, so
@@ -137,6 +160,7 @@ impl Documents {
     fn renderer(&mut self, target: u64) -> Renderer {
         let mut renderer = Renderer::new();
         renderer.set_link(self.link.clone());
+        renderer.set_fetch_router(self.fetch_router.clone());
         renderer.set_shared_frames(self.shared_frames);
         renderer.set_target(target);
         if let Some(token) = &self.token {
@@ -149,6 +173,11 @@ impl Documents {
 
     /// Handle one message for one document, replying on its behalf.
     fn handle(&mut self, target: u64, msg: Message) -> Result<(), IpcError> {
+        // An answer a fetch worker is waiting for goes to it, not to the
+        // document: the worker sent its request and cannot read the pipe.
+        if self.route_to_fetch(&msg) {
+            return Ok(());
+        }
         // Taken out of the map for the duration of the call so the renderer and
         // the link can be borrowed at the same time; it goes back in below.
         let mut renderer = match self.targets.remove(&target) {
@@ -225,6 +254,26 @@ impl Documents {
         Ok(())
     }
 
+    /// Hand an answer to the fetch worker waiting for it, if one is.
+    /// `false` means the message belongs to the document's own loads.
+    fn route_to_fetch(&self, msg: &Message) -> bool {
+        match msg {
+            Message::ResourceReady {
+                request_id,
+                status,
+                content_type,
+                body,
+            } => self.fetch_router.deliver(
+                *request_id,
+                Ok((*status, content_type.clone(), body.clone())),
+            ),
+            Message::ResourceFailed { request_id, reason } => {
+                self.fetch_router.deliver(*request_id, Err(reason.clone()))
+            }
+            _ => false,
+        }
+    }
+
     /// Read answers until every request is settled. Anything else that arrives
     /// in the meantime (a resize, a stop, another tab's message) is handled or
     /// deferred, never dropped.
@@ -242,6 +291,7 @@ impl Documents {
             budget -= 1;
             match self.link.next_raw()? {
                 None => return Ok(()),
+                Some(ref answer) if self.route_to_fetch(answer) => {}
                 Some(Message::ResourceReady {
                     request_id,
                     content_type,

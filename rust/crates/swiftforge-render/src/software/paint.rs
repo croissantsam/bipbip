@@ -118,6 +118,11 @@ pub(super) fn paint_item(canvas: &mut Canvas, item: &swiftforge_display::Display
                     canvas.fill_shadow(&rect, radius, offset, blur, spread, color, *opacity);
                 }
             }
+            Paint::BackdropBlur { rect, corners, blur } => {
+                let rect = canvas.scale_rect(rect);
+                let corners = canvas.scale_corners(corners);
+                canvas.backdrop_blur(&rect, &corners, *blur);
+            }
             Paint::Image { rect, pixels, img_width, img_height } => {
                 let rect = canvas.scale_rect(rect);
                 canvas.draw_image(&rect, pixels, *img_width, *img_height);
@@ -145,6 +150,7 @@ pub(super) fn paint_bounds(paint: &Paint) -> Option<Rect> {
         | Paint::Gradient { rect, .. }
         | Paint::BorderRect { rect, .. }
         | Paint::BoxShadow { rect, .. }
+        | Paint::BackdropBlur { rect, .. }
         | Paint::Image { rect, .. } => Some(*rect),
         // The display list carries a run's start and its face, not its width;
         // a character is a little narrower than its font size on average.
@@ -164,6 +170,7 @@ pub(super) fn shift_paint_xy(paint: &mut Paint, dx: f32, dy: f32) {
         | Paint::Gradient { rect, .. }
         | Paint::BorderRect { rect, .. }
         | Paint::BoxShadow { rect, .. }
+        | Paint::BackdropBlur { rect, .. }
         | Paint::Image { rect, .. } => {
             rect.x += dx;
             rect.y += dy;

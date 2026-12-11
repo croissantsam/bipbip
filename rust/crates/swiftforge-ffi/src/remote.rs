@@ -46,6 +46,9 @@ pub struct RemotePage {
     /// The browser's registry, so a navigation can ask the tab's worker first
     /// (ADR 0058, D6).
     service_workers: Arc<swiftforge_browser::ServiceWorkerStore>,
+    /// The host processes the browser owns, when one is installed: a document
+    /// they answer comes from a process that outlives every tab (ADR 0058, D2).
+    worker_hosts: Option<std::rc::Rc<swiftforge_browser::worker_host::WorkerHosts>>,
 }
 
 impl RemotePage {
@@ -106,6 +109,7 @@ impl RemotePage {
             height,
             broker,
             service_workers,
+            worker_hosts: None,
         })
     }
 
@@ -114,6 +118,18 @@ impl RemotePage {
     /// (cookies, redirects, referrer) and composites each from its own renderer
     /// process. Without this call, cross-site frames stay inside the parent's
     /// renderer. Applies to documents loaded after it.
+    /// Offer this tab's controlled requests to worker hosts the browser owns
+    /// (ADR 0058, D2). One registry serves every tab, so the worker keeps
+    /// answering after the tab that registered it is closed. Without this call
+    /// the renderer's own realm answers, inside the tab's process.
+    pub fn set_worker_hosts(
+        &mut self,
+        hosts: std::rc::Rc<swiftforge_browser::worker_host::WorkerHosts>,
+    ) {
+        self.session.set_worker_hosts(hosts.clone());
+        self.worker_hosts = Some(hosts);
+    }
+
     pub fn set_frame_isolation(&mut self, enabled: bool) {
         if !enabled {
             self.session.clear_frame_loader();
@@ -602,6 +618,22 @@ impl RemotePage {
     /// answer returns `None`, and the load uses the network as usual.
     fn offline_document(&mut self, url: &str) -> Option<(String, Vec<u8>)> {
         let origin = swiftforge_origin::Origin::from_page_url(url);
+        // A host the browser owns answers first: it survives tabs, so a
+        // navigation it supplied does not depend on this tab's process. A host
+        // that declines leaves the document to the network, never to a second
+        // realm in the renderer.
+        if let Some(hosts) = self.worker_hosts.as_ref() {
+            return match hosts.document(&origin, url) {
+                Some(swiftforge_browser::service_workers::FetchAnswer::Response {
+                    content_type,
+                    body,
+                    ..
+                }) => Some((content_type, body)),
+                // A declined document, a host that could not answer: the
+                // network serves it.
+                Some(_) | None => None,
+            };
+        }
         if self.service_workers.controller_for(&origin, url).is_none() {
             return None;
         }
@@ -681,6 +713,28 @@ fn locate_renderer() -> Option<PathBuf> {
     }
     // Cargo layout or a copied build.
     let sibling = dir.join("swiftforge-renderer");
+    sibling.is_file().then_some(sibling)
+}
+
+/// Where the worker host binary lives. A host is not needed to show a page;
+/// without one, the renderer's own realm answers controlled requests.
+pub(crate) fn locate_worker_host() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("SF_WORKER_HOST_BIN") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    // App bundle: Contents/MacOS/<binary> → Contents/Resources/…
+    if let Some(contents) = dir.parent() {
+        let bundled = contents.join("Resources").join("swiftforge-worker-host");
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
+    let sibling = dir.join("swiftforge-worker-host");
     sibling.is_file().then_some(sibling)
 }
 

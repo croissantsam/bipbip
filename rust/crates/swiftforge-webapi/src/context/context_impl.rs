@@ -267,6 +267,12 @@ impl Context for WebContext {
         !self.state.pending_fetches.borrow().is_empty()
     }
 
+    fn wait_async(&self, timeout: std::time::Duration) {
+        // The page's thread sleeps until a fetch worker signals: the `await`
+        // loop does not poll (ADR 0056, step 2).
+        self.state.fetch_signal.wait(timeout);
+    }
+
     fn pump_event_loop(&self) -> Option<swiftforge_js::Value> {
         let cb = next_loop_callback(&self.state)?;
         // Only a real callback spends the allowance: an `await` with nothing to

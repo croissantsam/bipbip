@@ -115,6 +115,13 @@ impl Session {
         self.service_workers.store()
     }
 
+    /// Answer controlled requests from the worker host processes this browser
+    /// owns, one per origin (ADR 0058, D2). A host outlives every tab, so a
+    /// worker keeps answering after the document that registered it is gone.
+    pub fn set_worker_hosts(&mut self, hosts: std::rc::Rc<crate::worker_host::WorkerHosts>) {
+        self.service_workers.set_interceptor(hosts);
+    }
+
     /// Install the worker host that answers a controlled request (ADR 0058,
     /// D6). Without one, every request reaches the network.
     pub fn set_fetch_interceptor(

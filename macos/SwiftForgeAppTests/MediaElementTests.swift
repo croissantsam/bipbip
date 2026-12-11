@@ -12,7 +12,8 @@ final class MediaElementTests: XCTestCase {
     private let video = """
     {"elements":[{"node":4,"tag":"video","url":"https://a.test/clip.mp4",
      "rect":{"x":10,"y":20,"width":320,"height":240},
-     "paused":false,"time":1.5,"duration":4,"width":640,"height":360,"ready":true}]}
+     "paused":false,"muted":false,"volume":1,
+     "time":1.5,"duration":4,"width":640,"height":360,"ready":true}]}
     """
 
     func testTheSnapshotCarriesAResolvedURLABoxAndItsPlayhead() throws {
@@ -30,6 +31,8 @@ final class MediaElementTests: XCTestCase {
         XCTAssertEqual(element.naturalHeight, 360)
         XCTAssertTrue(element.ready)
         XCTAssertEqual(element.playableURL?.absoluteString, "https://a.test/clip.mp4")
+        XCTAssertFalse(element.muted, "the page did not mute this one")
+        XCTAssertEqual(element.volume, 1, "the element's gain is in the snapshot")
     }
 
     func testAnElementWithNoReadySourceIsNotPlayableByTheShell() throws {
@@ -50,6 +53,18 @@ final class MediaElementTests: XCTestCase {
         """
         let element = try XCTUnwrap(MediaElement.parse(json).first)
         XCTAssertNil(element.playableURL, "AVPlayer opens no data: URL")
+    }
+
+    func testTheSnapshotCarriesThePagesMuteAndVolume() throws {
+        let json = """
+        {"elements":[{"node":5,"tag":"video","url":"https://a.test/clip.mp4",
+         "rect":{"x":0,"y":0,"width":300,"height":150},
+         "paused":true,"muted":true,"volume":0.4,"time":0,"duration":3,
+         "width":320,"height":180,"ready":true}]}
+        """
+        let element = try XCTUnwrap(MediaElement.parse(json).first)
+        XCTAssertTrue(element.muted)
+        XCTAssertEqual(element.volume, 0.4, accuracy: 0.001)
     }
 
     func testAMissingOrBrokenSnapshotAnswersNoElements() {

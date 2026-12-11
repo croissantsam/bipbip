@@ -163,6 +163,7 @@ pub(crate) fn load_modules<D>(
         .map(|url| ResourceRequest::get(url.clone(), ResourceKind::Module))
         .collect();
     let outcomes = ResourceScheduler::default().load(dispatch, requests, group);
+    let mut registered: HashSet<String> = HashSet::new();
     for (url, outcome) in urls.into_iter().zip(outcomes) {
         match outcome {
             LoadOutcome::Fetched(r) => {
@@ -170,6 +171,14 @@ pub(crate) fn load_modules<D>(
                 // Register under the absolute URL and its path so relative
                 // and absolute specifiers resolve.
                 page.register_module(&url, &source);
+                // The imports are known now, so they go out as their own
+                // batches before the module runs: the interpreter never waits
+                // for an import it could have asked for early (ADR 0056 D4).
+                if let Err(e) = register_module_graph(page, dispatch, group, &url, &mut registered)
+                {
+                    report.failed.push(e);
+                    continue;
+                }
                 if let Err(e) = page.run_module(&url) {
                     report.failed.push(format!("{url}: module error: {e}"));
                 } else {
@@ -180,6 +189,79 @@ pub(crate) fn load_modules<D>(
             LoadOutcome::Failed(e) => report.failed.push(format!("{url}: {e}")),
         }
     }
+}
+
+/// Register a module's import graph, one level at a time.
+///
+/// A specifier is known only once its parent's source has arrived, so the graph
+/// is walked breadth first: every import of a level is fetched in the same
+/// scheduler batch, then registered, then its own imports are collected for the
+/// next level. Evaluation order is the module system's, from the entry, so
+/// registration order changes nothing observable (ADR 0056 D4).
+fn register_module_graph<D>(
+    page: &mut InteractivePage,
+    dispatch: &D,
+    group: &LoadGroup,
+    entry: &str,
+    seen: &mut HashSet<String>,
+) -> Result<(), String>
+where
+    D: Fn(&ResourceRequest) -> Result<Response, FetchError> + Sync,
+{
+    let mut wave: Vec<String> = match page.module_source(entry) {
+        Some(source) => extract_imports(&source)
+            .into_iter()
+            .filter(|spec| !spec.starts_with("http"))
+            .map(|spec| resolve(entry, &spec))
+            .collect(),
+        None => Vec::new(),
+    };
+    while !wave.is_empty() {
+        let mut wanted: Vec<(usize, String)> = Vec::new();
+        for (index, url) in wave.iter().enumerate() {
+            if !seen.insert(url.clone()) || page.has_module(url) {
+                continue;
+            }
+            wanted.push((index, url.clone()));
+        }
+        let requests: Vec<ResourceRequest> = wanted
+            .iter()
+            .map(|(_, url)| ResourceRequest::get(url.clone(), ResourceKind::Module))
+            .collect();
+        let outcomes = ResourceScheduler::default().load(dispatch, requests, group);
+        let mut sources: Vec<Option<String>> = (0..wave.len()).map(|_| None).collect();
+        for ((index, url), outcome) in wanted.into_iter().zip(outcomes) {
+            match outcome {
+                LoadOutcome::Fetched(response) => {
+                    sources[index] = Some(response.into_resource().text())
+                }
+                LoadOutcome::Cancelled => return Err(CANCELLED.to_string()),
+                LoadOutcome::Failed(error) => return Err(format!("{url}: {error}")),
+            }
+        }
+        for (index, url) in wave.iter().enumerate() {
+            if let Some(source) = sources[index].take() {
+                page.register_module(url, &source);
+            }
+        }
+        let mut next = Vec::new();
+        for url in wave.drain(..) {
+            let Some(source) = page.module_source(&url) else {
+                continue;
+            };
+            for spec in extract_imports(&source) {
+                if spec.starts_with("http") {
+                    continue;
+                }
+                let absolute = resolve(&url, &spec);
+                if !seen.contains(&absolute) {
+                    next.push(absolute);
+                }
+            }
+        }
+        wave = next;
+    }
+    Ok(())
 }
 
 /// Resolve a possibly-relative URL against a base.

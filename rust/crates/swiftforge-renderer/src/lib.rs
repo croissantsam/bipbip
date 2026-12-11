@@ -139,6 +139,9 @@ pub struct Renderer {
     /// Connection to the browser, installed by [`serve`]; script `fetch` needs
     /// it, and without it (unit tests) the page gets [`NoNetwork`].
     link: Option<Link>,
+    /// Answers this document's fetch workers get, routed by the message loop
+    /// (ADR 0056, step 2).
+    fetch_router: std::sync::Arc<crate::brokered::FetchRouter>,
     /// Which document of this process this renderer is, as the browser named
     /// it. It goes into shared-memory names so two documents in one process
     /// cannot announce the same buffer.

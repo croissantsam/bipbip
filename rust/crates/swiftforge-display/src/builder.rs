@@ -78,6 +78,14 @@ pub enum Paint {
         opacity: f32,
         styles: [u8; 4],
     },
+    /// `backdrop-filter: blur(<n>px)`: soften what is already painted under
+    /// this box, inside its border box and rounded corners, before the box
+    /// paints its own background.
+    BackdropBlur {
+        rect: Rect,
+        corners: Corners,
+        blur: f32,
+    },
     /// Draw an RGBA image scaled into rect.
     Image {
         rect: Rect,
@@ -369,6 +377,7 @@ impl DisplayList {
                 Paint::FillRect { rect, .. }
                 | Paint::BorderRect { rect, .. }
                 | Paint::Gradient { rect, .. }
+                | Paint::BackdropBlur { rect, .. }
                 | Paint::Image { rect, .. } => rect.y + rect.height,
                 // An outer shadow reaches past the box by its offset, spread and
                 // blur; an inset one stays inside it.
@@ -403,6 +412,7 @@ fn shift_y(paint: &mut Paint, dy: f32) {
         | Paint::BorderRect { rect, .. }
         | Paint::Image { rect, .. }
         | Paint::BoxShadow { rect, .. }
+        | Paint::BackdropBlur { rect, .. }
         | Paint::Gradient { rect, .. } => rect.y += dy,
         Paint::TextRun { baseline_y, .. } => *baseline_y += dy,
     }

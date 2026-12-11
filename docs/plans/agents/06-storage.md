@@ -84,10 +84,12 @@ worker global inside the fetch path.
    `RequestResource` to the worker (`ServiceWorkerFetch`/`ServiceWorkerFetchAnswer`)
    and the renderer answers from the running realm, so a script or an image
    comes from the worker with the network off
-   (`swiftforge-renderer/tests/service_worker_subresource.rs`). Still to do:
-   move the worker to its own host process per origin (then the page's own
-   `fetch()` can go through the broker too), and share one Cache Storage
-   between the page and its worker.
+   (`swiftforge-renderer/tests/service_worker_subresource.rs`). The browser now owns a worker host process per origin
+   (`swiftforge-worker-host`), so a worker outlives the tab
+   (`swiftforge-renderer/tests/service_worker_host.rs::the_worker_answers_after_the_tab_that_used_it_is_gone`).
+   Still to do: a shared host registry in the C ABI so the shell uses it across
+   tabs, a sandbox profile for the host, postMessage over the host protocol,
+   and the page's own `fetch()` through the broker.
 2. **Storage eviction policy**, and the persistent-storage permission (the
    permission path is stream 07's and now works for a renderer page).
 3. **`IndexedDB`** — the largest remaining store; a schema and a version model

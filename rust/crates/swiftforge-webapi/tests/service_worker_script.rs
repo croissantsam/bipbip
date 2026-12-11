@@ -272,6 +272,49 @@ fn the_page_and_the_worker_share_one_cache() {
     );
 }
 
+/// The page posts to its controller, the worker answers through `clients`, and
+/// the page hears it as a `message` event: the two realms talk, each on its own
+/// thread.
+#[test]
+fn the_page_and_the_worker_swap_messages() {
+    let scripts = Scripts::start(vec![(
+        "/sw.js",
+        "self.addEventListener('message', function (event) {\n\
+           self.clients.matchAll().then(function (all) {\n\
+             all[0].postMessage('pong:' + event.data);\n\
+           });\n\
+         });",
+    )]);
+    let (ctx, mut interp) = setup(&scripts.url("/app/page.html"));
+
+    register(&ctx, &mut interp, "/sw.js");
+    run(
+        &ctx,
+        &mut interp,
+        "globalThis.__msg = 'none';\n\
+         navigator.serviceWorker.addEventListener('message', function (e) {\n\
+           globalThis.__msg = e.data;\n\
+         });\n\
+         navigator.serviceWorker.controller.postMessage('ping');",
+    );
+    // The worker answers on its thread; the page hears it at its next task.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut heard = String::new();
+    while Instant::now() < deadline {
+        run(&ctx, &mut interp, "");
+        heard = eval(&ctx, &mut interp, "globalThis.__msg");
+        if heard != "none" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        heard, "pong:ping",
+        "a page's postMessage must reach the worker, and its answer the page: console = {:?}",
+        ctx.state.console.borrow()
+    );
+}
+
 /// A worker whose script imports another: the imported globals are the worker's,
 /// so `install` and `fetch` can call them.
 #[test]

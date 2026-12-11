@@ -292,6 +292,7 @@ fn paint_bounds(paint: &swiftforge_display::Paint) -> Rect {
         Paint::FillRect { rect, .. }
         | Paint::Gradient { rect, .. }
         | Paint::BorderRect { rect, .. }
+        | Paint::BackdropBlur { rect, .. }
         | Paint::Image { rect, .. } => *rect,
         Paint::BoxShadow {
             rect,

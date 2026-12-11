@@ -24,6 +24,11 @@ pub struct MediaElement {
     /// The `src` resolved against the document URL, or empty when it has none.
     pub url: String,
     pub paused: bool,
+    /// Whether the element is silent. A shell player must honour it: the page's
+    /// `<video muted>` is the page's decision about sound.
+    pub muted: bool,
+    /// The element's gain, 0 to 1.
+    pub volume: f64,
     /// The playhead, in seconds.
     pub time: f64,
     /// The source's length, in seconds; 0 while nothing is loaded.
@@ -58,6 +63,8 @@ impl WebContext {
                     tag,
                     url,
                     paused: matches!(property(&dom, node, "paused"), Some(Value::Bool(true))),
+                    muted: matches!(property(&dom, node, "muted"), Some(Value::Bool(true))),
+                    volume: number(&dom, node, "volume").clamp(0.0, 1.0),
                     time: number(&dom, node, "currentTime"),
                     // A source that names no duration answers NaN, which JSON
                     // cannot carry: 0 says "no length yet", as a browser does.

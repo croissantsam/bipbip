@@ -241,6 +241,9 @@ pub struct WebState {
     pub next_fetch_id: std::cell::Cell<u64>,
     /// Answers the fetch workers have queued, drained by the next pump.
     pub fetch_done: crate::fetch_async::DoneQueue,
+    /// Wakes the page's thread when a fetch worker has an answer: a blocking
+    /// `await` sleeps here instead of polling.
+    pub fetch_signal: std::sync::Arc<crate::fetch_async::FetchSignal>,
     /// Source maps by module URL (for minified name linking).
     pub sourcemaps: RefCell<std::collections::HashMap<String, crate::sourcemap::SourceMap>>,
     /// window event handlers: (type, callback).
@@ -353,6 +356,9 @@ pub struct WebState {
     /// one). `None` refuses registration: nothing could answer for a scope
     /// (ADR 0058, D5).
     pub(crate) service_workers: RefCell<Option<Rc<dyn crate::service_worker::ServiceWorkerHost>>>,
+    /// `navigator.serviceWorker`, the target a worker's `postMessage` reaches.
+    /// `None` until the globals are installed.
+    pub(crate) service_worker_target: RefCell<Option<swiftforge_js::Value>>,
 }
 
 /// Record the document's URL: the origin it belongs to, and the `location`

@@ -89,8 +89,13 @@ fn base64(bytes: &[u8]) -> String {
 
 /// A page whose only media is one real H.264 MP4, 1 s of a 64x64 red picture.
 fn video_page() -> String {
+    video_page_with("")
+}
+
+/// The same page, with `extra` on the `<video>` tag (`muted`, for instance).
+fn video_page_with(extra: &str) -> String {
     format!(
-        "<html><body><video id='v' src='data:video/mp4;base64,{}' \
+        "<html><body><video id='v' {extra} src='data:video/mp4;base64,{}' \
          width='320' height='240'></video></body></html>",
         base64(RED_H264)
     )
@@ -207,6 +212,25 @@ fn a_media_command_plays_pauses_and_seeks_the_element() {
     assert!(
         after.contains("\"time\":0.5"),
         "the playhead is not where the seek put it: {after}"
+    );
+
+    sf_page_destroy(engine, page);
+    sf_engine_destroy(engine);
+}
+
+#[test]
+fn a_page_that_mutes_its_video_says_so_in_the_snapshot() {
+    let (engine, page) = page_with(&video_page_with("muted"), "muted");
+    let json = snapshot(page);
+
+    // The shell's player reads these: it must be silent when the page says so.
+    assert!(
+        json.contains("\"muted\":true"),
+        "the page's mute did not reach the snapshot: {json}"
+    );
+    assert!(
+        json.contains("\"volume\":1"),
+        "the element's gain is not in the snapshot: {json}"
     );
 
     sf_page_destroy(engine, page);
