@@ -234,7 +234,10 @@ impl<'a> Builder<'a> {
     /// Whether a box already knows its own width, so its children cannot widen
     /// it.
     fn keeps_own_width(&self, id: NodeId) -> bool {
-        matches!(self.doc.node(id).tag(), Some("img") | Some("svg") | Some("iframe"))
+        matches!(
+            self.doc.node(id).tag(),
+            Some("img") | Some("svg") | Some("iframe") | Some("video")
+        )
     }
 
     /// The max-content width of a box built with no width available: the widest

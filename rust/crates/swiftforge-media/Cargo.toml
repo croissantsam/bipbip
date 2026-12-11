@@ -16,5 +16,8 @@ workspace = true
 # the document it lives in.
 swiftforge-dom = { path = "../swiftforge-dom" }
 swiftforge-js = { path = "../swiftforge-js" }
-# The two containers a source may be: PCM WAVE and MJPEG AVI.
+# The containers a source may be: PCM WAVE, MJPEG AVI and MP4.
 swiftforge-media-codec = { path = "../swiftforge-media-codec" }
+# The picture decoder an MP4's video track goes to: the platform decoder, which
+# is the OS service AGENTS.md rule 1 allows for a codec.
+swiftforge-video-decode = { path = "../swiftforge-video-decode" }

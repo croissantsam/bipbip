@@ -13,7 +13,9 @@ use std::rc::Rc;
 use swiftforge_dom::NodeId;
 use swiftforge_js::{Function, Interpreter, Value};
 use swiftforge_media_codec::avi::{self, Avi};
+use swiftforge_media_codec::mp4::{self, Codec, VideoTrack};
 use swiftforge_media_codec::wav;
+use swiftforge_video_decode::{Decoder, Frame};
 
 use crate::{host, HostRef, SharedDom};
 
@@ -32,6 +34,22 @@ enum Source {
     Video { avi: Avi, duration: f64 },
     /// PCM audio: how long it runs.
     Audio { duration: f64 },
+    /// An MP4 whose video track the platform decoder takes. The file's bytes
+    /// stay here because a sample is decoded when the playhead reaches it, not
+    /// when the source loads.
+    Mp4 {
+        track: VideoTrack,
+        decoder: Decoder,
+        data: Vec<u8>,
+        /// The picture in hand: which sample it is, and the picture itself.
+        frame: Option<(usize, Frame)>,
+        /// The last sample the decoder has already seen, so playing forward
+        /// decodes each sample once instead of from the key frame every time.
+        decoded_upto: Option<usize>,
+        /// Bumped every time a different picture is decoded, so the page's
+        /// damage diff sees the new pixels.
+        version: u64,
+    },
 }
 
 /// One element's state.
@@ -76,6 +94,7 @@ impl Element {
         match &self.source {
             Source::Video { duration, .. } => *duration,
             Source::Audio { duration, .. } => *duration,
+            Source::Mp4 { track, .. } => track.duration,
             Source::None => 0.0,
         }
     }
@@ -113,13 +132,52 @@ impl Element {
     }
 }
 
+/// The codec a `codecs=` parameter names, when this engine knows it.
+fn codec_of(token: &str) -> Option<Codec> {
+    let token = token.trim().trim_matches('"').to_ascii_lowercase();
+    if token.starts_with("avc1") || token.starts_with("avc3") {
+        Some(Codec::H264)
+    } else if token.starts_with("hvc1") || token.starts_with("hev1") {
+        Some(Codec::Hevc)
+    } else if token.starts_with("vp09") || token.starts_with("vp9") {
+        Some(Codec::Vp9)
+    } else if token.starts_with("av01") {
+        Some(Codec::Av1)
+    } else {
+        None
+    }
+}
+
 /// Which source a `canPlayType` answer reports for `kind` (`video`/`audio`).
+///
+/// "probably" means the container and the codec are both real on this machine:
+/// the answer asks the decoder, so a build without one answers "" instead of
+/// promising a picture it cannot show.
 fn can_play(tag: &str, kind: &str) -> &'static str {
-    let kind = kind.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    match (tag, kind.as_str()) {
+    let mut parts = kind.split(';');
+    let mime = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    let codecs = parts
+        .find_map(|p| p.trim().strip_prefix("codecs="));
+    match (tag, mime.as_str()) {
         ("video", "video/x-msvideo") | ("video", "video/avi") => "probably",
         ("audio", "audio/wav") | ("audio", "audio/x-wav") | ("audio", "audio/wave") => "probably",
-        ("video", "video/mp4") | ("video", "video/webm") | ("audio", "audio/mpeg") => "",
+        // An MP4 this engine can demux: a codec parameter it cannot decode is a
+        // "", and a bare `video/mp4` is a "maybe" because the codec is unknown
+        // until the file arrives.
+        ("video", "video/mp4") => match codecs {
+            Some(list) => {
+                let supported = list
+                    .split(',')
+                    .filter_map(codec_of)
+                    .any(swiftforge_video_decode::is_supported);
+                if supported {
+                    "probably"
+                } else {
+                    ""
+                }
+            }
+            None => "maybe",
+        },
         _ => "",
     }
 }
@@ -271,8 +329,10 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
                 Source::Video { avi: a, duration }
             })
             .ok_or_else(|| "the AVI is not an MJPEG stream this engine decodes".to_string())
+    } else if mp4::is_mp4(&bytes) {
+        load_mp4(bytes)
     } else {
-        Err("the source is neither PCM WAVE audio nor MJPEG AVI video".to_string())
+        Err("the source is not a container this engine decodes".to_string())
     };
     {
         let mut e = el.borrow_mut();
@@ -292,6 +352,79 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
     // them: a handler that reads `duration` in `loadedmetadata` sees the value.
     queue_event(dom, node, "loadstart", 0.0);
     queue_event(dom, node, "loadedmetadata", 0.0);
+}
+
+/// Load the video track of an MP4. The bytes stay with the element: a sample is
+/// decoded when the playhead reaches it.
+fn load_mp4(bytes: Vec<u8>) -> Result<Source, String> {
+    let track = mp4::video_track(&bytes)
+        .ok_or_else(|| "the MP4 carries no video track this engine reads".to_string())?;
+    if !swiftforge_video_decode::is_supported(track.codec) {
+        return Err(format!(
+            "{} video is not decodable on this machine",
+            track.codec.name()
+        ));
+    }
+    let decoder = Decoder::new(&track)?;
+    Ok(Source::Mp4 {
+        track,
+        decoder,
+        data: bytes,
+        frame: None,
+        decoded_upto: None,
+        version: 0,
+    })
+}
+
+/// The picture the element shows at `seconds`, decoding what is missing.
+///
+/// Playing forward decodes only the samples between the picture in hand and the
+/// target. A seek backwards resets the decoder, because the pictures in hand
+/// refer to frames it no longer has.
+fn picture_at(el: &Rc<RefCell<Element>>, seconds: f64) -> Option<(u64, u32, u32, Vec<u8>)> {
+    let mut e = el.borrow_mut();
+    let Source::Mp4 {
+        track,
+        decoder,
+        data,
+        frame,
+        decoded_upto,
+        version,
+    } = &mut e.source
+    else {
+        return None;
+    };
+    let target = track.sample_at(seconds)?;
+    if let Some((index, have)) = frame.as_ref() {
+        if *index == target {
+            return Some((*version, have.width, have.height, have.rgba.clone()));
+        }
+    }
+    // Continue from the picture in hand, or restart at the key frame before the
+    // target: a picture refers to the ones decoded before it.
+    let from = match decoded_upto {
+        Some(seen) if *seen < target && frame.is_some() => *seen + 1,
+        _ => {
+            decoder.reset();
+            *decoded_upto = None;
+            track.key_before(target)?
+        }
+    };
+    let mut decoded = frame.as_ref().map(|(_, picture)| picture.clone());
+    for i in from..=target {
+        let bytes = track.sample_bytes(data, i)?;
+        match decoder.decode(bytes) {
+            Ok(Some(picture)) => decoded = Some(picture),
+            Ok(None) => {}
+            Err(_) => break,
+        }
+        *decoded_upto = Some(i);
+    }
+    let picture = decoded?;
+    *version += 1;
+    let answer = (*version, picture.width, picture.height, picture.rgba.clone());
+    *frame = Some((target, picture));
+    Some(answer)
 }
 
 /// Schedule one media event on `node`, `delay_ms` of virtual time from now.
@@ -394,6 +527,9 @@ fn start_transport(dom: &SharedDom, node: NodeId) {
 
 /// Whether `key` is a name only a media element answers, so the DOM handle can
 /// ask without touching the document on every property read.
+///
+/// `videoWidth`/`videoHeight` come from the container's header, and a video that
+/// decodes shows its picture through [`frame_at`].
 pub fn is_media_key(key: &str) -> bool {
     matches!(
         key,
@@ -668,6 +804,38 @@ fn decode_size(el: &Rc<RefCell<Element>>) -> (u32, u32) {
     let e = el.borrow();
     match &e.source {
         Source::Video { avi: a, .. } => (a.width, a.height),
+        Source::Mp4 { track, .. } => (track.width, track.height),
         _ => (0, 0),
     }
+}
+
+/// One picture of a media element, as the page paints it.
+pub struct VideoFrame {
+    pub width: u32,
+    pub height: u32,
+    /// Changes when the picture changes, so a damage diff sees new pixels.
+    pub version: u64,
+    /// Straight RGBA, `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+}
+
+/// The picture `node` shows at `now_ms`, or `None` when it shows none: an
+/// `<audio>`, a source that failed, or a video this engine cannot decode.
+///
+/// The first call for an element loads its source, exactly as a property read
+/// does; the page calls this once per frame while a video is on screen.
+pub fn frame_at(dom: &SharedDom, node: NodeId, now_ms: f64) -> Option<VideoFrame> {
+    if media_tag(dom.borrow().node(node).tag()).is_none() {
+        return None;
+    }
+    ensure_loaded(dom, node);
+    let el = element_for(dom, node);
+    let seconds = el.borrow_mut().current_time(now_ms);
+    let (version, width, height, rgba) = picture_at(&el, seconds)?;
+    Some(VideoFrame {
+        width,
+        height,
+        version,
+        rgba,
+    })
 }

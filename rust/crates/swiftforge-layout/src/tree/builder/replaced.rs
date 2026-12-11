@@ -11,6 +11,7 @@ impl<'a> Builder<'a> {
             Some("iframe") => self.frame_box(id, layout),
             Some("img") | Some("svg") => self.image_box(id, layout),
             Some("canvas") => self.canvas_box(id, ctx, layout),
+            Some("video") => self.video_box(id, ctx, layout),
             _ => {}
         }
     }
@@ -60,6 +61,34 @@ impl<'a> Builder<'a> {
     fn canvas_box(&self, id: NodeId, ctx: &BoxCtx, layout: &mut LayoutBox) {
         let node = self.doc.node(id);
         layout.kind = BoxKind::Canvas;
+        let attr = |name: &str| {
+            node.attributes()
+                .get(name)
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|v| *v > 0.0)
+        };
+        let css_w = ctx.style.get("width").is_some() && layout.rect.width > 0.0;
+        let css_h = ctx.style.get("height").is_some() && layout.rect.height > 0.0;
+        layout.rect.width = if css_w {
+            layout.rect.width
+        } else {
+            attr("width").unwrap_or(300.0)
+        };
+        layout.rect.height = if css_h {
+            layout.rect.height
+        } else {
+            attr("height").unwrap_or(150.0)
+        };
+        layout.image_src.clear();
+        layout.children.clear();
+    }
+
+    /// A `<video>` is a replaced box: the `width`/`height` attribute pair, or
+    /// 300x150 as the HTML default, unless CSS sets a size. Its fallback content
+    /// is not laid out, because the engine always paints the decoded picture.
+    fn video_box(&self, id: NodeId, ctx: &BoxCtx, layout: &mut LayoutBox) {
+        let node = self.doc.node(id);
+        layout.kind = BoxKind::Video;
         let attr = |name: &str| {
             node.attributes()
                 .get(name)

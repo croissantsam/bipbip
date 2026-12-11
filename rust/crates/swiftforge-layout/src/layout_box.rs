@@ -25,6 +25,9 @@ pub enum BoxKind {
     Image,
     /// A `<canvas>`: a replaced box whose pixels come from its 2D context.
     Canvas,
+    /// A `<video>`: a replaced box whose pixels are the decoded picture the
+    /// element's playhead is on.
+    Video,
     /// An `<iframe>`: a nested document painted into the box.
     Frame,
 }

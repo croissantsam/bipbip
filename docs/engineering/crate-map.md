@@ -15,9 +15,10 @@ crate holds one family; the row for a crate names it in one line.
 | `swiftforge-opfs` | `navigator.storage` and the origin private file system: directory/file handles, writables, `estimate`. Takes the origin through its own `Host` trait (ADR 0052). |
 | `swiftforge-cache-storage` | `window.caches` and `Cache`: `open`, `put`, `match`, `keys`, `delete`, and the response objects. Takes the origin, the document URL and a resolved URL through its own `Host` trait (ADR 0052). |
 | `swiftforge-webaudio` | Web Audio: `AudioContext`, the oscillator → gain → analyser graph, `AudioBuffer`, `AudioParam`. Takes the document clock through its own `Host` trait (ADR 0051). |
-| `swiftforge-media` | `<video>` and `<audio>`: element state, transport, `MEDIA_ERR_*`. Takes the clock, a later task, a fetch and an event dispatch through its own `Host` trait (ADR 0051). |
+| `swiftforge-media` | `<video>` and `<audio>`: element state, transport, `MEDIA_ERR_*`, `canPlayType`, and the picture at the playhead (`frame_at`). Takes the clock, a later task, a fetch and an event dispatch through its own `Host` trait (ADR 0051); decodes an MP4's video track through `swiftforge-video-decode`. |
 | `swiftforge-selection` | `Range` and `Selection`: boundary points, the text between them, one selection per document. Takes the documents, the node wrappers and the selection cache through its own `Host` trait (ADR 0051). |
-| `swiftforge-media-codec` | The two containers the engine decodes whole: PCM `WAVE` and MJPEG `AVI`. A leaf crate, shared by `swiftforge-webaudio` and `swiftforge-media`. |
+| `swiftforge-media-codec` | The containers: PCM `WAVE` and MJPEG `AVI`, decoded whole in Rust, and the ISO base media (`.mp4`) demuxer that names a video track, its samples and its codec configuration record. A leaf crate, shared by `swiftforge-webaudio`, `swiftforge-media` and `swiftforge-video-decode`. |
+| `swiftforge-video-decode` | Video decoding through the platform decoder: H.264, HEVC, VP9 and AV1 via macOS VideoToolbox (an OS service, ADR 0061), answering straight RGBA frames. Takes a `VideoTrack` from `swiftforge-media-codec`; on a target without the decoder it refuses by name. |
 | `swiftforge-dom` | Arena DOM, node handles, attributes. |
 | `swiftforge-html` | Tokenizer and tree builder. |
 | `swiftforge-css` | Tokenizer/parser, selectors, cascade, media, keyframes. |

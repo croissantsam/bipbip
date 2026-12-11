@@ -6,6 +6,7 @@ use swiftforge_display::build_display_list_with;
 use super::super::damage::image_key;
 use super::super::images::add_canvas_paints;
 use super::super::images::add_image_paints;
+use super::super::media::add_video_paints;
 use super::super::*;
 
 impl InteractivePage {
@@ -37,6 +38,10 @@ impl InteractivePage {
         // keyed by the version of the drawing state it was painted from.
         let canvases = self.ctx.canvas_snapshots();
         add_canvas_paints(painted, &mut list, &mut keys, &canvases);
+        // A video paints the picture its playhead is on, decoded by the media
+        // layer and keyed by the version of that picture.
+        let videos = self.ctx.video_snapshots();
+        add_video_paints(painted, &mut list, &mut keys, &videos);
         self.key_frame_images(&list, &mut keys);
         // The caret, the selected range and the keyboard focus ring are not the
         // document's paint: they are layered on the list here, so an edit costs

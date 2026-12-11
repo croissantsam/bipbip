@@ -15,18 +15,19 @@
 //!   fires every 250 ms of it, and `ended` follows when the last frame is
 //!   reached.
 //! - The source is fetched once, through the host, from a `data:` URL or the
-//!   network. Two containers decode (`swiftforge-media-codec`): PCM `WAVE`
-//!   (audio) and MJPEG `AVI` (video), both of which the engine can decode
-//!   whole. Anything else is `MEDIA_ERR_SRC_NOT_SUPPORTED` — never a silent
-//!   success.
+//!   network. Three containers decode (`swiftforge-media-codec`): PCM `WAVE`
+//!   (audio), MJPEG `AVI` (video) and ISO base media `.mp4`, whose video track
+//!   goes to the platform decoder (`swiftforge-video-decode`: H.264, HEVC, VP9
+//!   and AV1 through macOS VideoToolbox). Anything else is
+//!   `MEDIA_ERR_SRC_NOT_SUPPORTED` — never a silent success.
 //! - A video decodes to its duration and the pixel size its header names
-//!   (`videoWidth`/`videoHeight`). Painting a frame is not implemented: the
-//!   page has no video-paint path yet.
+//!   (`videoWidth`/`videoHeight`), and [`frame_at`] gives the page the picture at
+//!   the playhead as straight RGBA, decoded from the key frame before it.
 //!
 //! Absent, and reported as absent rather than faked: Media Source Extensions,
 //! EME/DRM, picture-in-picture, `captureStream`, WebCodecs, an audio output
-//! device (a renderer cannot open one, ADR 0010), and any codec other than WAV
-//! and MJPEG.
+//! device (a renderer cannot open one, ADR 0010), the audio track of an MP4
+//! (AAC decode is not wired yet), and any codec other than the five above.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -36,7 +37,7 @@ use swiftforge_js::{Interpreter, Value};
 
 mod element;
 
-pub use element::{element_property, is_media_key, method_fn, set_property};
+pub use element::{element_property, frame_at, is_media_key, method_fn, set_property, VideoFrame};
 
 /// A document as the host registry keeps it.
 pub type SharedDom = Rc<RefCell<Document>>;

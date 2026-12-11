@@ -1,0 +1,18 @@
+[package]
+name = "swiftforge-video-decode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_video_decode"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The track a decoder is built from: its codec, its size and its codec
+# configuration record. The container crate owns the demuxer, this crate the
+# decoding, so the edge points one way.
+swiftforge-media-codec = { path = "../swiftforge-media-codec" }

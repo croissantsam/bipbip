@@ -31,6 +31,7 @@ mod events;
 mod fonts;
 mod frames;
 mod images;
+mod media;
 mod paint;
 mod policy;
 mod scripts;

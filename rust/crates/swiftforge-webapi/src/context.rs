@@ -546,6 +546,7 @@ mod events;
 mod frames;
 pub(crate) mod install;
 mod storage;
+mod video_frames;
 
 pub(crate) use events::*;
 pub(crate) use frames::*;

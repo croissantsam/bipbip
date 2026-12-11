@@ -590,3 +590,42 @@ swiftforge-display -p swiftforge-renderer --no-fail-fast` → vert ; `cargo test
 --test box_shadow --test background_shorthand --test damage --no-fail-fast`
 → 26 verts, puis `--test filters --test box_shadow --test rounded_border` → 16
 verts après la factorisation de `soft_coverage`.
+
+## Une vidéo joue : MP4, H.264/VP9/AV1 et peinture dans la boîte (2026-12-11)
+
+Le trou nommé par la matrice (« une vidéo ne peut pas jouer ») est fermé pour un
+MP4. La décision bloquante est prise et écrite : ADR 0061, le décodeur de la
+plateforme (VideoToolbox, service de l'OS autorisé par la règle 1), jamais un
+décodeur embarqué.
+
+- `swiftforge-media-codec/src/mp4.rs` (nouveau) : démultiplexeur ISO BMFF réel —
+  `moov`/`trak`/`stbl`, `stsd`, `stts`, `ctts`, `stsc`, `stsz`, `stco`/`co64`,
+  `stss`, l'`avcC`/`hvcC`/`vpcC`/`av1C` et les jeux de paramètres. Il nomme la
+  piste vidéo, sa taille, sa durée et ses échantillons.
+- `swiftforge-video-decode` (nouvelle crate, 1 000 lignes) : H.264, HEVC, VP9 et
+  AV1 par VideoToolbox, en RGBA. Deux pièges trouvés et écrits dans l'ADR : sur
+  macOS 26/27 le point d'entrée à enregistrement de callback refuse chaque image
+  (`kVTParameterErr`), donc le décodage passe par le gestionnaire de sortie
+  (bloc global, sans capture) ; et VP9/AV1 exigent leur enregistrement de
+  configuration dans les atomes de la description de format, plus
+  `VTRegisterSupplementalVideoDecoderIfAvailable`.
+- `swiftforge-media` : un MP4 se charge, `videoWidth`/`videoHeight`/`duration`
+  viennent de l'en-tête, `canPlayType` interroge le décodeur, et `frame_at`
+  décode l'image du playhead (en avant depuis l'image en main, depuis l'image
+  clé après un retour en arrière).
+- `swiftforge-layout` : `<video>` est une boîte remplacée (`BoxKind::Video`),
+  300x150 par défaut, dimensionnée par `width`/`height` ou CSS, comme `<canvas>` ;
+  `is_replaced` la connaît, sinon sa hauteur retombait à zéro.
+- `swiftforge-page/src/interactive/media.rs` (nouveau) : une opération image par
+  `<video>` qui a une image, clée par la version de l'image. `WebContext` expose
+  `video_snapshots()` (`src/context/video_frames.rs`, nouveau).
+
+Tests : `swiftforge-media-codec/tests/mp4.rs` (4), `swiftforge-video-decode/tests/decode.rs`
+(6, dont un par codec, macOS seulement — l'ADR le dit), `swiftforge-webapi/tests/media.rs`
+(4), `swiftforge-page/tests/media.rs` (2, jusqu'aux pixels). Fixtures :
+`fixtures/media/*.mp4`, une seconde de rouge 64x64, provenance dans le README du
+dossier.
+
+Toujours absent, et écrit dans `parity.md` 3.6 : la piste audio d'un MP4 (pas de
+AAC/Opus, pas de sortie audio), le WebM, MSE, EME/DRM, `requestVideoFrameCallback`,
+et le décodage vidéo sur une cible autre que macOS (la crate refuse en le disant).

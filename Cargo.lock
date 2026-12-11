@@ -2151,6 +2151,7 @@ dependencies = [
  "swiftforge-dom",
  "swiftforge-js",
  "swiftforge-media-codec",
+ "swiftforge-video-decode",
 ]
 
 [[package]]
@@ -2291,6 +2292,13 @@ dependencies = [
 [[package]]
 name = "swiftforge-text"
 version = "0.1.0"
+
+[[package]]
+name = "swiftforge-video-decode"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-media-codec",
+]
 
 [[package]]
 name = "swiftforge-wasm"

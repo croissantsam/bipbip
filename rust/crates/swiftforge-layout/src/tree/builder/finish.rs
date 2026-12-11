@@ -81,7 +81,7 @@ impl<'a> Builder<'a> {
     fn is_replaced(&self, id: NodeId) -> bool {
         matches!(
             self.doc.node(id).tag(),
-            Some("img") | Some("svg") | Some("iframe") | Some("canvas")
+            Some("img") | Some("svg") | Some("iframe") | Some("canvas") | Some("video")
         )
     }
 
