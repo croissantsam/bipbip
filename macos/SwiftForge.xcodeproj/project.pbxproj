@@ -280,6 +280,8 @@
 				OTHER_LDFLAGS = (
 					"-lswiftforge_ffi",
 					"-lc++",
+					"-framework",
+					"VideoToolbox",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.swiftforge.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -306,6 +308,8 @@
 				OTHER_LDFLAGS = (
 					"-lswiftforge_ffi",
 					"-lc++",
+					"-framework",
+					"VideoToolbox",
 				);
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) SF_TESTS";
 				SWIFT_OBJC_BRIDGING_HEADER = "SwiftForgeApp/EngineBridge/SwiftForge-Bridging-Header.h";
@@ -332,6 +336,8 @@
 				OTHER_LDFLAGS = (
 					"-lswiftforge_ffi",
 					"-lc++",
+					"-framework",
+					"VideoToolbox",
 				);
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) SF_TESTS";
 				SWIFT_OBJC_BRIDGING_HEADER = "SwiftForgeApp/EngineBridge/SwiftForge-Bridging-Header.h";
@@ -358,6 +364,8 @@
 				OTHER_LDFLAGS = (
 					"-lswiftforge_ffi",
 					"-lc++",
+					"-framework",
+					"VideoToolbox",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.swiftforge.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
