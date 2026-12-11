@@ -33,6 +33,7 @@ fn scene() -> DisplayList {
             },
             color: (28, 96, 200),
             corners: Default::default(),
+            blur: 0.0,
             opacity: 1.0,
         },
         clip: None,

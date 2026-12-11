@@ -14,10 +14,12 @@ permissions:
 jobs:
   test:
     name: cargo test --workspace
-    # The engine's text path is CoreText on macOS and many integration tests are
-    # `#![cfg(target_os = "macos")]`, so the macOS runner is the one that
-    # actually exercises them (Apple Silicon, matching the target platform).
-    runs-on: macos-14
+    # The macOS runner never starts for this repository ("configuration
+    # 'macos-14-arm64-us-default' is not supported"), so a macOS job ended
+    # cancelled every time. Ubuntu is the runner that exists here. The cost is
+    # coverage: tests gated on `#![cfg(target_os = "macos")]` do not run, so a
+    # green run here does not prove the text path.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 

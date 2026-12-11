@@ -3,7 +3,7 @@
 
 use swiftforge_display::{Corners, Rect};
 
-use super::geom::corners_coverage;
+use super::geom::{corners_coverage, corners_distance, reach, soft_coverage};
 use super::{Canvas, Color};
 
 /// How much of pixel `(x, y)` is inside `rect` with radius-`radius` corners, 0..1.
@@ -242,6 +242,7 @@ impl Canvas {
         rect: &Rect,
         colors: &[(u8, u8, u8, f32); 4],
         corners: &Corners,
+        blur: f32,
         widths: (f32, f32, f32, f32),
         alpha: f32,
         styles: &[u8; 4],
@@ -266,14 +267,23 @@ impl Canvas {
         // The dash pattern still keeps one number: the largest radius, which is
         // what the old single-radius ring measured its arcs with.
         let rad = corners.max();
-        let (x0, y0, x1, y1) = self.bounds(rect);
+        // A blurred ring fades at both of its edges, so the box has no sharp
+        // line left: the band is the soft outer shape minus the soft inner one.
+        let edge = |shape: &Rect, radii: &Corners, x: usize, y: usize| {
+            if blur > 0.0 {
+                soft_coverage(corners_distance(shape, radii, x, y), blur)
+            } else {
+                corners_coverage(shape, radii, x, y)
+            }
+        };
+        let area = reach(rect, blur);
+        let (x0, y0, x1, y1) = self.bounds(&area);
         for y in y0..y1 {
             for x in x0..x1 {
-                // The ring is what the outer rounded rect covers and the inner one
-                // does not, so both arcs are antialiased by the same measure.
-                let ring = (corners_coverage(rect, corners, x, y)
-                    - corners_coverage(&inner, &inner_corners, x, y))
-                .clamp(0.0, 1.0);
+                // The ring is what the outer shape covers and the inner one does
+                // not, so both arcs are antialiased by the same measure.
+                let ring = (edge(rect, corners, x, y) - edge(&inner, &inner_corners, x, y))
+                    .clamp(0.0, 1.0);
                 if ring <= 0.0 {
                     continue;
                 }

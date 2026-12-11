@@ -162,16 +162,19 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
                 rect: a,
                 color: c1,
                 corners: r1,
+                blur: b1,
                 opacity: o1,
             },
             Paint::FillRect {
                 rect: b,
                 color: c2,
                 corners: r2,
+                blur: b2,
                 opacity: o2,
             },
         ) if c1 == c2
             && r1 == r2
+            && b1 == b2
             && o1 == o2
             && a.x == b.x
             && a.width == b.width
@@ -184,16 +187,19 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
                 rect: a,
                 gradient: g1,
                 corners: r1,
+                blur: b1,
                 opacity: o1,
             },
             Paint::Gradient {
                 rect: b,
                 gradient: g2,
                 corners: r2,
+                blur: b2,
                 opacity: o2,
             },
         ) if g1 == g2
             && r1 == r2
+            && b1 == b2
             && o1 == o2
             && a.x == b.x
             && a.width == b.width
@@ -206,6 +212,7 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
                 rect: a,
                 colors: c1,
                 corners: r1,
+                blur: f1,
                 top: t1,
                 right: ri1,
                 bottom: b1,
@@ -217,6 +224,7 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
                 rect: b,
                 colors: c2,
                 corners: r2,
+                blur: f2,
                 top: t2,
                 right: ri2,
                 bottom: b2,
@@ -226,6 +234,7 @@ fn paint_shift(old: &Paint, new: &Paint) -> Option<f32> {
             },
         ) if c1 == c2
             && r1 == r2
+            && f1 == f2
             && s1 == s2
             && t1 == t2
             && ri1 == ri2

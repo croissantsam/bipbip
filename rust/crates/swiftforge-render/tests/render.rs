@@ -26,6 +26,7 @@ fn fill_rect_paints_pixels() {
                 },
                 color: (10, 20, 30),
                 corners: Default::default(),
+                blur: 0.0,
                 opacity: 1.0,
             },
         }]);
@@ -101,6 +102,7 @@ fn border_rect_paints_a_ring() {
                 rect: Rect { x: 2.0, y: 2.0, width: 6.0, height: 6.0 },
                 colors: [(255, 0, 0, 1.0); 4],
                 corners: Default::default(),
+                blur: 0.0,
                 top: 2.0,
                 right: 2.0,
                 bottom: 2.0,

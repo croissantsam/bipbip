@@ -7,6 +7,7 @@ use swiftforge_page::{InteractivePage, Viewport};
 /// Red coverage per pixel: red over white leaves `g = 255 · (1 − coverage)`.
 struct Page {
     width: usize,
+    pixels: Vec<u8>,
     coverage: Vec<f32>,
 }
 
@@ -24,6 +25,7 @@ impl Page {
         let canvas = page.canvas().expect("canvas");
         Page {
             width: canvas.width as usize,
+            pixels: canvas.pixels.clone(),
             coverage: canvas
                 .pixels
                 .chunks_exact(4)
@@ -45,6 +47,27 @@ impl Page {
     /// Pixels along `y` that are neither empty nor solid: a soft edge's width.
     fn blended_on_row(&self, y: usize, from: usize, to: usize) -> usize {
         (from..to).filter(|x| (0.05..0.95).contains(&self.at(*x, y))).count()
+    }
+
+    fn rgb(&self, x: usize, y: usize) -> (u8, u8, u8) {
+        let i = (y * self.width + x) * 4;
+        (self.pixels[i], self.pixels[i + 1], self.pixels[i + 2])
+    }
+
+    fn is_white(&self, x: usize, y: usize) -> bool {
+        let (r, g, b) = self.rgb(x, y);
+        r > 230 && g > 230 && b > 230
+    }
+
+    fn is_black(&self, x: usize, y: usize) -> bool {
+        let (r, g, b) = self.rgb(x, y);
+        r < 60 && g < 60 && b < 60
+    }
+
+    /// A pixel between white and black: the ink of a soft edge.
+    fn is_grey(&self, x: usize, y: usize) -> bool {
+        let (r, g, b) = self.rgb(x, y);
+        r > 60 && r < 230 && g.abs_diff(r) < 12 && b.abs_diff(r) < 12
     }
 }
 
@@ -89,4 +112,54 @@ fn a_blur_softens_the_edge_of_a_box() {
     // Far from the edge the box is still solid, and well away it is still empty.
     assert_eq!(blurred.at(150, 150), 1.0, "the middle stays opaque");
     assert_eq!(blurred.at(85, 150), 0.0, "the blur has a finite reach");
+}
+
+#[test]
+fn a_blur_softens_the_border_too() {
+    let style = "border: 10px solid #000000; background: #ffffff";
+    let sharp = box_with(style);
+    let blurred = box_with(&format!("{style}; filter: blur(10px)"));
+
+    assert!(sharp.is_white(96, 150), "the sharp ring starts at x=100");
+    assert!(sharp.is_black(104, 150), "and is solid across its width");
+    assert!(sharp.is_white(111, 150), "and stops at x=110");
+
+    assert!(
+        blurred.is_grey(96, 150),
+        "the blurred ring fades in outside the box: {:?}",
+        blurred.rgb(96, 150)
+    );
+    assert!(
+        blurred.is_black(104, 150),
+        "its middle stays solid: {:?}",
+        blurred.rgb(104, 150)
+    );
+    assert!(
+        blurred.is_grey(111, 150),
+        "and it fades out towards the padding box: {:?}",
+        blurred.rgb(111, 150)
+    );
+}
+
+#[test]
+fn a_blur_softens_the_gradient_too() {
+    // A gradient whose stops are both red: the shape is the same as a fill, so
+    // the red-coverage measure reads it, and only the gradient path can paint it.
+    let style = "background: linear-gradient(#ff0000, #ff0000)";
+    let sharp = box_with(style);
+    let blurred = box_with(&format!("{style}; filter: blur(10px)"));
+
+    assert_eq!(sharp.at(96, 150), 0.0, "the sharp gradient starts at x=100");
+    assert_eq!(sharp.blended_on_row(150, 80, 120), 0, "with no blend band");
+    assert!(
+        (0.05..0.4).contains(&blurred.at(96, 150)),
+        "the blurred gradient fades in outside the box: {}",
+        blurred.at(96, 150)
+    );
+    assert_eq!(blurred.at(150, 150), 1.0, "and stays solid in the middle");
+    assert!(
+        blurred.blended_on_row(150, 80, 120) >= 6,
+        "its edge is a ramp: {} blended pixels",
+        blurred.blended_on_row(150, 80, 120)
+    );
 }

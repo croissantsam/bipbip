@@ -58,6 +58,7 @@ pub fn translucent(rect: Rect, radius: f32, color: (u8, u8, u8), opacity: f32) -
         rect,
         color,
         corners: swiftforge_display::Corners::uniform(radius),
+        blur: 0.0,
         opacity,
     }
 }
@@ -85,6 +86,7 @@ pub fn ring_with_alpha(
         rect,
         colors: [(color.0, color.1, color.2, color_alpha); 4],
         corners: swiftforge_display::Corners::uniform(radius),
+        blur: 0.0,
         top: width,
         right: width,
         bottom: width,

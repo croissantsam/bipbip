@@ -6,7 +6,9 @@
 
 use swiftforge_display::{Corners, Rect};
 
-use super::geom::{corners_coverage, inside_rounded, rounded_coverage, rounded_distance};
+use super::geom::{
+    corners_coverage, corners_distance, reach, rounded_coverage, rounded_distance, soft_coverage,
+};
 use super::{Canvas, Color};
 
 /// Bilinear sample of an RGBA image at (`tx`, `ty`) between four texels.
@@ -81,16 +83,23 @@ impl Canvas {
         rect: &Rect,
         color: Color,
         corners: &Corners,
+        blur: f32,
         alpha: f32,
     ) {
-        if corners.is_zero() {
+        if corners.is_zero() && blur <= 0.0 {
             self.fill_rect(rect, color, alpha);
             return;
         }
-        let (x0, y0, x1, y1) = self.bounds(rect);
+        // A blur spreads the ink half its radius past the box, as a shadow does.
+        let area = reach(rect, blur);
+        let (x0, y0, x1, y1) = self.bounds(&area);
         for y in y0..y1 {
             for x in x0..x1 {
-                let cov = corners_coverage(rect, corners, x, y) * self.clip_coverage(x, y);
+                let cov = if blur > 0.0 {
+                    soft_coverage(corners_distance(rect, corners, x, y), blur)
+                } else {
+                    corners_coverage(rect, corners, x, y)
+                } * self.clip_coverage(x, y);
                 if cov <= 0.0 {
                     continue;
                 }
@@ -147,8 +156,7 @@ impl Canvas {
                 let cov = if blur <= 0.0 {
                     rounded_coverage(&silhouette, rad, x, y)
                 } else {
-                    let d = rounded_distance(&silhouette, rad, x, y);
-                    (0.5 - d / blur).clamp(0.0, 1.0)
+                    soft_coverage(rounded_distance(&silhouette, rad, x, y), blur)
                 } * self.clip_coverage(x, y);
                 if cov <= 0.0 {
                     continue;
@@ -212,7 +220,7 @@ impl Canvas {
                     1.0 - rounded_coverage(&silhouette, rad, x, y)
                 } else {
                     let d = rounded_distance(&silhouette, rad, x, y);
-                    (0.5 + d / blur).clamp(0.0, 1.0)
+                    soft_coverage(-d, blur)
                 };
                 let cov = cast * inside * self.clip_coverage(x, y);
                 if cov <= 0.0 {
@@ -230,18 +238,27 @@ impl Canvas {
         &mut self,
         rect: &Rect,
         gradient: &swiftforge_css::Gradient,
-        radius: f32,
+        corners: &Corners,
+        blur: f32,
         alpha: f32,
     ) {
         let a_layer = alpha.clamp(0.0, 1.0);
         if a_layer <= 0.0 || rect.width <= 0.0 || rect.height <= 0.0 {
             return;
         }
-        let (x0, y0, x1, y1) = self.bounds(rect);
+        let area = reach(rect, blur);
+        let (x0, y0, x1, y1) = self.bounds(&area);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-        let rad = radius.max(0.0).min(rect.width / 2.0).min(rect.height / 2.0);
+        // The shape's own edge: soft when blurred, antialiased arcs otherwise.
+        let edge = |x: usize, y: usize| {
+            if blur > 0.0 {
+                soft_coverage(corners_distance(rect, corners, x, y), blur)
+            } else {
+                corners_coverage(rect, corners, x, y)
+            }
+        };
         let inv_w = 1.0 / rect.width;
         let inv_h = 1.0 / rect.height;
         // Large layers (page backdrops) are sampled once per 2x2 block: the
@@ -261,7 +278,8 @@ impl Canvas {
             let v = (y as f32 + half - rect.y) * inv_h;
             let mut x = x0;
             while x < x1 {
-                if rad > 0.0 && !inside_rounded(x as f32 + half, y as f32 + half, rect, rad) {
+                // A block whose centre is outside the shape paints nothing.
+                if edge(x, y) <= 0.0 {
                     x += step;
                     continue;
                 }
@@ -276,20 +294,21 @@ impl Canvas {
                 let x_end = (x + step).min(x1);
                 for yy in y..y_end {
                     for xx in x..x_end {
-                        if rad > 0.0 && !inside_rounded(xx as f32 + 0.5, yy as f32 + 0.5, rect, rad) {
-                            continue;
-                        }
                         // This path blends the rounded clip itself, so it has
                         // to ask the damage set itself: two rects far apart must
                         // not repaint the band between them (ADR 0055 D4).
                         if !self.in_damage(xx, yy) {
                             continue;
                         }
+                        let shape = edge(xx, yy);
+                        if shape <= 0.0 {
+                            continue;
+                        }
                         let a = match self.clip {
                             Some(c) if !c.corners.is_zero() => {
-                                a * corners_coverage(&c.rect, &c.corners, xx, yy)
+                                a * shape * corners_coverage(&c.rect, &c.corners, xx, yy)
                             }
-                            _ => a,
+                            _ => a * shape,
                         };
                         if a <= 0.001 {
                             continue;

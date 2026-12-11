@@ -182,6 +182,7 @@ mod damage_tests {
                 rect,
                 color: colour,
                 corners: Default::default(),
+                blur: 0.0,
                 opacity: 1.0,
             },
         }

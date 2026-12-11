@@ -91,29 +91,11 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
         let Some((r, g, bl, alpha)) = b.background.filter(|_| !b.hidden) else {
             return;
         };
-        let rect = to_rect(b.border_rect());
-        if b.filter_blur > 0.0 {
-            // `filter: blur()` on the box's own background is the silhouette
-            // painted with a soft edge, which is what a shadow with no offset
-            // and no spread already draws. Descendants, the border and the
-            // text keep their sharp edges.
-            self.push(Paint::BoxShadow {
-                rect,
-                corners: b.border_corners,
-                dx: 0.0,
-                dy: 0.0,
-                blur: b.filter_blur,
-                spread: 0.0,
-                color: (r, g, bl),
-                opacity: b.opacity * alpha,
-                inset: false,
-            });
-            return;
-        }
         self.push(Paint::FillRect {
-            rect,
+            rect: to_rect(b.border_rect()),
             color: (r, g, bl),
             corners: b.border_corners,
+            blur: b.filter_blur,
             opacity: b.opacity * alpha,
         });
     }
@@ -130,6 +112,7 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
                 rect: to_rect(b.border_rect()),
                 gradient: gradient.clone(),
                 corners: b.border_corners,
+                blur: b.filter_blur,
                 opacity: b.opacity,
             });
         }
@@ -176,6 +159,7 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
             rect: to_rect(b.border_rect()),
             colors,
             corners: b.border_corners,
+            blur: b.filter_blur,
             top: bw.top,
             right: bw.right,
             bottom: bw.bottom,
@@ -230,6 +214,7 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
             },
             colors: [(r, g, bl, alpha); 4],
             corners: ring_corners,
+            blur: 0.0,
             top: w,
             right: w,
             bottom: w,
@@ -351,6 +336,7 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
             },
             color: b.color,
             corners: Corners::default(),
+            blur: 0.0,
             opacity: b.opacity,
         });
     }

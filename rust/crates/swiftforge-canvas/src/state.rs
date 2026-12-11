@@ -417,7 +417,7 @@ impl Draw {
         };
         if repetition == pattern::Repetition::Repeat {
             let shader = tiny_skia::Pattern::new(
-                (&**pat).as_ref(),
+                Pixmap::as_ref(&*pat),
                 SpreadMode::Repeat,
                 FilterQuality::Bilinear,
                 self.style.alpha.clamp(0.0, 1.0),
