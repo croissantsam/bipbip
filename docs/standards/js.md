@@ -21,15 +21,12 @@ one file, `swiftforge-js-regex/src/lib.rs`.
 ## Conformance
 
 test262, full suite, **2026-12-12**, checkout `a0d14da6`, a local run of the
-same script on macOS (6 jobs, 4 min, debug build): **12 946 of 53 998 files
-pass (24.0 %)**. 41 020 fail and 32 are `flags: [raw]`, which the runner does
+same script on macOS (6 jobs, 5 min, debug build): **13 100 of 53 998 files
+pass (24.3 %)**. 40 898 fail and 32 are `flags: [raw]`, which the runner does
 not run yet and counts apart, never as a pass. Every file has a verdict:
-53 998 counted, none skipped. The CI job `test262 conformance run` last
-published **12 706 (23.5 %)** for the same checkout on 2026-12-11, before
-BigInt (ADR 0067) and the private-field parser work landed; the 2026-12-12
-run is the current state, not a CI score. A repeat run of that commit and
-suite gave 12 704, so the total moves by a file or two under load and a real
-step is a large one.
+53 998 counted, none skipped. The same suite before the numeric-separator and
+`globalThis` fixes gave 12 946 (24.0 %); the CI job `test262 conformance run`
+last published 12 706 (23.5 %) for this checkout on 2026-12-11.
 
 A file passes only when every mode it allows passes: sloppy, then
 `"use strict";` when the file allows both, `onlyStrict` strict only, `noStrict`
@@ -40,23 +37,28 @@ and resolves `./name_FIXTURE.js` to the file next to the test.
 
 | How the failures ended | Files |
 |---|---|
-| assertion failed (the engine ran, the behaviour was wrong) | 19 919 |
-| did not parse (`SyntaxError`) | 6 973 |
-| `ReferenceError` | 5 292 |
-| `TypeError` | 4 676 |
-| `negative:` threw in the wrong phase or of the wrong type | 3 285 |
+| assertion failed (the engine ran, the behaviour was wrong) | 20 369 |
+| did not parse (`SyntaxError`) | 3 691 |
+| `ReferenceError` | 7 982 |
+| `TypeError` | 4 689 |
+| `negative:` threw in the wrong phase or of the wrong type | 3 260 |
 | `$DONE` never called (`flags: [async]`) | 733 |
 
-The largest single parse cause is the numeric separator inside a BigInt
-literal: 2 819 failures stop in `harness/temporalHelpers.js` on
-`_000_000_000_000_000_000n`, so those Temporal and `Array.fromAsync` files
-never run their own body. The next are `unexpected char: #` (918: hashbang,
-escaped private names and decorators) and the 3 262 early errors a
-`negative: parse` file expects but the parser accepts. The largest declared
-features among the failures are `Temporal` 6 774 (not implemented),
-`async-iteration` 4 594, `destructuring-binding` 4 581, `class` 3 824,
-`generators` 2 963, `TypedArray` 2 239, `class-fields-public` 2 016,
-`Symbol.iterator` 1 700 and `Intl.Era-monthcode` 1 571.
+The numeric separator inside a BigInt literal no longer stops a run: the
+2 819 files that ended in `harness/temporalHelpers.js` now reach their own
+body, and no failure names `globalThis` any more (it was 489). The parse
+count fell from 6 973 to 3 691, and most of those files now fail on
+`Temporal` being absent, which is why `ReferenceError` rose from 5 292 to
+7 982. The two fixes are
+`tests/bigint.rs::numeric_separators_are_allowed_in_a_bigint_literal` and
+`tests/language.rs::global_this_names_the_global_object`. The largest
+remaining parse causes are `unexpected char: #` (924: hashbang, escaped
+private names) and the 3 260 early errors a `negative: parse` file expects
+but the parser accepts. The largest declared features among the failures are
+`Temporal` 6 774 (not implemented), `async-iteration` 4 594,
+`destructuring-binding` 4 581, `class` 3 824, `generators` 2 963,
+`TypedArray` 2 239, `class-fields-public` 2 016, `Symbol.iterator` 1 700 and
+`Intl.Era-monthcode` 1 571.
 
 Read the number for what it is. The path from this score to 100 % is
 `../plans/test262-100.md`; its phase 0 makes the measurement strict. A

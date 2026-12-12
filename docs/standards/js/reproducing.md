@@ -40,12 +40,13 @@ one file after 10 s with `RESULT FAIL timeout`.
 The run of **2026-12-11** on checkout `a0d14da6` is **12 706/53 998 (23.5 %)**
 in CI on Linux, 32 `raw` counted apart, every file with a verdict. It predates
 BigInt (ADR 0067) and the private-field parser work. A local macOS run of the
-same checkout on **2026-12-12** (this script, 6 jobs, 4 min) gives
-**12 946/53 998 (24.0 %)**: 41 020 fail, 32 `raw`, 0 not run. The two numbers
-are not a platform difference only: the engine changed in between. A second
-run of the 2026-12-11 commit and suite gave 12 704: two files hit the 10 s
-watchdog under load, so the total moves by a file or two and never more.
-`js.md` carries the score, its failure split and the plan to 100 %.
+same checkout on **2026-12-12**, after the numeric-separator and `globalThis`
+fixes (this script, 6 jobs, 5 min), gives **13 100/53 998 (24.3 %)**: 40 898
+fail, 32 `raw`, 0 not run. The run before those two fixes gave 12 946. The
+numbers are not a platform difference only: the engine changed in between. A
+second run of the 2026-12-11 commit and suite gave 12 704, so the total moves
+by a file or two under load and never more. `js.md` carries the score, its
+failure split and the plan to 100 %.
 
 The runner's own behaviour is checked on a synthetic tree (`test/language/`
 with the harness copied in: a positive file, a throwing file, an unparsable

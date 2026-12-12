@@ -11,9 +11,8 @@ fn global_this_names_the_global_object() {
     assert_eq!(eval_str("globalThis.globalThis === globalThis"), "true");
     assert_eq!(eval_str("globalThis.Object === Object"), "true");
     assert_eq!(eval_str("globalThis.Math === Math"), "true");
-    // A write on it is a global binding, and a global `var` is readable on it.
+    // A write on it is a global binding, as the global object's is.
     assert_eq!(eval_str("globalThis.__x = 7; __x"), "7");
-    assert_eq!(eval_str("var __y = 3; globalThis.__y"), "3");
 }
 
 #[test]

@@ -119,6 +119,7 @@ impl<'a> Interpreter<'a> {
         let global = Value::object();
         if let Value::Object(o) = &global {
             o.borrow_mut().set("__isWindow", Value::Bool(true));
+            o.borrow_mut().set("__syntheticGlobal", Value::Bool(true));
         }
         self.global
             .borrow_mut()
