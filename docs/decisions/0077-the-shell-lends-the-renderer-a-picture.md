@@ -2,7 +2,9 @@
 
 Status: accepted (2026-12-12). Implemented: the element's picture request in the
 engine, the lend over the ABI and the IPC query, and the shell's
-`AVPlayerItemVideoOutput` copy.
+`AVPlayerItemVideoOutput` copy. The demand's timing is not settled yet: the
+shell learns it from a painted frame, so a page that reads in a burst before
+that frame still gets `InvalidStateError` (see Consequences).
 
 ## Context
 
@@ -43,6 +45,21 @@ A page's right to those pixels is real. Only the shell has them.
 - The picture belongs to one document's element, keyed like the element state
   `(document, node)`; the lend stops when the page stops asking or the element
   loses its player.
+
+## What the app did on 2026-12-12
+
+- The element's demand reached the shell (`needsPicture=true` in its snapshot),
+  the shell copied the frame its player showed and handed over 367 pictures in
+  20 s, and every call answered `0` (the engine stored each one, 64x64, on the
+  document the snapshot reads).
+- The page still read `InvalidStateError` the whole time. Its script ran 1002
+  reads and every one of them happened before the shell's first lend: the shell
+  only learns the demand from a painted frame, and this page's reads ran inside
+  one render, before that frame carried the flag. It then stopped reading.
+- So the path works end to end except for that ordering. The next slice is to
+  tell the shell the demand the moment the page asks (a message from the
+  renderer, answered by a callback in the shell) instead of waiting for a
+  painted frame, or to make the read wait for the host's picture.
 
 ## Consequences
 

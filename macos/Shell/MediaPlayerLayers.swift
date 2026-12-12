@@ -8,6 +8,7 @@
 
 import AVFoundation
 import AppKit
+import QuartzCore
 
 /// One player per media element, in a layer that clips them to the page.
 final class MediaPlayerLayers {
@@ -285,6 +286,14 @@ final class MediaPlayerLayers {
                 entry.releaseOutput()
             }
         }
+        // A page that waits for its first picture must get one without waiting
+        // for its next repaint: the copy runs on its own tick while any element
+        // is read (ADR 0077).
+        if elements.contains(where: \.needsPicture) {
+            startLending()
+        } else {
+            stopLending()
+        }
         // Picture-in-picture: the page's request is the element's state, so it
         // is followed on every frame (ADR 0068). A window the user closes comes
         // back as `pip-exit`, which clears the element and fires
@@ -373,9 +382,42 @@ final class MediaPlayerLayers {
         return (playable.first { $0.tag == "video" } ?? playable.first)?.node
     }
 
+    /// The tick that lends pictures while a page reads them.
+    private var lendTimer: Timer?
+
+    /// Start the copy loop: one frame per tick for every element the page reads.
+    ///
+    /// The demand arrives in the snapshot, but the copy must not wait for the
+    /// next page frame: a page whose script is waiting for its first captured
+    /// picture would wait for a repaint it does not cause.
+    private func startLending() {
+        guard lendTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
+            self?.lendNeededPictures()
+        }
+        // Common modes: a page that scrolls or drags still lends its picture.
+        RunLoop.main.add(timer, forMode: .common)
+        lendTimer = timer
+    }
+
+    /// Stop the copy loop: no element is read any more.
+    private func stopLending() {
+        lendTimer?.invalidate()
+        lendTimer = nil
+    }
+
+    /// One pass of the copy loop: the elements whose page reads their picture.
+    private func lendNeededPictures() {
+        for (node, element) in lastElements where element.needsPicture {
+            guard let entry = played[node] else { continue }
+            lendPicture(node, entry)
+        }
+    }
+
     /// Drop every player. Called when the page goes away: nothing may keep
     /// playing off screen.
     func removeAll() {
+        stopLending()
         for entry in played.values {
             entry.picture?.stop()
             entry.releaseOutput()
@@ -404,10 +446,15 @@ final class MediaPlayerLayers {
         // The picture at the playhead, whether the player moved or not: a page
         // that captures a paused video reads the frame it shows. A player with
         // no frame yet answers nil, and then nothing is lent.
-        let time = entry.player.currentTime()
-        guard let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil),
-              let rgba = MediaPlayerLayers.rgba(from: buffer)
-        else { return }
+        // The time the output has a picture for, not the player's reading: the
+        // two differ by the display latency, and a copy asks for an exact time.
+        let host = CACurrentMediaTime()
+        var time = output.itemTime(forHostTime: host)
+        if !time.isValid {
+            time = entry.player.currentTime()
+        }
+        let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil)
+        guard let buffer, let rgba = MediaPlayerLayers.rgba(from: buffer) else { return }
         onPicture?(node, CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer), rgba)
     }
 

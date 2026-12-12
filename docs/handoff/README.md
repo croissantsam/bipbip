@@ -1380,6 +1380,13 @@ du point précédent est faite : la coquille prête l'image qu'elle peint.
   `captureStream`).
 - Docs : ADR 0077, `parity.md` 3.6, `compat.md` (`captureStream`), la ligne
   `swiftforge-media` de `crate-map.md`.
+- Vu à l'écran le 2026-12-12 (renderer confiné, page servie en HTTP) : la
+  coquille a prêté 367 images en 20 s et le moteur les a rangées, mais la page
+  lisait toujours `InvalidStateError` : ses 1002 lectures ont toutes eu lieu
+  avant le premier prêt, parce que la coquille n'apprend la demande qu'avec une
+  frame peinte, et cette page lisait dans un seul rendu. Le chemin marche, le
+  moment de la demande reste à régler (un message du renderer au moment de la
+  demande, ou une lecture qui attend l'image du host).
 - Limites : une URL `data:` reste sans image (le lecteur de la coquille ne
   l'ouvre pas) ; la copie n'est pas encore limitée en fréquence ni passée par la
   mémoire partagée ; l'image lue est celle du playhead du lecteur.
