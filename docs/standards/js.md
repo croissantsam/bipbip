@@ -25,8 +25,10 @@ same script on macOS (6 jobs, 5 min, debug build): **13 100 of 53 998 files
 pass (24.3 %)**. 40 898 fail and 32 are `flags: [raw]`, which the runner does
 not run yet and counts apart, never as a pass. Every file has a verdict:
 53 998 counted, none skipped. The same suite before the numeric-separator and
-`globalThis` fixes gave 12 946 (24.0 %); the CI job `test262 conformance run`
-last published 12 706 (23.5 %) for this checkout on 2026-12-11.
+`globalThis` fixes gave 12 946 (24.0 %). The CI job `test262 conformance run`
+ran the branch with those fixes on 2026-12-12 (run `48923009540`, test262
+`022c08cb`, 53 999 files): **13 095 (24.3 %)**, 40 872 fail, 32 `raw`, 0 not
+run. Its last score on the default branch was 12 706 (23.5 %) on 2026-12-11.
 
 A file passes only when every mode it allows passes: sloppy, then
 `"use strict";` when the file allows both, `onlyStrict` strict only, `noStrict`

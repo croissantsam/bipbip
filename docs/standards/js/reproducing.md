@@ -46,7 +46,11 @@ fail, 32 `raw`, 0 not run. The run before those two fixes gave 12 946. The
 numbers are not a platform difference only: the engine changed in between. A
 second run of the 2026-12-11 commit and suite gave 12 704, so the total moves
 by a file or two under load and never more. `js.md` carries the score, its
-failure split and the plan to 100 %.
+failure split and the plan to 100 %. The CI run of 2026-12-12 on branch
+`test262/numeric-separators` (run `48923009540`, test262 `022c08cb`, 53 999
+files) gave **13 095 (24.3 %)**; the `test262 conformance run` job passed, and
+the `cargo test --workspace` job failed on media, React and service-worker
+tests that also fail on `main`.
 
 The runner's own behaviour is checked on a synthetic tree (`test/language/`
 with the harness copied in: a positive file, a throwing file, an unparsable
