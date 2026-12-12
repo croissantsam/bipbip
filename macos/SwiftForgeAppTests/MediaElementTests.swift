@@ -91,6 +91,23 @@ final class MediaElementTests: XCTestCase {
         )
     }
 
+    /// A page that captures the element asks for its picture, and the shell
+    /// reads that from the same snapshot it places the player on (ADR 0077).
+    func testTheSnapshotSaysWhetherThePageReadsThePicture() throws {
+        let asked = """
+        {"elements":[{"node":8,"tag":"video","url":"https://a.test/clip.mp4",
+         "rect":{"x":0,"y":0,"width":64,"height":64},
+         "paused":true,"time":0,"duration":1,"width":64,"height":64,"ready":true,
+         "needsPicture":true}]}
+        """
+        let element = try XCTUnwrap(MediaElement.parse(asked).first)
+        XCTAssertTrue(element.needsPicture, "the shell lends the picture the page reads")
+        XCTAssertFalse(
+            try XCTUnwrap(MediaElement.parse(video).first).needsPicture,
+            "a page that reads nothing costs no copy"
+        )
+    }
+
     func testAMissingOrBrokenSnapshotAnswersNoElements() {
         XCTAssertTrue(MediaElement.parse(nil).isEmpty)
         XCTAssertTrue(MediaElement.parse("not json").isEmpty)

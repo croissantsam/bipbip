@@ -114,6 +114,9 @@ final class PageSurfaceView: NSView {
         media.onCommand = { [weak self] node, command, value in
             self?.onMediaCommand?(node, command, value)
         }
+        media.onPicture = { [weak self] node, width, height, rgba in
+            self?.onMediaPicture?(node, width, height, rgba)
+        }
         layer?.addSublayer(media.container)
     }
 
@@ -133,6 +136,10 @@ final class PageSurfaceView: NSView {
     /// panel ask for a transport change. The controller sends it to the engine,
     /// so the element's `paused` and `currentTime` follow (ADR 0066).
     var onMediaCommand: ((UInt32, String, Double) -> Void)?
+
+    /// Called when the page reads an element's picture: a capture, a canvas
+    /// read. The shell hands the player's frame to the engine (ADR 0077).
+    var onMediaPicture: ((UInt32, Int, Int, Data) -> Void)?
 
     required init?(coder: NSCoder) {
         return nil

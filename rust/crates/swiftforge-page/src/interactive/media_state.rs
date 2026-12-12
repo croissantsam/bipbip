@@ -43,6 +43,9 @@ pub struct PlacedMedia {
     pub width: u32,
     pub height: u32,
     pub ready: bool,
+    /// The page asked for the element's picture, so the host that paints it
+    /// must lend it (ADR 0077).
+    pub needs_picture: bool,
     /// The page asked for picture-in-picture: the shell shows its window on
     /// this element (ADR 0068).
     pub picture_in_picture: bool,
@@ -79,6 +82,7 @@ impl InteractivePage {
                 width: m.width,
                 height: m.height,
                 ready: m.ready,
+                needs_picture: m.needs_picture,
                 picture_in_picture: m.picture_in_picture,
                 }
             })
@@ -102,6 +106,13 @@ impl InteractivePage {
     /// codec service, so a playing video cannot crash it.
     pub fn set_video_paint(&mut self, on: bool) {
         self.video_paint = on;
+    }
+
+    /// Hand one element the picture its host paints (ADR 0077): the page's own
+    /// `captureStream()` and canvas reads answer what is on screen.
+    pub fn set_media_picture(&mut self, node: u32, width: u32, height: u32, rgba: Vec<u8>) {
+        self.ctx
+            .set_media_picture(swiftforge_dom::NodeId(node), width, height, rgba);
     }
 
     /// Drive one element's transport. `false` when the node is not a media
@@ -162,7 +173,8 @@ impl PlacedMedia {
              \"rect\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}},\
              \"objectFit\":\"{}\",\"paused\":{},\"muted\":{},\"volume\":{},\
              \"time\":{},\"duration\":{},\
-             \"width\":{},\"height\":{},\"ready\":{},\"pictureInPicture\":{}}}",
+             \"width\":{},\"height\":{},\"ready\":{},\"pictureInPicture\":{},\
+             \"needsPicture\":{}}}",
             self.node,
             self.tag,
             escape(&self.url),
@@ -179,7 +191,8 @@ impl PlacedMedia {
             self.width,
             self.height,
             self.ready,
-            self.picture_in_picture
+            self.picture_in_picture,
+            self.needs_picture
         )
     }
 }

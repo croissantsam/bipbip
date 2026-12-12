@@ -299,18 +299,11 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
 }
 
 /// Start the element's source load now, as a browser's resource selection does
-/// when the document is ready.
-///
-/// The load otherwise starts on the first property read (a script's
-/// `videoWidth`, the shell's snapshot), and a page that never reads one keeps
-/// its element unloaded: no `loadedmetadata`, and the shell's own player has no
-/// URL to play. Answers `false` when the node is not a media element.
-pub fn start_load(dom: &SharedDom, node: NodeId) -> bool {
-    if media_tag(dom.borrow().node(node).tag()).is_none() {
-        return false;
-    }
+/// when the document is ready. The load otherwise waits for the first property
+/// read, so a page that reads none never hears `loadedmetadata` and the shell's
+/// player has no URL. A node that is not a media element does nothing.
+pub fn start_load(dom: &SharedDom, node: NodeId) {
     ensure_loaded(dom, node);
-    true
 }
 
 /// Schedule one media event on `node`, `delay_ms` of virtual time from now.
@@ -935,7 +928,13 @@ pub fn frame_at(dom: &SharedDom, node: NodeId, now_ms: f64) -> Option<VideoFrame
     ensure_loaded(dom, node);
     let el = element_for(dom, node);
     let seconds = el.borrow_mut().current_time(now_ms);
-    let (version, width, height, rgba) = el.borrow_mut().source.picture_at(seconds)?;
+    let decoded = el.borrow_mut().source.picture_at(seconds);
+    let (version, width, height, rgba) = match decoded {
+        Some(picture) => picture,
+        // A confined renderer decodes nothing (ADR 0066): the host lends the
+        // picture its player paints, so a page's own read sees the screen.
+        None => crate::picture::picture_at(dom, node)?,
+    };
     let frame = VideoFrame {
         width,
         height,

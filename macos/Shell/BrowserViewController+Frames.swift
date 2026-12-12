@@ -79,6 +79,17 @@ extension BrowserViewController {
                         self.contentView.onMediaCommand = { [weak self] node, command, value in
                             _ = self?.page?.mediaCommand(node: node, command: command, value: value)
                         }
+                        // A page that captures a video or draws it into a
+                        // canvas reads the picture on screen, and the player
+                        // lends it (ADR 0077).
+                        self.contentView.onMediaPicture = { [weak self] node, width, height, rgba in
+                            self?.page?.mediaPicture(
+                                node: node,
+                                width: width,
+                                height: height,
+                                rgba: rgba
+                            )
+                        }
                     }
                 } else if !whole {
                     // The view holds no frame of this size yet: copy one whole.

@@ -49,6 +49,9 @@ pub(crate) fn capture_stream_method(dom: &swiftforge_media::SharedDom, node: Nod
                 .get("id")
                 .map(|id| id.to_string())
                 .unwrap_or_else(|| "video".to_string());
+            // The page wants the element's picture: the host that paints it (a
+            // confined renderer's shell, ADR 0066) lends it through `frame_at`.
+            swiftforge_media::request_picture(&dom, node);
             let source_dom = dom.clone();
             let source: swiftforge_capture::Source = Rc::new(move || {
                 let now = swiftforge_media::now_ms();

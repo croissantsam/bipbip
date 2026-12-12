@@ -380,7 +380,7 @@ pub enum Function {
         name: Option<std::rc::Rc<str>>,
         params: std::rc::Rc<Vec<String>>,
         body: std::rc::Rc<Vec<crate::ast::Stmt>>,
-        closure: crate::runtime::Env,
+        closure: crate::env::Env,
         this: Option<Value>,
         async_: bool,
         /// `function*`: calling it builds a resumable generator object instead
@@ -395,8 +395,8 @@ pub enum Function {
     /// a frame on the VM; `closure` is the environment it was built in and is
     /// where every free name is looked up.
     Bytecode {
-        chunk: std::rc::Rc<crate::runtime::bytecode::Chunk>,
-        closure: crate::runtime::Env,
+        chunk: std::rc::Rc<crate::chunk::Chunk>,
+        closure: crate::env::Env,
         name: Option<std::rc::Rc<str>>,
         /// Leading slots that hold the parameters.
         params: u16,
@@ -417,7 +417,7 @@ pub enum Function {
 /// `Interpreter` (ADR 0076). A family that builds one names no interpreter type,
 /// so it can live in its own crate.
 pub type NativeFn = Box<
-    dyn Fn(&mut dyn crate::runtime::native::NativeHost, Value, Vec<Value>) -> Result<Value>,
+    dyn Fn(&mut dyn crate::host::NativeHost, Value, Vec<Value>) -> Result<Value>,
 >;
 
 impl Drop for Function {

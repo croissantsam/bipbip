@@ -225,9 +225,9 @@ impl<'a> Interpreter<'a> {
                 // One lookup per distinct key: for an absolute specifier
                 // `resolved` is `spec`, and a failed fetch is not cached, so a
                 // second lookup would be a second request on the wire.
-                let mut source = it.ctx().get_module_source(&resolved);
+                let mut source = it.module_source(&resolved);
                 if source.is_none() && resolved != spec {
-                    source = it.ctx().get_module_source(&spec);
+                    source = it.module_source(&spec);
                 }
                 if crate::debug_flag!("SF_DEBUG_IMPORT") {
                     eprintln!("IMPORT spec={:?} resolved={:?} curmod={:?} found={}", spec, resolved, it.current_module(), source.is_some());

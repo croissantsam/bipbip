@@ -62,6 +62,8 @@ impl swiftforge_canvas::NodeAccess for CanvasNodes {
     /// playhead, decoded by the media layer (never by this crate).
     fn video_pixels(&self, doc_key: usize, node: NodeId) -> Option<(u32, u32, Vec<u8>)> {
         let dom = self.docs.borrow().get(doc_key).cloned()?;
+        // The canvas reads the picture on screen, so the host must lend it.
+        swiftforge_media::request_picture(&dom, node);
         let frame = swiftforge_media::frame_at(&dom, node, swiftforge_media::now_ms())?;
         Some((frame.width, frame.height, frame.rgba))
     }

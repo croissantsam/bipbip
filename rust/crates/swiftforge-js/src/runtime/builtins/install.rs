@@ -489,7 +489,7 @@ impl<'a> Interpreter<'a> {
             // thread and node ids collide across documents, so delivery and the
             // drain both compare it: an observer whose document is gone can
             // never match a later document's node.
-            let page = it.ctx().page_identity();
+            let page = it.page_identity();
             inst.as_object()
                 .borrow_mut()
                 .set("_page", Value::Number(page as f64));

@@ -39,6 +39,9 @@ pub struct MediaElement {
     /// Whether a source decoded (`readyState >= HAVE_METADATA`), so a shell
     /// player has something to play.
     pub ready: bool,
+    /// Whether the page asked for the element's picture (a capture, a canvas
+    /// read): the host that paints it must lend it (ADR 0077).
+    pub needs_picture: bool,
     /// Whether the page asked for picture-in-picture and no one left it yet.
     /// The shell opens its window on it (ADR 0068).
     pub picture_in_picture: bool,
@@ -75,6 +78,7 @@ impl WebContext {
                     width: number(&dom, node, "videoWidth") as u32,
                     height: number(&dom, node, "videoHeight") as u32,
                     ready: number(&dom, node, "readyState") >= 1.0,
+                    needs_picture: swiftforge_media::picture_requested(&dom, node),
                     picture_in_picture: matches!(
                         property(&dom, node, "pictureInPicture"),
                         Some(Value::Bool(true))
@@ -96,6 +100,15 @@ impl WebContext {
         for node in nodes {
             swiftforge_media::start_load(&dom, node);
         }
+    }
+
+    /// Hand one element the picture its host paints, for the element's own
+    /// reads: `captureStream()`, `drawImage(video)`, a frame callback (ADR
+    /// 0074). A picture whose size does not match its bytes is dropped, so a
+    /// page never reads pixels that were never painted.
+    pub fn set_media_picture(&self, node: NodeId, width: u32, height: u32, rgba: Vec<u8>) {
+        let dom = self.state.dom.clone();
+        swiftforge_media::set_picture(&dom, node, width, height, rgba);
     }
 
     /// Run one transport command on the element at `node`: `play`, `pause`, or

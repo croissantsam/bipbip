@@ -53,6 +53,48 @@ pub extern "C" fn sf_page_media_json(page: *mut SFPage, out_json: *mut *mut c_ch
     hand_over(json, out_json, "the media snapshot")
 }
 
+/// Hand one element the picture the host paints for it, as straight RGBA8
+/// (`width * height * 4` bytes).
+///
+/// A confined renderer decodes no picture itself (ADR 0066): its host owns the
+/// player that shows the `<video>`. The page's own `captureStream()`, its
+/// `drawImage(video)` and its frame callbacks answer the picture handed over
+/// here, so a page records what is on screen and not a black box (ADR 0077).
+///
+/// A size that does not match `len` is refused: a picture of the wrong shape
+/// would be a made-up one.
+#[no_mangle]
+pub extern "C" fn sf_page_media_picture(
+    page: *mut SFPage,
+    node: u32,
+    width: u32,
+    height: u32,
+    rgba: *const u8,
+    len: usize,
+) -> SFStatus {
+    if page.is_null() {
+        return err(SF_ERR_INVALID_HANDLE, "null page");
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_media_picture");
+    }
+    if rgba.is_null() || width == 0 || height == 0 || width > 8192 || height > 8192 {
+        return err(SF_ERR_IO, "a picture needs a size within 8192x8192");
+    }
+    if len != width as usize * height as usize * 4 {
+        return err(SF_ERR_IO, "the picture's bytes do not match its size");
+    }
+    let pixels = unsafe { std::slice::from_raw_parts(rgba, len) }.to_vec();
+    let page = unsafe { &mut *page };
+    let Some(backend) = page.backend.as_mut() else {
+        return err(SF_ERR_INVALID_HANDLE, "no page loaded");
+    };
+    match backend.media_picture(node, width, height, pixels) {
+        Ok(()) => ok(),
+        Err(e) => err(SF_ERR_IO, &e),
+    }
+}
+
 /// Drive one element's transport: `play`, `pause`, or `seek` to `value`
 /// seconds. The command runs where the element is, so its events still fire.
 ///

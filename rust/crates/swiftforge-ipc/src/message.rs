@@ -171,6 +171,15 @@ pub enum QueryKind {
     /// Drive one media element's transport: `play`, `pause`, or `seek` to
     /// `value` seconds. The value says whether the element took it.
     MediaCommand { node: u32, command: String, value: f64 },
+    /// One picture the host paints for a media element, as straight RGBA: the
+    /// confined renderer decodes nothing (ADR 0066), so the page's own
+    /// `captureStream()` and canvas reads answer this picture (ADR 0077).
+    MediaPicture {
+        node: u32,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
 }
 
 /// One Cache Storage operation, as the browser runs it.

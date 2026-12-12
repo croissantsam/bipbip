@@ -45,6 +45,10 @@ struct MediaElement: Equatable {
     /// Whether the page asked for picture-in-picture and no one left it yet.
     /// The shell shows its floating window on this element (ADR 0068).
     let pictureInPicture: Bool
+    /// Whether the page asked for the element's picture, through a capture or a
+    /// canvas read. A confined renderer decodes nothing, so the shell lends the
+    /// picture its player paints (ADR 0077).
+    let needsPicture: Bool
 
     /// The URL the platform player can open, or nil when it cannot.
     ///
@@ -90,7 +94,8 @@ struct MediaElement: Equatable {
                 naturalWidth: Int(number(dict["width"])),
                 naturalHeight: Int(number(dict["height"])),
                 ready: (dict["ready"] as? NSNumber)?.boolValue ?? false,
-                pictureInPicture: (dict["pictureInPicture"] as? NSNumber)?.boolValue ?? false
+                pictureInPicture: (dict["pictureInPicture"] as? NSNumber)?.boolValue ?? false,
+                needsPicture: (dict["needsPicture"] as? NSNumber)?.boolValue ?? false
             )
         }
     }

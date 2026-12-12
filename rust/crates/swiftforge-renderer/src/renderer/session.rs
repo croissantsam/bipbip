@@ -441,6 +441,19 @@ impl Renderer {
                 let accepted = page.media_command(*node, command, *value);
                 (Ok(QueryValue::Bool(accepted)), false)
             }
+            QueryKind::MediaPicture {
+                node,
+                width,
+                height,
+                rgba,
+            } => {
+                // The host paints the picture in this confined process (ADR
+                // 0066); it lends it here so the page's capture and canvas
+                // reads see what is on screen (ADR 0077). No repaint: the page's
+                // pixels do not change.
+                page.set_media_picture(*node, *width, *height, rgba.clone());
+                (Ok(QueryValue::Null), false)
+            }
         }
     }
 }

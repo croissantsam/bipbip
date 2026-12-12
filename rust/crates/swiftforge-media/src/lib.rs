@@ -57,6 +57,7 @@ use swiftforge_js::{NativeHost, Value};
 mod data_url;
 mod element;
 pub mod media_source;
+mod picture;
 mod play_types;
 mod source;
 
@@ -64,6 +65,7 @@ pub use element::{
     element_property, frame_at, is_media_key, method_fn, set_property, set_src_object, start_load,
     transport, VideoFrame,
 };
+pub use picture::{picture_requested, request_picture, set_picture};
 pub use source::StreamSource;
 
 /// A document as the host registry keeps it.

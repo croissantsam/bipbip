@@ -19,6 +19,10 @@ final class MediaPlayerLayers {
         /// The floating window, once the page asks for one. Made on the first
         /// request, so a page that never uses picture-in-picture pays nothing.
         var picture: PictureInPicturePresenting?
+        /// The frames this player copies for the engine, once the page reads
+        /// them. Made on the first read, so a page that never captures pays
+        /// nothing (ADR 0077).
+        var output: AVPlayerItemVideoOutput?
 
         init(url: URL) {
             self.url = url
@@ -40,8 +44,18 @@ final class MediaPlayerLayers {
         func replace(url: URL) {
             self.url = url
             player.pause()
+            releaseOutput()
             player = Played.makePlayer(url: url)
             layer.player = player
+        }
+
+        /// Stop copying frames: the element has a new item, or the page stopped
+        /// reading its picture.
+        func releaseOutput() {
+            if let output {
+                player.currentItem?.remove(output)
+            }
+            output = nil
         }
 
         /// Whether the element was paused when its state was last applied.
@@ -133,6 +147,10 @@ final class MediaPlayerLayers {
     /// `paused`, `currentTime` and events follow the Mac's controls.
     var onCommand: ((UInt32, String, Double) -> Void)?
 
+    /// Where a picture goes when the page reads one: the engine, so a page's own
+    /// `captureStream()` and canvas reads answer what is on screen (ADR 0077).
+    var onPicture: ((UInt32, Int, Int, Data) -> Void)?
+
     /// The element the Mac's controls act on: the first ready video, else the
     /// first ready audio, in document order.
     private var primary: UInt32?
@@ -220,6 +238,7 @@ final class MediaPlayerLayers {
         if ProcessInfo.processInfo.environment["SF_MEDIA_LOG"] != nil {
             for element in elements {
                 let line = "media: node=\(element.node) ready=\(element.ready) "
+                    + "needsPicture=\(element.needsPicture) "
                     + "url=\(element.url) box=\(element.rect) paused=\(element.paused) "
                     + "page_muted=\(element.muted) page_volume=\(element.volume) "
                     + "t=\(element.time) view=\(bounds) engine=\(engineSize)\n"
@@ -258,6 +277,12 @@ final class MediaPlayerLayers {
                 // back: the element's `currentTime` and its `timeupdate` events
                 // then follow the player (ADR 0066).
                 self.onCommand?(element.node, "seek", seconds)
+            }
+            if element.needsPicture {
+                lendPicture(element.node, entry)
+            } else {
+                // The page stopped reading the picture: stop copying frames.
+                entry.releaseOutput()
             }
         }
         // Picture-in-picture: the page's request is the element's state, so it
@@ -353,10 +378,69 @@ final class MediaPlayerLayers {
     func removeAll() {
         for entry in played.values {
             entry.picture?.stop()
+            entry.releaseOutput()
             entry.player.pause()
             entry.layer.removeFromSuperlayer()
         }
         played.removeAll()
+    }
+
+    /// Lend the engine the picture this element shows (ADR 0077).
+    ///
+    /// A confined renderer decodes nothing (ADR 0066), so a page's
+    /// `captureStream()` and its `drawImage(video)` would find no picture. The
+    /// player already has the frame: a video output on its item copies the one
+    /// at the playhead, and the engine answers the page with those pixels.
+    private func lendPicture(_ node: UInt32, _ entry: Played) {
+        guard let item = entry.player.currentItem else { return }
+        if entry.output == nil {
+            let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            ])
+            item.add(output)
+            entry.output = output
+        }
+        guard let output = entry.output else { return }
+        // The picture at the playhead, whether the player moved or not: a page
+        // that captures a paused video reads the frame it shows. A player with
+        // no frame yet answers nil, and then nothing is lent.
+        let time = entry.player.currentTime()
+        guard let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil),
+              let rgba = MediaPlayerLayers.rgba(from: buffer)
+        else { return }
+        onPicture?(node, CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer), rgba)
+    }
+
+    /// One pixel buffer as straight RGBA8, row by row: the engine's own format.
+    ///
+    /// The buffer arrives as BGRA with its own row stride, so each row is
+    /// copied with its channels put in the engine's order.
+    static func rgba(from buffer: CVPixelBuffer) -> Data? {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        guard width > 0, height > 0, let base = CVPixelBufferGetBaseAddress(buffer) else {
+            return nil
+        }
+        var out = Data(count: width * height * 4)
+        out.withUnsafeMutableBytes { raw in
+            guard let dst = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            let src = base.assumingMemoryBound(to: UInt8.self)
+            for y in 0..<height {
+                let row = src + y * stride
+                let line = dst + y * width * 4
+                for x in 0..<width {
+                    // BGRA in memory: the red and blue channels swap places.
+                    line[x * 4] = row[x * 4 + 2]
+                    line[x * 4 + 1] = row[x * 4 + 1]
+                    line[x * 4 + 2] = row[x * 4]
+                    line[x * 4 + 3] = row[x * 4 + 3]
+                }
+            }
+        }
+        return out
     }
 
     /// Where the layer of `node` sits, or nil when it has none: what a test

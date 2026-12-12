@@ -244,6 +244,23 @@ impl Backend {
         }
     }
 
+    /// Hand one media element the picture its host paints (ADR 0077).
+    pub(crate) fn media_picture(
+        &mut self,
+        node: u32,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<(), String> {
+        match self {
+            Backend::Remote(page) => page.media_picture(node, width, height, rgba),
+            Backend::Local(page) => {
+                page.set_media_picture(node, width, height, rgba);
+                Ok(())
+            }
+        }
+    }
+
     /// Drive one media element's transport; whether it took the command.
     pub(crate) fn media_command(
         &mut self,

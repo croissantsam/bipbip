@@ -1254,6 +1254,75 @@ Mesures : `swiftforge-js` 26 344 lignes (`src/` 19 736 + `tests/` 6 608),
 Reste : `Env`/`Scope` puis `Chunk` hors de `value.rs`, ensuite la crate de
 valeurs et les deux familles.
 
+Simplification du contrat : une seule liste alimente le trait et son
+implémentation. L'arm `@field` génère la paire get/set d'un champ `Copy` ;
+`enqueue`, `drive_generator` et `resume_generator` sont passés dans la liste
+`@mut`, donc plus de forwarder écrit à la main. `runtime/native.rs` : 211 lignes.
+
+## `Env` et `Scope` sortent de `runtime.rs` (2026-12-11)
+
+Étape 3 de l'ADR 0076, première moitié : `src/env.rs` (131 lignes) porte `Env`,
+`Scope` et `enclosing_var_scope`. `runtime.rs` les réexporte, donc les chemins
+`crate::runtime::Env` et `crate::runtime::Scope` continuent de résoudre.
+`value.rs` nomme `crate::env::Env` : il ne reste que `Chunk` comme dépendance
+vers `runtime`. Les champs de `Scope` sont `pub(crate)` parce que le collecteur
+les lit dans `runtime/gc/nodes.rs`. La création d'un scope passe toujours par
+`runtime::gc` ; cette dépendance partira avec la crate de valeurs.
+
+Mesures : `swiftforge-js` 26 350 lignes (`src/` 19 742 + `tests/` 6 608).
+Suite `swiftforge-js` verte (13 + 20 + 5 + 23 + 11 + 6 + 6 + 10 + 9 + 3 tests).
+
+Reste : la crate de valeurs et les deux familles.
+
+## `Chunk` et le contrat sortent de `runtime` (2026-12-11)
+
+Fin de l'étape 3 de l'ADR 0076 : `value.rs` ne nomme plus aucun type de
+`runtime`.
+
+- `src/chunk.rs` (115 lignes) porte `Instr` et `Chunk`. `runtime::bytecode` les
+  réexporte, donc `crate::runtime::bytecode::Chunk`, `compile` et le VM ne
+  changent pas.
+- `src/host.rs` (212 lignes) porte le trait `NativeHost` et son implémentation
+  pour `Interpreter`, à côté de `NativeFn`. `runtime/native.rs` devient un
+  réexport de 6 lignes, donc l'ancien chemin résout encore. Les champs
+  `global` et `current_module` de `Interpreter` passent `pub(crate)` pour que
+  l'implémentation générée les lise depuis le nouveau module.
+- `value.rs` appelle encore `runtime::gc` et `runtime::bigint` pour des
+  fonctions, mais ne nomme plus de type de `runtime`. `crate::host::NativeHost`
+  et la racine restent publics.
+
+Mesures : `swiftforge-js` 26 372 lignes (`src/` 19 764 + `tests/` 6 608).
+`runtime.rs` perd 118 lignes, `runtime/bytecode/mod.rs` 126. `src/chunk.rs`
+n'est pas passé à `rustfmt` : c'est un déplacement octet pour octet, et
+`rustfmt` éclaterait les variantes de `Instr`.
+
+Suite `swiftforge-js` verte (13 exécutables). `--tests` des quatre crates
+dépendantes compile. `swiftforge-js-gc`, `-text` et `-intl` verts.
+
+Reste : la crate de valeurs (avec le contrat) et les deux familles.
+
+## Crate de valeurs : tentative arrêtée (2026-12-11)
+
+Le contrat ne nomme plus `Context` : il demande `module_source` et
+`page_identity`, et les trois appelants (`builtins/collections.rs`,
+`builtins/install.rs`) passent par lui. Le trait peut donc vivre hors de
+l'interpréteur.
+
+J'ai créé `swiftforge-js-value` et déplacé `Value`, `Env`, `Chunk`, le contrat,
+le demi-collecteur typé et les règles BigInt. `cargo check` a rendu **264
+erreurs** : les méthodes inhérentes de `Value` (`as_object` dans
+`runtime/objects.rs`, les conversions de `runtime/strings.rs`, les aides de
+`member/*`, `proto.rs`) vivent dans `runtime`, et un `impl Value` hors de la
+crate qui définit `Value` est illégal. J'ai tout annulé (`/tmp/bipbro-js-src`
+restauré) : l'arbre est propre et `cargo test -p swiftforge-js` passe.
+
+Ordre qui reste, avant `builtins` et `generator` :
+
+1. Rassembler les `impl Value` / `impl Function` / `impl Object` épars dans le
+   modèle de valeurs, sans changer le comportement.
+2. Créer la crate de valeurs avec le trait, puis déplacer `builtins`.
+3. Déplacer `generator` ; son pilotage reste derrière le contrat.
+
 Docs : ADR 0076.
 
 ## Un `<video>` charge sa source au document (2026-12-11)
@@ -1287,3 +1356,30 @@ Reste : une image pour `captureStream` dans le renderer confiné demande un
 service média ou des images RGBA fournies par la coquille.
 
 Docs : `parity.md` 3.6, `compat.md`.
+
+## L'image que la page lit vient de la coquille (2026-12-12)
+
+Dans le renderer confiné, `captureStream` refusait la lecture : ce processus ne
+décode aucune image (ADR 0066), donc `frame_at` n'avait rien à rendre. La suite
+du point précédent est faite : la coquille prête l'image qu'elle peint.
+
+- L'élément note que la page veut son image : `captureStream()`,
+  `drawImage(video)` et le chemin du canvas appellent
+  `swiftforge_media::request_picture`. Le snapshot média porte `needsPicture`.
+- La coquille lit ce drapeau sur l'élément, ajoute un `AVPlayerItemVideoOutput`
+  au lecteur, copie l'image du playhead, la convertit de BGRA en RGBA et
+  l'envoie par `sf_page_media_picture`. Le renderer la range avec
+  `swiftforge_media::set_picture` (clé `(document, node)`), et `frame_at` s'en
+  sert quand le décodeur du moteur n'a rien. Un `AVPlayer` en pause prête
+  toujours l'image qu'il montre ; un lecteur sans image ne prête rien.
+- Une taille qui ne correspond pas aux octets est refusée aux trois étages
+  (crate média, requête IPC, ABI). Une lecture avant la première image rend
+  toujours `InvalidStateError` : rien n'est inventé.
+- Test : `swiftforge-renderer/tests/media_picture.rs::a_page_reads_the_picture_its_host_lends_the_element`
+  (renderer confiné normal : refus, puis image rouge 64x64 lue par le track de
+  `captureStream`).
+- Docs : ADR 0077, `parity.md` 3.6, `compat.md` (`captureStream`), la ligne
+  `swiftforge-media` de `crate-map.md`.
+- Limites : une URL `data:` reste sans image (le lecteur de la coquille ne
+  l'ouvre pas) ; la copie n'est pas encore limitée en fréquence ni passée par la
+  mémoire partagée ; l'image lue est celle du playhead du lecteur.

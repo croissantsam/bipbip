@@ -57,7 +57,8 @@ final class PictureInPictureTests: XCTestCase {
             naturalWidth: 640,
             naturalHeight: 360,
             ready: true,
-            pictureInPicture: pictureInPicture
+            pictureInPicture: pictureInPicture,
+            needsPicture: false
         )
     }
 

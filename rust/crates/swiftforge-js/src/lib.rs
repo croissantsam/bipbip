@@ -13,7 +13,10 @@
 
 #[cfg(feature = "count-alloc")]
 mod alloc_count;
+pub mod chunk;
 pub mod dbgflag;
+pub mod env;
+pub mod host;
 pub mod runtime;
 pub mod url;
 pub mod value;
@@ -29,7 +32,7 @@ pub use error::{Error, Result};
 pub use parser::parse;
 /// The bytecode tier's compiler (`bytecode::compile`) and chunk type.
 pub use runtime::bytecode;
-pub use runtime::native::NativeHost;
+pub use host::NativeHost;
 pub use runtime::{Context, Interpreter, ListenerSpec, Profile, clear_mutation_observers, notify_mutation, take_pending_mutation_callbacks, take_observer_records};
 /// The container accounting and the cycle collector behind it (see
 /// `docs/decisions/0042-garbage-collection.md`).

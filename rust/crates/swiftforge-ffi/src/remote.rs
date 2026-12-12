@@ -453,6 +453,24 @@ impl RemotePage {
         }
     }
 
+    /// Hand one media element in the renderer's document the picture the host
+    /// paints, so the page's own capture and canvas reads see it (ADR 0077).
+    pub fn media_picture(
+        &mut self,
+        node: u32,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<(), String> {
+        self.ask(QueryKind::MediaPicture {
+            node,
+            width,
+            height,
+            rgba,
+        })
+        .map(|_| ())
+    }
+
     /// Drive one media element in the renderer's document; whether it took it.
     pub fn media_command(
         &mut self,
