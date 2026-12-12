@@ -7,9 +7,8 @@ use std::rc::Rc;
 
 use swiftforge_html::parse;
 use swiftforge_js::Interpreter;
-use swiftforge_webapi::permissions::{
-    self, HostPosition, PermissionDecision, PermissionHost, PermissionRequest,
-};
+use swiftforge_device as permissions;
+use swiftforge_device::{HostPosition, PermissionDecision, PermissionHost, PermissionRequest};
 use swiftforge_webapi::{EventLoop, WebContext};
 
 fn setup() -> (WebContext, Interpreter<'static>) {

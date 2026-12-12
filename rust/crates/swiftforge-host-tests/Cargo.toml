@@ -25,6 +25,7 @@ swiftforge-origin = { path = "../swiftforge-origin" }
 # host keeps no re-export of either (ADR 0071).
 swiftforge-editing = { path = "../swiftforge-editing" }
 swiftforge-capture = { path = "../swiftforge-capture" }
+swiftforge-device = { path = "../swiftforge-device" }
 # The WebCodecs test reads the fixture's `avcC` record and its first sample
 # through the same demuxer a page's container would use.
 swiftforge-media-codec = { path = "../swiftforge-media-codec" }

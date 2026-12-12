@@ -5,22 +5,17 @@
 
 mod audio_host;
 mod capture;
-mod clipboard;
 mod context;
+mod device_host;
 mod dom;
 mod event;
 mod eventloop;
 mod fetch_async;
-mod fullscreen;
-mod geolocation;
 mod indexed_db_host;
 mod media_host;
 mod media_source;
 mod messaging;
-mod notifications;
-mod picture_in_picture;
 mod observers;
-pub mod permissions;
 mod selection_host;
 pub mod service_worker;
 pub mod worker_host;

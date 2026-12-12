@@ -78,9 +78,10 @@ impl WebContext {
             .borrow_mut()
             .set("userAgentData", Value::object());
         // Geolocation, `navigator.clipboard`, `navigator.permissions` and
-        // `Notification` attach to this same navigator. Each one asks the host
-        // through `permissions.rs`; none of them reaches a device itself.
-        crate::permissions::install(interp, &self.state, &navigator);
+        // `Notification` attach to this same navigator. They are the device
+        // crate's (ADR 0071); each one asks the host through that crate's
+        // `Host` trait, and none of them reaches a device itself.
+        swiftforge_device::install(interp, &self.state, &navigator);
         // Storage and background work: the global `caches` (also a `window`
         // property) and `navigator.serviceWorker` / `navigator.storage`, all
         // bound to the origin crate's back ends.

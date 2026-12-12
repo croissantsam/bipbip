@@ -1,14 +1,15 @@
 # 0071 — Text editing leaves the host crate, and the host crate names what it keeps
 
-Status: accepted (2026-12-11). Implemented: the map row, this queue, and move 1
-(2026-12-11) — `swiftforge-editing` exists at 1 036 lines and the host crate
-measured 29 996 lines after the move (`src/` 17 860 + `tests/` 12 136); the
-figure keeps moving while other work lands in that crate. The host keeps no
-re-export of the old name: every caller names the new crate. Moves 2 to 7 are
-not started; move 2 is blocked on two seams, named below. ADR 0075 already took
-the host's binding tests out of the crate, which puts it inside the cap before
-move 2: it is 17 881 lines of `src` and no `tests/`. Each move is its own change
-with its own tests.
+Status: accepted (2026-12-11). Implemented: the map row, this queue, move 1
+(2026-12-11) — `swiftforge-editing` exists at 1 036 lines, and the host crate
+measured 29 996 lines after it (`src/` 17 860 + `tests/` 12 136) — and move 5
+(2026-12-12) — `swiftforge-device` exists at 1 055 lines, and the host measured
+16 996 lines of `src` after it, with no `tests/`. The figures keep moving while
+other work lands in that crate. The host keeps no re-export of an old name:
+every caller names the new crate. Moves 2, 3, 4, 6 and 7 are not started; move 2
+is blocked on two seams, named below. ADR 0075 already took the host's binding
+tests out of the crate, which puts it inside the cap before move 2. Each move is
+its own change with its own tests.
 
 ## Context
 
@@ -98,8 +99,41 @@ in the host crate, because they install a family through `WebContext` and check
 what the page sees; they are binding tests, and they are counted in the running
 total above.
 
-**Move 1, as the recipe.** `src/editing/` moves verbatim to a new crate
-`swiftforge-editing`, with this public surface:
+**Move 5, as the recipe, when the family does read the host.** The six files
+(`permissions.rs`, `notifications.rs`, `geolocation.rs`, `clipboard.rs`,
+`fullscreen.rs`, `picture_in_picture.rs`) move to a new crate
+`swiftforge-device`, which declares one `Host` trait for the facts they cannot
+know themselves:
+
+```rust
+pub trait Host {
+    fn origin_key(&self) -> String;
+    fn permissions(&self) -> &RefCell<Permissions>;
+    fn fullscreen(&self) -> &RefCell<Option<(usize, NodeId)>>;
+    fn schedule_task(&self, callback: Value);
+    fn elapsed_ms(&self) -> f64;
+    fn wrap_node(&self, doc_key: usize, node: NodeId) -> Value;
+    fn fire_at_document(&self, interp: &mut dyn NativeHost, doc_key: usize, kind: &str);
+    fn picture_in_picture_element(&self) -> Option<NodeId>;
+    fn leave_picture_in_picture(&self, doc_key: usize, node: NodeId);
+}
+
+pub fn install<H: Host + 'static>(interp: &mut dyn NativeHost, page: &Rc<H>, navigator: &Value);
+```
+
+`WebState` implements it in `swiftforge-webapi/src/device_host.rs` (98 lines),
+which is also where the two `WebContext` accessors of the fullscreen element
+live, because they read the host's own field. The crate depends on
+`swiftforge-dom` and `swiftforge-js` alone: the media element that holds
+picture-in-picture is reached through the trait, so the family never names
+`swiftforge-media`. The permission state (`Permissions`) moves with the family
+and the host keeps the field, handing it over through `Host::permissions`, so an
+origin's answers outlive one prompt and die with the document. The free
+functions are generic over `H: Host`, not `&dyn Host`, so a caller that already
+holds `Rc<WebState>` passes it as it is.
+
+**Move 1, as the recipe, when the family reads nothing.** `src/editing/` moves
+verbatim to a new crate `swiftforge-editing`, with this public surface:
 
 ```rust
 type Dispatch<'a> = &'a mut dyn FnMut(&str, &[(&str, &str)]);
@@ -142,6 +176,13 @@ dependency on the crate rather than borrowing it through the host.
 
 ## Consequences
 
+- Move 5 kept every test name too: `tests/notifications.rs` (2),
+  `tests/clipboard.rs` (2) and `tests/geolocation.rs` (4) drive `WebContext`
+  still, and only their import line names the new crate; the page's
+  `tests/permissions.rs` (4) and `tests/fullscreen.rs` (2) did not change at
+  all. The host crate went from 17 881 to 16 996 lines of `src`, and the 1 016
+  lines that left came back as 1 055: the `Host` trait, its comments and the
+  `Settle` alias made public, which is the shape a moved family needs.
 - Move 1 kept every test name: `tests/contenteditable.rs` (9),
   `tests/input_events.rs` (2) and `tests/text_control_selection.rs` (2) drive
   `swiftforge_editing` now, and none of their bodies changed. The three `pub(super)` helpers of the family became

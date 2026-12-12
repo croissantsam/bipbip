@@ -16,6 +16,11 @@ swiftforge-dom = { path = "../swiftforge-dom" }
 # cache is the family's own state and it reads only the document, so the family
 # lives in its own crate and never depends on this one (ADR 0071).
 swiftforge-editing = { path = "../swiftforge-editing" }
+# The device APIs: permissions, notifications, geolocation, the clipboard,
+# fullscreen and picture-in-picture. They take the origin, the permission state,
+# the timer queue, the clock and the DOM plumbing from the host through their
+# own `Host` trait (ADR 0071).
+swiftforge-device = { path = "../swiftforge-device" }
 swiftforge-js = { path = "../swiftforge-js" }
 # The `WebAssembly` global. The engine does not install a Web API itself; the
 # host that owns a page does (ADR 0047).

@@ -21,9 +21,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use swiftforge_js::{Error, Function, Interpreter, Value};
+use swiftforge_js::{Error, Function, NativeHost, Value};
 
-use crate::context::WebState;
+use crate::Host;
 
 /// A result the JS bridge returns.
 pub type Result<T> = std::result::Result<T, Error>;
@@ -142,8 +142,8 @@ pub struct PermissionRequest {
 pub trait PermissionHost {
     /// Answer `request` now, or return `None` to answer later.
     ///
-    /// A shell that shows a prompt returns `None` and calls
-    /// [`resolve`] when the user answers. A test handler answers at once.
+    /// A shell that shows a prompt returns `None` and calls [`resolve`] when
+    /// the user answers. A test handler answers at once.
     fn ask(&self, request: &PermissionRequest) -> Option<PermissionDecision>;
 
     /// A permitted notification reaches the shell exactly once, here.
@@ -154,7 +154,7 @@ pub trait PermissionHost {
 }
 
 /// What a request does with its answer, once the answer is known.
-pub(crate) type Settle = Box<dyn FnOnce(&mut dyn swiftforge_js::NativeHost, &PermissionDecision) -> Result<()>>;
+pub type Settle = Box<dyn FnOnce(&mut dyn NativeHost, &PermissionDecision) -> Result<()>>;
 
 struct Pending {
     id: u64,
@@ -228,36 +228,25 @@ impl Permissions {
     }
 }
 
-/// The origin a request is made for. A document with no origin yet (nothing
-/// loaded) asks as `null`, which is what an opaque origin reports.
-pub fn current_origin(state: &WebState) -> String {
-    state
-        .document_origin
-        .borrow()
-        .as_ref()
-        .map(|o| o.key())
-        .unwrap_or_else(|| "null".to_string())
-}
-
 /// Attach the host that answers this document's prompts.
-pub fn set_host(state: &Rc<WebState>, host: Rc<dyn PermissionHost>) {
-    state.permissions.borrow_mut().set_host(host);
+pub fn set_host<H: Host>(page: &Rc<H>, host: Rc<dyn PermissionHost>) {
+    page.permissions().borrow_mut().set_host(host);
 }
 
 /// Detach the host: new requests stay pending, as with none attached.
-pub fn clear_host(state: &Rc<WebState>) {
-    state.permissions.borrow_mut().clear_host();
+pub fn clear_host<H: Host>(page: &Rc<H>) {
+    page.permissions().borrow_mut().clear_host();
 }
 
 /// The prompts this document raised, in order.
-pub fn asked(state: &Rc<WebState>) -> Vec<PermissionRequest> {
-    state.permissions.borrow().asked().to_vec()
+pub fn asked<H: Host>(page: &Rc<H>) -> Vec<PermissionRequest> {
+    page.permissions().borrow().asked().to_vec()
 }
 
 /// The state of one permission for this document's origin.
-pub fn state_of(state: &Rc<WebState>, kind: PermissionKind) -> &'static str {
-    let origin = current_origin(state);
-    state.permissions.borrow().state_of(&origin, kind)
+pub fn state_of<H: Host>(page: &Rc<H>, kind: PermissionKind) -> &'static str {
+    let origin = page.origin_key();
+    page.permissions().borrow().state_of(&origin, kind)
 }
 
 /// Ask for `kind`, delivering the answer through `settle`.
@@ -265,23 +254,23 @@ pub fn state_of(state: &Rc<WebState>, kind: PermissionKind) -> &'static str {
 /// Returns the id of the request while it waits for the host; `None` when the
 /// answer was already known (the page gets it at its next task) or when the
 /// host answered inside this call.
-pub fn ask(
-    state: &Rc<WebState>,
+pub(crate) fn ask<H: Host>(
+    page: &Rc<H>,
     kind: PermissionKind,
     detail: &str,
     settle: Settle,
 ) -> Option<u64> {
-    let origin = current_origin(state);
-    let remembered = state.permissions.borrow().remembered(&origin, kind);
+    let origin = page.origin_key();
+    let remembered = page.permissions().borrow().remembered(&origin, kind);
     if let Some(decision) = remembered {
         // Nothing to ask: an answer this origin already gave is delivered the
         // same way a fresh one is.
-        defer(state, move |it| settle(it, &decision));
+        defer(page, move |it| settle(it, &decision));
         return None;
     }
 
-    let (request, host) = {
-        let mut p = state.permissions.borrow_mut();
+    let (request, permission_host) = {
+        let mut p = page.permissions().borrow_mut();
         let id = p.next_id;
         p.next_id += 1;
         let request = PermissionRequest {
@@ -300,12 +289,12 @@ pub fn ask(
         (request, p.host())
     };
 
-    if let Some(host) = host {
+    if let Some(permission_host) = permission_host {
         // A host that answers at once (a test, or a remembered decision the
         // shell keeps) settles the request through the same path a later answer
         // takes, so the page sees one delivery either way.
-        if let Some(decision) = host.ask(&request) {
-            resolve(state, request.id, decision);
+        if let Some(decision) = permission_host.ask(&request) {
+            resolve(page, request.id, decision);
             return None;
         }
     }
@@ -316,21 +305,21 @@ pub fn ask(
 ///
 /// `false` when the id is not waiting here: an id answered twice, or one that
 /// belongs to another document, settles nothing.
-pub fn resolve(state: &Rc<WebState>, id: u64, decision: PermissionDecision) -> bool {
+pub fn resolve<H: Host>(page: &Rc<H>, id: u64, decision: PermissionDecision) -> bool {
     let pending = {
-        let mut p = state.permissions.borrow_mut();
+        let mut p = page.permissions().borrow_mut();
         match p.pending.iter().position(|r| r.id == id) {
             Some(i) => p.pending.remove(i),
             None => return false,
         }
     };
     {
-        let mut p = state.permissions.borrow_mut();
+        let mut p = page.permissions().borrow_mut();
         p.decided
             .push((pending.origin.clone(), pending.kind, decision.clone()));
     }
     let settle = pending.settle;
-    defer(state, move |it| settle(it, &decision));
+    defer(page, move |it| settle(it, &decision));
     true
 }
 
@@ -340,14 +329,14 @@ pub fn resolve(state: &Rc<WebState>, id: u64, decision: PermissionDecision) -> b
 /// for a granted position. A granted position with no parsable string leaves
 /// the request granted and the page hears POSITION_UNAVAILABLE — an absent fix
 /// is not a refusal, and must not be remembered as one.
-pub fn resolve_host_answer(
-    state: &Rc<WebState>,
+pub fn resolve_host_answer<H: Host>(
+    page: &Rc<H>,
     id: u64,
     granted: bool,
     payload: Option<&str>,
 ) -> bool {
-    let kind = state
-        .permissions
+    let kind = page
+        .permissions()
         .borrow()
         .pending
         .iter()
@@ -370,7 +359,7 @@ pub fn resolve_host_answer(
             _ => PermissionDecision::allow(),
         }
     };
-    resolve(state, id, decision)
+    resolve(page, id, decision)
 }
 
 /// `latitude,longitude[,accuracy]`, the position a host sends across the ABI.
@@ -398,41 +387,32 @@ fn parse_position(text: &str) -> Option<HostPosition> {
 /// it after the script that asked returns, which is where a browser delivers a
 /// prompt's answer and where a promise reaction belongs. It needs the
 /// interpreter, which only the loop has, so the closure is kept until then.
-pub fn defer(state: &Rc<WebState>, task: impl FnOnce(&mut dyn swiftforge_js::NativeHost) -> Result<()> + 'static) {
-    let slot: Rc<RefCell<Option<Box<dyn FnOnce(&mut dyn swiftforge_js::NativeHost) -> Result<()>>>>> =
+pub(crate) fn defer<H: Host>(
+    page: &Rc<H>,
+    task: impl FnOnce(&mut dyn NativeHost) -> Result<()> + 'static,
+) {
+    let slot: Rc<RefCell<Option<Box<dyn FnOnce(&mut dyn NativeHost) -> Result<()>>>>> =
         Rc::new(RefCell::new(Some(Box::new(task))));
     let callback = Value::Function(Rc::new(Function::Native(Box::new(
-        move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, _args: Vec<Value>| {
+        move |it: &mut dyn NativeHost, _this: Value, _args: Vec<Value>| {
             if let Some(task) = slot.borrow_mut().take() {
                 task(it)?;
             }
             Ok(Value::Undefined)
         },
     ))));
-    state.timers.borrow_mut().schedule(0.0, None, callback);
-}
-
-/// Install `navigator.permissions`, `navigator.geolocation`,
-/// `navigator.clipboard` and `Notification`.
-///
-/// Called once from `install_globals`, after `navigator` exists and before it is
-/// defined on the global: the objects attach to that same `navigator` value.
-pub fn install(interp: &mut dyn swiftforge_js::NativeHost, state: &Rc<WebState>, navigator: &Value) {
-    crate::geolocation::install(navigator, state);
-    crate::clipboard::install(navigator, state);
-    install_permissions_api(navigator, state);
-    crate::notifications::install(interp, state);
+    page.schedule_task(callback);
 }
 
 /// `navigator.permissions.query({name})`: the state a page can read without
 /// asking, so feature detection does not raise a prompt.
-fn install_permissions_api(navigator: &Value, state: &Rc<WebState>) {
+pub(crate) fn install_permissions_api<H: Host + 'static>(navigator: &Value, page: &Rc<H>) {
     let permissions = Value::object();
-    let st = state.clone();
+    let st = page.clone();
     permissions.as_object().borrow_mut().set(
         "query",
         Value::Function(Rc::new(Function::Native(Box::new(
-            move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, args: Vec<Value>| {
+            move |it: &mut dyn NativeHost, _this: Value, args: Vec<Value>| {
                 let name = args
                     .first()
                     .and_then(|descriptor| match descriptor {

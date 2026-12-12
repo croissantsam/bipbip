@@ -338,9 +338,10 @@ pub struct WebState {
     /// (see `selection.rs`).
     pub(crate) selection: RefCell<std::collections::HashMap<usize, Value>>,
     /// The document's permission prompts: the host that answers them, the
-    /// answers its origin remembered, and the requests still waiting. See
-    /// `permissions.rs`.
-    pub permissions: RefCell<crate::permissions::Permissions>,
+    /// answers its origin remembered, and the requests still waiting. The state
+    /// is the device crate's (`swiftforge_device::Permissions`), reached through
+    /// the `Host` trait this state implements in `device_host.rs`.
+    pub permissions: RefCell<swiftforge_device::Permissions>,
     /// Canvas backing stores by (docKey, node), and the host's image decoder.
     /// It lives here, not in a `DOMHandle`, because a page has more than one
     /// context over the same state (`InteractivePage` keeps one for the host
@@ -351,7 +352,8 @@ pub struct WebState {
     /// (`websocket.rs`).
     pub(crate) sockets: RefCell<Vec<crate::websocket::Binding>>,
     /// The element in fullscreen, with the document that owns it. One at a
-    /// time, as the Fullscreen API says (`fullscreen.rs`).
+    /// time, as the Fullscreen API says; `swiftforge-device` reads it through
+    /// `Host::fullscreen`.
     pub(crate) fullscreen: RefCell<Option<(usize, NodeId)>>,
     /// The document's live workers, each with its own realm (`worker.rs`).
     pub(crate) workers: RefCell<Vec<crate::worker::WorkerBinding>>,
@@ -565,7 +567,7 @@ mod events;
 mod frames;
 pub(crate) mod install;
 mod storage;
-mod media_state;
+pub(crate) mod media_state;
 mod video_frames;
 
 pub(crate) use events::*;

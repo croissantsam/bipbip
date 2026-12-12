@@ -1,7 +1,7 @@
 //! Fullscreen, seen from the page: the element the engine says is in fullscreen,
 //! leaving it (`Escape` or a script), and whether it is on.
 //!
-//! The state and the event live in `swiftforge-webapi` (`fullscreen.rs`); this
+//! The state and the event live in `swiftforge-device` (`fullscreen.rs`); this
 //! module is what the host loop and the shell read. Escape leaves fullscreen
 //! before a key reaches a focused control, as a browser handles it, so the key
 //! does not also reach the page.

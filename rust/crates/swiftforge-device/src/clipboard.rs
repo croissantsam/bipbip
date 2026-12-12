@@ -12,24 +12,24 @@
 
 use std::rc::Rc;
 
-use swiftforge_js::{Function, Interpreter, Value};
+use swiftforge_js::{Function, NativeHost, Value};
 
-use crate::context::WebState;
 use crate::permissions::{ask, PermissionDecision, PermissionKind, Settle};
+use crate::Host;
 
 /// Install `navigator.clipboard`.
-pub(crate) fn install(navigator: &Value, state: &Rc<WebState>) {
+pub fn install<H: Host + 'static>(navigator: &Value, page: &Rc<H>) {
     let clipboard = Value::object();
 
-    let st = state.clone();
+    let st = page.clone();
     clipboard.as_object().borrow_mut().set(
         "readText",
         Value::Function(Rc::new(Function::Native(Box::new(
-            move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, _args: Vec<Value>| {
+            move |it: &mut dyn NativeHost, _this: Value, _args: Vec<Value>| {
                 let promise = it.new_promise();
                 let settle_promise = promise.clone();
                 let settle: Settle =
-                    Box::new(move |it: &mut dyn swiftforge_js::NativeHost, decision: &PermissionDecision| {
+                    Box::new(move |it: &mut dyn NativeHost, decision: &PermissionDecision| {
                         if decision.granted {
                             // Granted, but a host with nothing to read is an
                             // empty clipboard, not a refusal.
@@ -50,17 +50,17 @@ pub(crate) fn install(navigator: &Value, state: &Rc<WebState>) {
         )))),
     );
 
-    let st = state.clone();
+    let st = page.clone();
     clipboard.as_object().borrow_mut().set(
         "writeText",
         Value::Function(Rc::new(Function::Native(Box::new(
-            move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, args: Vec<Value>| {
+            move |it: &mut dyn NativeHost, _this: Value, args: Vec<Value>| {
                 let text = args.first().map(|v| v.to_string()).unwrap_or_default();
                 let promise = it.new_promise();
                 let settle_promise = promise.clone();
                 let written = text.clone();
                 let settle: Settle =
-                    Box::new(move |it: &mut dyn swiftforge_js::NativeHost, decision: &PermissionDecision| {
+                    Box::new(move |it: &mut dyn NativeHost, decision: &PermissionDecision| {
                         if decision.granted {
                             return it.resolve_promise(settle_promise, Value::Undefined);
                         }

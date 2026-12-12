@@ -31,9 +31,9 @@ pub(super) fn get_prop(ctx: &WebContext, object: &Value, key: &str) -> Option<Va
         return Some(event_target_method(ctx, doc_key, node, key));
     }
     // Fullscreen: `el.requestFullscreen()` on an element, and the three
-    // document members below (`fullscreen.rs`).
+    // document members below (`swiftforge-device`).
     if key == "requestFullscreen" {
-        return Some(crate::fullscreen::request_method(ctx, doc_key, node));
+        return Some(swiftforge_device::fullscreen::request(&ctx.state, doc_key, node));
     }
     if key == "shadowRoot" {
         return ctx
@@ -340,12 +340,16 @@ fn document_node_prop(ctx: &WebContext, doc_key: usize, key: &str) -> Option<Val
             })
         }
         "readyState" => Some(Value::string("complete")),
-        "fullscreenElement" => Some(crate::fullscreen::element(ctx, doc_key)),
+        "fullscreenElement" => Some(swiftforge_device::fullscreen::element(&ctx.state, doc_key)),
         "fullscreenEnabled" => Some(Value::Bool(true)),
-        "exitFullscreen" => Some(crate::fullscreen::exit_method(ctx, doc_key)),
+        "exitFullscreen" => Some(swiftforge_device::fullscreen::exit(&ctx.state, doc_key)),
         "pictureInPictureEnabled" => Some(Value::Bool(true)),
-        "pictureInPictureElement" => Some(crate::picture_in_picture::element(ctx, doc_key)),
-        "exitPictureInPicture" => Some(crate::picture_in_picture::exit_method(ctx, doc_key)),
+        "pictureInPictureElement" => Some(swiftforge_device::picture_in_picture::element(
+            &ctx.state, doc_key,
+        )),
+        "exitPictureInPicture" => Some(swiftforge_device::picture_in_picture::exit(
+            &ctx.state, doc_key,
+        )),
         _ => None,
     }
 }

@@ -139,7 +139,7 @@ impl WebContext {
             cross_origin_isolated: std::cell::Cell::new(false),
             shared_array_buffer: RefCell::new(None),
             selection: RefCell::new(std::collections::HashMap::new()),
-            permissions: RefCell::new(crate::permissions::Permissions::default()),
+            permissions: RefCell::new(swiftforge_device::Permissions::default()),
             sockets: RefCell::new(Vec::new()),
             fullscreen: RefCell::new(None),
             workers: RefCell::new(Vec::new()),

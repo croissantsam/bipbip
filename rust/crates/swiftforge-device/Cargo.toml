@@ -1,0 +1,20 @@
+[package]
+name = "swiftforge-device"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_device"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The objects a page names and the node a fullscreen request holds. The origin,
+# the permission state, the timer queue, the clock, the node wrapper and the
+# event dispatch come from the host through `Host`, so this crate names no host
+# type (ADR 0071).
+swiftforge-dom = { path = "../swiftforge-dom" }
+swiftforge-js = { path = "../swiftforge-js" }

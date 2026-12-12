@@ -13,33 +13,33 @@
 
 use std::rc::Rc;
 
-use swiftforge_js::{Function, Interpreter, Value};
+use swiftforge_js::{Function, NativeHost, Value};
 
-use crate::context::WebState;
 use crate::permissions::{
-    ask, Result, Settle, PermissionDecision, PermissionKind,
+    ask, HostPosition, PermissionDecision, PermissionKind, Result, Settle,
 };
+use crate::Host;
 
 /// Install `navigator.geolocation`.
-pub(crate) fn install(navigator: &Value, state: &Rc<WebState>) {
+pub fn install<H: Host + 'static>(navigator: &Value, page: &Rc<H>) {
     let geolocation = Value::object();
 
-    let st = state.clone();
+    let st = page.clone();
     geolocation.as_object().borrow_mut().set(
         "getCurrentPosition",
         Value::Function(Rc::new(Function::Native(Box::new(
-            move |_it: &mut dyn swiftforge_js::NativeHost, _this: Value, args: Vec<Value>| {
+            move |_it: &mut dyn NativeHost, _this: Value, args: Vec<Value>| {
                 request(&st, &args);
                 Ok(Value::Undefined)
             },
         )))),
     );
 
-    let st = state.clone();
+    let st = page.clone();
     geolocation.as_object().borrow_mut().set(
         "watchPosition",
         Value::Function(Rc::new(Function::Native(Box::new(
-            move |_it: &mut dyn swiftforge_js::NativeHost, _this: Value, args: Vec<Value>| {
+            move |_it: &mut dyn NativeHost, _this: Value, args: Vec<Value>| {
                 // One fix, then quiet: see this module's header.
                 request(&st, &args);
                 Ok(Value::Number(1.0))
@@ -50,7 +50,7 @@ pub(crate) fn install(navigator: &Value, state: &Rc<WebState>) {
     geolocation.as_object().borrow_mut().set(
         "clearWatch",
         Value::Function(Rc::new(Function::Native(Box::new(
-            |_it: &mut dyn swiftforge_js::NativeHost, _this: Value, _args: Vec<Value>| Ok(Value::Undefined),
+            |_it: &mut dyn NativeHost, _this: Value, _args: Vec<Value>| Ok(Value::Undefined),
         )))),
     );
 
@@ -61,39 +61,41 @@ pub(crate) fn install(navigator: &Value, state: &Rc<WebState>) {
 }
 
 /// Turn a `getCurrentPosition`/`watchPosition` call into a permission request.
-fn request(state: &Rc<WebState>, args: &[Value]) {
+fn request<H: Host>(page: &Rc<H>, args: &[Value]) {
     let on_success = args.first().cloned().unwrap_or(Value::Null);
     let on_error = args.get(1).cloned().unwrap_or(Value::Null);
-    let started = state.perf_start.elapsed().as_millis() as f64;
-    let settle: Settle = Box::new(move |it: &mut dyn swiftforge_js::NativeHost, decision: &PermissionDecision| {
-        match (decision.granted, decision.position) {
-            (true, Some(fix)) => call(it, on_success, vec![position_object(fix, started)]),
-            // Allowed, but no fix to report: the page must hear "unavailable",
-            // not "denied" — the user said yes and the device had nothing.
-            (true, None) => call(
-                it,
-                on_error,
-                vec![error_object(
-                    2,
-                    "position unavailable: the browser has no fix to report",
-                )],
-            ),
-            (false, _) => {
-                let message = if decision.message.is_empty() {
-                    "the user denied the position request".to_string()
-                } else {
-                    decision.message.clone()
-                };
-                call(it, on_error, vec![error_object(1, &message)])
+    let started = page.elapsed_ms();
+    let settle: Settle =
+        Box::new(move |it: &mut dyn NativeHost, decision: &PermissionDecision| {
+            match (decision.granted, decision.position) {
+                (true, Some(fix)) => call(it, on_success, vec![position_object(fix, started)]),
+                // Allowed, but no fix to report: the page must hear
+                // "unavailable", not "denied" — the user said yes and the
+                // device had nothing.
+                (true, None) => call(
+                    it,
+                    on_error,
+                    vec![error_object(
+                        2,
+                        "position unavailable: the browser has no fix to report",
+                    )],
+                ),
+                (false, _) => {
+                    let message = if decision.message.is_empty() {
+                        "the user denied the position request".to_string()
+                    } else {
+                        decision.message.clone()
+                    };
+                    call(it, on_error, vec![error_object(1, &message)])
+                }
             }
-        }
-    });
-    ask(state, PermissionKind::Geolocation, "", settle);
+        });
+    ask(page, PermissionKind::Geolocation, "", settle);
 }
 
 /// Invoke a page callback when it is a function; a watched page that passed
 /// only one callback is not an error.
-fn call(it: &mut dyn swiftforge_js::NativeHost, callback: Value, args: Vec<Value>) -> Result<()> {
+fn call(it: &mut dyn NativeHost, callback: Value, args: Vec<Value>) -> Result<()> {
     if matches!(callback, Value::Function(_)) {
         it.invoke(Value::Undefined, callback, args)?;
     }
@@ -101,7 +103,7 @@ fn call(it: &mut dyn swiftforge_js::NativeHost, callback: Value, args: Vec<Value
 }
 
 /// A `GeolocationPosition`: `coords` plus the time the fix was taken.
-fn position_object(fix: crate::permissions::HostPosition, timestamp: f64) -> Value {
+fn position_object(fix: HostPosition, timestamp: f64) -> Value {
     let coords = Value::object();
     {
         let mut c = coords.as_object().borrow_mut();

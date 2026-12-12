@@ -2072,6 +2072,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftforge-device"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-dom",
+ "swiftforge-js",
+]
+
+[[package]]
 name = "swiftforge-display"
 version = "0.1.0"
 dependencies = [
@@ -2121,6 +2129,7 @@ name = "swiftforge-host-tests"
 version = "0.1.0"
 dependencies = [
  "swiftforge-capture",
+ "swiftforge-device",
  "swiftforge-dom",
  "swiftforge-editing",
  "swiftforge-html",
@@ -2275,6 +2284,7 @@ version = "0.1.0"
 dependencies = [
  "swiftforge-a11y",
  "swiftforge-css",
+ "swiftforge-device",
  "swiftforge-display",
  "swiftforge-dom",
  "swiftforge-editing",
@@ -2379,6 +2389,7 @@ dependencies = [
  "swiftforge-canvas",
  "swiftforge-capture",
  "swiftforge-css",
+ "swiftforge-device",
  "swiftforge-dom",
  "swiftforge-editing",
  "swiftforge-html",

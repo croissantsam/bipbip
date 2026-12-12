@@ -23,6 +23,9 @@ swiftforge-webapi = { path = "../swiftforge-webapi" }
 # The caret and the Tab order read the edit model, which is its own crate: a
 # text control's selection and a `contenteditable` caret (ADR 0071).
 swiftforge-editing = { path = "../swiftforge-editing" }
+# The device APIs the page exposes to a shell: the permission prompts a host
+# answers, and the fullscreen element it sizes the page to (ADR 0071).
+swiftforge-device = { path = "../swiftforge-device" }
 swiftforge-net = { path = "../swiftforge-net", default-features = false }
 swiftforge-origin = { path = "../swiftforge-origin" }
 # The accessibility tree is its own crate; the page binds it through a trait.

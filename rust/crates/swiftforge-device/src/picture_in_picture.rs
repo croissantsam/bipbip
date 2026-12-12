@@ -16,37 +16,26 @@
 
 use std::rc::Rc;
 
-use swiftforge_dom::NodeId;
-use swiftforge_js::{Function, Interpreter, Value};
+use swiftforge_js::{Function, NativeHost, Value};
 
-use crate::context::WebContext;
-use crate::dom::wrap_node_keyed;
-
-/// The element that holds picture-in-picture in this document, if any.
-pub(crate) fn held(ctx: &WebContext, _doc_key: usize) -> Option<NodeId> {
-    ctx.media_elements()
-        .into_iter()
-        .find(|m| m.picture_in_picture)
-        .map(|m| m.node)
-}
+use crate::Host;
 
 /// `document.pictureInPictureElement`: the element in picture-in-picture, or
 /// `null`.
-pub(crate) fn element(ctx: &WebContext, doc_key: usize) -> Value {
-    match held(ctx, doc_key) {
-        Some(node) => wrap_node_keyed(&ctx.dom_handle().doc(doc_key), doc_key, node),
+pub fn element<H: Host>(page: &Rc<H>, doc_key: usize) -> Value {
+    match page.picture_in_picture_element() {
+        Some(node) => page.wrap_node(doc_key, node),
         None => Value::Null,
     }
 }
 
 /// `document.exitPictureInPicture()`, as a method on the document.
-pub(crate) fn exit_method(ctx: &WebContext, doc_key: usize) -> Value {
-    let media = ctx.media_elements();
-    let dom = ctx.dom_handle().doc(doc_key);
+pub fn exit<H: Host + 'static>(page: &Rc<H>, doc_key: usize) -> Value {
+    let page = page.clone();
     Value::Function(Rc::new(Function::Native(Box::new(
-        move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, _args: Vec<Value>| {
-            if let Some(held) = media.iter().find(|m| m.picture_in_picture) {
-                swiftforge_media::transport(&dom, held.node, "pip-exit", 0.0);
+        move |it: &mut dyn NativeHost, _this: Value, _args: Vec<Value>| {
+            if let Some(node) = page.picture_in_picture_element() {
+                page.leave_picture_in_picture(doc_key, node);
             }
             let promise = it.new_promise();
             it.resolve_promise(promise.clone(), Value::Undefined)?;
@@ -54,4 +43,3 @@ pub(crate) fn exit_method(ctx: &WebContext, doc_key: usize) -> Value {
         },
     ))))
 }
-

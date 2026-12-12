@@ -12,7 +12,7 @@
 use std::rc::Rc;
 
 use crate::InteractivePage;
-pub use swiftforge_webapi::permissions::{
+pub use swiftforge_device::{
     HostPosition, PermissionDecision, PermissionHost, PermissionKind, PermissionRequest,
 };
 
@@ -37,12 +37,12 @@ pub fn set_permission_handler(page: &InteractivePage, handler: Handler) {
 
 /// Attach a host that also receives granted notifications.
 pub fn set_host(page: &InteractivePage, host: Rc<dyn PermissionHost>) {
-    swiftforge_webapi::permissions::set_host(&page.ctx.state, host);
+    swiftforge_device::set_host(&page.ctx.state, host);
 }
 
 /// Detach the host: new requests stay pending, as with none attached.
 pub fn clear_host(page: &InteractivePage) {
-    swiftforge_webapi::permissions::clear_host(&page.ctx.state);
+    swiftforge_device::clear_host(&page.ctx.state);
 }
 
 /// Answer the prompt `id` with `decision`.
@@ -54,7 +54,7 @@ pub fn resolve_permission(
     id: u64,
     decision: PermissionDecision,
 ) -> bool {
-    swiftforge_webapi::permissions::resolve(&page.ctx.state, id, decision)
+    swiftforge_device::resolve(&page.ctx.state, id, decision)
 }
 
 /// Answer `id` with what crosses the C ABI: a bool, and one string that carries
@@ -65,16 +65,16 @@ pub fn resolve_host_answer(
     granted: bool,
     payload: Option<&str>,
 ) -> bool {
-    swiftforge_webapi::permissions::resolve_host_answer(&page.ctx.state, id, granted, payload)
+    swiftforge_device::resolve_host_answer(&page.ctx.state, id, granted, payload)
 }
 
 /// Every prompt this page raised, in order.
 pub fn requested(page: &InteractivePage) -> Vec<PermissionRequest> {
-    swiftforge_webapi::permissions::asked(&page.ctx.state)
+    swiftforge_device::asked(&page.ctx.state)
 }
 
 /// The state of one permission for this document's origin: `granted`, `denied`
 /// or `prompt`.
 pub fn state_of(page: &InteractivePage, kind: PermissionKind) -> &'static str {
-    swiftforge_webapi::permissions::state_of(&page.ctx.state, kind)
+    swiftforge_device::state_of(&page.ctx.state, kind)
 }

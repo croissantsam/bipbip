@@ -108,7 +108,7 @@ impl WebContext {
 }
 
 /// The document's `<video>` and `<audio>` elements, in document order.
-fn media_nodes(doc: &Document) -> Vec<NodeId> {
+pub(crate) fn media_nodes(doc: &Document) -> Vec<NodeId> {
     doc.descendants(doc.root())
         .into_iter()
         .filter(|id| media_tag(doc.node(*id).tag()).is_some())
