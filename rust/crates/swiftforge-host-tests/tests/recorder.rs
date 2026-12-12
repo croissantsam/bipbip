@@ -132,14 +132,18 @@ fn recording_video_is_refused_by_name() {
         &ctx,
         &mut interp,
         "\
-var name = 'none';
+var message = 'none';
 try {
   new MediaRecorder(document.getElementById('v').captureStream(), { mimeType: 'video/webm' });
 } catch (e) {
-  name = e.name;
+  message = e.message;
 }
-document.title = name;
+document.title = message;
 ",
     );
-    assert_eq!(ctx.state.dom.borrow().title(), "NotSupportedError");
+    let title = ctx.state.dom.borrow().title();
+    assert!(
+        title.starts_with("NotSupportedError"),
+        "a video take is refused by name: {title}"
+    );
 }

@@ -13,10 +13,12 @@ pub(crate) fn is_ident_start(c: char) -> bool {
         || c.is_alphabetic()
         || c == '\u{2118}'
         || c == '\u{212E}'
-        || (!c.is_ascii() && c != '\u{200C}' && c != '\u{200D}')
+        || (!c.is_ascii() && !c.is_whitespace() && !c.is_control() && c != '\u{200C}' && c != '\u{200D}')
 }
 
 /// A character that continues an identifier.
 pub(crate) fn is_ident_continue(c: char) -> bool {
-    is_ident_start(c) || c.is_ascii_digit() || !c.is_ascii()
+    is_ident_start(c)
+        || c.is_ascii_digit()
+        || (!c.is_ascii() && !c.is_whitespace() && !c.is_control())
 }

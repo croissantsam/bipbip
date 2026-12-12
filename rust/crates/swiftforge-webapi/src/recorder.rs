@@ -5,8 +5,9 @@
 //! the stream carries, so nothing is invented.
 //!
 //! Limits, named rather than hidden: a video recording needs an encoder this
-//! engine does not have, so a `video/*` type is refused with
-//! `NotSupportedError`; `start(timeslice)` records the whole take and hands it
+//! engine does not have, so a `video/*` type is refused by an `Error` whose
+//! message starts with `NotSupportedError` (the engine's constructor errors are
+//! `Error` objects, not `DOMException`s yet); `start(timeslice)` records the whole take and hands it
 //! over at `stop()`, so no chunk arrives on a timer; `pause`, `resume` and
 //! `DataavailableEvent`'s timecode are absent, and only the `on<event>`
 //! attributes fire — there is no `addEventListener` on a recorder yet.

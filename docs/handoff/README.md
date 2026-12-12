@@ -1390,3 +1390,33 @@ du point précédent est faite : la coquille prête l'image qu'elle peint.
 - Limites : une URL `data:` reste sans image (le lecteur de la coquille ne
   l'ouvre pas) ; la copie n'est pas encore limitée en fréquence ni passée par la
   mémoire partagée ; l'image lue est celle du playhead du lecteur.
+
+## `MediaRecorder` enregistre le son, et `Blob` arrive (2026-12-12)
+
+La famille média savait lire un flux ; elle sait maintenant en écrire le son.
+
+- `Blob` (`swiftforge-webapi/src/blob.rs`), objet hôte : `new Blob(parts,
+  { type })` avec des chaînes, des `ArrayBuffer` et des vues typées, `size`,
+  `type`, `text()`, `arrayBuffer()`, `slice(start, end, type)`. Les octets sont
+  copiés à l'entrée et rendus tels quels ; une liste de parties au-delà de
+  64 Mio est refusée. Pas de `File`, de `FileReader` ni de
+  `URL.createObjectURL`.
+- `MediaRecorder` (`swiftforge-webapi/src/recorder.rs`) : `start`, `stop`,
+  `requestData`, `state`, `stream`, `mimeType`, `onstart`/`onstop`/
+  `ondataavailable`. La prise est le PCM de la piste audio du flux, écrite en
+  un `audio/wav` mono 16 bits au taux du flux. `swiftforge-capture` garde la
+  source audio de la piste et répond `recording_audio(stream_id)`.
+- Pas d'encodeur vidéo dans l'arbre : un `mimeType` `video/*` (ou autre que
+  `audio/wav`) est refusé à la construction, avec un message qui commence par
+  `NotSupportedError`. L'erreur est un `Error`, pas encore une `DOMException`.
+- `start(timeslice)` enregistre toute la prise et la remet à `stop()` : aucun
+  morceau sur minuterie. Pas de `pause`/`resume`, et seuls les attributs
+  `on<événement>` se déclenchent (pas d'`addEventListener` sur un
+  enregistreur).
+- Tests : `swiftforge-host-tests/tests/blob.rs` 2 verts,
+  `tests/recorder.rs` 2 verts, plus `tests/capture.rs` 8 verts inchangés.
+- Docs : ADR 0082, `compat.md` (ligne `MediaRecorder` + `Blob`),
+  `standards/js/host-objects.md` (lignes `Blob` et `MediaRecorder`).
+- Reste à faire : la prise vidéo (il faut un encodeur : VideoToolbox côté
+  coquille ou un encodeur interne) et `RTCPeerConnection` (SDP, ICE,
+  DTLS/SRTP), qui n'est pas commencé.

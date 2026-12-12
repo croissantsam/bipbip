@@ -744,7 +744,12 @@ impl<'a> Lexer<'a> {
             }
             break;
         }
-        // `\u{62}reak` spells the keyword, so it is the keyword.
+        // `\u{62}reak` spells the keyword, so it is the keyword. `async` stays
+        // a plain name: an async arrow needs the word itself, so
+        // `\u0061sync () => {}` is not one.
+        if name == "async" {
+            return Ok(TokenKind::Identifier(name));
+        }
         Ok(ident_kind(&name))
     }
 
