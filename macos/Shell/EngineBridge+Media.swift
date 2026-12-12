@@ -15,11 +15,22 @@ extension Page {
     /// `captureStream()` and canvas reads have no picture of their own. The
     /// player copies the frame it shows, and the engine answers the page with
     /// it (ADR 0077). A picture whose bytes do not match its size is dropped.
-    func mediaPicture(node: UInt32, width: Int, height: Int, rgba: Data) {
+    func mediaPicture(
+        node: UInt32,
+        width: Int,
+        height: Int,
+        rgba: Data,
+        done: @escaping () -> Void = {}
+    ) {
         guard let handle, width > 0, height > 0, rgba.count == width * height * 4 else {
+            done()
             return
         }
-        SFEngineThread.sync {
+        // Never wait for the engine here: the lend runs from a timer, and a
+        // long page script would hold the main thread and stop the very frames
+        // the page needs. The call is queued, and the tick that queued it waits
+        // for this answer before it lends again.
+        SFEngineThread.async {
             rgba.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
                 _ = sf_page_media_picture(
@@ -31,6 +42,7 @@ extension Page {
                     rgba.count
                 )
             }
+            DispatchQueue.main.async(execute: done)
         }
     }
 

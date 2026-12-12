@@ -150,7 +150,8 @@ final class MediaPlayerLayers {
 
     /// Where a picture goes when the page reads one: the engine, so a page's own
     /// `captureStream()` and canvas reads answer what is on screen (ADR 0077).
-    var onPicture: ((UInt32, Int, Int, Data) -> Void)?
+    /// The handler calls `done` when the engine took the picture.
+    var onPicture: ((UInt32, Int, Int, Data, @escaping () -> Void) -> Void)?
 
     /// The element the Mac's controls act on: the first ready video, else the
     /// first ready audio, in document order.
@@ -279,9 +280,7 @@ final class MediaPlayerLayers {
                 // then follow the player (ADR 0066).
                 self.onCommand?(element.node, "seek", seconds)
             }
-            if element.needsPicture {
-                lendPicture(element.node, entry)
-            } else {
+            if !element.needsPicture {
                 // The page stopped reading the picture: stop copying frames.
                 entry.releaseOutput()
             }
@@ -384,6 +383,9 @@ final class MediaPlayerLayers {
 
     /// The tick that lends pictures while a page reads them.
     private var lendTimer: Timer?
+    /// One lend in flight: the engine call is queued, so a second copy must not
+    /// pile up behind a page that paints a long frame.
+    private var lending = false
 
     /// Start the copy loop: one frame per tick for every element the page reads.
     ///
@@ -406,11 +408,29 @@ final class MediaPlayerLayers {
         lendTimer = nil
     }
 
-    /// One pass of the copy loop: the elements whose page reads their picture.
+    /// One pass of the copy loop: one element whose page reads its picture.
+    ///
+    /// The engine takes a picture asynchronously, so the next lend waits for
+    /// that answer: a page that paints a long frame gets no queue of copies.
     private func lendNeededPictures() {
+        guard !lending else { return }
         for (node, element) in lastElements where element.needsPicture {
             guard let entry = played[node] else { continue }
-            lendPicture(node, entry)
+            guard let (width, height, rgba) = copyPicture(node, entry) else { continue }
+            lending = true
+            // A page that paints long frames keeps the engine busy, so a lend
+            // that never answers must free the next tick anyway: the loop must
+            // not stop on it.
+            // The class is main-thread only; the sendable box is how a closure
+            // queued on the main queue hands it back (see `EngineFrames`).
+            let release = UncheckedSendable(value: self)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                release.value.lending = false
+            }
+            onPicture?(node, width, height, rgba) { [weak self] in
+                self?.lending = false
+            }
+            return
         }
     }
 
@@ -433,8 +453,8 @@ final class MediaPlayerLayers {
     /// `captureStream()` and its `drawImage(video)` would find no picture. The
     /// player already has the frame: a video output on its item copies the one
     /// at the playhead, and the engine answers the page with those pixels.
-    private func lendPicture(_ node: UInt32, _ entry: Played) {
-        guard let item = entry.player.currentItem else { return }
+    private func copyPicture(_ node: UInt32, _ entry: Played) -> (Int, Int, Data)? {
+        guard let item = entry.player.currentItem else { return nil }
         if entry.output == nil {
             let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -442,7 +462,7 @@ final class MediaPlayerLayers {
             item.add(output)
             entry.output = output
         }
-        guard let output = entry.output else { return }
+        guard let output = entry.output else { return nil }
         // The picture at the playhead, whether the player moved or not: a page
         // that captures a paused video reads the frame it shows. A player with
         // no frame yet answers nil, and then nothing is lent.
@@ -454,8 +474,8 @@ final class MediaPlayerLayers {
             time = entry.player.currentTime()
         }
         let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil)
-        guard let buffer, let rgba = MediaPlayerLayers.rgba(from: buffer) else { return }
-        onPicture?(node, CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer), rgba)
+        guard let buffer, let rgba = MediaPlayerLayers.rgba(from: buffer) else { return nil }
+        return (CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer), rgba)
     }
 
     /// One pixel buffer as straight RGBA8, row by row: the engine's own format.

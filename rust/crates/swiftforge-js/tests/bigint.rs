@@ -20,6 +20,22 @@ fn a_bigint_literal_keeps_every_digit() {
 }
 
 #[test]
+fn numeric_separators_are_allowed_in_a_bigint_literal() {
+    // `_` is a group separator, not a digit: the value keeps every digit and
+    // the separator never reaches it.
+    assert_eq!(eval_str("1_000n"), "1000");
+    assert_eq!(eval_str("0x1_Fn"), "31");
+    assert_eq!(eval_str("0b1010_1010n"), "170");
+    assert_eq!(eval_str("0o1_7n"), "15");
+    assert_eq!(eval_str("1_000 + 1"), "1001");
+    assert_eq!(eval_str("1_000.5"), "1000.5");
+    // A separator sits between two digits, nowhere else.
+    for src in ["1_n", "1__0n", "0x_1n", "1_.0", "1._0", "1_e2", "1e_2"] {
+        assert!(eval_result(src).is_err(), "{src} must not parse");
+    }
+}
+
+#[test]
 fn a_radix_prefix_is_read_in_its_own_radix() {
     assert_eq!(eval_str("0x1fn"), "31");
     assert_eq!(eval_str("0b101n"), "5");

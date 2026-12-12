@@ -102,6 +102,27 @@ impl<'a> Interpreter<'a> {
         self.install_intl();
         self.install_proxy();
         self.install_function_ctor();
+        self.install_global_this();
+    }
+
+    /// `globalThis`: the realm's global object.
+    ///
+    /// A bare interpreter — test262, a worker script, a document with no
+    /// `window` — still has one. The object follows the same contract `window`
+    /// does: a missing key reads the global scope, and a write becomes a
+    /// global binding. `WebContext` rebinds `globalThis` to the page's window
+    /// when it installs one, so the two are the same object there.
+    fn install_global_this(&mut self) {
+        if self.global.borrow().get("globalThis").is_some() {
+            return;
+        }
+        let global = Value::object();
+        if let Value::Object(o) = &global {
+            o.borrow_mut().set("__isWindow", Value::Bool(true));
+        }
+        self.global
+            .borrow_mut()
+            .define("globalThis".to_string(), global);
     }
 
     /// `Promise`: the constructor (whose executor runs synchronously) and the

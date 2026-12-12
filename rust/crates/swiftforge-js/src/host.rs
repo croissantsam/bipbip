@@ -44,6 +44,10 @@ macro_rules! native_host {
             fn set_current_module(&mut self, module: Option<String>) -> Option<String>;
             /// Whether the call being made is `new`, so `BigInt()` can refuse it.
             fn native_construct(&self) -> bool;
+            /// Report an error no script can catch: one thrown out of a
+            /// listener or a microtask. The host records it (browser console),
+            /// so the page's failure is visible instead of silent.
+            fn report_error(&self, message: &str);
 
             $(
                 fn $fname(&self) -> $fty;
@@ -76,6 +80,10 @@ macro_rules! native_host {
 
             fn native_construct(&self) -> bool {
                 self.native_construct
+            }
+
+            fn report_error(&self, message: &str) {
+                self.ctx.report_error(message);
             }
 
             $(

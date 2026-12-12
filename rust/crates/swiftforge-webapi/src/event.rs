@@ -178,9 +178,9 @@ pub fn dispatch_event_value(
     // Svelte schedules its `flush` with `Promise.resolve().then(flush)`, so a
     // dispatched `keydown`/`click` only produces DOM changes once this runs.
     if let Err(e) = interp.dispatch_event(target_val, event) {
-        interp.ctx().report_error(&format!("event listener: {e}"));
+        interp.report_error(&format!("event listener: {e}"));
     }
     if let Err(e) = interp.drain_microtasks() {
-        interp.ctx().report_error(&format!("microtask: {e}"));
+        interp.report_error(&format!("microtask: {e}"));
     }
 }

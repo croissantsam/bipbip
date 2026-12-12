@@ -216,6 +216,41 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// One run of digits in `radix`. A `_` is consumed only between two
+    /// digits, as the NumericLiteralSeparator grammar says: `1_000` is one
+    /// literal, while `1_` and `_1` are not.
+    fn take_digits(&mut self, radix: u32) -> bool {
+        let mut any = false;
+        loop {
+            match self.peek() {
+                Some(c) if c.is_digit(radix) => {
+                    self.bump();
+                    any = true;
+                }
+                Some('_')
+                    if any
+                        && self
+                            .chars
+                            .get(self.pos + 1)
+                            .map(|c| c.is_digit(radix))
+                            .unwrap_or(false) =>
+                {
+                    self.bump();
+                }
+                _ => break,
+            }
+        }
+        any
+    }
+
+    /// The literal's text from `start` to `end`, without its separators.
+    fn number_text(&self, start: usize, end: usize) -> String {
+        self.chars[start..end]
+            .iter()
+            .filter(|c| **c != '_')
+            .collect()
+    }
+
     fn lex_number(&mut self) -> Result<TokenKind> {
         let start = self.pos;
         let mut has_leading_dot = false;
@@ -235,52 +270,50 @@ impl<'a> Lexer<'a> {
             if let Some(radix) = radix {
                 self.bump(); // '0'
                 self.bump(); // prefix char
-                let digits_start = self.pos;
-                while matches!(self.peek(), Some(c) if c.is_alphanumeric()) {
-                    let c = self.peek().unwrap_or('0');
-                    // A digit of the radix, or the `n` suffix of a BigInt.
-                    if c.is_digit(radix) || (c == 'n' && self.pos > digits_start) {
-                        self.bump();
-                    } else {
-                        break;
-                    }
-                }
-                let text: String = self.chars[start..self.pos].iter().collect();
-                if let Some(body) = text.strip_suffix('n') {
-                    let digits = &body[2..];
-                    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
-                        return Err(syntax(format!("bad BigInt literal: {text}")));
-                    }
-                    return Ok(TokenKind::BigInt(body.to_string()));
-                }
-                let digits: String = self.chars[digits_start..self.pos].iter().collect();
-                if digits.is_empty() {
+                if !self.take_digits(radix) {
+                    let text = self.number_text(start, self.pos);
                     return Err(syntax(format!("bad number: {text}")));
                 }
-                let value = u128::from_str_radix(&digits, radix)
+                if self.peek() == Some('n') {
+                    self.bump();
+                    if matches!(self.peek(), Some(c) if c.is_alphanumeric() || c == '_') {
+                        let text = self.number_text(start, self.pos);
+                        return Err(syntax(format!("bad BigInt literal: {text}")));
+                    }
+                    return Ok(TokenKind::BigInt(self.number_text(start, self.pos - 1)));
+                }
+                if self.peek() == Some('_') {
+                    return Err(syntax("a numeric separator must be between digits"));
+                }
+                if matches!(self.peek(), Some(c) if c.is_alphanumeric()) {
+                    let text = self.number_text(start, self.pos);
+                    return Err(syntax(format!("bad number: {text}")));
+                }
+                let text = self.number_text(start, self.pos);
+                let digits = &text[2..];
+                let value = u128::from_str_radix(digits, radix)
                     .map(|v| v as f64)
                     .unwrap_or(f64::NAN);
                 return Ok(TokenKind::Number(value));
             }
         }
-        while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-            self.bump();
-        }
+        self.take_digits(10);
         // Handle trailing decimal point (e.g., `1.` or `1..toString` where first `.` is decimal)
         // Consume `.` if present (but not if we already consumed a leading dot like `.5`)
         if !has_leading_dot && self.peek() == Some('.') {
             self.bump(); // consume the decimal point
             // If followed by digits, consume them too (normal float)
-            while matches!(self.peek(), Some(c) if c.is_ascii_digit()) {
-                self.bump();
-            }
+            self.take_digits(10);
         }
         let mut has_exponent = false;
         if matches!(self.peek(), Some('e') | Some('E')) {
             has_exponent = true;
             self.bump();
             if matches!(self.peek(), Some('+') | Some('-')) { self.bump(); }
-            while matches!(self.peek(), Some(c) if c.is_ascii_digit()) { self.bump(); }
+            self.take_digits(10);
+        }
+        if self.peek() == Some('_') {
+            return Err(syntax("a numeric separator must be between digits"));
         }
         if self.peek() == Some('n') {
             // `1n` is a BigInt; `1.5n` and `1e3n` are not a literal at all.
@@ -288,13 +321,17 @@ impl<'a> Lexer<'a> {
                 return Err(syntax("a BigInt literal cannot have a fraction or an exponent"));
             }
             self.bump();
-            let digits: String = self.chars[start..self.pos - 1].iter().collect();
+            if matches!(self.peek(), Some(c) if c.is_alphanumeric() || c == '_') {
+                let text = self.number_text(start, self.pos);
+                return Err(syntax(format!("bad BigInt literal: {text}")));
+            }
+            let digits = self.number_text(start, self.pos - 1);
             if digits.is_empty() {
                 return Err(syntax("bad BigInt literal"));
             }
             return Ok(TokenKind::BigInt(digits));
         }
-        let s: String = self.chars[start..self.pos].iter().collect();
+        let s = self.number_text(start, self.pos);
         s.parse::<f64>()
             .map(TokenKind::Number)
             .map_err(|_| syntax(format!("bad number: {s}")))

@@ -82,12 +82,13 @@ extension BrowserViewController {
                         // A page that captures a video or draws it into a
                         // canvas reads the picture on screen, and the player
                         // lends it (ADR 0077).
-                        self.contentView.onMediaPicture = { [weak self] node, width, height, rgba in
+                        self.contentView.onMediaPicture = { [weak self] node, width, height, rgba, done in
                             self?.page?.mediaPicture(
                                 node: node,
                                 width: width,
                                 height: height,
-                                rgba: rgba
+                                rgba: rgba,
+                                done: done
                             )
                         }
                     }

@@ -82,6 +82,8 @@ first.
 - `plans/google-com.md` — the Google.com target and its phase checklist.
 - `plans/chrome-parity.md` — steps 1 to 15 toward full Chrome parity, with the
   test that proves each one. Step 1 (Canvas 2D) is done; 2 to 15 are open.
+- `plans/test262-100.md` — the path from the measured 23.5 % to 100 % of a
+  pinned test262 checkout: phases, proof tests and exit gates.
 - `plans/agents/` — one brief per parallel agent: `README.md` (index, file
   ownership, waves) plus one file per stream, so several can work at once
   without touching the same file.

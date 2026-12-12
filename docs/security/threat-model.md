@@ -123,7 +123,7 @@ nonces/hashes and HSTS. Treat it as untrusted-input research software.
   `the_per_domain_cap_evicts_that_domains_oldest_cookie`,
   `the_total_cap_evicts_the_oldest_cookies_overall`,
   `expired_cookies_are_evicted_before_live_ones`) and
-  `swiftforge-webapi/tests/storage_quota.rs`
+  `swiftforge-host-tests/tests/storage_quota.rs`
   (`a_write_past_the_quota_throws_and_changes_nothing`,
   `a_refused_overwrite_leaves_the_previous_value`, `the_quota_is_per_origin`,
   `local_and_session_storage_have_separate_budgets`). See ADR 0010.

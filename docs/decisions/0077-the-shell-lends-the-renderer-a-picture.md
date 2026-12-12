@@ -48,18 +48,21 @@ A page's right to those pixels is real. Only the shell has them.
 
 ## What the app did on 2026-12-12
 
-- The element's demand reached the shell (`needsPicture=true` in its snapshot),
-  the shell copied the frame its player showed and handed over 367 pictures in
-  20 s, and every call answered `0` (the engine stored each one, 64x64, on the
-  document the snapshot reads).
-- The page still read `InvalidStateError` the whole time. Its script ran 1002
-  reads and every one of them happened before the shell's first lend: the shell
-  only learns the demand from a painted frame, and this page's reads ran inside
-  one render, before that frame carried the flag. It then stopped reading.
-- So the path works end to end except for that ordering. The next slice is to
-  tell the shell the demand the moment the page asks (a message from the
-  renderer, answered by a callback in the shell) instead of waiting for a
-  painted frame, or to make the read wait for the host's picture.
+- The element's demand reached the shell (`needsPicture=true` in its snapshot)
+  and the shell lent from its own timer, not from a painted frame: the lend no
+  longer blocks the main thread (it is queued on the engine, one copy in flight
+  at a time, freed after half a second even if the engine never answers).
+- In 10 s the shell copied 141 frames and the engine took every one of them
+  (64x64, answer `0`), while the page kept painting and kept reading: over 1001
+  reads.
+- The page still read `InvalidStateError` on every read. On screen the shell's
+  player painted the video's box red and the page's canvas stayed black.
+- So the picture reaches the engine but not the page's own read. One run showed
+  the reads looking up two different document handles (two `Rc` pointers) while
+  the lend stored under one of them; the in-process renderer test has a single
+  document for both. The next slice is to find why the app has two documents
+  for one page (or to key the lend by something both sides share) and to check
+  the read's own element on the same key.
 
 ## Consequences
 

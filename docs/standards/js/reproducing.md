@@ -37,15 +37,15 @@ test, and settles microtasks and timers until `$DONE` prints its verdict. A
 provide, so it is reported `UNSUPPORTED` and never as a pass. A watchdog ends
 one file after 10 s with `RESULT FAIL timeout`.
 
-The run of **2026-12-11** on checkout `a0d14da6` is **12 706/53 998 (23.5 %)**,
-32 `raw` counted apart, every file with a verdict. It ran in CI on Linux; an
-earlier run of the same suite on macOS, with the same engine, gave 12 701. Five
-files differ, and each one is about the platform: `Math.max`/`Math.min` of
-signed zeros lose, and `Array.prototype.map`, `encodeURI`,
-`encodeURIComponent` gain. So the gap is platform behaviour, not code.
-A second run of the same commit and suite gave 12 704: two files hit the 10 s
+The run of **2026-12-11** on checkout `a0d14da6` is **12 706/53 998 (23.5 %)**
+in CI on Linux, 32 `raw` counted apart, every file with a verdict. It predates
+BigInt (ADR 0067) and the private-field parser work. A local macOS run of the
+same checkout on **2026-12-12** (this script, 6 jobs, 4 min) gives
+**12 946/53 998 (24.0 %)**: 41 020 fail, 32 `raw`, 0 not run. The two numbers
+are not a platform difference only: the engine changed in between. A second
+run of the 2026-12-11 commit and suite gave 12 704: two files hit the 10 s
 watchdog under load, so the total moves by a file or two and never more.
-`js.md` carries the score and its failure split.
+`js.md` carries the score, its failure split and the plan to 100 %.
 
 The runner's own behaviour is checked on a synthetic tree (`test/language/`
 with the harness copied in: a positive file, a throwing file, an unparsable

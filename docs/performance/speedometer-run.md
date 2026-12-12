@@ -1,15 +1,16 @@
 # Speedometer 3.1 run report — SwiftForge
 
-## Current state (2026-12-10, fifth run): 14 of 20 answer OK, 6 fail on their own errors
+## Current state (2026-12-12, sixth run): 16 of 20 answer OK, 4 fail on their own errors
 
 `cargo test -p swiftforge-bench --test speedometer_full -- --nocapture` on the
-`release/3.1` mirror: **14 of the 20 non-disabled suites answer OK and 6 fail on
+`release/3.1` mirror: **16 of the 20 non-disabled suites answer OK and 4 fail on
 an uncaught page error of their own**, and every line prints `tests=N/expected`,
 so no suite hides a short or empty step list. **No full score is claimed**: the
-official score needs 20 of 20. Evidence is the 2026-12-10 (fifth run) section at
-the end of this file; that is the run to compare against. The six red suites have
-not changed since the second run, and the fifth run adds one line per failure,
-naming only the gap its own log line supports.
+official score needs 20 of 20. Evidence is the 2026-12-12 section at the end of
+this file; that is the run to compare against. `Editor-CodeMirror` and
+`React-Stockcharts-SVG` moved to OK after the fifth run; `TodoMVC-React-Redux`,
+`Editor-TipTap`, `Charts-observable-plot` and `Perf-Dashboard` are the four that
+stay red.
 
 The passes before 2026-12-10 are in `speedometer-history.md`, next to this file.
 Two of them are known wrong now: the 2026-12-10 first section counts 17 suites as
@@ -675,3 +676,75 @@ again: the uncaught-error rule is what catches all six.
 all 20. The verdicts match the second, third and fourth runs suite for suite, so
 none of the engine work merged since the fourth run moved a verdict, and the
 cost did not move either. Speed remains a separate gate.
+
+
+## 2026-12-12 — 16 of 20 answer OK, and two suites leave the red list
+
+Mirror `/tmp/speedo` (Speedometer 3.1, branch `release/3.1`, `1386415`),
+unmodified `benchmark-runner.mjs`. Command:
+
+```
+cargo test -p swiftforge-bench --test speedometer_full -- --nocapture
+```
+
+Debug `cargo test` profile, macOS 27.2.1 (26B131), Apple M4 (Mac16,13), 10 CPUs,
+1 iteration. The tree is the one at `5b7826d`, with two uncommitted edits
+(`swiftforge-js/src/host.rs`, `swiftforge-webapi/src/event.rs`) that the build
+took as they stood.
+
+Two runs of that tree on that day, and both gave the same twenty verdicts:
+
+| Run | Test time | Verdicts |
+|---|---:|---|
+| first (its output went through `tail`, so only the failure list was kept) | 486.09 s | 16 OK, 4 FAIL |
+| second, the table below | 472.21 s | 16 OK, 4 FAIL |
+
+| # | Suite | Total (ms) | Subtests | Result |
+|---:|---|---:|---:|---|
+| 1 | TodoMVC-JavaScript-ES5 | 5429.307 | 3 | OK |
+| 2 | TodoMVC-JavaScript-ES6-Webpack-Complex-DOM | 3585.935 | 3 | OK |
+| 3 | TodoMVC-WebComponents | 8739.038 | 3 | OK |
+| 4 | TodoMVC-React-Complex-DOM | 13578.859 | 3 | OK |
+| 5 | TodoMVC-React-Redux | — | 3 | FAIL |
+| 6 | TodoMVC-Backbone | 1687.798 | 3 | OK |
+| 7 | TodoMVC-Angular-Complex-DOM | 3018.378 | 3 | OK |
+| 8 | TodoMVC-Vue | 1675.910 | 3 | OK |
+| 9 | TodoMVC-jQuery | 6983.223 | 3 | OK |
+| 10 | TodoMVC-Preact-Complex-DOM | 301.157 | 3 | OK |
+| 11 | TodoMVC-Svelte-Complex-DOM | 249.107 | 3 | OK |
+| 12 | TodoMVC-Lit-Complex-DOM | 61585.952 | 3 | OK |
+| 13 | NewsSite-Next | 13154.817 | 3 | OK |
+| 14 | NewsSite-Nuxt | 1457.575 | 3 | OK |
+| 15 | Editor-CodeMirror | 223076.657 | 2 | OK |
+| 16 | Editor-TipTap | — | 2 | FAIL |
+| 17 | Charts-observable-plot | — | 3 | FAIL |
+| 18 | Charts-chartjs | 3451.912 | 3 | OK |
+| 19 | React-Stockcharts-SVG | 15149.427 | 3 | OK |
+| 20 | Perf-Dashboard | — | 3 | FAIL |
+
+**16 of 20 answer OK and 4 fail.** `Editor-CodeMirror` and
+`React-Stockcharts-SVG` are the two that changed side since the fifth run: the
+first records its 2 declared steps with no uncaught error, the second records 3
+of 3 where it used to record 1 and throw. The four that stay red each fail on an
+error its own page raised, and each still records every step it declares:
+
+- `TodoMVC-React-Redux` — `click listener: undefined is not a function`, module
+  `__full_suite_TodoMVC_React_Redux.mjs` line 2 offset 19790, inside
+  `lt`/`it`/`ut`/`ht` (`tests=3/3`).
+- `Editor-TipTap` — `click listener: Schema is missing its top node type
+  ('doc')`, then `TypeError: undefined is not a function` at line 16347 offset
+  816184 (`tests=2/2`).
+- `Charts-observable-plot` — `click listener: duplicate key` and `click
+  listener: Please prepare the data first.` (`tests=3/3`).
+- `Perf-Dashboard` — 84 `Uncaught (in promise) undefined`, and 20
+  `[assert] Assertion failed` lines the page's own assertions print
+  (`tests=3/3`).
+
+One number to watch, not a claim: `Editor-CodeMirror` answered OK with
+**223 076.657 ms**, more than three times the next slowest OK suite
+(`TodoMVC-Lit-Complex-DOM`, 61 585.952 ms). The 2026-12-10 note said the editor
+suites never build an editor; this run does not re-check that, so the OK line
+says the runner finished without an uncaught error, not that the editor works.
+
+**No full score is claimed**: 16 of 20 answer OK, and the official geomean needs
+all 20. Speed remains a separate gate.
