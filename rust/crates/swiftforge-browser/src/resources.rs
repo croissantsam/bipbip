@@ -177,7 +177,6 @@ impl Session {
         // that a newer document took over.
         let url = request.url.clone();
         if self.streams.iter().any(|job| job.url == url) {
-            eprintln!("SF-DEBUG duplicate stream ended url={url}");
             return self.send(Message::StreamEnd {
                 request_id,
                 reason: Some("this document already has a live body for that URL".to_string()),

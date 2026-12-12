@@ -19,6 +19,7 @@ mod media_host;
 mod media_source;
 mod messaging;
 mod observers;
+mod recorder;
 mod selection_host;
 pub mod service_worker;
 pub mod worker_host;

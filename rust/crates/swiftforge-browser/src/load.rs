@@ -83,7 +83,6 @@ impl Session {
                 urls: self.history.clone(),
             })?;
         }
-        eprintln!("SF-DEBUG load_with_headers url={url}");
         self.send(Message::LoadDocument {
             request_id: 1,
             url: url.to_string(),

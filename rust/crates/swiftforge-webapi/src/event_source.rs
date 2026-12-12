@@ -143,6 +143,19 @@ fn build(state: &Rc<WebState>, raw: &str) -> swiftforge_js::Result<Value> {
         }
     }
 
+    // One live source per URL in a page. A page loaded or run twice asks for
+    // the same stream again; it gets the source it already has instead of a
+    // second connection that would deliver every event twice.
+    {
+        let sources = state.event_sources.borrow();
+        if let Some(live) = sources
+            .iter()
+            .find(|binding| binding.url == url && !binding.done && read_state(&binding.target) != CLOSED)
+        {
+            return Ok(live.target.clone());
+        }
+    }
+
     let target = Value::object();
     {
         let mut source = target.as_object().borrow_mut();

@@ -561,6 +561,24 @@ fn a_decorator_before_a_class_or_a_member_parses() {
 }
 
 #[test]
+fn a_reserved_word_is_never_a_binding() {
+    rejects("var break = 1;");
+    rejects("var \\u{62}\\u{72}\\u{65}\\u{61}\\u{6b} = 1;");
+    rejects("var { default } = {};");
+    rejects("var { \\u{65}xtends } = {};");
+    accepts("var let = 1;");
+    accepts("var await = 1;");
+    accepts("var { default: d } = {};");
+}
+
+#[test]
+fn a_private_name_starts_with_an_identifier_start() {
+    rejects("class C { #\\u200C; }");
+    rejects("class C { #\\u200Dx; }");
+    accepts("class C { #a\\u200Cb; }");
+}
+
+#[test]
 fn an_escaped_reserved_word_is_still_reserved() {
     rejects("'use strict'; ({ m() { \\u0079ield; } });");
     rejects("function f() { 'use strict'; var \\u0065val = 1; }");

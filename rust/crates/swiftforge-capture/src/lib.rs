@@ -54,6 +54,8 @@ struct Track {
     /// The picture source of a video track. An audio track has samples but no
     /// reader yet, so it holds none.
     source: Option<Source>,
+    /// The sound source of an audio track: a recorder pulls its samples here.
+    audio: Option<AudioSource>,
     /// The stream that owns it, for `inactive`.
     stream: Value,
 }
@@ -109,6 +111,21 @@ pub fn first_track_frame(stream_id: u64) -> Option<(u32, u32, Vec<u8>, f64)> {
 
 /// How many tracks, streams and listeners this thread still holds: a
 /// diagnostic for the host's tests, so `stop()` releasing them is visible.
+/// The sound a stream carries, for a recorder: its rate and mono samples.
+/// `None` when the stream has no audio track, or the element has no PCM.
+pub fn recording_audio(stream_id: u64) -> Option<(u32, Vec<f32>)> {
+    let ids = STREAMS.with(|s| s.borrow().get(&stream_id).cloned())?;
+    TRACKS.with(|t| {
+        let tracks = t.borrow();
+        ids.iter().find_map(|id| {
+            tracks
+                .get(id)
+                .and_then(|track| track.audio.as_ref())
+                .and_then(|source| source())
+        })
+    })
+}
+
 pub fn live_tracks() -> usize {
     TRACKS.with(|t| t.borrow().len())
 }
@@ -230,7 +247,10 @@ pub fn capture_stream(
 ) -> Value {
     let stream_id = next_id();
     let track_id = next_id();
-    let audio_rate = audio.and_then(|source| source().map(|(rate, _)| rate));
+    let audio_source = audio;
+    let audio_rate = audio_source
+        .as_ref()
+        .and_then(|source| source().map(|(rate, _)| rate));
 
     let track = Value::object();
     {
@@ -311,11 +331,12 @@ pub fn capture_stream(
                 track_id,
                 Track {
                     source: Some(source),
+                    audio: None,
                     stream: Value::Undefined,
                 },
             )
         });
-        let sound = audio_rate.map(|rate| audio_track(stream_id, rate, &label));
+        let sound = audio_rate.map(|rate| audio_track(stream_id, rate, &label, audio_source));
         let mut ids = vec![track_id];
         if let Some(audio) = &sound {
             ids.extend(track_id_of(audio));
@@ -341,7 +362,7 @@ fn track_id_of(track: &Value) -> Option<u64> {
 /// No reader answers it yet — `MediaStreamTrackProcessor` reads video — so a
 /// page cannot pull its samples out. The track object, its settings and its
 /// `ended` are real, and the samples it names are the element's own.
-fn audio_track(stream_id: u64, rate: u32, label: &str) -> Value {
+fn audio_track(stream_id: u64, rate: u32, label: &str, source: Option<AudioSource>) -> Value {
     let track_id = next_id();
     let track = Value::object();
     {
@@ -418,6 +439,7 @@ fn audio_track(stream_id: u64, rate: u32, label: &str) -> Value {
                 track_id,
                 Track {
                     source: None,
+                    audio: source,
                     stream: Value::Undefined,
                 },
             )

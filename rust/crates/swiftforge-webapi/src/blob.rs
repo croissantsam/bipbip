@@ -26,7 +26,7 @@ thread_local! {
 }
 
 /// Install `Blob` as a global.
-pub fn install(global: &Value) {
+pub fn install(global: &swiftforge_js::runtime::Env) {
     let ctor = Value::Function(Rc::new(Function::Native(Box::new(
         |_it: &mut dyn NativeHost, _this: Value, args: Vec<Value>| {
             let mut bytes = Vec::new();
@@ -79,7 +79,7 @@ fn part_bytes(part: &Value) -> Result<Vec<u8>, Error> {
 }
 
 /// One `Blob` object over `bytes`, with the type the page wrote.
-fn blob_value(bytes: Vec<u8>, kind: String) -> Value {
+pub(crate) fn blob_value(bytes: Vec<u8>, kind: String) -> Value {
     let id = NEXT.with(|n| {
         let id = n.get();
         n.set(id + 1);
@@ -137,8 +137,8 @@ fn blob_value(bytes: Vec<u8>, kind: String) -> Value {
                 let start = start.min(len) as usize;
                 let end = end.min(len).max(start as i64) as usize;
                 let kind = match args.get(2) {
-                    Some(v) if *v != Value::Undefined => v.to_string().to_ascii_lowercase(),
-                    _ => String::new(),
+                    Some(Value::Undefined) | None => String::new(),
+                    Some(v) => v.to_string().to_ascii_lowercase(),
                 };
                 Ok(blob_value(bytes[start..end].to_vec(), kind))
             },

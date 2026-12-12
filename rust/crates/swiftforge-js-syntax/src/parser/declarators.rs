@@ -144,6 +144,11 @@ impl Parser {
                 };
             }
         } else {
+            // `{ default }` binds the name itself, so a reserved word is an
+            // error; `{ default: d }` above is a property name and is fine.
+            if is_reserved_word(&key) {
+                return Err(syntax(format!("'{key}' is a reserved word")));
+            }
             varname = Some(key.clone());
         }
         let default = if self.eat(&TokenKind::Assign) {

@@ -280,6 +280,9 @@ impl WebContext {
         // `Blob`: the bytes a recorder hands the page, and the readers that
         // take them back out.
         crate::blob::install(&global);
+        // `MediaRecorder`: the sound of a captured stream, as one `audio/wav`
+        // blob. A video recording needs an encoder the engine does not have.
+        crate::recorder::install(&global);
         self.install_fetch(interp, &global);
         // document.defaultView -> window
         _document

@@ -643,6 +643,10 @@ impl Parser {
         // Encoded as an Assign marker (target = default) so the
         // destructuring layer can apply the default.
         if computed_key.is_none() && *self.peek() == TokenKind::Assign {
+            // `{ default = 1 }` binds the name, so a reserved word is an error.
+            if crate::parser::desugar::is_reserved_word(&key) {
+                return Err(syntax(format!("'{key}' is a reserved word")));
+            }
             self.advance();
             let default = self.parse_assign()?;
             let target = Expr::Ident(key.clone());
@@ -661,6 +665,10 @@ impl Parser {
         }
         // Shorthand property: `{ trackHeight }` => key==value name.
         if *self.peek() == TokenKind::Comma || *self.peek() == TokenKind::RBrace {
+            // `{ default }` is the name itself, so it must be a legal one.
+            if crate::parser::desugar::is_reserved_word(&key) {
+                return Err(syntax(format!("'{key}' is a reserved word")));
+            }
             return Ok((key.clone(), Expr::Ident(key)));
         }
         self.expect(&TokenKind::Colon, "':' in object literal")?;
