@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use swiftforge_js::{gc_function, Error, Interpreter, Result};
+use swiftforge_js::{gc_function, Error, NativeHost, Result};
 use swiftforge_js::value::{Function, Value};
 use decode::{ExportKind, Module};
 use exec::{elements_len, new_array_buffer, Instance, PAGE};
@@ -69,14 +69,14 @@ fn bytes_arg(v: Option<&Value>) -> Result<Vec<u8>> {
 }
 
 fn native(
-    f: impl Fn(&mut Interpreter, Value, Vec<Value>) -> Result<Value> + 'static,
+    f: impl Fn(&mut dyn NativeHost, Value, Vec<Value>) -> Result<Value> + 'static,
 ) -> Value {
     Value::Function(gc_function(Function::Native(Box::new(f))))
 }
 
 /// A property of a descriptor object, read through the interpreter so a getter
 /// on it runs.
-fn prop(it: &mut Interpreter, obj: &Value, key: &str) -> Result<Value> {
+fn prop(it: &mut dyn NativeHost, obj: &Value, key: &str) -> Result<Value> {
     it.get_member(obj, key)
 }
 
@@ -211,7 +211,7 @@ fn memory_object(initial: usize, maximum: Option<usize>) -> Value {
 /// that owns a page (`swiftforge-webapi`) calls this for every interpreter it
 /// runs, the main document and each iframe alike. An interpreter that never
 /// calls it simply has no `WebAssembly` binding.
-pub fn install(interp: &mut Interpreter<'_>) {
+pub fn install(interp: &mut dyn NativeHost) {
     {
         let module_ctor = native(|_it, _t, a| {
             let bytes = bytes_arg(a.first())?;
@@ -248,7 +248,7 @@ pub fn install(interp: &mut Interpreter<'_>) {
             Ok(obj)
         });
 
-        let compile = |it: &mut Interpreter, a: &[Value]| -> Result<Value> {
+        let compile = |it: &mut dyn NativeHost, a: &[Value]| -> Result<Value> {
             let bytes = bytes_arg(a.first())?;
             let m = decode::decode_module(&bytes)
                 .map_err(|e| Error::new(format!("CompileError: {e}")))?;

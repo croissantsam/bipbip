@@ -10,7 +10,7 @@
 
 use std::rc::Rc;
 
-use swiftforge_js::{Function, Interpreter, Value};
+use swiftforge_js::{Function, NativeHost, Value};
 
 use crate::HostRef;
 
@@ -124,7 +124,7 @@ fn fail(
 
 /// `indexedDB.open(name, version)`.
 fn open(
-    it: &mut Interpreter,
+    it: &mut dyn NativeHost,
     state: &HostRef,
     source: &Value,
     name: &str,
@@ -195,7 +195,7 @@ fn open(
 }
 
 /// The object store names a database currently has.
-pub(crate) fn store_names(it: &mut Interpreter, state: &HostRef, database: &str) -> Value {
+pub(crate) fn store_names(it: &mut dyn NativeHost, state: &HostRef, database: &str) -> Value {
     let names: Vec<Value> = meta_values(it, state, database, "stores")
         .into_iter()
         .filter_map(|meta| match &meta {
@@ -227,7 +227,7 @@ fn options(args: Option<&Value>) -> (String, bool) {
 
 /// The database handle `open` answers with.
 fn make_database(
-    it: &mut Interpreter,
+    it: &mut dyn NativeHost,
     state: &HostRef,
     name: &str,
     version: u64,
@@ -392,7 +392,7 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
 
 /// A transaction object with its `objectStore(name)` handle.
 fn make_transaction(
-    _it: &mut Interpreter,
+    _it: &mut dyn NativeHost,
     state: &HostRef,
     database: &str,
     names: Vec<String>,

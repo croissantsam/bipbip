@@ -28,7 +28,7 @@ pub(crate) fn install(navigator: &Value, state: &Rc<WebState>) {
     geolocation.as_object().borrow_mut().set(
         "getCurrentPosition",
         Value::Function(Rc::new(Function::Native(Box::new(
-            move |_it: &mut Interpreter, _this: Value, args: Vec<Value>| {
+            move |_it: &mut dyn swiftforge_js::NativeHost, _this: Value, args: Vec<Value>| {
                 request(&st, &args);
                 Ok(Value::Undefined)
             },
@@ -39,7 +39,7 @@ pub(crate) fn install(navigator: &Value, state: &Rc<WebState>) {
     geolocation.as_object().borrow_mut().set(
         "watchPosition",
         Value::Function(Rc::new(Function::Native(Box::new(
-            move |_it: &mut Interpreter, _this: Value, args: Vec<Value>| {
+            move |_it: &mut dyn swiftforge_js::NativeHost, _this: Value, args: Vec<Value>| {
                 // One fix, then quiet: see this module's header.
                 request(&st, &args);
                 Ok(Value::Number(1.0))
@@ -50,7 +50,7 @@ pub(crate) fn install(navigator: &Value, state: &Rc<WebState>) {
     geolocation.as_object().borrow_mut().set(
         "clearWatch",
         Value::Function(Rc::new(Function::Native(Box::new(
-            |_it: &mut Interpreter, _this: Value, _args: Vec<Value>| Ok(Value::Undefined),
+            |_it: &mut dyn swiftforge_js::NativeHost, _this: Value, _args: Vec<Value>| Ok(Value::Undefined),
         )))),
     );
 
@@ -65,7 +65,7 @@ fn request(state: &Rc<WebState>, args: &[Value]) {
     let on_success = args.first().cloned().unwrap_or(Value::Null);
     let on_error = args.get(1).cloned().unwrap_or(Value::Null);
     let started = state.perf_start.elapsed().as_millis() as f64;
-    let settle: Settle = Box::new(move |it: &mut Interpreter, decision: &PermissionDecision| {
+    let settle: Settle = Box::new(move |it: &mut dyn swiftforge_js::NativeHost, decision: &PermissionDecision| {
         match (decision.granted, decision.position) {
             (true, Some(fix)) => call(it, on_success, vec![position_object(fix, started)]),
             // Allowed, but no fix to report: the page must hear "unavailable",
@@ -93,7 +93,7 @@ fn request(state: &Rc<WebState>, args: &[Value]) {
 
 /// Invoke a page callback when it is a function; a watched page that passed
 /// only one callback is not an error.
-fn call(it: &mut Interpreter, callback: Value, args: Vec<Value>) -> Result<()> {
+fn call(it: &mut dyn swiftforge_js::NativeHost, callback: Value, args: Vec<Value>) -> Result<()> {
     if matches!(callback, Value::Function(_)) {
         it.invoke(Value::Undefined, callback, args)?;
     }

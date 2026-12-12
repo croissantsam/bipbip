@@ -69,7 +69,7 @@ pub fn next_listener_id() -> u64 {
 /// Dispatch, with extra string fields on the event object (`key` for keys, so a
 /// handler can read `event.key` the way it would in a browser).
 pub fn dispatch_dom_event_with(
-    interp: &mut Interpreter,
+    interp: &mut dyn swiftforge_js::NativeHost,
     dom: &Rc<std::cell::RefCell<Document>>,
     target: NodeId,
     event_type: &str,
@@ -99,7 +99,7 @@ pub fn dispatch_dom_event_with(
 /// bubble path. `load` itself is fired on the window, whose listeners live in the
 /// context's `window_handlers` list rather than on a DOM node.
 pub fn fire_document_ready(
-    interp: &mut Interpreter,
+    interp: &mut dyn swiftforge_js::NativeHost,
     doc_val: &Value,
     window_handlers: &[(String, Value)],
     window: Option<&Value>,
@@ -167,7 +167,7 @@ fn ev_set(e: &Value, k: &str, v: Value) {
 /// `new CustomEvent(type, {detail})`) at `target`: the interpreter walks the
 /// propagation path and runs the listeners registered on it.
 pub fn dispatch_event_value(
-    interp: &mut Interpreter,
+    interp: &mut dyn swiftforge_js::NativeHost,
     dom: &Rc<std::cell::RefCell<Document>>,
     target: NodeId,
     event: Value,
@@ -178,9 +178,9 @@ pub fn dispatch_event_value(
     // Svelte schedules its `flush` with `Promise.resolve().then(flush)`, so a
     // dispatched `keydown`/`click` only produces DOM changes once this runs.
     if let Err(e) = interp.dispatch_event(target_val, event) {
-        interp.ctx.report_error(&format!("event listener: {e}"));
+        interp.ctx().report_error(&format!("event listener: {e}"));
     }
     if let Err(e) = interp.drain_microtasks() {
-        interp.ctx.report_error(&format!("microtask: {e}"));
+        interp.ctx().report_error(&format!("microtask: {e}"));
     }
 }

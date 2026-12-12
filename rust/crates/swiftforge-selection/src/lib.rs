@@ -59,7 +59,7 @@ pub type HostRef = Rc<dyn Host>;
 /// Define a native method on an object this crate builds.
 fn set_method<F>(obj: &Value, name: &str, f: F)
 where
-    F: Fn(&mut swiftforge_js::Interpreter, Value, Vec<Value>) -> swiftforge_js::Result<Value>
+    F: Fn(&mut dyn swiftforge_js::NativeHost, Value, Vec<Value>) -> swiftforge_js::Result<Value>
         + 'static,
 {
     obj.as_object().borrow_mut().set(
@@ -687,7 +687,7 @@ fn selection_object(host: &HostRef, doc_key: usize) -> Value {
 /// Define a live property: its getter runs on every read.
 fn accessor<F>(obj: &Value, name: &str, f: F)
 where
-    F: Fn(&mut swiftforge_js::Interpreter, Value, Vec<Value>) -> swiftforge_js::Result<Value>
+    F: Fn(&mut dyn swiftforge_js::NativeHost, Value, Vec<Value>) -> swiftforge_js::Result<Value>
         + 'static,
 {
     obj.as_object()

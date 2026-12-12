@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use swiftforge_dom::NodeId;
-use swiftforge_js::{Function, Interpreter, Value};
+use swiftforge_js::{Function, NativeHost, Value};
 use swiftforge_media_codec::avi;
 use swiftforge_media_codec::mp4;
 use swiftforge_media_codec::wav;
@@ -321,7 +321,7 @@ fn queue_event(dom: &SharedDom, node: NodeId, kind: &'static str, delay_ms: f64)
     let document = dom.clone();
     let dispatch = host.clone();
     let callback = Value::Function(Rc::new(Function::Native(Box::new(
-        move |interp: &mut Interpreter, _this, _args| {
+        move |interp: &mut dyn NativeHost, _this, _args| {
             dispatch.dispatch_event(interp, &document, node, kind);
             Ok(Value::Undefined)
         },
@@ -338,7 +338,7 @@ fn start_transport(dom: &SharedDom, node: NodeId) {
     let document = dom.clone();
     let st = host.clone();
     let callback = Value::Function(Rc::new(Function::Native(Box::new(
-        move |interp: &mut Interpreter, _this, _args| {
+        move |interp: &mut dyn NativeHost, _this, _args| {
             let el = element_for(&document, node);
             let now = st.now_ms();
             let (playing, finished) = {
@@ -362,7 +362,7 @@ fn start_transport(dom: &SharedDom, node: NodeId) {
                 let document = document.clone();
                 let dispatch = st.clone();
                 let ended = Value::Function(Rc::new(Function::Native(Box::new(
-                    move |interp: &mut Interpreter, _this, _args| {
+                    move |interp: &mut dyn NativeHost, _this, _args| {
                         dispatch.dispatch_event(interp, &document, node, "ended");
                         Ok(Value::Undefined)
                     },
@@ -377,7 +377,7 @@ fn start_transport(dom: &SharedDom, node: NodeId) {
             let document = document.clone();
             let st = st.clone();
             let again = Value::Function(Rc::new(Function::Native(Box::new(
-                move |interp: &mut Interpreter, _this, _args| {
+                move |interp: &mut dyn NativeHost, _this, _args| {
                     let el = element_for(&document, node);
                     if el.borrow().paused {
                         return Ok(Value::Undefined);
@@ -394,7 +394,7 @@ fn start_transport(dom: &SharedDom, node: NodeId) {
                         let document = document.clone();
                         let dispatch = st.clone();
                         let ended = Value::Function(Rc::new(Function::Native(Box::new(
-                            move |interp: &mut Interpreter, _this, _args| {
+                            move |interp: &mut dyn NativeHost, _this, _args| {
                                 dispatch.dispatch_event(interp, &document, node, "ended");
                                 Ok(Value::Undefined)
                             },
@@ -465,7 +465,7 @@ pub fn method_fn(dom: &SharedDom, node: NodeId, key: &str) -> Option<Value> {
     let dom_for = dom.clone();
     let name = key.to_string();
     Some(Value::Function(Rc::new(Function::Native(Box::new(
-        move |interp: &mut Interpreter, this, args| {
+        move |interp: &mut dyn NativeHost, this, args| {
             if name == "requestVideoFrameCallback" || name == "cancelVideoFrameCallback" {
                 return Ok(frame_callback(&dom_for, node, &name, &args, this));
             }
@@ -542,7 +542,7 @@ fn present_frame(
         let this = request.this.clone();
         let meta = metadata.clone();
         let task = Value::Function(Rc::new(Function::Native(Box::new(
-            move |interp: &mut Interpreter, _this, _args| {
+            move |interp: &mut dyn NativeHost, _this, _args| {
                 let _ = interp.invoke(
                     this.clone(),
                     callback.clone(),
@@ -811,7 +811,7 @@ pub fn method(
     node: NodeId,
     name: &str,
     args: &[Value],
-    interp: Option<&mut Interpreter>,
+    interp: Option<&mut dyn NativeHost>,
 ) -> Option<swiftforge_js::Result<Value>> {
     let tag = media_tag(dom.borrow().node(node).tag())?;
     let el = element_for(dom, node);

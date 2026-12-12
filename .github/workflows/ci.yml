@@ -38,6 +38,12 @@ jobs:
       - name: Cache cargo and target
         uses: Swatinem/rust-cache@v2
 
+      # `cargo test` builds only the targets it needs, so a broken bench,
+      # example or test file with an uncommon cfg stays invisible. This check
+      # builds every target and fails first, before the long suite runs.
+      - name: cargo check --workspace --all-targets
+        run: cargo check --workspace --all-targets
+
       # The Speedometer tests skip (and pass) when the official suite mirror is
       # not present, so this needs no /tmp/speedo checkout.
       - name: cargo test --workspace

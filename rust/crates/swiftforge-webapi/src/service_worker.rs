@@ -48,13 +48,13 @@ fn require_origin(state: &Rc<WebState>) -> Result<Origin, String> {
     }
 }
 
-fn reject(it: &mut Interpreter, why: String) -> swiftforge_js::Result<Value> {
+fn reject(it: &mut dyn swiftforge_js::NativeHost, why: String) -> swiftforge_js::Result<Value> {
     let promise = it.new_promise();
     it.reject_promise(promise.clone(), Value::string(why))?;
     Ok(Value::Promise(promise))
 }
 
-fn resolve(it: &mut Interpreter, value: Value) -> swiftforge_js::Result<Value> {
+fn resolve(it: &mut dyn swiftforge_js::NativeHost, value: Value) -> swiftforge_js::Result<Value> {
     let promise = it.new_promise();
     it.resolve_promise(promise.clone(), value)?;
     Ok(Value::Promise(promise))
@@ -177,7 +177,7 @@ pub fn controlled_fetch(url: &str, method: &str) -> Option<Result<(u16, String, 
 /// calls this after its timers, so a message reaches the page at the next task
 /// and never from the worker's thread.
 pub(crate) fn poll(
-    interp: &mut Interpreter,
+    interp: &mut dyn swiftforge_js::NativeHost,
     state: &Rc<WebState>,
 ) -> swiftforge_js::Result<()> {
     let Some(inbox) = runtime::inbox_for(&state.page_url.borrow()) else {
@@ -242,7 +242,7 @@ fn existing_registration(state: &Rc<WebState>) -> Result<Option<(String, String,
 }
 
 /// Install `navigator.serviceWorker` on `navigator`.
-pub fn install(interp: &mut Interpreter, state: &Rc<WebState>, navigator: &Value) {
+pub fn install(interp: &mut dyn swiftforge_js::NativeHost, state: &Rc<WebState>, navigator: &Value) {
     let service_worker = Value::object();
     // `ready` settles with the first registration that activates, and stays
     // pending until one does, as in a browser.

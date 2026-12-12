@@ -168,7 +168,7 @@ impl WebContext {
 // `NodeSnapshot` / `snapshot_node` / `build_snapshot` live in `crate::dom`:
 // they are shared with cross-document adoption in the DOM method layer.
 
-pub(crate) fn upgrade_custom_elements(it: &mut Interpreter, state: &WebState, doc_key: usize) {
+pub(crate) fn upgrade_custom_elements(it: &mut dyn swiftforge_js::NativeHost, state: &WebState, doc_key: usize) {
     state.active_doc.set(doc_key);
     let registry = state.custom_elements.borrow().clone();
     if registry.is_empty() {
@@ -304,7 +304,7 @@ pub(crate) fn upgrade_custom_elements(it: &mut Interpreter, state: &WebState, do
 /// Load a nested iframe document through `Fetcher`, build a per-frame context,
 /// execute nested scripts in the frame context, then fire `onload`.
 pub fn load_frame(
-    it: &mut Interpreter,
+    it: &mut dyn swiftforge_js::NativeHost,
     state: &Rc<WebState>,
     iframe_obj: &Value,
     parent_key: usize,
@@ -690,7 +690,7 @@ pub fn load_frame(
 }
 
 /// Record a nested-frame script failure where the embedding script can see it.
-pub(crate) fn record_child_error(it: &mut Interpreter, message: String) {
+pub(crate) fn record_child_error(it: &mut dyn swiftforge_js::NativeHost, message: String) {
     let existing = {
         let g = it.global();
         let b = g.borrow();

@@ -94,7 +94,7 @@ impl WebContext {
 /// its own simple handler list (the page fires `DOMContentLoaded`/`load` from
 /// it), so `once`/`passive` are not honoured here.
 fn dispatch_on_window(
-    it: &mut Interpreter,
+    it: &mut dyn swiftforge_js::NativeHost,
     state: &Rc<WebState>,
     window: &Value,
     ev: &Value,

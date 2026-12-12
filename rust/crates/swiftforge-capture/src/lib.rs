@@ -28,7 +28,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use swiftforge_js::{Error, Function, Interpreter, Value};
+use swiftforge_js::{Error, Function, NativeHost, Value};
 use swiftforge_video_decode::Frame;
 
 /// What a capture source answers: the picture, its size, and the element's
@@ -59,7 +59,7 @@ thread_local! {
 /// Install `MediaStreamTrackProcessor`, the one constructor a page writes.
 pub fn install(global: &swiftforge_js::runtime::Env) {
     let processor = Value::Function(Rc::new(Function::Native(Box::new(
-        |_it: &mut Interpreter, _this: Value, args: Vec<Value>| {
+        |_it: &mut dyn NativeHost, _this: Value, args: Vec<Value>| {
             let init = args
                 .first()
                 .ok_or_else(|| Error::new("TypeError: MediaStreamTrackProcessor needs a track"))?;
@@ -131,7 +131,7 @@ fn target_id(target: &Value) -> Option<u64> {
 /// and the `on<type>` attributes.
 fn event_target(object: &Value) {
     let add = Value::Function(Rc::new(Function::Native(Box::new(
-        |_it: &mut Interpreter, this: Value, args: Vec<Value>| {
+        |_it: &mut dyn NativeHost, this: Value, args: Vec<Value>| {
             let kind = args.first().map(|v| v.to_string()).unwrap_or_default();
             let callback = args.get(1).cloned().unwrap_or(Value::Undefined);
             if matches!(callback, Value::Function(_)) {
@@ -143,7 +143,7 @@ fn event_target(object: &Value) {
         },
     ))));
     let remove = Value::Function(Rc::new(Function::Native(Box::new(
-        |_it: &mut Interpreter, this: Value, args: Vec<Value>| {
+        |_it: &mut dyn NativeHost, this: Value, args: Vec<Value>| {
             let kind = args.first().map(|v| v.to_string()).unwrap_or_default();
             let callback = args.get(1).cloned().unwrap_or(Value::Undefined);
             if let Some(id) = target_id(&this) {
@@ -174,7 +174,7 @@ fn same(a: &Value, b: &Value) -> bool {
 }
 
 /// Call `kind`'s listeners on `target`, after its `on<kind>` attribute.
-fn fire(it: &mut Interpreter, target: &Value, kind: &str, extra: Option<(&str, Value)>) {
+fn fire(it: &mut dyn NativeHost, target: &Value, kind: &str, extra: Option<(&str, Value)>) {
     let event = Value::object();
     {
         let mut e = event.as_object().borrow_mut();
@@ -206,7 +206,7 @@ fn fire(it: &mut Interpreter, target: &Value, kind: &str, extra: Option<(&str, V
 
 /// `video.captureStream()`: a new `MediaStream` with one live video track.
 pub fn capture_stream(
-    it: &mut Interpreter,
+    it: &mut dyn NativeHost,
     source: Source,
     settings: (u32, u32),
     label: String,
@@ -229,7 +229,7 @@ pub fn capture_stream(
     event_target(&track);
     {
         let ready_state = Value::Function(Rc::new(Function::Native(Box::new(
-            move |_it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+            move |_it: &mut dyn NativeHost, _this: Value, _args: Vec<Value>| {
                 let live = TRACKS.with(|t| t.borrow().contains_key(&track_id));
                 Ok(Value::string(if live { "live" } else { "ended" }))
             },
@@ -242,7 +242,7 @@ pub fn capture_stream(
     {
         let size = settings;
         let get_settings = Value::Function(Rc::new(Function::Native(Box::new(
-            move |_it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+            move |_it: &mut dyn NativeHost, _this: Value, _args: Vec<Value>| {
                 let out = Value::object();
                 {
                     let mut o = out.as_object().borrow_mut();
@@ -261,7 +261,7 @@ pub fn capture_stream(
     let stream = {
         let for_stop = track.clone();
         let stop = Value::Function(Rc::new(Function::Native(Box::new(
-            move |it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+            move |it: &mut dyn NativeHost, _this: Value, _args: Vec<Value>| {
                 // `stop` releases what the track held: its source closure, its
                 // stream entry and its listeners. A page that keeps the object
                 // still reads `ended`, and a reader answers `done`.
@@ -311,7 +311,7 @@ fn build_stream(stream_id: u64, track_id: u64, track: &Value) -> Value {
     {
         let id = stream_id;
         let active = Value::Function(Rc::new(Function::Native(Box::new(
-            move |_it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+            move |_it: &mut dyn NativeHost, _this: Value, _args: Vec<Value>| {
                 let live = STREAMS.with(|s| s.borrow().get(&id).copied())
                     .map(|track| TRACKS.with(|t| t.borrow().contains_key(&track)))
                     .unwrap_or(false);
@@ -324,7 +324,7 @@ fn build_stream(stream_id: u64, track_id: u64, track: &Value) -> Value {
     for name in ["getVideoTracks", "getTracks"] {
         let tracks = video_tracks.clone();
         let get = Value::Function(Rc::new(Function::Native(Box::new(
-            move |_it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+            move |_it: &mut dyn NativeHost, _this: Value, _args: Vec<Value>| {
                 Ok(Value::array(match tracks.as_object().borrow().is_array {
                     true => tracks.as_object().borrow().elements.clone(),
                     false => Vec::new(),
@@ -334,7 +334,7 @@ fn build_stream(stream_id: u64, track_id: u64, track: &Value) -> Value {
         stream.as_object().borrow_mut().set(name, get);
     }
     let empty = Value::Function(Rc::new(Function::Native(Box::new(
-        |_it: &mut Interpreter, _this: Value, _args: Vec<Value>| Ok(Value::array(Vec::new())),
+        |_it: &mut dyn NativeHost, _this: Value, _args: Vec<Value>| Ok(Value::array(Vec::new())),
     ))));
     stream
         .as_object()
@@ -343,7 +343,7 @@ fn build_stream(stream_id: u64, track_id: u64, track: &Value) -> Value {
     {
         let tracks = video_tracks.clone();
         let by_id = Value::Function(Rc::new(Function::Native(Box::new(
-            move |_it: &mut Interpreter, _this: Value, args: Vec<Value>| {
+            move |_it: &mut dyn NativeHost, _this: Value, args: Vec<Value>| {
                 let wanted = args.first().map(|v| v.to_string()).unwrap_or_default();
                 let found = tracks
                     .as_object()
@@ -382,7 +382,7 @@ fn processor_value(track_id: u64) -> Value {
         o.class = "ReadableStream".to_string();
     }
     let get_reader = Value::Function(Rc::new(Function::Native(Box::new(
-        move |_it: &mut Interpreter, _this: Value, _args: Vec<Value>| Ok(reader_value(track_id)),
+        move |_it: &mut dyn NativeHost, _this: Value, _args: Vec<Value>| Ok(reader_value(track_id)),
     ))));
     readable.as_object().borrow_mut().set("getReader", get_reader);
     processor
@@ -400,7 +400,7 @@ fn reader_value(track_id: u64) -> Value {
         o.class = "ReadableStreamDefaultReader".to_string();
     }
     let read = Value::Function(Rc::new(Function::Native(Box::new(
-        move |it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+        move |it: &mut dyn NativeHost, _this: Value, _args: Vec<Value>| {
             let promise = it.new_promise();
             let source = TRACKS.with(|t| t.borrow().get(&track_id).map(|track| track.source.clone()));
             let Some(source) = source else {
@@ -435,7 +435,7 @@ fn reader_value(track_id: u64) -> Value {
         .borrow_mut()
         .set("read", read);
     let release = Value::Function(Rc::new(Function::Native(Box::new(
-        |_it: &mut Interpreter, _this: Value, _args: Vec<Value>| Ok(Value::Undefined),
+        |_it: &mut dyn NativeHost, _this: Value, _args: Vec<Value>| Ok(Value::Undefined),
     ))));
     reader
         .as_object()

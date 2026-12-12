@@ -147,7 +147,7 @@ pub fn unwrap_doc_key(v: &Value) -> usize {
 /// Define a native method on a DOM wrapper object.
 pub fn set_method<F>(obj: &Value, name: &str, f: F)
 where
-    F: Fn(&mut swiftforge_js::Interpreter, Value, Vec<Value>) -> swiftforge_js::Result<Value>
+    F: Fn(&mut dyn swiftforge_js::NativeHost, Value, Vec<Value>) -> swiftforge_js::Result<Value>
         + 'static,
 {
     obj.as_object().borrow_mut().set(

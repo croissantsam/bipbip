@@ -106,7 +106,7 @@ fn visible(dom: &SharedDom, id: NodeId, whats: u32) -> bool {
 
 /// The node filter's answer; a filter that throws accepts, as the DOM says.
 fn accepted(
-    it: &mut swiftforge_js::Interpreter,
+    it: &mut dyn swiftforge_js::NativeHost,
     filter: &Value,
     node: &Value,
 ) -> bool {
@@ -120,7 +120,7 @@ fn accepted(
 }
 
 fn next_node(
-    it: &mut swiftforge_js::Interpreter,
+    it: &mut dyn swiftforge_js::NativeHost,
     dom: &SharedDom,
     doc_key: usize,
     whats: u32,
@@ -158,7 +158,7 @@ fn next_node(
 }
 
 fn previous_node(
-    it: &mut swiftforge_js::Interpreter,
+    it: &mut dyn swiftforge_js::NativeHost,
     dom: &SharedDom,
     doc_key: usize,
     whats: u32,

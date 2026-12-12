@@ -177,7 +177,7 @@ fn remove_listener(
 /// `element.click()`: the trusted click the user would make, bubbling and
 /// cancelable, dispatched at the node.
 fn dispatch_click(
-    interp: &mut swiftforge_js::Interpreter,
+    interp: &mut dyn swiftforge_js::NativeHost,
     dom: &SharedDom,
     doc_key: usize,
     node: NodeId,
@@ -199,7 +199,7 @@ fn dispatch_click(
 /// `dispatchEvent(event)`: the wrapper is the target unless the caller passed
 /// another node as `this`.
 fn dispatch_event(
-    interp: &mut swiftforge_js::Interpreter,
+    interp: &mut dyn swiftforge_js::NativeHost,
     dom: &SharedDom,
     doc_key: usize,
     node: NodeId,
@@ -218,18 +218,17 @@ fn dispatch_event(
 /// A listener returns at its first `await`: a click is a task, and the work it
 /// starts runs in later ones. Pumping here would run a long job inside it.
 fn dispatch_without_pump(
-    interp: &mut swiftforge_js::Interpreter,
+    interp: &mut dyn swiftforge_js::NativeHost,
     target: Value,
     ev: Value,
 ) -> swiftforge_js::Result<Value> {
-    let previous = interp.pump_host_on_await;
-    let previous_deadline = interp.microtask_deadline;
-    interp.pump_host_on_await = false;
-    interp.microtask_deadline =
-        Some(std::time::Instant::now() + std::time::Duration::from_millis(8));
+    let previous = interp.set_pump_host_on_await(false);
+    let previous_deadline = interp.set_microtask_deadline(Some(
+        std::time::Instant::now() + std::time::Duration::from_millis(8),
+    ));
     let result = interp.dispatch_event(target, ev);
-    interp.pump_host_on_await = previous;
-    interp.microtask_deadline = previous_deadline;
+    interp.set_pump_host_on_await(previous);
+    interp.set_microtask_deadline(previous_deadline);
     result
 }
 

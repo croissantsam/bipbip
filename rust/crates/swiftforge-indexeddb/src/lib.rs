@@ -39,7 +39,7 @@ pub use database::factory;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use swiftforge_js::{Interpreter, Value};
+use swiftforge_js::{NativeHost, Value};
 use swiftforge_origin::storage::{
     origin_limit_from_environment, StorageManager, MAX_TOTAL_BYTES,
 };
@@ -104,7 +104,7 @@ pub(crate) fn require_origin(state: &HostRef) -> Result<Origin, String> {
 
 /// `JSON.stringify`/`JSON.parse` from the engine's own builtins: one
 /// implementation of what a value is, not a second one here.
-fn json_function(it: &Interpreter, method: &str) -> Option<(Value, Value)> {
+fn json_function(it: &dyn NativeHost, method: &str) -> Option<(Value, Value)> {
     let json = it.global().borrow().get("JSON")?;
     let function = match &json {
         Value::Object(o) => o.borrow().get(method).cloned(),
@@ -114,7 +114,7 @@ fn json_function(it: &Interpreter, method: &str) -> Option<(Value, Value)> {
 }
 
 /// The text a stored value is kept as.
-pub(crate) fn stringify(it: &mut Interpreter, value: &Value) -> Result<String, String> {
+pub(crate) fn stringify(it: &mut dyn NativeHost, value: &Value) -> Result<String, String> {
     let (json, function) =
         json_function(it, "stringify").ok_or_else(|| "DataError: no JSON".to_string())?;
     let out = it
@@ -129,7 +129,7 @@ pub(crate) fn stringify(it: &mut Interpreter, value: &Value) -> Result<String, S
 }
 
 /// The value a stored text stands for.
-pub(crate) fn parse(it: &mut Interpreter, text: &str) -> Result<Value, String> {
+pub(crate) fn parse(it: &mut dyn NativeHost, text: &str) -> Result<Value, String> {
     let (json, function) =
         json_function(it, "parse").ok_or_else(|| "DataError: no JSON".to_string())?;
     it.invoke(json, function, vec![Value::string(text)])
@@ -138,7 +138,7 @@ pub(crate) fn parse(it: &mut Interpreter, text: &str) -> Result<Value, String> {
 
 /// Store one metadata value under `<database>/<key>`.
 pub(crate) fn meta_put(
-    it: &mut Interpreter,
+    it: &mut dyn NativeHost,
     state: &HostRef,
     database: &str,
     table: &str,
@@ -157,7 +157,7 @@ pub(crate) fn meta_put(
 
 /// Read one metadata value.
 pub(crate) fn meta_get(
-    it: &mut Interpreter,
+    it: &mut dyn NativeHost,
     state: &HostRef,
     database: &str,
     table: &str,
@@ -181,7 +181,7 @@ pub(crate) fn meta_delete(state: &HostRef, database: &str, table: &str, key: &st
 
 /// Every metadata value of one database, in key order.
 pub(crate) fn meta_values(
-    it: &mut Interpreter,
+    it: &mut dyn NativeHost,
     state: &HostRef,
     database: &str,
     table: &str,

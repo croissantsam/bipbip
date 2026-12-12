@@ -14,7 +14,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use swiftforge_js::{Function, Interpreter, Value};
+use swiftforge_js::{Function, NativeHost, Value};
 
 use crate::HostRef;
 
@@ -115,7 +115,7 @@ fn event(target: &Value, ty: &str, extra: &[(&'static str, Value)]) -> Value {
 
 /// Fire `ty` at `target` now: the `on<ty>` property first, then the listeners.
 pub(crate) fn emit(
-    it: &mut Interpreter,
+    it: &mut dyn NativeHost,
     target: &Value,
     listeners: &Listeners,
     ty: &str,

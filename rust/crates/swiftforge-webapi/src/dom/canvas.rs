@@ -156,7 +156,7 @@ impl CanvasSurface {
 
 pub(crate) fn native<F>(f: F) -> Value
 where
-    F: Fn(&mut swiftforge_js::Interpreter, Value, Vec<Value>) -> swiftforge_js::Result<Value>
+    F: Fn(&mut dyn swiftforge_js::NativeHost, Value, Vec<Value>) -> swiftforge_js::Result<Value>
         + 'static,
 {
     Value::Function(Rc::new(Function::Native(Box::new(f))))

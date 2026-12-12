@@ -33,7 +33,7 @@ pub(crate) fn set_src_object(
 pub(crate) fn capture_stream_method(dom: &swiftforge_media::SharedDom, node: NodeId) -> Value {
     let dom = dom.clone();
     Value::Function(Rc::new(Function::Native(Box::new(
-        move |it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+        move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, _args: Vec<Value>| {
             // Reading the size loads the source, exactly as a page's own read
             // would, so the settings it answers are the element's real ones.
             let size = |key: &str| match swiftforge_media::element_property(&dom, node, key) {

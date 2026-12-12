@@ -1255,3 +1255,35 @@ Reste : `Env`/`Scope` puis `Chunk` hors de `value.rs`, ensuite la crate de
 valeurs et les deux familles.
 
 Docs : ADR 0076.
+
+## Un `<video>` charge sa source au document (2026-12-11)
+
+Le renderer confiné ne peint pas l'image d'une vidéo : le lecteur de la coquille
+la montre (ADR 0066), et le renderer pose `video_paint(false)`. Donc rien sur ce
+chemin ne lisait une propriété média, `ensure_loaded` ne partait jamais :
+`loadedmetadata` ne venait pas, et la coquille n'avait pas d'URL à jouer.
+
+- `swiftforge-media` : `start_load(dom, node)` démarre la sélection de source
+  maintenant, comme le fait un navigateur au document.
+- `swiftforge-webapi` : `WebContext::start_media_loads()` parcourt `media_nodes`
+  et appelle `start_load`.
+- `swiftforge-page` : `fire_load_events` appelle `start_media_loads` avant les
+  gestionnaires, donc avant que `load` n'atteigne un script.
+
+Test : `swiftforge-renderer/tests/media_load.rs::a_video_loads_its_source_when_the_page_is_ready`
+(renderer confiné, vidéo `data:`, aucun script qui lit une propriété) : le texte
+peint et `loadedmetadata` arrive à `readyState` 1. Il remplace le diagnostic
+temporaire `tmp_media_diag.rs`. Vert dans un worktree sur `dbc62ea` : 1 test,
+1,24 s. L'arbre principal ne compile pas pendant le refactor `NativeHost` d'un
+autre agent, donc le test n'y a pas encore tourné.
+
+À l'écran, renderer confiné, `http://127.0.0.1:8767/test.html` : la page peint,
+la vidéo HTTP devient rouge (serveur avec `Range`), et le journal donne
+`from: 64x64 readyState=1`, `track: video readyState=live`,
+`to: 0x0 duration=Infinity readyState=2`. La boîte `srcObject` reste noire et la
+lecture du processeur rejette : le renderer ne décode pas (ADR 0066).
+
+Reste : une image pour `captureStream` dans le renderer confiné demande un
+service média ou des images RGBA fournies par la coquille.
+
+Docs : `parity.md` 3.6, `compat.md`.

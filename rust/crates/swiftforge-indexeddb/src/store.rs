@@ -13,7 +13,7 @@
 
 use std::rc::Rc;
 
-use swiftforge_js::{Function, Interpreter, Value};
+use swiftforge_js::{Function, NativeHost, Value};
 use swiftforge_origin::Origin;
 
 use crate::HostRef;
@@ -322,7 +322,7 @@ fn resolve_key(store: &Store, origin: &Origin, value: &Value, explicit: Option<V
 
 /// `put(value, key?)` and `add(value, key?)`.
 fn put(
-    it: &mut Interpreter,
+    it: &mut dyn NativeHost,
     store: &Rc<Store>,
     source: &Value,
     args: &[Value],
@@ -377,7 +377,7 @@ fn quota_message(message: &str) -> String {
 
 /// The store's records, decoded: primary key and value, in key order.
 fn entries(
-    it: &mut Interpreter,
+    it: &mut dyn NativeHost,
     store: &Store,
     origin: &Origin,
 ) -> Result<Vec<(String, Value)>, String> {
@@ -410,7 +410,7 @@ fn filter_by_key(
 /// The records an index answers from: those whose indexed key path equals
 /// `query`, when a query was given.
 fn index_entries(
-    it: &mut Interpreter,
+    it: &mut dyn NativeHost,
     store: &Store,
     index: &IndexInfo,
     query: Option<Value>,
@@ -440,7 +440,7 @@ fn index_entries(
 }
 
 /// `get(key)`.
-fn get(it: &mut Interpreter, store: &Rc<Store>, source: &Value, key: Option<Value>) -> Value {
+fn get(it: &mut dyn NativeHost, store: &Rc<Store>, source: &Value, key: Option<Value>) -> Value {
     let (request, listeners, done) = begin(store, source);
     if store.index.is_some() {
         let found = index_entries(it, store, store.index.as_ref().expect("an index"), key);
@@ -485,7 +485,7 @@ fn get(it: &mut Interpreter, store: &Rc<Store>, source: &Value, key: Option<Valu
 
 /// `getAll(query?, count?)`.
 fn get_all(
-    it: &mut Interpreter,
+    it: &mut dyn NativeHost,
     store: &Rc<Store>,
     source: &Value,
     query: Option<Value>,
@@ -514,7 +514,7 @@ fn get_all(
 
 /// `getAllKeys(query?, count?)`.
 fn get_all_keys(
-    it: &mut Interpreter,
+    it: &mut dyn NativeHost,
     store: &Rc<Store>,
     source: &Value,
     query: Option<Value>,
@@ -550,7 +550,7 @@ fn take(rows: Vec<(String, Value)>, limit: Option<Value>) -> Vec<(String, Value)
 }
 
 /// `delete(key)`.
-fn delete(it: &mut Interpreter, store: &Rc<Store>, source: &Value, key: Option<Value>) -> Value {
+fn delete(it: &mut dyn NativeHost, store: &Rc<Store>, source: &Value, key: Option<Value>) -> Value {
     let (request, listeners, done) = begin(store, source);
     let _ = it;
     let Some(origin) = origin_or_refuse(&store.state, &request, &listeners, &done) else {
@@ -578,7 +578,7 @@ fn clear(store: &Rc<Store>, source: &Value) -> Value {
 }
 
 /// `count(query?)`.
-fn count(it: &mut Interpreter, store: &Rc<Store>, source: &Value, query: Option<Value>) -> Value {
+fn count(it: &mut dyn NativeHost, store: &Rc<Store>, source: &Value, query: Option<Value>) -> Value {
     let (request, listeners, done) = begin(store, source);
     let rows = match &store.index {
         Some(index) => index_entries(it, store, index, query),
@@ -685,7 +685,7 @@ fn fire_cursor(
 }
 
 /// `openCursor(query?, direction?)`.
-fn open_cursor(it: &mut Interpreter, store: &Rc<Store>, source: &Value, query: Option<Value>) -> Value {
+fn open_cursor(it: &mut dyn NativeHost, store: &Rc<Store>, source: &Value, query: Option<Value>) -> Value {
     let (request, listeners, done) = begin(store, source);
     let rows = match &store.index {
         Some(index) => index_entries(it, store, index, query),
@@ -710,7 +710,7 @@ fn open_cursor(it: &mut Interpreter, store: &Rc<Store>, source: &Value, query: O
 
 /// `createIndex(name, keyPath, {unique})`.
 fn create_index(
-    it: &mut Interpreter,
+    it: &mut dyn NativeHost,
     store: &Rc<Store>,
     args: &[Value],
 ) -> swiftforge_js::Result<Value> {
@@ -778,7 +778,7 @@ fn index_options(meta: &Value) -> (String, bool) {
 }
 
 /// The indexes one store has, in name order.
-fn index_names(it: &mut Interpreter, store: &Rc<Store>) -> Vec<Value> {
+fn index_names(it: &mut dyn NativeHost, store: &Rc<Store>) -> Vec<Value> {
     super::meta_values(it, &store.state, &store.database, INDEX_TABLE)
         .into_iter()
         .filter_map(|meta| match &meta {

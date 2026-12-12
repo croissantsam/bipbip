@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::ast::{BinaryOp, Expr};
+use crate::ast::{BinaryOp, Expr, Program};
 use crate::error::{Error, Result};
 use crate::value::{Object, Promise, PromiseState, Value};
 use crate::Context;
@@ -46,6 +46,17 @@ macro_rules! native_host {
                 method: &str,
                 arg: Value,
             ) -> Result<Value>;
+            /// Whether the host runs its own work while a script awaits.
+            fn pump_host_on_await(&self) -> bool;
+            /// Turn the host pump on or off, returning the previous setting.
+            fn set_pump_host_on_await(&mut self, on: bool) -> bool;
+            /// The deadline of the microtask drain, when one is set.
+            fn microtask_deadline(&self) -> Option<std::time::Instant>;
+            /// Set the microtask deadline, answering the previous one.
+            fn set_microtask_deadline(
+                &mut self,
+                deadline: Option<std::time::Instant>,
+            ) -> Option<std::time::Instant>;
             /// `next`/`return`/`throw` on a generator object.
             fn resume_generator(
                 &mut self,
@@ -81,6 +92,25 @@ macro_rules! native_host {
 
             fn enqueue(&mut self, task: Microtask) {
                 Interpreter::enqueue(self, task)
+            }
+
+            fn pump_host_on_await(&self) -> bool {
+                self.pump_host_on_await
+            }
+
+            fn set_pump_host_on_await(&mut self, on: bool) -> bool {
+                std::mem::replace(&mut self.pump_host_on_await, on)
+            }
+
+            fn microtask_deadline(&self) -> Option<std::time::Instant> {
+                self.microtask_deadline
+            }
+
+            fn set_microtask_deadline(
+                &mut self,
+                deadline: Option<std::time::Instant>,
+            ) -> Option<std::time::Instant> {
+                std::mem::replace(&mut self.microtask_deadline, deadline)
             }
 
             fn drive_generator(
@@ -147,6 +177,13 @@ native_host! {
         await_value(v: Value) -> Result<Value>,
         take_error_value(e: &Error) -> Value,
         set_module_url(url: Option<String>) -> (),
+        define_global(name: &str, value: Value) -> (),
+        host_get_member(o: &Value, key: &str) -> Result<Value>,
+        set_function_property(f: &Value, key: &str, v: Value) -> Result<()>,
+        mark_custom_element(ctor: &Value, tag: &str) -> (),
+        run_with_this(program: &Program, this: Value) -> Result<Value>,
+        drain_microtasks() -> Result<()>,
+        dispatch_event(target: Value, event: Value) -> Result<Value>,
         drain_mutation_callbacks() -> (),
         array_join(arr: &Rc<RefCell<Object>>, sep: &Value) -> Result<Value>;
     @ref:
@@ -156,7 +193,8 @@ native_host! {
         new_promise() -> Rc<RefCell<Promise>>,
         is_builtin_eval(f: &Value) -> bool,
         set_last(v: Value) -> (),
-        stack_frames(n: usize) -> Vec<String>;
+        stack_frames(n: usize) -> Vec<String>,
+        call_depth() -> usize;
 }
 
 #[cfg(test)]

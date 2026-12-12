@@ -19,11 +19,11 @@ use crate::permissions::{
 };
 
 /// Install the `Notification` constructor on the global object.
-pub(crate) fn install(interp: &mut Interpreter, state: &Rc<WebState>) {
+pub(crate) fn install(interp: &mut dyn swiftforge_js::NativeHost, state: &Rc<WebState>) {
     let ctor_state = state.clone();
     let shown_state = state.clone();
     let constructor = Value::Function(Rc::new(Function::Native(Box::new(
-        move |it: &mut Interpreter, _this: Value, args: Vec<Value>| {
+        move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, args: Vec<Value>| {
             let title = args.first().map(|v| v.to_string()).unwrap_or_default();
             let body = options_field(args.get(1), "body");
             let notification = build(&title, &body);
@@ -38,7 +38,7 @@ pub(crate) fn install(interp: &mut Interpreter, state: &Rc<WebState>) {
             let target = notification.clone();
             let settle_state = shown_state.clone();
             let settle: Settle =
-                Box::new(move |it: &mut Interpreter, decision: &PermissionDecision| {
+                Box::new(move |it: &mut dyn swiftforge_js::NativeHost, decision: &PermissionDecision| {
                     refresh_permission(it, &settle_state);
                     if !decision.granted {
                         return fire(it, &target, "onerror");
@@ -62,14 +62,14 @@ pub(crate) fn install(interp: &mut Interpreter, state: &Rc<WebState>) {
 
     let request_state = state.clone();
     let request = Value::Function(Rc::new(Function::Native(Box::new(
-        move |it: &mut Interpreter, _this: Value, args: Vec<Value>| {
+        move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, args: Vec<Value>| {
             // The optional callback form: `requestPermission(cb)`.
             let callback = args.first().cloned().unwrap_or(Value::Null);
             let promise = it.new_promise();
             let settle_promise = promise.clone();
             let settle_state = request_state.clone();
             let settle: Settle =
-                Box::new(move |it: &mut Interpreter, decision: &PermissionDecision| {
+                Box::new(move |it: &mut dyn swiftforge_js::NativeHost, decision: &PermissionDecision| {
                     let answer = if decision.granted {
                         "granted"
                     } else {
@@ -113,7 +113,7 @@ fn build(title: &str, body: &str) -> Value {
         n.set(
             "close",
             Value::Function(Rc::new(Function::Native(Box::new(
-                |_it: &mut Interpreter, _this: Value, _args: Vec<Value>| Ok(Value::Undefined),
+                |_it: &mut dyn swiftforge_js::NativeHost, _this: Value, _args: Vec<Value>| Ok(Value::Undefined),
             )))),
         );
     }
@@ -132,7 +132,7 @@ fn options_field(options: Option<&Value>, name: &str) -> String {
 }
 
 /// Invoke one notification event handler when the page set one.
-fn fire(it: &mut Interpreter, notification: &Value, handler: &str) -> Result<()> {
+fn fire(it: &mut dyn swiftforge_js::NativeHost, notification: &Value, handler: &str) -> Result<()> {
     let callback = notification.as_object().borrow().get(handler).cloned();
     let Some(Value::Function(callback)) = callback else {
         return Ok(());
@@ -149,7 +149,7 @@ fn fire(it: &mut Interpreter, notification: &Value, handler: &str) -> Result<()>
 
 /// `Notification.permission` follows the origin's answer, so a page that reads
 /// it after the prompt sees the new value.
-fn refresh_permission(it: &mut Interpreter, state: &Rc<WebState>) {
+fn refresh_permission(it: &mut dyn swiftforge_js::NativeHost, state: &Rc<WebState>) {
     let constructor = it.global().borrow().get("Notification");
     let Some(constructor) = constructor else {
         return;

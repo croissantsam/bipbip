@@ -14,7 +14,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use swiftforge_js::{Function, Interpreter, Value};
+use swiftforge_js::{Function, NativeHost, Value};
 use swiftforge_origin::storage::{
     origin_limit_from_environment, StorageError, StorageManager, MAX_TOTAL_BYTES,
 };
@@ -72,13 +72,13 @@ fn message(error: &StorageError) -> String {
     }
 }
 
-fn reject(it: &mut Interpreter, why: String) -> swiftforge_js::Result<Value> {
+fn reject(it: &mut dyn NativeHost, why: String) -> swiftforge_js::Result<Value> {
     let promise = it.new_promise();
     it.reject_promise(promise.clone(), Value::string(why))?;
     Ok(Value::Promise(promise))
 }
 
-fn resolve(it: &mut Interpreter, value: Value) -> swiftforge_js::Result<Value> {
+fn resolve(it: &mut dyn NativeHost, value: Value) -> swiftforge_js::Result<Value> {
     let promise = it.new_promise();
     it.resolve_promise(promise.clone(), value)?;
     Ok(Value::Promise(promise))

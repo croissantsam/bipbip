@@ -49,7 +49,7 @@ impl swiftforge_media::Host for WebState {
 
     fn dispatch_event(
         &self,
-        interp: &mut Interpreter,
+        interp: &mut dyn swiftforge_js::NativeHost,
         document: &Rc<RefCell<Document>>,
         node: NodeId,
         kind: &str,

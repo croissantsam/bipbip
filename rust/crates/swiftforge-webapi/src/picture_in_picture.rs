@@ -44,7 +44,7 @@ pub(crate) fn exit_method(ctx: &WebContext, doc_key: usize) -> Value {
     let media = ctx.media_elements();
     let dom = ctx.dom_handle().doc(doc_key);
     Value::Function(Rc::new(Function::Native(Box::new(
-        move |it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+        move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, _args: Vec<Value>| {
             if let Some(held) = media.iter().find(|m| m.picture_in_picture) {
                 swiftforge_media::transport(&dom, held.node, "pip-exit", 0.0);
             }

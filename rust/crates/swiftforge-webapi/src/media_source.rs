@@ -20,7 +20,7 @@ use crate::messaging::{dispatch_object, install_event_target};
 /// Install `MediaSource`, plus `URL.createObjectURL` and
 /// `URL.revokeObjectURL`. Called from `install_globals` after `URL` exists.
 pub(crate) fn install(
-    interp: &mut Interpreter,
+    interp: &mut dyn swiftforge_js::NativeHost,
     global: &swiftforge_js::runtime::Env,
     state: &Rc<WebState>,
 ) {
@@ -110,7 +110,7 @@ fn build(state: &Rc<WebState>) -> Value {
 
     let for_end = ms.clone();
     let end = Value::Function(Rc::new(Function::Native(Box::new(
-        move |it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+        move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, _args: Vec<Value>| {
             swiftforge_media::media_source::end(id);
             for_end
                 .as_object()
@@ -160,7 +160,7 @@ fn build_buffer(id: u64, mime: String, state: Rc<WebState>) -> Value {
             Ok(()) => {
                 let done = for_append.clone();
                 let task = Value::Function(Rc::new(Function::Native(Box::new(
-                    move |it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+                    move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, _args: Vec<Value>| {
                         done.as_object()
                             .borrow_mut()
                             .set("updating", Value::Bool(false));

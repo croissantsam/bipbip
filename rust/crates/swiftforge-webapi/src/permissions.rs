@@ -154,7 +154,7 @@ pub trait PermissionHost {
 }
 
 /// What a request does with its answer, once the answer is known.
-pub(crate) type Settle = Box<dyn FnOnce(&mut Interpreter, &PermissionDecision) -> Result<()>>;
+pub(crate) type Settle = Box<dyn FnOnce(&mut dyn swiftforge_js::NativeHost, &PermissionDecision) -> Result<()>>;
 
 struct Pending {
     id: u64,
@@ -398,11 +398,11 @@ fn parse_position(text: &str) -> Option<HostPosition> {
 /// it after the script that asked returns, which is where a browser delivers a
 /// prompt's answer and where a promise reaction belongs. It needs the
 /// interpreter, which only the loop has, so the closure is kept until then.
-pub fn defer(state: &Rc<WebState>, task: impl FnOnce(&mut Interpreter) -> Result<()> + 'static) {
-    let slot: Rc<RefCell<Option<Box<dyn FnOnce(&mut Interpreter) -> Result<()>>>>> =
+pub fn defer(state: &Rc<WebState>, task: impl FnOnce(&mut dyn swiftforge_js::NativeHost) -> Result<()> + 'static) {
+    let slot: Rc<RefCell<Option<Box<dyn FnOnce(&mut dyn swiftforge_js::NativeHost) -> Result<()>>>>> =
         Rc::new(RefCell::new(Some(Box::new(task))));
     let callback = Value::Function(Rc::new(Function::Native(Box::new(
-        move |it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+        move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, _args: Vec<Value>| {
             if let Some(task) = slot.borrow_mut().take() {
                 task(it)?;
             }
@@ -417,7 +417,7 @@ pub fn defer(state: &Rc<WebState>, task: impl FnOnce(&mut Interpreter) -> Result
 ///
 /// Called once from `install_globals`, after `navigator` exists and before it is
 /// defined on the global: the objects attach to that same `navigator` value.
-pub fn install(interp: &mut Interpreter, state: &Rc<WebState>, navigator: &Value) {
+pub fn install(interp: &mut dyn swiftforge_js::NativeHost, state: &Rc<WebState>, navigator: &Value) {
     crate::geolocation::install(navigator, state);
     crate::clipboard::install(navigator, state);
     install_permissions_api(navigator, state);
@@ -432,7 +432,7 @@ fn install_permissions_api(navigator: &Value, state: &Rc<WebState>) {
     permissions.as_object().borrow_mut().set(
         "query",
         Value::Function(Rc::new(Function::Native(Box::new(
-            move |it: &mut Interpreter, _this: Value, args: Vec<Value>| {
+            move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, args: Vec<Value>| {
                 let name = args
                     .first()
                     .and_then(|descriptor| match descriptor {

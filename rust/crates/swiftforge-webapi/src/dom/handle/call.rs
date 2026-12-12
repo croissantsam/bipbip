@@ -13,7 +13,7 @@ impl DOMHandle {
         node: NodeId,
         method: &str,
         args: Vec<Value>,
-        interp: &mut swiftforge_js::Interpreter,
+        interp: &mut dyn swiftforge_js::NativeHost,
     ) -> swiftforge_js::Result<Value> {
         // `document.execCommand` edits the focused `contenteditable` host and
         // fires its own `beforeinput`/`input`, which needs the interpreter, so

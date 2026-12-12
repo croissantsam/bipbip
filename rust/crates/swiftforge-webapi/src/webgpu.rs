@@ -79,7 +79,7 @@ fn lookup(id: u32) -> Option<Shared> {
 /// One native method, with the interpreter and its arguments.
 fn method<F>(f: F) -> Value
 where
-    F: Fn(&mut Interpreter, &[Value]) -> Result<Value> + 'static,
+    F: Fn(&mut dyn swiftforge_js::NativeHost, &[Value]) -> Result<Value> + 'static,
 {
     Value::Function(Rc::new(Function::Native(Box::new(move |it, _this, args| {
         f(it, &args)

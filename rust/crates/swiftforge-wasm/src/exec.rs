@@ -28,7 +28,7 @@ macro_rules! bin_i64 {
         $stack.push($f(a, b) as u64);
     }};
 }
-use swiftforge_js::{gc_function, Error, Function, Interpreter, Object, Result, Value};
+use swiftforge_js::{gc_function, Error, Function, NativeHost, Object, Result, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -56,7 +56,7 @@ pub struct Instance {
 
 impl Instance {
     /// Instantiate a module against an import object.
-    pub fn instantiate(it: &mut Interpreter, module: Rc<Module>, imports: &Value) -> Result<Instance> {
+    pub fn instantiate(it: &mut dyn NativeHost, module: Rc<Module>, imports: &Value) -> Result<Instance> {
         let mut funcs = Vec::with_capacity(module.func_count());
         for import in &module.imports {
             let ImportKind::Func(ty) = import.kind else {
@@ -164,7 +164,7 @@ impl Instance {
 
     /// Call function `idx` with the given argument bits and return its result
     /// bits.
-    pub fn call(&self, it: &mut Interpreter, idx: u32, args: &[u64]) -> Result<Vec<u64>> {
+    pub fn call(&self, it: &mut dyn NativeHost, idx: u32, args: &[u64]) -> Result<Vec<u64>> {
         let ty = self
             .module
             .func_type(idx)
@@ -209,7 +209,7 @@ impl Instance {
 
     fn call_host(
         &self,
-        it: &mut Interpreter,
+        it: &mut dyn NativeHost,
         f: &Value,
         ty: &FuncType,
         args: &[u64],
@@ -318,7 +318,7 @@ impl Instance {
     /// Run instructions `from..to` of `f`.
     fn run(
         &self,
-        it: &mut Interpreter,
+        it: &mut dyn NativeHost,
         f: &Func,
         locals: &mut Vec<u64>,
         stack: &mut Vec<u64>,
@@ -987,6 +987,6 @@ pub fn elements_len(v: &Value) -> usize {
 }
 
 /// Mark a function as native so a module export can be built from it.
-pub(crate) fn native(f: impl Fn(&mut Interpreter, Value, Vec<Value>) -> Result<Value> + 'static) -> Value {
+pub(crate) fn native(f: impl Fn(&mut dyn NativeHost, Value, Vec<Value>) -> Result<Value> + 'static) -> Value {
     Value::Function(gc_function(Function::Native(Box::new(f))))
 }

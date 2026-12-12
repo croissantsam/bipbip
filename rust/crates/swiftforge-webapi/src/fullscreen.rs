@@ -30,7 +30,7 @@ pub(crate) fn request_method(ctx: &WebContext, doc_key: usize, node: NodeId) -> 
     let state = ctx.state.clone();
     let dom = ctx.dom_handle().doc(doc_key);
     Value::Function(Rc::new(Function::Native(Box::new(
-        move |it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+        move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, _args: Vec<Value>| {
             // The document fires one change per transition: asking again for
             // the element that already holds fullscreen changes nothing.
             let already = matches!(*state.fullscreen.borrow(), Some((key, held)) if key == doc_key && held == node);
@@ -51,7 +51,7 @@ pub(crate) fn exit_method(ctx: &WebContext, doc_key: usize) -> Value {
     let state = ctx.state.clone();
     let dom = ctx.dom_handle().doc(doc_key);
     Value::Function(Rc::new(Function::Native(Box::new(
-        move |it: &mut Interpreter, _this: Value, _args: Vec<Value>| {
+        move |it: &mut dyn swiftforge_js::NativeHost, _this: Value, _args: Vec<Value>| {
             let held = state.fullscreen.borrow_mut().take();
             if held.is_some() {
                 let root = dom.borrow().root();

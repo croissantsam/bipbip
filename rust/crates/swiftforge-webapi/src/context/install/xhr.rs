@@ -13,7 +13,7 @@ use crate::context::WebContext;
 
 impl WebContext {
     /// Installed by `install_globals`.
-    pub(crate) fn install_xhr(&self, interp: &mut Interpreter, global: &swiftforge_js::runtime::Env) {
+    pub(crate) fn install_xhr(&self, interp: &mut dyn swiftforge_js::NativeHost, global: &swiftforge_js::runtime::Env) {
         // XMLHttpRequest (minimal, synchronous stub: completes with status 200
         // and an empty body; enough for feature detection and app init).
         global.borrow_mut().define(
@@ -123,7 +123,7 @@ impl WebContext {
                     "send",
                     Value::Function(Rc::new(Function::Native(Box::new(
                         move |it, this, _args| {
-                            let fire = |it: &mut swiftforge_js::Interpreter,
+                            let fire = |it: &mut dyn swiftforge_js::NativeHost,
                                         ty: &str|
                              -> swiftforge_js::Result<()> {
                                 let ev = Value::object();

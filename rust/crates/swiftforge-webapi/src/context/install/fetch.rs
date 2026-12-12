@@ -16,7 +16,7 @@ use super::super::resolve_against;
 
 impl WebContext {
     /// Installed by `install_globals`.
-    pub(crate) fn install_fetch(&self, interp: &mut Interpreter, global: &swiftforge_js::runtime::Env) {
+    pub(crate) fn install_fetch(&self, interp: &mut dyn swiftforge_js::NativeHost, global: &swiftforge_js::runtime::Env) {
         // fetch: a promise that a transport answers, on this thread or off it.
         let state = self.state.clone();
         // The document whose scripts get this `fetch`: a frame's relative
@@ -328,7 +328,7 @@ where
 /// request, as the spec says it must. A `respondWith` that rejected is the
 /// page's own `TypeError: Failed to fetch`, and the reason reaches the console.
 fn from_worker(
-    it: &mut Interpreter,
+    it: &mut dyn swiftforge_js::NativeHost,
     worker: &crate::service_worker::runtime::Runtime,
     url: &str,
     method: &str,

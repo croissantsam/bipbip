@@ -122,7 +122,7 @@ fn same_callback(a: &Value, b: &Value) -> bool {
 /// Call the listeners registered for `ty` on `target`, in order, after the
 /// `on<ty>` handler attribute — the order a browser uses.
 pub(crate) fn dispatch_object(
-    it: &mut Interpreter,
+    it: &mut dyn swiftforge_js::NativeHost,
     target: &Value,
     ty: &str,
     event: Value,

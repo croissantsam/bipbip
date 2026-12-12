@@ -52,7 +52,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use swiftforge_dom::{Document, NodeId};
-use swiftforge_js::{Interpreter, Value};
+use swiftforge_js::{NativeHost, Value};
 
 mod data_url;
 mod element;
@@ -83,7 +83,7 @@ pub trait Host {
     /// Dispatch `kind` at `node` of `document`, as a real event.
     fn dispatch_event(
         &self,
-        interp: &mut Interpreter,
+        interp: &mut dyn NativeHost,
         document: &SharedDom,
         node: NodeId,
         kind: &str,
