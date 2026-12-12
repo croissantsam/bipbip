@@ -215,7 +215,13 @@ impl<'a> Builder<'a> {
 /// colour, because it already carries one.
 fn inherit_pseudo(parent: &mut LayoutBox) {
     let (first_line, first_letter) = (parent.first_line, parent.first_letter);
-    if first_line.is_none() && first_letter.is_none() {
+    let (selection_colour, selection_background) =
+        (parent.selection_colour, parent.selection_background);
+    if first_line.is_none()
+        && first_letter.is_none()
+        && selection_colour.is_none()
+        && selection_background.is_none()
+    {
         return;
     }
     for child in &mut parent.children {
@@ -224,6 +230,12 @@ fn inherit_pseudo(parent: &mut LayoutBox) {
         }
         if child.first_letter.is_none() {
             child.first_letter = first_letter;
+        }
+        if child.selection_colour.is_none() {
+            child.selection_colour = selection_colour;
+        }
+        if child.selection_background.is_none() {
+            child.selection_background = selection_background;
         }
         Builder::inherit_pseudo(child);
     }
@@ -259,6 +271,9 @@ fn inherit_pseudo(parent: &mut LayoutBox) {
         layout.marker = metrics.decor.marker.clone();
         layout.first_line = metrics.decor.first_line;
         layout.first_letter = metrics.decor.first_letter;
+        layout.selection_colour = metrics.decor.selection_colour;
+        layout.selection_background = metrics.decor.selection_background;
+        layout.backdrop_colour = metrics.decor.modal_backdrop;
         layout.background_gradients = metrics.background_gradients.clone();
         layout.border_colors = metrics.edges.border_colors;
         layout.border_styles = metrics.edges.border_styles;

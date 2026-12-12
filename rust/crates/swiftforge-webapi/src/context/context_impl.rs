@@ -1,6 +1,7 @@
 use super::*;
 use pump::next_loop_callback;
 
+mod animations;
 mod methods;
 mod props_get;
 mod props_set;

@@ -4,11 +4,14 @@
 //! [`Context`] implementation. It owns the event loop used by the page.
 
 mod audio_host;
+mod blob;
 mod capture;
 mod context;
 mod device_host;
+mod display_capture;
 mod dom;
 mod event;
+mod event_source;
 mod eventloop;
 mod fetch_async;
 mod indexed_db_host;
@@ -30,6 +33,7 @@ mod worker;
 mod worker_fetch;
 
 pub use context::{NavigationRequest, WebContext, WebState};
+pub use display_capture::DisplayCapture;
 pub use timing::{dom_nanos, dom_ops, set_dom_timing};
 pub use dom::{bind_dom, unwrap_doc_key, unwrap_node, DOMHandle};
 pub use event::{dispatch_dom_event_with, fire_document_ready};
@@ -44,6 +48,35 @@ pub use timers::TimerQueue;
 /// one a script reads back, not a second focus of the page's own.
 pub fn set_active_element(doc_key: usize, node: Option<swiftforge_dom::NodeId>) {
     crate::dom::focus::set_focused(doc_key, node);
+}
+
+/// The modal dialog `showModal()` opened in `doc_key`, if any.
+///
+/// The page reads this after a script runs: that element's box paints in the
+/// top layer, above everything else, behind its `::backdrop`.
+pub fn modal_dialog(doc_key: usize) -> Option<swiftforge_dom::NodeId> {
+    crate::dom::dialog::modal_in(doc_key)
+}
+
+/// The popover open in `doc_key`, if any.
+///
+/// The page reads this before every cascade (`:popover-open`) and after layout:
+/// that element's box paints in the top layer, over the rest of the page.
+pub fn open_popover(doc_key: usize) -> Option<swiftforge_dom::NodeId> {
+    crate::dom::popover::open_in(doc_key)
+}
+
+/// Serve a `popover` method on `node` from the page itself: the click a
+/// `popovertarget` control makes. It goes through the same code as a script
+/// call, so a click raises `beforetoggle` and `toggle` too.
+pub fn call_popover(
+    ctx: &WebContext,
+    doc_key: usize,
+    node: swiftforge_dom::NodeId,
+    method: &str,
+    interp: &mut dyn swiftforge_js::NativeHost,
+) {
+    let _ = crate::dom::popover::call(interp, &ctx.state.dom, doc_key, node, method);
 }
 
 /// A nested document frame (iframe). Each frame gets its own `Document` and

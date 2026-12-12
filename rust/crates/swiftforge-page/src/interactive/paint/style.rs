@@ -74,11 +74,17 @@ impl InteractivePage {
         // Styles are kept across frames and reused for every subtree whose
         // inputs did not move (see `swiftforge_css::StyleCache`).
         let anim_ms = self.created.elapsed().as_secs_f64() as f32 * 1000.0;
+        // `:popover-open` follows the popover the last script or click opened:
+        // the UA default hides a popover until then. It is part of the frame's
+        // style inputs, so opening or closing one restyles the document.
+        let popover = swiftforge_webapi::open_popover(0);
+        swiftforge_css::set_popover_open(popover);
         let mut style_cache = std::mem::take(&mut self.style_cache);
         let context = swiftforge_css::context_hash(
             &media,
             self.hover_chain().as_deref(),
             self.focus_chain().as_deref(),
+            popover,
             self.inline_styles_allowed(),
             self.sheet_revision,
             if sheet.keyframes.is_empty() { 0.0 } else { anim_ms },

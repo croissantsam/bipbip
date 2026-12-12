@@ -49,7 +49,7 @@ the one for the layer you touch, then keep it true.
 
 ## Decisions (ADRs)
 
-`docs/decisions/`, files `0001` to `0076`, numbered, oldest first. An accepted
+`docs/decisions/`, files `0001` to `0081`, numbered, oldest first. An accepted
 ADR is history: to change a decision, add a new ADR and a "Superseded by" line.
 `0010` (process isolation and origin model) is the longest; read its phase table
 first.
@@ -84,6 +84,9 @@ first.
   test that proves each one. Step 1 (Canvas 2D) is done; 2 to 15 are open.
 - `plans/test262-100.md` — the path from the measured 23.5 % to 100 % of a
   pinned test262 checkout: phases, proof tests and exit gates.
+- `plans/wpt-css-100.md` — the same for the WPT CSS reftests: the measured
+  **40.0 %** (7 571 of 18 930, 2026-12-12), the ordered clusters, the phases and
+  what "100 %" means (the `testharness.js` half of the suite counts).
 - `plans/agents/` — one brief per parallel agent: `README.md` (index, file
   ownership, waves) plus one file per stream, so several can work at once
   without touching the same file.

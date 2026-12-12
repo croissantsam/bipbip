@@ -450,6 +450,17 @@ impl Backend {
         }
     }
 
+    /// Hand the document the URLs this tab visited, so its `:visited` rules
+    /// match them. A renderer hears the list over [`Message::SetHistory`].
+    pub(crate) fn set_session_history(&mut self, urls: &[String]) {
+        match self {
+            Backend::Remote(page) => {
+                let _ = page.set_session_history(urls);
+            }
+            Backend::Local(page) => page.set_session_history(urls.to_vec()),
+        }
+    }
+
     /// Re-run the pipeline from the current DOM.
     pub(crate) fn render(&mut self) {
         match self {
@@ -699,6 +710,16 @@ impl Backend {
         match self {
             Backend::Remote(page) => page.take_notifications(),
             Backend::Local(_) => Vec::new(),
+        }
+    }
+
+    /// The media elements whose page read a picture and the shell has not lent
+    /// one yet. A local page keeps the demand in its own process, so it is read
+    /// there (ADR 0077).
+    pub(crate) fn take_media_demands(&mut self) -> Vec<u32> {
+        match self {
+            Backend::Remote(page) => page.take_media_demands(),
+            Backend::Local(page) => page.take_picture_demands(),
         }
     }
 

@@ -42,8 +42,8 @@ fn documented_limits_match_the_engine() {
     // The limits `docs/standards/js.md` states, pinned so a stale sentence
     // cannot stand in the document for long.
     // Generators: `yield*` is one yield of the iterable's string form, a
-    // delegated generator is yielded as an object, `yield` as an assignment
-    // target parses and as an update target is a syntax error.
+    // delegated generator is yielded as an object, and `yield` is not an
+    // assignment or update target (`yield 1 = 2` and `yield++` both fail).
     assert_eq!(
         eval("function* g() { yield* [1, 2] } var it = g(); var a = it.next(); \
               var b = it.next(); a.value + '/' + String(a.done) + '|' + String(b.done)")
@@ -59,7 +59,7 @@ fn documented_limits_match_the_engine() {
     assert_eq!(
         eval("try { eval('function* g() { yield 1 = 2; }'); 'parsed' } catch (e) { e.name }")
             .to_string(),
-        "parsed"
+        "SyntaxError"
     );
     assert_eq!(
         eval("try { eval('function* g() { yield++; }'); 'parsed' } catch (e) { e.name }")

@@ -1,3 +1,4 @@
+#![cfg(all(feature = "ureq", feature = "http2"))]
 //! A name is resolved by DNS over HTTPS, and the address the endpoint answers
 //! is the one the request goes to.
 //!

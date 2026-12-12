@@ -1,3 +1,4 @@
+#![cfg(feature = "ureq")]
 //! A request on the wire stops when its caller cancels it (ADR 0056, D7).
 //!
 //! The loopback server sends its head at once and its body one byte every

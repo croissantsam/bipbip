@@ -35,6 +35,9 @@ pub enum PermissionKind {
     Notifications,
     ClipboardRead,
     ClipboardWrite,
+    /// Screen capture: `getDisplayMedia` (ADR 0080). The answer is a prompt in
+    /// the browser process; the frames come from the host, never from here.
+    DisplayCapture,
 }
 
 impl PermissionKind {
@@ -45,6 +48,7 @@ impl PermissionKind {
             PermissionKind::Notifications => "notifications",
             PermissionKind::ClipboardRead => "clipboard-read",
             PermissionKind::ClipboardWrite => "clipboard-write",
+            PermissionKind::DisplayCapture => "display-capture",
         }
     }
 
@@ -56,6 +60,7 @@ impl PermissionKind {
             "notifications" => Some(PermissionKind::Notifications),
             "clipboard-read" => Some(PermissionKind::ClipboardRead),
             "clipboard-write" => Some(PermissionKind::ClipboardWrite),
+            "display-capture" => Some(PermissionKind::DisplayCapture),
             _ => None,
         }
     }
@@ -254,7 +259,7 @@ pub fn state_of<H: Host>(page: &Rc<H>, kind: PermissionKind) -> &'static str {
 /// Returns the id of the request while it waits for the host; `None` when the
 /// answer was already known (the page gets it at its next task) or when the
 /// host answered inside this call.
-pub(crate) fn ask<H: Host>(
+pub fn ask<H: Host>(
     page: &Rc<H>,
     kind: PermissionKind,
     detail: &str,

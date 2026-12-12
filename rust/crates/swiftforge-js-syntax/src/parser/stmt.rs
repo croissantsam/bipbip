@@ -36,14 +36,37 @@ impl Parser {
 
     pub(crate) fn parse_program(&mut self) -> Result<Program> {
         let mut body = Vec::new();
+        let mut directives = true;
         while *self.peek() != TokenKind::Eof {
-            body.push(self.parse_stmt()?);
+            let before = self.pos;
+            let stmt = self.parse_stmt()?;
+            if directives {
+                match self.directive_text(before, &stmt) {
+                    Some(text) => {
+                        // A program-level `"use strict"` makes the whole
+                        // script strict, functions it declares included.
+                        if text == "use strict" {
+                            self.strict = true;
+                        }
+                    }
+                    None => directives = false,
+                }
+            }
+            body.push(stmt);
+        }
+        if self.strict {
+            self.reject_legacy_octal(0, self.tokens.len())?;
         }
         Ok(Program { body })
     }
 
     pub(crate) fn parse_stmt(&mut self) -> Result<Stmt> {
         match self.peek().clone() {
+            // A decorated class: `@dec class C {}` and `@dec export class C {}`.
+            TokenKind::At => {
+                self.skip_decorators()?;
+                self.parse_stmt()
+            }
             TokenKind::Import => match self.tokens.get(self.pos + 1).map(|t| &t.kind) {
                 // `import(...)` and `import.meta` are expressions, not declarations.
                 Some(TokenKind::LParen | TokenKind::Dot) => {
@@ -137,6 +160,19 @@ impl Parser {
                     TokenKind::Identifier(s) => s,
                     _ => unreachable!(),
                 };
+                // A label is not a binding, but a reserved word stays reserved
+                // in it: `\u0061wait:` is an error inside async code.
+                if label == "await"
+                    && (self.await_op
+                        || self.await_reserved
+                        || self.await_blocked
+                        || self.await_ref_blocked)
+                {
+                    return Err(syntax("'await' is not a valid label here"));
+                }
+                if label == "yield" && (self.yield_ctx || self.strict) {
+                    return Err(syntax("'yield' is not a valid label here"));
+                }
                 self.advance();
                 self.advance();
                 let inner = self.parse_stmt()?;
@@ -208,8 +244,8 @@ impl Parser {
                             line: self.line(),
                         }),
                     });
-                    if !self.eat(&TokenKind::Comma) { break; }
-                    continue;
+                    // A rest is the last element, with no comma after it.
+                    break;
                 }
                 let (member, default_key_name) = if *self.peek() == TokenKind::LBracket {
                     self.advance();
@@ -244,6 +280,7 @@ impl Parser {
                     self.bind_pattern_target(&mut out, kind, member)?;
                 } else {
                     let name = default_key_name.unwrap();
+                    self.check_binding(&name)?;
                     let init = self.apply_optional_binding_default(&mut out, member)?;
                     out.push(Stmt::VarDecl { kind, name, init: Some(init) });
                 }
@@ -257,9 +294,23 @@ impl Parser {
                 if *self.peek() == TokenKind::Comma {
                     self.advance(); i += 1; continue;
                 }
-                // Handle rest element: ...rest
+                // Handle rest element: ...rest, whose target may itself be a
+                // nested pattern (`[...[a]] = …`).
                 if *self.peek() == TokenKind::Spread {
                     self.advance();
+                    if matches!(self.peek(), TokenKind::LBrace | TokenKind::LBracket) {
+                        let tail = Expr::Call {
+                            callee: Box::new(Expr::Member {
+                                object: Box::new(base_ident.clone()),
+                                property: Box::new(Expr::String("slice".to_string())),
+                                computed: false,
+                            }),
+                            args: vec![Expr::Number(i as f64)],
+                            line: self.line(),
+                        };
+                        out.extend(self.parse_binding_pattern(tail, kind)?);
+                        break;
+                    }
                     let name = match ident_like(&self.advance()) {
                         Some(s) => s,
                         None => return Err(syntax("expected identifier after rest in array destructuring")),
@@ -277,8 +328,8 @@ impl Parser {
                             line: self.line(),
                         }),
                     });
-                    if !self.eat(&TokenKind::Comma) { break; }
-                    continue;
+                    // A rest is the last element, with no comma after it.
+                    break;
                 }
                 let member = Expr::Member {
                     object: Box::new(base_ident.clone()),
@@ -332,6 +383,7 @@ impl Parser {
                 Some(s) => s,
                 None => return Err(syntax("expected name in binding pattern")),
             };
+            self.check_binding(&name)?;
             let init = self.apply_optional_binding_default(out, member)?;
             out.push(Stmt::VarDecl { kind, name, init: Some(init) });
         }
@@ -351,6 +403,8 @@ impl Parser {
                     Some(TokenKind::Identifier(_))
                         | Some(TokenKind::String(_))
                         | Some(TokenKind::LBracket)
+                        | Some(TokenKind::Number(_))
+                        | Some(TokenKind::BigInt(_))
                 ) || next.and_then(keyword_name).is_some();
                 if is_name {
                     accessor = Some(modifier.to_string());

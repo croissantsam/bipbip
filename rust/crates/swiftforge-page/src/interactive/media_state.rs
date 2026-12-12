@@ -115,6 +115,16 @@ impl InteractivePage {
             .set_media_picture(swiftforge_dom::NodeId(node), width, height, rgba);
     }
 
+    /// The media elements whose page read a picture since the last call, as
+    /// node ids: the host lends one at the moment of the read (ADR 0077).
+    pub fn take_picture_demands(&mut self) -> Vec<u32> {
+        self.ctx
+            .take_picture_demands()
+            .into_iter()
+            .map(|node| node.0)
+            .collect()
+    }
+
     /// Drive one element's transport. `false` when the node is not a media
     /// element or the command is not `play`, `pause` or `seek`.
     pub fn media_command(&self, node: u32, command: &str, value: f64) -> bool {

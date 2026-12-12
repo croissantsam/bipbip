@@ -25,6 +25,7 @@ impl Parser {
                 }
             },
         };
+        self.check_binding(&name)?;
         let init = if self.eat(&TokenKind::Assign) {
             Some(self.parse_assign()?)
         } else {
@@ -54,10 +55,8 @@ impl Parser {
                         )))
                     }
                 };
-                if !self.eat(&TokenKind::Comma) {
-                    break;
-                }
-                continue;
+                // A rest property is the last one, with no comma after it.
+                break;
             }
             props.push(self.object_pattern_prop(&tmp, kind)?);
             if !self.eat(&TokenKind::Comma) {
@@ -264,6 +263,23 @@ impl Parser {
             if *self.peek() == TokenKind::Spread {
                 self.advance();
                 let rest_index = elements.len();
+                // The rest target may be a nested array or object pattern:
+                // `[...[a, b]] = …`, `[...{ length }] = …`.
+                if matches!(self.peek(), TokenKind::LBrace | TokenKind::LBracket) {
+                    let tail = Expr::Call {
+                        callee: Box::new(Expr::Member {
+                            object: Box::new(Expr::Ident(format!("__destructure{unique}"))),
+                            property: Box::new(Expr::String("slice".to_string())),
+                            computed: false,
+                        }),
+                        args: vec![Expr::Number(rest_index as f64)],
+                        line: self.line(),
+                    };
+                    elements.push(ArrayElement::RestPattern(
+                        self.parse_binding_pattern(tail, kind)?,
+                    ));
+                    break;
+                }
                 let name = match self.advance() {
                     TokenKind::Identifier(s) => s,
                     _ => {
@@ -273,10 +289,8 @@ impl Parser {
                     }
                 };
                 elements.push(ArrayElement::Rest(name, rest_index));
-                if !self.eat(&TokenKind::Comma) {
-                    break;
-                }
-                continue;
+                // A rest is the last element, with no comma after it.
+                break;
             }
             // Check for nested pattern
             if matches!(self.peek(), TokenKind::LBrace | TokenKind::LBracket) {
@@ -302,6 +316,7 @@ impl Parser {
                         )))
                     }
                 };
+                self.check_binding(&nm)?;
                 let default = if self.eat(&TokenKind::Assign) {
                     Some(self.parse_assign()?)
                 } else {
@@ -326,6 +341,7 @@ enum ArrayElement {
     Name(Option<String>, Option<Expr>), // (name, default)
     Nested(Vec<Stmt>, Option<Expr>),    // (stmts, default) - for nested patterns
     Rest(String, usize),                // (name, index)
+    RestPattern(Vec<Stmt>),            // rest target that is itself a pattern
 }
 
 /// The `__destructureObjN.key` (or `[keyExpr]`) expression a nested object
@@ -423,6 +439,7 @@ fn array_element_stmts(
             // For now, just add the nested statements
             nested_stmts
         }
+        ArrayElement::RestPattern(stmts) => stmts,
         ArrayElement::Rest(name, rest_index) => vec![Stmt::VarDecl {
             kind,
             name,

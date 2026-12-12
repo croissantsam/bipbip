@@ -13,6 +13,7 @@
 use std::ffi::c_void;
 use std::ptr;
 
+use crate::draw::RunToDraw;
 use crate::shaper::{BuiltInShaper, FontSpec, ShapedText, Shaper};
 
 type CFTypeRef = *const c_void;
@@ -28,6 +29,8 @@ type CGFloat = f64;
 
 /// `kCTFontUIFontSystem`: the font the shell asks for when it draws.
 const UI_FONT_SYSTEM: u32 = 2;
+/// `kCGImageAlphaPremultipliedLast`: RGBA bytes, first row first.
+const CG_ALPHA_PREMULTIPLIED_LAST: u32 = 1;
 /// `kCTFontBoldTrait` / `kCTFontItalicTrait` (`CTFontSymbolicTraits`).
 const SYMBOLIC_BOLD: u32 = 1 << 1;
 const SYMBOLIC_ITALIC: u32 = 1 << 0;
@@ -107,6 +110,31 @@ extern "C" {
         index: CFIndex,
         secondary: *mut CGFloat,
     ) -> CGFloat;
+
+    static kCTKernAttributeName: CFStringRef;
+    static kCTForegroundColorAttributeName: CFStringRef;
+    fn CTLineDraw(line: CTLineRef, ctx: *mut c_void);
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGColorSpaceCreateDeviceRGB() -> *const c_void;
+    fn CGColorSpaceRelease(space: *const c_void);
+    fn CGBitmapContextCreate(
+        data: *mut c_void,
+        width: usize,
+        height: usize,
+        bits_per_component: usize,
+        bytes_per_row: usize,
+        space: *const c_void,
+        bitmap_info: u32,
+    ) -> *mut c_void;
+    fn CGContextRelease(ctx: *mut c_void);
+    fn CGContextTranslateCTM(ctx: *mut c_void, x: CGFloat, y: CGFloat);
+    fn CGContextScaleCTM(ctx: *mut c_void, x: CGFloat, y: CGFloat);
+    fn CGContextSetRGBFillColor(ctx: *mut c_void, r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat);
+    fn CGContextSetTextPosition(ctx: *mut c_void, x: CGFloat, y: CGFloat);
+    fn CGColorCreate(space: *const c_void, components: *const CGFloat) -> *const c_void;
 }
 
 /// The system UI font at `size`, or Helvetica if the system font cannot be had
@@ -400,5 +428,154 @@ impl CoreTextShaper {
                 advances,
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drawing the runs a frame reports
+// ---------------------------------------------------------------------------
+
+/// A `CFNumber` holding a float, or null.
+fn cf_number(value: f32) -> CFTypeRef {
+    unsafe {
+        CFNumberCreate(
+            ptr::null(),
+            CF_NUMBER_FLOAT32,
+            &value as *const f32 as *const c_void,
+        )
+    }
+}
+
+/// Draw every run into an RGBA frame, first row first, in frame coordinates.
+///
+/// The frame is the one the engine's own rasterizer produced: boxes, gradients
+/// and images are already there, and this adds the glyphs the shell would draw.
+/// `letter-spacing` is a CoreText `kern`; a clip and a rotation on a run are not
+/// applied, and `word-spacing` is not, so the caller must not judge those.
+pub fn draw_runs(width: usize, height: usize, pixels: &mut [u8], runs: &[RunToDraw<'_>]) -> bool {
+    if width == 0 || height == 0 || pixels.len() < width * height * 4 {
+        return false;
+    }
+    if runs.is_empty() {
+        return true;
+    }
+    unsafe {
+        let space = CGColorSpaceCreateDeviceRGB();
+        if space.is_null() {
+            return false;
+        }
+        let ctx = CGBitmapContextCreate(
+            pixels.as_mut_ptr() as *mut c_void,
+            width,
+            height,
+            8,
+            width * 4,
+            space,
+            CG_ALPHA_PREMULTIPLIED_LAST,
+        );
+        CGColorSpaceRelease(space);
+        if ctx.is_null() {
+            return false;
+        }
+        // Draw in the frame's own coordinates: the top row is y = 0, so a
+        // baseline is measured down from the top edge, as CSS measures it.
+        CGContextTranslateCTM(ctx, 0.0, height as CGFloat);
+        CGContextScaleCTM(ctx, 1.0, -1.0);
+        for run in runs {
+            draw_one(ctx, run);
+        }
+        CGContextRelease(ctx);
+    }
+    true
+}
+
+/// Draw one run. Every Core Foundation object this makes is released here.
+fn draw_one(ctx: *mut c_void, run: &RunToDraw<'_>) {
+    unsafe {
+    if run.text.is_empty() || !(run.size > 0.0) {
+        return;
+    }
+    let font = font_for(run.font, run.size);
+    let text = cf_string(run.text);
+    if font.is_null() || text.is_null() {
+        if !font.is_null() {
+            CFRelease(font);
+        }
+        if !text.is_null() {
+            CFRelease(text);
+        }
+        return;
+    }
+    let kern = cf_number(run.letter_spacing);
+    // `CTLineDraw` paints an attributed string; the run's colour must be part
+    // of that string, or the line comes out in the context's default black.
+    let space = CGColorSpaceCreateDeviceRGB();
+    let components = [
+        run.color.0 as CGFloat / 255.0,
+        run.color.1 as CGFloat / 255.0,
+        run.color.2 as CGFloat / 255.0,
+        1.0 as CGFloat,
+    ];
+    let colour = if space.is_null() {
+        ptr::null()
+    } else {
+        CGColorCreate(space, components.as_ptr())
+    };
+    if !space.is_null() {
+        CGColorSpaceRelease(space);
+    }
+    let mut keys: Vec<CFTypeRef> = vec![kCTFontAttributeName];
+    let mut values: Vec<CFTypeRef> = vec![font];
+    if !colour.is_null() {
+        keys.push(kCTForegroundColorAttributeName);
+        values.push(colour);
+    }
+    if !kern.is_null() {
+        keys.push(kCTKernAttributeName);
+        values.push(kern);
+    }
+    let attributes = CFDictionaryCreate(
+        ptr::null(),
+        keys.as_ptr(),
+        values.as_ptr(),
+        keys.len() as CFIndex,
+        &kCFTypeDictionaryKeyCallBacks as *const u8 as *const c_void,
+        &kCFTypeDictionaryValueCallBacks as *const u8 as *const c_void,
+    );
+    if !kern.is_null() {
+        CFRelease(kern);
+    }
+    if !colour.is_null() {
+        CFRelease(colour);
+    }
+    if attributes.is_null() {
+        CFRelease(text);
+        CFRelease(font);
+        return;
+    }
+    let attributed = CFAttributedStringCreate(ptr::null(), text, attributes);
+    CFRelease(attributes);
+    CFRelease(text);
+    if attributed.is_null() {
+        CFRelease(font);
+        return;
+    }
+    let line = CTLineCreateWithAttributedString(attributed);
+    CFRelease(attributed);
+    if line.is_null() {
+        CFRelease(font);
+        return;
+    }
+    CGContextSetRGBFillColor(
+        ctx,
+        run.color.0 as CGFloat / 255.0,
+        run.color.1 as CGFloat / 255.0,
+        run.color.2 as CGFloat / 255.0,
+        1.0,
+    );
+    CGContextSetTextPosition(ctx, run.x as CGFloat, run.baseline_y as CGFloat);
+    CTLineDraw(line, ctx);
+    CFRelease(line);
+    CFRelease(font);
     }
 }

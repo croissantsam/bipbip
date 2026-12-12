@@ -30,6 +30,11 @@ impl InteractivePage {
             _ => 0.0,
         };
         self.last_tick_ms = Some(now_ms);
+        // A page that plays sound needs its frames, even when nothing on it
+        // moves: the frame pump is what renders the graph (ADR 0078).
+        if swiftforge_webaudio::is_playing() {
+            return true;
+        }
         let timer_due = self.ctx.state.timers.borrow().due_within(elapsed);
         if self.hidden {
             // Off screen: no frame, no animation step. A due timer is the one
@@ -38,6 +43,9 @@ impl InteractivePage {
         }
         timer_due
             || self.has_animations
+            // An event the page has not seen is a reason to draw: the only pump
+            // that delivers it is the one a frame runs.
+            || self.ctx.pending_event_source()
             || self.ctx.state.timers.borrow().has_raf()
             || self
                 .frames

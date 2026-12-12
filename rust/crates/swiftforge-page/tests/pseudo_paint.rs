@@ -109,6 +109,69 @@ fn a_first_line_rule_colours_only_the_first_line() {
 }
 
 #[test]
+fn a_selected_range_takes_the_selection_colour() {
+    let mut page = page(
+        "<style>::selection { color: red }</style>\
+<div contenteditable style='font-family:monospace;font-size:20px;line-height:24px'>abcdef</div>",
+    );
+    // A drag from after `b` to after `d` selects `cd`.
+    assert!(page.select_range(27.0, 8.0, 51.0, 8.0));
+    page.render();
+    let runs = page.text_runs();
+    let selected: Vec<&str> = runs
+        .iter()
+        .filter(|run| run.color == RED)
+        .map(|run| run.text.as_str())
+        .collect();
+    assert_eq!(
+        selected,
+        vec!["cd"],
+        "only the selected glyphs take the ::selection colour"
+    );
+    assert!(
+        runs.iter().any(|run| run.text == "ab" && run.color == BLACK),
+        "the text before the range keeps its own colour"
+    );
+}
+
+#[test]
+fn a_selected_range_takes_the_selection_background() {
+    let mut page = page(
+        "<style>::selection { background-color: rgb(0, 128, 0) }</style>\
+<div contenteditable style='font-family:monospace;font-size:20px;line-height:24px'>abcdef</div>",
+    );
+    assert!(page.select_range(27.0, 8.0, 51.0, 8.0));
+    page.render();
+    let canvas = page.canvas().expect("a canvas");
+    let green = canvas
+        .pixels
+        .chunks_exact(4)
+        .filter(|px| (px[0], px[1], px[2]) == (0, 128, 0))
+        .count();
+    assert!(
+        green > 0,
+        "the selected band paints the ::selection background"
+    );
+}
+
+#[test]
+fn a_placeholder_paints_its_colour() {
+    let page = page(
+        "<style>::placeholder { color: red }</style>\
+<input placeholder='name' style='font-size:20px'>",
+    );
+    let run = page
+        .text_runs()
+        .iter()
+        .find(|run| run.text == "name")
+        .expect("the placeholder text paints");
+    assert_eq!(
+        run.color, RED,
+        "the ::placeholder colour paints its glyphs"
+    );
+}
+
+#[test]
 fn a_first_letter_rule_colours_the_first_letter_only() {
     let page = page(
         "<style>p::first-letter { color: red }</style>\

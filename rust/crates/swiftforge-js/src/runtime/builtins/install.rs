@@ -119,6 +119,7 @@ impl<'a> Interpreter<'a> {
         let global = Value::object();
         if let Value::Object(o) = &global {
             o.borrow_mut().set("__isWindow", Value::Bool(true));
+            o.borrow_mut().set("__syntheticGlobal", Value::Bool(true));
         }
         self.global
             .borrow_mut()
@@ -598,6 +599,11 @@ impl<'a> Interpreter<'a> {
             let mut src_args: Vec<String> = Vec::with_capacity(args.len());
             for a in &args {
                 src_args.push(it.to_primitive(a, true)?.to_string());
+            }
+            // A `#!` line is only legal at the start of a Script or a Module,
+            // never in a Function constructor's parameters or body.
+            if src_args.iter().any(|a| a.starts_with("#!")) {
+                return Err(Error::new("SyntaxError: a hashbang is not allowed here"));
             }
             let (params, body) = if src_args.is_empty() {
                 (Vec::new(), String::new())

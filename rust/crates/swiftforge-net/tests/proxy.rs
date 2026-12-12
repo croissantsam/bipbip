@@ -1,3 +1,4 @@
+#![cfg(feature = "ureq")]
 //! A configured proxy carries every hop.
 //!
 //! The proxy here is a loopback server, and the target host does not exist

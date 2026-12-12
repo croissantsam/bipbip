@@ -1,3 +1,4 @@
+#![cfg(feature = "ureq")]
 //! A body the server compresses with zstd must reach the engine decompressed,
 //! and a body that claims zstd but is not must be an error, not empty text.
 //!

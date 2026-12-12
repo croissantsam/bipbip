@@ -1,0 +1,22 @@
+[package]
+name = "swiftforge-wpt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "wpt_reftest"
+path = "src/main.rs"
+
+[dependencies]
+# A reftest is loaded, laid out and painted by the engine's own navigation and
+# frame path, so the harness names the pipeline and nothing below it.
+swiftforge-page = { path = "../swiftforge-page" }
+swiftforge-net = { path = "../swiftforge-net", default-features = false }
+# The engine's own rasterizer paints boxes, not glyphs: the frame's text runs
+# are drawn here with the same font the layout measured (ADR 0011).
+swiftforge-text = { path = "../swiftforge-text" }

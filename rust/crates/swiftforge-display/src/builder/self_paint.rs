@@ -343,24 +343,68 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
             return;
         };
         let colour = self.first_line_colour(b.color, first);
-        let letter = if first { b.first_letter } else { None };
+        let mut letter = if first { b.first_letter } else { None };
         let (font, font_size, letter_spacing, word_spacing) = (
             b.font.clone(),
             b.font_size,
             b.letter_spacing,
             b.word_spacing,
         );
-        self.stretch(
-            line_x,
-            baseline,
-            font,
-            font_size,
-            colour,
-            letter,
-            text,
-            letter_spacing,
-            word_spacing,
-        );
+        let mut x = line_x;
+        for (part, part_colour) in self.run_parts(text, start, colour) {
+            self.stretch(
+                x,
+                baseline,
+                font.clone(),
+                font_size,
+                part_colour,
+                letter,
+                &part,
+                letter_spacing,
+                word_spacing,
+            );
+            x += swiftforge_layout::measure_run(
+                &font,
+                font_size,
+                &part,
+                letter_spacing,
+                word_spacing,
+            );
+            letter = None;
+        }
+    }
+
+    /// One run's text, split where the selected range starts and ends, with the
+    /// colour each part paints in. A selected glyph takes the `::selection`
+    /// colour when the rule names one; otherwise the run is left whole.
+    fn run_parts(
+        &self,
+        text: &str,
+        start: usize,
+        colour: (u8, u8, u8),
+    ) -> Vec<(String, (u8, u8, u8))> {
+        let whole = || vec![(text.to_string(), colour)];
+        let (Some((from, to)), Some(selected)) = (self.b.selection_range, self.b.selection_colour)
+        else {
+            return whole();
+        };
+        let end = start + text.len();
+        if to <= start || from >= end {
+            return whole();
+        }
+        let lo = from.clamp(start, end) - start;
+        let hi = to.clamp(start, end) - start;
+        let mut parts = Vec::with_capacity(3);
+        if lo > 0 {
+            parts.push((text[..lo].to_string(), colour));
+        }
+        if hi > lo {
+            parts.push((text[lo..hi].to_string(), selected));
+        }
+        if hi < text.len() {
+            parts.push((text[hi..].to_string(), colour));
+        }
+        parts
     }
 
     /// Each stretch in its own face and colour: this is what keeps a bold span
@@ -374,18 +418,29 @@ impl<'a, 'o> SelfPaint<'a, 'o> {
             let colour = self.first_line_colour(piece.color, first);
             // `::first-letter` styles the first letter of the box, which is the
             // first stretch of the first line.
-            let letter = if first && index == 0 { b.first_letter } else { None };
-            self.stretch(
-                line_x + piece.x,
-                baseline,
-                piece.font.clone(),
-                piece.font_size,
-                colour,
-                letter,
-                text,
-                piece.letter_spacing,
-                piece.word_spacing,
-            );
+            let mut letter = if first && index == 0 { b.first_letter } else { None };
+            let mut x = line_x + piece.x;
+            for (part, part_colour) in self.run_parts(text, piece.start, colour) {
+                self.stretch(
+                    x,
+                    baseline,
+                    piece.font.clone(),
+                    piece.font_size,
+                    part_colour,
+                    letter,
+                    &part,
+                    piece.letter_spacing,
+                    piece.word_spacing,
+                );
+                x += swiftforge_layout::measure_run(
+                    &piece.font,
+                    piece.font_size,
+                    &part,
+                    piece.letter_spacing,
+                    piece.word_spacing,
+                );
+                letter = None;
+            }
         }
     }
 

@@ -30,9 +30,24 @@ impl Parser {
     pub(crate) fn parse_class_decl(&mut self) -> Result<Stmt> {
         self.advance(); // consume "class" identifier
         let name = self.class_name();
+        self.check_binding(&name)?;
+        // The `extends` expression and the class body have their own `super`
+        // rules: nothing outside the members can see one.
+        let outer_super = self.super_ctx;
+        let outer_super_call = self.super_call_ctx;
+        self.super_ctx = false;
+        self.super_call_ctx = false;
         let (extends, extends_prelude) = self.class_extends(&name)?;
+        let derived = extends.is_some();
         self.expect(&TokenKind::LBrace, "'{'")?;
-        let members = self.parse_class_members(&name)?;
+        // A class body is always strict code, its methods included.
+        let outer_strict = self.strict;
+        self.strict = true;
+        let members = self.parse_class_members(&name, derived);
+        self.strict = outer_strict;
+        self.super_ctx = outer_super;
+        self.super_call_ctx = outer_super_call;
+        let members = members?;
         self.expect(&TokenKind::RBrace, "'}'")?;
 
         // Desugar to: function Name(...ctor params...) { ...constructor body... }
@@ -74,6 +89,16 @@ impl Parser {
         } else {
             Ok(Stmt::NoScopeBlock(out))
         }
+    }
+
+    /// `@dec`, `@dec(args)`, `@ns.dec` or `@(expr)` before a class or a class
+    /// element. The decorator is read and dropped: the engine does not apply
+    /// one yet, but a broken decorator is still a SyntaxError.
+    pub(crate) fn skip_decorators(&mut self) -> Result<()> {
+        while self.eat(&TokenKind::At) {
+            self.parse_call_member()?;
+        }
+        Ok(())
     }
 
     /// The class binding name, or a positional anonymous name when there is
@@ -141,15 +166,24 @@ impl Parser {
         Ok((Some(temp), prelude))
     }
 
-    /// Everything between the class braces, element by element.
-    fn parse_class_members(&mut self, name: &str) -> Result<ClassMembers> {
+    /// Everything between the class braces, element by element. `derived` is
+    /// true when the class has an `extends` clause, which is what allows
+    /// `super(...)` in its constructor.
+    fn parse_class_members(&mut self, name: &str, derived: bool) -> Result<ClassMembers> {
+        let start = self.pos;
         let mut members = ClassMembers::default();
+        // The private names this class declares. `#x` names a binding of this
+        // class body only, and a second declaration is an early error unless
+        // the first is a getter and the second its setter.
+        let mut private_names = std::collections::HashMap::new();
         while *self.peek() != TokenKind::RBrace && *self.peek() != TokenKind::Eof {
             // `;` is an empty class element (`class A { m() {}; n() {} }`),
             // valid between methods and after the last one.
             if self.eat(&TokenKind::Semicolon) {
                 continue;
             }
+            // `@dec method() {}`: decorators are read before the modifiers.
+            self.skip_decorators()?;
             // `static { ... }` class static initializer block.
             if let Some(block) = self.class_static_block(name)? {
                 members.static_blocks.push(block);
@@ -164,14 +198,45 @@ impl Parser {
             // Generator method: `*method(){}` / `async *method(){}`.
             let generator = self.eat(&TokenKind::Star);
             // Class field: name [= expr];
-            if let Some(field) = self.class_field(is_static)? {
-                members.fields.push(field);
+            if let Some((fname, init, field_static)) = self.class_field(is_static)? {
+                if fname == "constructor" {
+                    return Err(syntax("a class field cannot be named 'constructor'"));
+                }
+                if field_static && fname == "prototype" {
+                    return Err(syntax("a static class element cannot be named 'prototype'"));
+                }
+                if fname.starts_with('#') {
+                    declare_private(&mut private_names, &fname, None)?;
+                }
+                members.fields.push((fname, init, field_static));
                 continue;
             }
             let (mname, computed_name) = self.class_member_name()?;
-            let (params, mut body) = self.parse_params()?;
-            body.extend(self.parse_block_body()?);
-            if mname == "constructor" {
+            if is_static && computed_name.is_none() && mname == "prototype" {
+                return Err(syntax("a static class element cannot be named 'prototype'"));
+            }
+            if mname.starts_with('#') {
+                declare_private(&mut private_names, &mname, accessor.as_deref())?;
+            }
+            let outer_strict = self.strict;
+            let saved = self.enter_function(async_flag, generator);
+            // Every class member has the class as its home object.
+            self.super_ctx = true;
+            self.super_call_ctx = derived && !is_static && mname == "constructor";
+            let (params, mut body, info) = self.parse_params()?;
+            let (block, body_strict) = self.parse_body_with_directives()?;
+            body.extend(block);
+            self.check_params(&info, ParamKind::Unique, outer_strict, body_strict, self.pos)?;
+            self.leave_function(saved);
+            if mname == "constructor" && !is_static {
+                if generator || async_flag || accessor.is_some() {
+                    return Err(syntax(
+                        "a constructor cannot be async, a generator, a getter or a setter",
+                    ));
+                }
+                if members.constructor.is_some() {
+                    return Err(syntax("a class cannot declare two constructors"));
+                }
                 members.constructor = Some((params, body));
             } else {
                 members.methods.push(ClassMethod {
@@ -186,6 +251,8 @@ impl Parser {
                 });
             }
         }
+        // The whole class body is strict: no legacy octal anywhere in it.
+        self.reject_legacy_octal(start, self.pos)?;
         Ok(members)
     }
 
@@ -200,12 +267,19 @@ impl Parser {
             return Ok(None);
         }
         self.advance();
-        // A static block runs once at class-definition time, with the
-        // class as `this` and its own lexical scope. Inlining its
-        // statements would leave `this` bound to the enclosing scope and
-        // leak its `let`s into the class's surrounding scope, so emit
-        // `(function(){ … }).call(Name)` instead.
-        let body = self.parse_block_body()?;
+        // A static block has the class as its home object and its own
+        // function-like keyword context.
+        let saved = self.enter_function(false, false);
+        self.super_ctx = true;
+        // A static block forbids `await` as a name up to the next function or
+        // arrow boundary, and as a reference at any depth inside it.
+        self.await_blocked = true;
+        let outer_ref = self.await_ref_blocked;
+        self.await_ref_blocked = true;
+        let body = self.parse_block_body();
+        self.await_ref_blocked = outer_ref;
+        self.leave_function(saved);
+        let body = body?;
         Ok(Some(Stmt::Expr(Expr::Call {
             callee: Box::new(Expr::Member {
                 object: Box::new(Expr::Function {
@@ -241,11 +315,18 @@ impl Parser {
             _ => return Ok(None),
         };
         self.advance();
+        // A field initializer forbids `await` as a name inside it.
+        let outer_reserved = self.await_blocked;
+        let outer_ref = self.await_ref_blocked;
+        self.await_blocked = true;
+        self.await_ref_blocked = true;
         let init = if self.eat(&TokenKind::Assign) {
             Some(self.parse_assign()?)
         } else {
             None
         };
+        self.await_blocked = outer_reserved;
+        self.await_ref_blocked = outer_ref;
         self.eat(&TokenKind::Semicolon);
         Ok(Some((name, init, is_static)))
     }
@@ -305,8 +386,14 @@ impl Parser {
             }
             None => return Err(syntax("expected function name")),
         };
-        let (params, mut body) = self.parse_params()?;
-        body.extend(self.parse_block_body()?);
+        self.check_binding(&name)?;
+        let saved = self.enter_function(async_, generator);
+        let outer_strict = self.strict;
+        let (params, mut body, info) = self.parse_params()?;
+        let (block, body_strict) = self.parse_body_with_directives()?;
+        body.extend(block);
+        self.check_params(&info, ParamKind::Function, outer_strict, body_strict, self.pos)?;
+        self.leave_function(saved);
         Ok(Stmt::FunctionDecl {
             name,
             params: std::rc::Rc::new(params),
@@ -318,13 +405,20 @@ impl Parser {
 
     /// Parse a parameter list, returning the positional parameter names plus
     /// prologue statements for default values, destructured parameters, and rest
-    /// parameters.
-    pub(crate) fn parse_params(&mut self) -> Result<(Vec<String>, Vec<Stmt>)> {
+    /// parameters. `ParamInfo` carries what the early errors need: the bound
+    /// names, whether the list is simple, and where it starts in the tokens.
+    pub(crate) fn parse_params(&mut self) -> Result<(Vec<String>, Vec<Stmt>, ParamInfo)> {
+        let start = self.pos;
         self.expect(&TokenKind::LParen, "'('")?;
         let mut params = Vec::new();
         let mut prologue = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        let mut simple = true;
         while *self.peek() != TokenKind::RParen && *self.peek() != TokenKind::Eof {
             if *self.peek() == TokenKind::Spread {
+                // A rest parameter makes the list non-simple and must end it:
+                // a comma after it is an early error, with or without a name.
+                simple = false;
                 self.advance();
                 let rest_index = params.len();
                 let args_slice = Expr::Call {
@@ -343,7 +437,10 @@ impl Parser {
                         name: tmp.clone(),
                         init: Some(args_slice),
                     });
-                    prologue.extend(self.parse_binding_pattern(Expr::Ident(tmp), VarKind::Var)?);
+                    let pattern_stmts =
+                        self.parse_binding_pattern(Expr::Ident(tmp), VarKind::Var)?;
+                    names.extend(bound_names(&pattern_stmts));
+                    prologue.extend(pattern_stmts);
                 } else {
                     let name = match ident_like(self.peek()) {
                         Some(s) => {
@@ -352,18 +449,23 @@ impl Parser {
                         }
                         None => return Err(syntax(format!("expected parameter name after '...' at line {}", self.line()))),
                     };
+                    names.push(name.clone());
                     prologue.push(Stmt::VarDecl {
                         kind: VarKind::Var,
                         name,
                         init: Some(args_slice),
                     });
                 }
-                self.eat(&TokenKind::Comma);
+                if *self.peek() == TokenKind::Comma {
+                    return Err(syntax("a rest parameter must be the last parameter"));
+                }
                 break;
             } else if matches!(self.peek(), TokenKind::LBrace | TokenKind::LBracket) {
+                simple = false;
                 let temp = format!("__param{}", self.pos);
                 params.push(temp.clone());
                 let pattern_stmts = self.parse_binding_pattern(Expr::Ident(temp.clone()), VarKind::Var)?;
+                names.extend(bound_names(&pattern_stmts));
                 if self.eat(&TokenKind::Assign) {
                     let default_expr = self.parse_assign()?;
                     prologue.push(if_undefined_assign(temp, default_expr));
@@ -371,8 +473,10 @@ impl Parser {
                 prologue.extend(pattern_stmts);
             } else if let Some(s) = ident_like(self.peek()) {
                 self.advance();
+                names.push(s.clone());
                 params.push(s.clone());
                 if self.eat(&TokenKind::Assign) {
+                    simple = false;
                     let default_expr = self.parse_assign()?;
                     prologue.push(if_undefined_assign(s, default_expr));
                 }
@@ -384,23 +488,139 @@ impl Parser {
             }
         }
         self.expect(&TokenKind::RParen, "')'")?;
-        Ok((params, prologue))
+        let info = ParamInfo {
+            duplicates: has_duplicates(&names),
+            names,
+            simple,
+            start,
+        };
+        Ok((params, prologue, info))
     }
 
     pub(crate) fn parse_block_body(&mut self) -> Result<Vec<Stmt>> {
+        Ok(self.parse_body_with_directives()?.0)
+    }
+
+    /// A function body: its statements plus whether its directive prologue
+    /// holds a Use Strict Directive. The directive turns the body strict, so
+    /// the rest of the body is parsed under `self.strict`.
+    pub(crate) fn parse_body_with_directives(&mut self) -> Result<(Vec<Stmt>, bool)> {
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut body = Vec::new();
-        // Strict code (a module) is marked on every body it contains, so a
-        // function keeps `this` undefined when it is called with no receiver.
-        if self.strict {
+        let outer_strict = self.strict;
+        // Strict code (a module, a class body) is marked on every body it
+        // contains, so a function keeps `this` undefined when it is called
+        // with no receiver.
+        if outer_strict {
             body.push(Stmt::Expr(Expr::String("use strict".to_string())));
         }
+        let mut directives = true;
+        let mut use_strict = false;
         while *self.peek() != TokenKind::RBrace && *self.peek() != TokenKind::Eof {
-            body.push(self.parse_stmt()?);
+            let before = self.pos;
+            let stmt = self.parse_stmt()?;
+            if directives {
+                match self.directive_text(before, &stmt) {
+                    Some(text) => {
+                        if text == "use strict" {
+                            use_strict = true;
+                            self.strict = true;
+                        }
+                    }
+                    None => directives = false,
+                }
+            }
+            body.push(stmt);
         }
         self.expect(&TokenKind::RBrace, "'}'")?;
-        Ok(body)
+        self.strict = outer_strict;
+        Ok((body, use_strict))
     }
+
+    /// Validate a parameter list once its body is parsed, because the body's
+    /// `"use strict"` directive decides whether the names must be unique and
+    /// whether `eval`/`arguments` are legal.
+    pub(crate) fn check_params(
+        &self,
+        info: &ParamInfo,
+        kind: ParamKind,
+        outer_strict: bool,
+        body_strict: bool,
+        body_end: usize,
+    ) -> Result<()> {
+        let strict = outer_strict || body_strict;
+        if body_strict && !info.simple {
+            return Err(syntax(
+                "a function with a non-simple parameter list cannot contain 'use strict'",
+            ));
+        }
+        if info.duplicates && (strict || !info.simple || kind == ParamKind::Unique) {
+            return Err(syntax("duplicate parameter name"));
+        }
+        // A parameter name is bound in the function's own keyword context:
+        // `await` in an async function, `yield` in a generator or in strict
+        // code, and `super` anywhere, are early errors there.
+        for name in &info.names {
+            if name == "super" {
+                return Err(syntax("'super' is not a valid parameter name"));
+            }
+            if name == "await" && (self.await_reserved || self.await_blocked) {
+                return Err(syntax("'await' is not a valid parameter name here"));
+            }
+            if name == "yield" && (self.yield_ctx || strict) {
+                return Err(syntax("'yield' is not a valid parameter name here"));
+            }
+        }
+        if strict {
+            for name in &info.names {
+                if name == "eval" || name == "arguments" {
+                    return Err(syntax(format!(
+                        "'{name}' is not a valid parameter name in strict code"
+                    )));
+                }
+            }
+            self.reject_legacy_octal(info.start, body_end)?;
+        }
+        Ok(())
+    }
+}
+
+/// What a parameter list must satisfy beyond the shared rules. A plain
+/// function allows duplicate names in sloppy code; a method or an arrow uses
+/// UniqueFormalParameters and never does.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ParamKind {
+    Function,
+    Unique,
+}
+
+/// The early-error facts about one parsed parameter list.
+pub(crate) struct ParamInfo {
+    /// Every name the parameters bind, pattern leaves included.
+    pub(crate) names: Vec<String>,
+    /// No default value, no destructuring, no rest parameter.
+    pub(crate) simple: bool,
+    pub(crate) duplicates: bool,
+    /// Token index of the opening `(`, for the strict legacy-octal scan.
+    pub(crate) start: usize,
+}
+
+/// The names a binding pattern binds: each `VarDecl` the pattern emits.
+pub(crate) fn bound_names(stmts: &[Stmt]) -> Vec<String> {
+    let mut out = Vec::new();
+    for stmt in stmts {
+        match stmt {
+            Stmt::VarDecl { name, .. } => out.push(name.clone()),
+            Stmt::NoScopeBlock(inner) | Stmt::Block(inner) => out.extend(bound_names(inner)),
+            _ => {}
+        }
+    }
+    out
+}
+
+pub(crate) fn has_duplicates(names: &[String]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    names.iter().any(|name| !seen.insert(name.clone()))
 }
 
 /// The implicit `constructor(...args) { super(...args); }` a derived class
@@ -553,6 +773,47 @@ fn accessor_statement(name: &str, method: ClassMethod) -> Stmt {
         args: vec![target_obj, Expr::String(method.name), descriptor],
         line: 0,
     })
+}
+
+/// How a private name is declared. A getter and a setter of the same name
+/// are the one allowed pair; after that the name is spent.
+#[derive(Clone, Copy, PartialEq)]
+enum PrivateKind {
+    Getter,
+    Setter,
+    Other,
+}
+
+/// Record one declaration of a private name, enforcing the early errors:
+/// `#constructor` is reserved, and only `get`/`set` may share a name.
+fn declare_private(
+    names: &mut std::collections::HashMap<String, PrivateKind>,
+    name: &str,
+    accessor: Option<&str>,
+) -> Result<()> {
+    if name == "#constructor" {
+        return Err(syntax("a private name cannot be 'constructor'"));
+    }
+    let kind = match accessor {
+        Some("get") => PrivateKind::Getter,
+        Some("set") => PrivateKind::Setter,
+        _ => PrivateKind::Other,
+    };
+    match names.get(name) {
+        None => {
+            names.insert(name.to_string(), kind);
+            Ok(())
+        }
+        Some(PrivateKind::Getter) if kind == PrivateKind::Setter => {
+            names.insert(name.to_string(), PrivateKind::Other);
+            Ok(())
+        }
+        Some(PrivateKind::Setter) if kind == PrivateKind::Getter => {
+            names.insert(name.to_string(), PrivateKind::Other);
+            Ok(())
+        }
+        Some(_) => Err(syntax(format!("duplicate private name '{name}'"))),
+    }
 }
 
 /// A plain method: `Name.prototype.m = function(...){}` or, for a static one,

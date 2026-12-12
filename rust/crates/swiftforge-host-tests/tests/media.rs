@@ -209,6 +209,71 @@ v.currentTime = 0.3;
 }
 
 #[test]
+fn a_clearkey_session_decrypts_a_sample() {
+    // The page's own EME flow: ask for ClearKey, create a session, raise the
+    // license request, install the license. The key the session makes usable is
+    // the key the engine's sample path then decrypts with, so a session that
+    // stored the key and a decryptor that never saw it cannot both pass.
+    let (ctx, mut interp) = setup("<html><body></body></html>");
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var kid = 'AQIDBAUGBwgJCgsMDQ4PEA';
+var license = '{\"keys\":[{\"kty\":\"oct\",\"kid\":\"' + kid + '\",\"k\":\"K34VFiiu0qar9xWICc9PPA\"}]}';
+navigator.requestMediaKeySystemAccess('org.w3.clearkey', [{ initDataTypes: ['keyids'] }])
+  .then(function (access) {
+    if (access.keySystem !== 'org.w3.clearkey') { throw new Error('keySystem ' + access.keySystem); }
+    var config = access.getConfiguration();
+    if (config.initDataTypes.indexOf('keyids') < 0) { throw new Error('initDataTypes'); }
+    return access.createMediaKeys();
+  })
+  .then(function (keys) {
+    var session = keys.createSession();
+    if (session.expiration === session.expiration) { throw new Error('expiration ' + session.expiration); }
+    session.addEventListener('keystatuseschange', function () {
+      if (session.keyStatuses.size !== 1) { throw new Error('size ' + session.keyStatuses.size); }
+      if (session.keyStatuses.get(kid) !== 'usable') {
+        throw new Error('status ' + session.keyStatuses.get(kid));
+      }
+      document.title = 'usable';
+    });
+    session.addEventListener('message', function (event) {
+      if (event.messageType !== 'license-request') { throw new Error('type ' + event.messageType); }
+      if (!(event.message && event.message.length > 0)) { throw new Error('empty request'); }
+      session.update(license);
+    });
+    session.generateRequest('keyids', '{\"kids\":[\"' + kid + '\"]}');
+  }, function (e) { throw new Error('access rejected: ' + e.name); });
+",
+    );
+    assert_eq!(ctx.state.dom.borrow().title(), "usable");
+
+    // NIST SP 800-38A F.5.1: the page's key decrypts this ciphertext to this
+    // plaintext. The IV is the sample's own, and the key id is the one the page
+    // registered.
+    let kid: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    let iv: [u8; 16] = [
+        0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd,
+        0xfe, 0xff,
+    ];
+    let cipher = [
+        0x87, 0x4d, 0x61, 0x91, 0xb6, 0x20, 0xe3, 0x26, 0x1b, 0xef, 0x68, 0x64, 0x99, 0x0d,
+        0xb6, 0xce,
+    ];
+    let plain = swiftforge_eme::decrypt_sample(&kid, &iv, &cipher)
+        .expect("the key the page's session installed");
+    assert_eq!(
+        plain,
+        vec![
+            0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93,
+            0x17, 0x2a,
+        ],
+        "the session's key decrypts the sample to the NIST plaintext"
+    );
+}
+
+#[test]
 fn picture_in_picture_names_the_element_and_exit_fires_the_event() {
     // A player's own PiP button flow: the document says the mode exists, the
     // request names the element, and leaving clears it with the event a page

@@ -41,6 +41,7 @@ impl<'a> Builder<'a> {
             letter_spacing: ctx.metrics.text.flow.letter_spacing,
             word_spacing: ctx.metrics.text.flow.word_spacing,
         };
+        let block_transform = TextTransform::from_style(&ctx.style);
         // Track widths for grid auto-placement (a grid item is laid out against
         // the tracks it occupies, not the container width: e.g. a
         // `lg:col-span-2` hero panel).
@@ -65,7 +66,13 @@ impl<'a> Builder<'a> {
             }
             if self.folds_into_text(child, &ctx.display) {
                 // Inline/text child: append to the current text stream.
-                self.collect_inline(child, &mut inline_buf, &mut inline_runs, &block_run);
+                self.collect_inline(
+                    child,
+                    &mut inline_buf,
+                    &mut inline_runs,
+                    &block_run,
+                    block_transform,
+                );
                 continue;
             }
             self.flush_stream(layout, &mut inline_buf, &mut inline_runs, ctx, &mut cursor_y);
@@ -348,7 +355,9 @@ impl<'a> Builder<'a> {
                 Value::Raw(s) => s.clone(),
                 _ => String::new(),
             };
-            let text = raw.trim().trim_matches('"').to_string();
+            let text = TextTransform::from_style(&ctx.style)
+                .apply(raw.trim().trim_matches('"'))
+                .into_owned();
             if text.is_empty() || text == "none" {
                 continue;
             }

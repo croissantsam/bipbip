@@ -13,7 +13,8 @@
 //!   `timestamp`, `byteLength` and `duration`.
 //! - `VideoFrame` with `codedWidth`/`codedHeight`, `displayWidth`/`displayHeight`,
 //!   `format`, `timestamp`, `duration`, `allocationSize()`, `copyTo()` and
-//!   `close()`.
+//!   `close()`. A frame is also a canvas `drawImage` source: `frame_pixels`
+//!   hands its pixels over, so a page paints what a captured track gave it.
 //!
 //! Hours and seconds are not mixed: WebCodecs timestamps are microseconds,
 //! exactly as the page passed them.
@@ -324,6 +325,24 @@ fn refuse(
         it.invoke(Value::Undefined, callback, vec![error])?;
     }
     Ok(Value::Undefined)
+}
+
+/// The pixels of a `VideoFrame` value the page holds: `(width, height, straight
+/// RGBA)`, or `None` when the value is not a frame or the page closed it.
+///
+/// A canvas `drawImage(frame)` reads a frame through this, so the pixels stay in
+/// WebCodecs and the canvas crate never names a `VideoFrame`.
+pub fn frame_pixels(value: &Value) -> Option<(u32, u32, Vec<u8>)> {
+    let Value::Object(o) = value else { return None };
+    let id = match o.borrow().get("__sfFrame")? {
+        Value::Number(n) => *n as u64,
+        _ => return None,
+    };
+    FRAMES.with(|frames| {
+        let frames = frames.borrow();
+        let frame = frames.get(&id)?;
+        Some((frame.width, frame.height, frame.rgba.clone()))
+    })
 }
 
 /// The `VideoFrame` object for one decoded picture, at `timestamp_us`. The

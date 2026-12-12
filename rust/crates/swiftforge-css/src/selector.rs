@@ -160,6 +160,13 @@ pub fn set_active_chain(nodes: Option<Vec<NodeId>>) {
     active_chain::set(nodes);
 }
 
+/// Set the element `:popover-open` matches: the document's open popover, read
+/// by the UA default that hides a popover until it opens. The page sets this
+/// before every cascade, as it sets the hover chain.
+pub fn set_popover_open(node: Option<NodeId>) {
+    crate::selector_state::popover_open::set(node);
+}
+
 /// Set the element the document's URL fragment points at (`:target`).
 pub fn set_target(node: Option<NodeId>) {
     target_id::set(node);
@@ -185,6 +192,31 @@ fn is_active(id: NodeId) -> bool {
 
 fn is_target(id: NodeId) -> bool {
     target_id::get() == Some(id)
+}
+
+/// A link whose resolved `href` names a page in the session history. Only an
+/// `a`/`area` with an `href` can be visited, as in CSS.
+fn is_visited_link(doc: &Document, id: NodeId) -> bool {
+    let node = doc.node(id);
+    if !matches!(node.tag(), Some("a") | Some("area")) {
+        return false;
+    }
+    match node.attributes().get("href") {
+        Some(href) => crate::selector_state::visited::matches(href),
+        None => false,
+    }
+}
+
+/// The session history `:visited` reads: the URL of the document being styled
+/// (a relative `href` resolves against it) and the URLs that session visited.
+/// The page sets this before every cascade, as it sets the hover chain.
+pub fn set_visited_links(base: String, urls: std::rc::Rc<Vec<String>>) {
+    crate::selector_state::visited::set(base, urls);
+}
+
+/// Forget the session history: no link matches `:visited`.
+pub fn clear_visited_links() {
+    crate::selector_state::visited::clear();
 }
 
 /// `:scope` — the element the caller named, or the document's root element when
@@ -364,9 +396,9 @@ fn matches_pseudo(doc: &Document, id: NodeId, pseudo: &str) -> bool {
         "active" => is_active(id),
         "target" => is_target(id),
         "scope" => is_scope(doc, id),
-        // Visitedness lives in the embedder's session history, which the
-        // cascade cannot see, so `:visited` never matches rather than lying.
-        "visited" => false,
+        "visited" => is_visited_link(doc, id),
+        // `:popover-open` — the one popover the page opened and has not hidden.
+        "popover-open" => crate::selector_state::popover_open::is(id),
         "checked" => {
             let tag = doc.node(id).tag().unwrap_or("");
             let attrs = doc.node(id).attributes();
@@ -400,6 +432,12 @@ fn matches_pseudo(doc: &Document, id: NodeId, pseudo: &str) -> bool {
         // `::selection` paints an element's highlighted text, and a replaced box
         // (an image, a control's own box) has no text of its own to highlight.
         "selection" => !is_replaced(doc, id),
+        // `::backdrop` is the sheet a modal dialog dims the page with; it exists
+        // only behind a dialog that is open.
+        "backdrop" => {
+            doc.node(id).tag() == Some("dialog")
+                && doc.node(id).attributes().get("open").is_some()
+        }
         _ => {
             if let Some(inner) = argument(pseudo, "nth-child") {
                 return nth_matches(doc, id, inner, false, false);

@@ -44,7 +44,10 @@ pub struct StreamResponse {
     pub status: u16,
     pub url: String,
     pub headers: Vec<(String, String)>,
-    reader: Box<dyn Read>,
+    /// `Send` because a page's event stream is read by a thread of its own
+    /// while the page keeps running (ADR 0010's renderer does the same across
+    /// the pipe, not here).
+    reader: Box<dyn Read + Send>,
 }
 
 impl StreamResponse {
@@ -56,7 +59,7 @@ impl StreamResponse {
     }
 
     /// The body, read as it arrives. Dropping it closes the connection.
-    pub fn into_reader(self) -> Box<dyn Read> {
+    pub fn into_reader(self) -> Box<dyn Read + Send> {
         self.reader
     }
 }
@@ -111,6 +114,17 @@ pub struct UreqFetcher {
     /// themselves, so a proxied fetcher keeps every hop on HTTP/1.1: a
     /// connection the proxy never saw would leave the network unproxied.
     proxied: bool,
+}
+
+/// The headers a browser adds on its own, before the caller's: the identity a
+/// site sees over every transport.
+#[cfg(feature = "http2")]
+fn agent_headers() -> Vec<(String, String)> {
+    vec![
+        ("user-agent".to_string(), UA.to_string()),
+        ("accept".to_string(), ACCEPT.to_string()),
+        ("accept-language".to_string(), ACCEPT_LANG.to_string()),
+    ]
 }
 
 /// One hop's answer when the transport read it whole.
@@ -288,6 +302,10 @@ impl UreqFetcher {
     /// no natural end, so its reader ends at the end of the body (or when it is
     /// dropped, which closes the connection). A body with no length — an event
     /// stream — is why this exists.
+    ///
+    /// A server that chose `h2` serves the stream over the same connection as
+    /// the rest of the page ([`crate::Http2Client::open`]); only a proxied
+    /// fetcher and an HTTP/1.1 authority reach the ureq path below.
     pub fn open(&self, url: &str) -> Result<StreamResponse, FetchError> {
         // The upgrade the in-memory path applies, so a stream or a download to
         // a pinned host never leaves in the clear either.
@@ -295,6 +313,20 @@ impl UreqFetcher {
         let parsed = url::Url::parse(&url).map_err(|e| FetchError::BadUrl(e.to_string()))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(FetchError::UnsupportedScheme(parsed.scheme().to_string()));
+        }
+        // The head has a deadline; the body has none, because an event stream
+        // has no end to wait for and a download stops when its reader drops.
+        #[cfg(feature = "http2")]
+        if !self.proxied {
+            let headers = agent_headers();
+            if let Some(stream) = self.http2.open(&url, &headers, Some(self.chain_timeout))? {
+                return Ok(StreamResponse {
+                    status: stream.status,
+                    url,
+                    headers: stream.headers,
+                    reader: stream.reader,
+                });
+            }
         }
         let mut request = self.agent.get(url.clone()).config().build();
         request = request.header("user-agent", UA);
@@ -424,24 +456,30 @@ impl UreqFetcher {
             // A server that offers `h2` is answered by the HTTP/2 transport; it
             // reports one hop whole, body and all. The loop below owns the
             // redirect, cookie and budget rules for both transports.
+            //
             // HTTP/3 first, but only for a request that asked for it: a QUIC
             // handshake is a UDP attempt, and guessing one for every resource
-            // would slow a site that has no QUIC path at all.
-            let mut whole = None;
-            // A request with a body stays on the transports that can send one:
-            // this HTTP/3 path asks a question, and dropping a body to answer it
-            // over QUIC would be worse than a slower hop.
+            // would slow a site that has no QUIC path at all. A request with a
+            // body stays on the transports that can send one: this HTTP/3 path
+            // asks a question, and dropping a body to answer it over QUIC would
+            // be worse than a slower hop.
             //
             // A request that did not ask for HTTP/3 still tries it on an
             // authority whose answer announced it with `Alt-Svc`: that is the
             // standard way a site tells a browser QUIC is worth a try.
             let announced_h3 = self.alt_svc_h3(&current);
             #[cfg(feature = "http3")]
-            if !self.proxied && (prefer_http3 || announced_h3) && body.is_none() {
-                whole = self.http3_hop(&current, method, &hop_headers, remaining)?;
-            }
+            let whole = if !self.proxied && (prefer_http3 || announced_h3) && body.is_none() {
+                self.http3_hop(&current, method, &hop_headers, remaining)?
+            } else {
+                None
+            };
             #[cfg(not(feature = "http3"))]
-            let _ = (prefer_http3, announced_h3);
+            let whole: Option<WholeAnswer> = {
+                // Without the transport, neither flag can be acted on.
+                let _ = (prefer_http3, announced_h3);
+                None
+            };
             // A proxied fetcher never takes the HTTP/2 path: that transport
             // dials the origin itself, and the hop would leave the proxy's
             // back. HTTP/1.1 is the one form every proxy carries.
@@ -671,11 +709,7 @@ impl UreqFetcher {
         {
             // The identity a browser sends over HTTP/1.1 too: the caller's
             // headers are the engine's own, not the whole request.
-            let mut all: Vec<(String, String)> = vec![
-                ("user-agent".to_string(), UA.to_string()),
-                ("accept".to_string(), ACCEPT.to_string()),
-                ("accept-language".to_string(), ACCEPT_LANG.to_string()),
-            ];
+            let mut all = agent_headers();
             all.extend(headers.iter().map(|(name, value)| (name.to_string(), value.to_string())));
             let answer = self.http2.request(url, method, &all, body, timeout)?;
             return Ok(answer.map(|answer| WholeAnswer {
@@ -708,11 +742,7 @@ impl UreqFetcher {
         headers: &[(&str, &str)],
         timeout: Option<Duration>,
     ) -> Result<Option<WholeAnswer>, FetchError> {
-        let mut all: Vec<(String, String)> = vec![
-            ("user-agent".to_string(), UA.to_string()),
-            ("accept".to_string(), ACCEPT.to_string()),
-            ("accept-language".to_string(), ACCEPT_LANG.to_string()),
-        ];
+        let mut all = agent_headers();
         all.extend(headers.iter().map(|(name, value)| (name.to_string(), value.to_string())));
         let answer = match self.http3.request(url, method, &all, timeout) {
             Ok(answer) => answer,

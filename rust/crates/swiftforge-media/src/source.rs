@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use swiftforge_media_codec::avi::Avi;
 use swiftforge_media_codec::mp4::{self, Codec, VideoTrack};
+use swiftforge_media_codec::wav;
 use swiftforge_media_codec::webm;
 use swiftforge_video_decode::{Decoder, Frame};
 
@@ -25,8 +26,9 @@ pub(crate) enum Source {
     None,
     /// An MJPEG AVI: its frames, in order.
     Video { avi: Avi, duration: f64 },
-    /// PCM audio: how long it runs.
-    Audio { duration: f64 },
+    /// PCM audio: the decoded wave, so a captured stream's audio track has the
+    /// element's own samples and not a placeholder.
+    Audio { wav: wav::Wav },
     /// A coded video track (MP4, WebM or Matroska) the platform decoder takes.
     /// The file's bytes stay here because a sample is decoded when the playhead
     /// reaches it, not when the source loads.
@@ -61,7 +63,7 @@ impl Source {
     pub(crate) fn duration(&self) -> f64 {
         match self {
             Source::Video { duration, .. } => *duration,
-            Source::Audio { duration, .. } => *duration,
+            Source::Audio { wav } => wav.duration(),
             Source::Coded { track, .. } => track.duration,
             Source::Stream { .. } => f64::INFINITY,
             Source::None => 0.0,
@@ -92,6 +94,14 @@ impl Source {
                 frame: Some(frame), ..
             } => (frame.width, frame.height),
             _ => (0, 0),
+        }
+    }
+
+    /// The element's own sound, when its source carries PCM.
+    pub(crate) fn audio(&self) -> Option<&wav::Wav> {
+        match self {
+            Source::Audio { wav } => Some(wav),
+            _ => None,
         }
     }
 

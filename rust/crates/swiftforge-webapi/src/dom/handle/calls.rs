@@ -52,8 +52,48 @@ pub(super) fn dispatch(c: Call<'_>, method: &str) -> swiftforge_js::Result<Value
         "compareDocumentPosition" => calls_read::compare_position(c),
         "setSelectionRange" => set_selection_range(c),
         "hasFocus" => Ok(Value::Bool(focus::has_focus(c.doc_key))),
+        "showModal" | "show" | "close" => dialog(c, method),
         _ => missing_method(method),
     }
+}
+
+/// `HTMLDialogElement.showModal()`, `show()` and `close()`.
+///
+/// The dialog's `open` attribute is what the cascade sees (`dialog:not([open])`
+/// paints nothing). `showModal()` also records the element as the document's
+/// modal dialog, which is what puts its box in the top layer; `close()` drops
+/// that record when it names this dialog. `show()` opens a dialog in flow and
+/// leaves the top layer alone: showing a second dialog must not unseat the
+/// modal one, which only a `close()` on it may do.
+fn dialog(c: Call<'_>, method: &str) -> swiftforge_js::Result<Value> {
+    let Call {
+        mut d,
+        doc_key,
+        node,
+        ..
+    } = c;
+    if d.node(node).tag() != Some("dialog") {
+        return Ok(Value::Undefined);
+    }
+    match method {
+        "showModal" | "show" => {
+            d.node_mut(node)
+                .attributes_mut()
+                .set("open".into(), String::new());
+            if method == "showModal" {
+                dialog::set(doc_key, node);
+            }
+            // A browser moves focus into the dialog it opens, so a key reaches
+            // it without a click. The dialog itself takes it.
+            focus::set_focused(doc_key, Some(node));
+        }
+        "close" => {
+            d.node_mut(node).attributes_mut().remove("open");
+            dialog::close(doc_key, node);
+        }
+        _ => {}
+    }
+    Ok(Value::Undefined)
 }
 
 /// `appendChild`, `insertBefore`, `append` and `prepend`: the children that

@@ -8,7 +8,10 @@
 pub mod ast;
 pub mod error;
 pub mod lexer;
+mod lexer_char;
+mod lexer_kind;
 pub mod parser;
+mod regex_literal;
 
 pub use error::{Error, Result};
 pub use parser::{parse, parse_module};

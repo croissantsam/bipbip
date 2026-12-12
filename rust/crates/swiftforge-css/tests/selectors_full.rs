@@ -377,6 +377,35 @@ fn target_matches_the_element_the_fragment_points_at() {
 }
 
 #[test]
+fn a_visited_link_takes_the_visited_colour() {
+    let doc = parse(
+        "<a class='seen' href='/seen'>x</a><a class='other' href='/other'>y</a>\
+         <a class='absolute' href='https://example.com/seen'>z</a>",
+    );
+    let sheet = parse_stylesheet("a:visited { color: red; }");
+    // The session visited `/seen` at this document's origin: a relative href
+    // resolves against the page URL, and an absolute href matches as it is.
+    swiftforge_css::set_visited_links(
+        "https://example.com/page".to_string(),
+        std::rc::Rc::new(vec!["https://example.com/seen".to_string()]),
+    );
+    let styles = cascade(&doc, &sheet);
+    assert_eq!(color(&styles, element(&doc, "a", Some("seen"))), RED);
+    assert_eq!(color(&styles, element(&doc, "a", Some("absolute"))), RED);
+    assert_eq!(
+        color(&styles, element(&doc, "a", Some("other"))),
+        DEFAULT_BLACK,
+        "a link the session never visited keeps its own colour"
+    );
+    swiftforge_css::clear_visited_links();
+    assert_eq!(
+        color(&cascade(&doc, &sheet), element(&doc, "a", Some("seen"))),
+        DEFAULT_BLACK,
+        "with no history nothing is visited"
+    );
+}
+
+#[test]
 fn hover_and_active_read_their_own_chains() {
     let doc = parse("<a class='a' href='/'>x</a>");
     let sheet = parse_stylesheet("a:hover { color: red; } a:active { color: blue; }");

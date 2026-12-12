@@ -35,6 +35,20 @@ pub(super) fn get_prop(ctx: &WebContext, object: &Value, key: &str) -> Option<Va
     if key == "requestFullscreen" {
         return Some(swiftforge_device::fullscreen::request(&ctx.state, doc_key, node));
     }
+    // The popover methods fire `beforetoggle` and `toggle`, and a canceled
+    // `beforetoggle` must stop the change: both need the interpreter, which
+    // only a property function receives. Answering them here (as
+    // `requestFullscreen` does) keeps the host method table from swallowing the
+    // call before the events can run.
+    if matches!(key, "showPopover" | "hidePopover" | "togglePopover") {
+        let dom = ctx.dom_handle.doc(doc_key);
+        let method = key.to_string();
+        return Some(Value::Function(std::rc::Rc::new(
+            swiftforge_js::Function::Native(Box::new(move |interp, _this, _args| {
+                crate::dom::popover::call(interp, &dom, doc_key, node, &method)
+            })),
+        )));
+    }
     if key == "shadowRoot" {
         return ctx
             .state
@@ -48,6 +62,11 @@ pub(super) fn get_prop(ctx: &WebContext, object: &Value, key: &str) -> Option<Va
         return Some(submit_method(ctx, doc_key, node));
     }
     let is_doc = is_document(ctx, doc_key, node);
+    // `animate()` and `getAnimations()` are the page's entry to the animations
+    // family, which owns the model and the sampling (ADR 0081).
+    if let Some(value) = super::animations::method(doc_key, (!is_doc).then_some(node), key) {
+        return Some(value);
+    }
     if is_doc {
         if let Some(method) = document_range_method(ctx, doc_key, key) {
             return Some(method);

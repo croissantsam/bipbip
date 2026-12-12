@@ -1,3 +1,4 @@
+#![cfg(feature = "ureq")]
 //! A body the server compresses with brotli must reach the engine decompressed,
 //! through the real transport.
 

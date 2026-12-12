@@ -17,3 +17,5 @@ workspace = true
 swiftforge-js = { path = "../swiftforge-js" }
 # `decodeAudioData` decodes PCM WAVE, the one container it accepts.
 swiftforge-media-codec = { path = "../swiftforge-media-codec" }
+# The output device the destination's mix plays through (ADR 0078).
+swiftforge-audio-out = { path = "../swiftforge-audio-out" }

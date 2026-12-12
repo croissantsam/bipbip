@@ -36,9 +36,11 @@ impl Renderer {
             shared_counter: 0,
             link: None,
             fetch_router: std::sync::Arc::new(crate::brokered::FetchRouter::new()),
+            stream_router: std::sync::Arc::new(crate::brokered::StreamRouter::new()),
             target: 0,
             isolate_frames: false,
             prefers_dark: false,
+            history: Vec::new(),
         }
     }
 
@@ -69,13 +71,50 @@ impl Renderer {
     /// of letting it hold a thread for an answer that will never be routed.
     pub fn close_fetches(&mut self) {
         self.fetch_router.close();
+        self.stream_router.close();
+    }
+
+    /// Share the router the message loop feeds live bodies with, so an event
+    /// stream reaches its reader while the page runs.
+    pub fn set_stream_router(&mut self, router: std::sync::Arc<crate::brokered::StreamRouter>) {
+        self.stream_router = router;
+    }
+
+    /// The frame-state message that tells the browser this document wants a
+    /// frame, when a page task is waiting (a live body's bytes arrived).
+    ///
+    /// The browser answers `frame_due` from the last `FrameState` it saw, so a
+    /// document that is otherwise idle would wait for a frame it never asks
+    /// for. `None` means there is nothing new: no message, no wakeup.
+    pub fn needs_frame(&self) -> Option<Message> {
+        let page = self.page.as_ref()?;
+        if !page.pending_event_source() {
+            return None;
+        }
+        Some(Message::FrameState {
+            scroll_y: page.scroll_y(),
+            content_height: page.content_height(),
+            has_animations: true,
+            node_count: page.node_count() as u32,
+            display_items: page.display_items() as u32,
+        })
     }
 
     /// Install the page's fetcher: brokered when a link exists, denied otherwise.
     fn install_fetcher(&self, page: &mut InteractivePage) {
         match &self.link {
             Some(link) => {
-                page.set_fetcher(Rc::new(BrokeredFetch::new(link.clone(), self.target)));
+                let brokered = Rc::new(BrokeredFetch::new(
+                    link.clone(),
+                    self.target,
+                    self.stream_router.clone(),
+                ));
+                page.set_fetcher(brokered.clone());
+                // A body with no end (an event stream) is read as it arrives:
+                // the reader waits for the loop's chunks, so the page never
+                // blocks on a body whose last byte may never come.
+                let opener = brokered.clone();
+                page.set_stream_opener(Rc::new(move |url: &str| opener.open_stream(url)));
                 // Cache Storage is the browser's, so the page asks over this
                 // pipe: the worker that answers it may run in another process
                 // (ADR 0010, ADR 0058).
@@ -180,6 +219,15 @@ impl Renderer {
                 }
                 Vec::new()
             }
+            Message::SetHistory { urls } => {
+                // The list is kept, so the document this renderer builds next
+                // already knows what the session visited.
+                self.history = urls.clone();
+                if let Some(page) = self.page.as_mut() {
+                    page.set_session_history(urls.clone());
+                }
+                Vec::new()
+            }
             Message::PermissionAnswer {
                 request_id,
                 granted,
@@ -211,6 +259,7 @@ impl Renderer {
                 // this confined process never asks the codec service.
                 page.set_video_paint(false);
                 page.set_prefers_dark(self.prefers_dark);
+                page.set_session_history(self.history.clone());
                 // Give the page its URL: `document.URL`, `location.href`, script
                 // `fetch` and relative-link resolution all read it, and a page
                 // with an empty URL resolves everything against nothing.
@@ -263,6 +312,7 @@ impl Renderer {
                     let mut page = InteractivePage::new(html, self.viewport());
                     page.set_video_paint(false);
                     page.set_prefers_dark(self.prefers_dark);
+                    page.set_session_history(self.history.clone());
                     page.set_page_url(self.url.clone());
                     page.apply_meta_csp();
                     page.set_isolate_cross_site_frames(self.isolate_frames);

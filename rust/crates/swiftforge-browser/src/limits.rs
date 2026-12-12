@@ -29,6 +29,15 @@ impl Session {
         ));
     }
 
+    /// Install the handler that opens live bodies (`Message::OpenStream`): an
+    /// event stream the page reads as it arrives.
+    ///
+    /// It runs on a thread of its own and writes each chunk through its sink,
+    /// so a body with no end holds neither the loop nor the pipe.
+    pub fn set_stream_handler(&mut self, handler: StreamHandler) {
+        self.stream_handler = Some(Arc::from(handler));
+    }
+
     /// Kill the renderer when a limit the browser owns has been crossed;
     /// `true` when a kill happened (the pump's state is no longer this process).
 

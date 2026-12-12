@@ -34,62 +34,96 @@ impl Parser {
         })
     }
 
+    /// The operand of a unary operator. It is a UnaryExpression, never a
+    /// YieldExpression, so `void yield` in a generator is a SyntaxError.
+    fn parse_unary_operand(&mut self) -> Result<Expr> {
+        // `@dec class {}`: a decorated class expression. The decorator is read
+        // and dropped, like the ones before a declaration.
+        if *self.peek() == TokenKind::At {
+            self.skip_decorators()?;
+        }
+        if self.yield_ctx && *self.peek() == TokenKind::Yield {
+            return Err(syntax("'yield' cannot be the operand of a unary operator"));
+        }
+        self.parse_unary()
+    }
+
     pub(crate) fn parse_unary(&mut self) -> Result<Expr> {
         match self.peek() {
             TokenKind::Typeof => {
                 self.advance();
                 Ok(Expr::Unary {
                     op: UnaryOp::Typeof,
-                    expr: Box::new(self.parse_unary()?),
+                    expr: Box::new(self.parse_unary_operand()?),
                 })
             }
-            TokenKind::Await => {
+            TokenKind::Await if self.await_op => {
                 self.advance();
-                Ok(Expr::Await(Box::new(self.parse_unary()?)))
+                Ok(Expr::Await(Box::new(self.parse_unary_operand()?)))
             }
+            // Outside async code `await` is an ordinary name, and so is
+            // `yield` outside a generator and outside strict code.
+            TokenKind::Await
+                if self.await_reserved || self.await_ref_blocked || self.await_blocked =>
+            {
+                Err(syntax("'await' is a reserved word here"))
+            }
+            TokenKind::Await => self.parse_postfix(),
             TokenKind::Minus => {
                 self.advance();
                 Ok(Expr::Unary {
                     op: UnaryOp::Neg,
-                    expr: Box::new(self.parse_unary()?),
+                    expr: Box::new(self.parse_unary_operand()?),
                 })
             }
             TokenKind::Plus => {
                 self.advance();
                 Ok(Expr::Unary {
                     op: UnaryOp::Plus,
-                    expr: Box::new(self.parse_unary()?),
+                    expr: Box::new(self.parse_unary_operand()?),
                 })
             }
             TokenKind::Not => {
                 self.advance();
                 Ok(Expr::Unary {
                     op: UnaryOp::Not,
-                    expr: Box::new(self.parse_unary()?),
+                    expr: Box::new(self.parse_unary_operand()?),
                 })
             }
             TokenKind::BitNot => {
                 self.advance();
                 Ok(Expr::Unary {
                     op: UnaryOp::BitNot,
-                    expr: Box::new(self.parse_unary()?),
+                    expr: Box::new(self.parse_unary_operand()?),
                 })
             }
             TokenKind::Void => {
                 self.advance();
                 Ok(Expr::Unary {
                     op: UnaryOp::Void,
-                    expr: Box::new(self.parse_unary()?),
+                    expr: Box::new(self.parse_unary_operand()?),
                 })
             }
             TokenKind::Delete => {
                 self.advance();
+                let expr = self.parse_unary()?;
+                // `delete x` on a bare name is an early error in strict code;
+                // `delete x.y` stays legal.
+                if self.strict {
+                    if let Expr::Ident(name) | Expr::IdentAt(name, _) = &expr {
+                        if super::target::is_plain_target(name) {
+                            return Err(syntax(
+                                "delete of an unqualified name is not allowed in strict code",
+                            ));
+                        }
+                    }
+                }
                 Ok(Expr::Unary {
                     op: UnaryOp::Delete,
-                    expr: Box::new(self.parse_unary()?),
+                    expr: Box::new(expr),
                 })
             }
-            TokenKind::Yield => {
+            TokenKind::Yield if self.yield_ctx => {
                 self.advance();
                 self.eat(&TokenKind::Star);
                 if matches!(self.peek(), TokenKind::Semicolon | TokenKind::RParen | TokenKind::Comma | TokenKind::Eof) {
@@ -98,20 +132,28 @@ impl Parser {
                     Ok(Expr::Yield(Box::new(self.parse_assign()?)))
                 }
             }
+            TokenKind::Yield if self.strict => Err(syntax(
+                "'yield' is a reserved word in strict code",
+            )),
+            TokenKind::Yield => self.parse_postfix(),
             TokenKind::PlusPlus => {
                 self.advance();
+                let operand = self.parse_unary()?;
+                super::target::check_target(&operand, false, self.strict)?;
                 Ok(Expr::Update {
                     op: UpdateOp::Inc,
                     prefix: true,
-                    expr: Box::new(self.parse_unary()?),
+                    expr: Box::new(operand),
                 })
             }
             TokenKind::MinusMinus => {
                 self.advance();
+                let operand = self.parse_unary()?;
+                super::target::check_target(&operand, false, self.strict)?;
                 Ok(Expr::Update {
                     op: UpdateOp::Dec,
                     prefix: true,
-                    expr: Box::new(self.parse_unary()?),
+                    expr: Box::new(operand),
                 })
             }
             _ => self.parse_postfix(),
@@ -123,6 +165,7 @@ impl Parser {
         // postfix ++ / --
         match self.peek() {
             TokenKind::PlusPlus => {
+                super::target::check_target(&e, false, self.strict)?;
                 self.advance();
                 Ok(Expr::Update {
                     op: UpdateOp::Inc,
@@ -131,6 +174,7 @@ impl Parser {
                 })
             }
             TokenKind::MinusMinus => {
+                super::target::check_target(&e, false, self.strict)?;
                 self.advance();
                 Ok(Expr::Update {
                     op: UpdateOp::Dec,
@@ -248,7 +292,7 @@ impl Parser {
     /// existing nodes: `Object.assign(["a", "b"], { raw: ["a", "b"] })`.
     fn tagged_template_suffix(&mut self, base: Expr, raw: String) -> Result<Expr> {
         self.advance();
-        let parts = match parse_template(&raw)? {
+        let parts = match parse_template(self, &raw)? {
             Expr::Template(parts) => parts,
             other => vec![TemplatePart::Expr(other)],
         };
@@ -336,7 +380,7 @@ impl Parser {
             TokenKind::Number(n) => Ok(Expr::Number(n)),
             TokenKind::BigInt(digits) => Ok(Expr::BigInt(digits)),
             TokenKind::String(s) => Ok(Expr::String(s)),
-            TokenKind::Template(raw) => parse_template(&raw),
+            TokenKind::Template(raw) => parse_template(self, &raw),
             TokenKind::Regex(p, flags) => Ok(Expr::Object(vec![
                 ("__isRegExp".to_string(), Expr::Bool(true)),
                 ("source".to_string(), Expr::String(p)),
@@ -350,6 +394,23 @@ impl Parser {
             TokenKind::This => Ok(Expr::This),
             TokenKind::Import => self.parse_import_expr(),
             TokenKind::Identifier(s) if s == "class" => self.parse_class_expr(),
+            TokenKind::Identifier(s) if s == "super" => self.parse_super(),
+            // A contextual keyword used as a plain name: `await` outside async
+            // code and `yield` outside a generator are ordinary identifiers.
+            TokenKind::Await => Ok(Expr::Ident("await".to_string())),
+            TokenKind::Yield => Ok(Expr::Ident("yield".to_string())),
+            // `\u0061wait` and `\u0079ield` lex as plain names: the escape
+            // does not make a reserved word usable.
+            TokenKind::Identifier(s)
+                if (s == "await"
+                    && (self.await_op
+                        || self.await_reserved
+                        || self.await_blocked
+                        || self.await_ref_blocked))
+                    || (s == "yield" && (self.yield_ctx || self.strict)) =>
+            {
+                Err(syntax(format!("'{s}' is a reserved word here")))
+            }
             TokenKind::Identifier(s) => Ok(Expr::IdentAt(
                 s,
                 self.tokens
@@ -380,6 +441,28 @@ impl Parser {
         }
     }
 
+    /// `super`, which the grammar allows only as `super(...)` or as the base
+    /// of a member access, and only inside a method with a home object.
+    fn parse_super(&mut self) -> Result<Expr> {
+        if !self.super_ctx {
+            return Err(syntax("'super' is only allowed inside a method"));
+        }
+        match self.peek() {
+            TokenKind::Dot | TokenKind::LBracket => Ok(Expr::Ident("super".to_string())),
+            TokenKind::LParen => {
+                if !self.super_call_ctx {
+                    return Err(syntax(
+                        "'super()' is only allowed in a derived class constructor",
+                    ));
+                }
+                Ok(Expr::Ident("super".to_string()))
+            }
+            _ => Err(syntax(
+                "'super' must be followed by an argument list or a member access",
+            )),
+        }
+    }
+
     /// Dynamic import: `import(...)` or `import.meta`.
     fn parse_import_expr(&mut self) -> Result<Expr> {
         if self.eat(&TokenKind::LParen) {
@@ -397,6 +480,27 @@ impl Parser {
                     object: Box::new(Expr::Ident("import".to_string())),
                     property: Box::new(Expr::String("meta".to_string())),
                     computed: false,
+                })
+            } else if self.eat_ident("defer") || self.eat_ident("source") {
+                // `import.defer(...)` and `import.source(...)`: the deferred and
+                // source-phase forms of a dynamic import. The engine has one
+                // loader, so both answer the promise `import(...)` answers.
+                self.expect(&TokenKind::LParen, "'(' after the import form")?;
+                if *self.peek() == TokenKind::RParen {
+                    return Err(syntax("a dynamic import needs a specifier"));
+                }
+                let mut args = Vec::new();
+                while *self.peek() != TokenKind::RParen {
+                    args.push(self.parse_assign()?);
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&TokenKind::RParen, "')' after the import form")?;
+                Ok(Expr::Call {
+                    callee: Box::new(Expr::Ident("import".to_string())),
+                    args,
+                    line: self.line(),
                 })
             } else {
                 Err(syntax("expected 'meta' after import."))
@@ -579,6 +683,10 @@ impl Parser {
             return Ok(("\u{0}computed".to_string(), Some(e)));
         }
         let key = match self.advance() {
+            // A private name is a class element, never an object key.
+            TokenKind::Identifier(s) if s.starts_with('#') => {
+                return Err(syntax("a private name is not an object key"))
+            }
             TokenKind::Identifier(s) => s,
             TokenKind::String(s) => s,
             TokenKind::Number(n) => n.to_string(),
@@ -603,8 +711,15 @@ impl Parser {
         mut computed_key: Option<Expr>,
         mods: ObjectMemberMods,
     ) -> Result<(String, Expr)> {
-        let (params, mut body) = self.parse_params()?;
-        body.extend(self.parse_block_body()?);
+        let outer_strict = self.strict;
+        let saved = self.enter_function(mods.is_async, mods.generator);
+        // A method has a home object: `super.x` is legal inside it.
+        self.super_ctx = true;
+        let (params, mut body, info) = self.parse_params()?;
+        let (block, body_strict) = self.parse_body_with_directives()?;
+        body.extend(block);
+        self.check_params(&info, ParamKind::Unique, outer_strict, body_strict, self.pos)?;
+        self.leave_function(saved);
         let k = key.clone();
         let f = Expr::Function {
             name: Some(k.clone()),
@@ -643,6 +758,9 @@ impl Parser {
                 Some(TokenKind::Identifier(_))
                     | Some(TokenKind::String(_))
                     | Some(TokenKind::Number(_))
+                    | Some(TokenKind::BigInt(_))
+                    | Some(TokenKind::LBracket)
+                    | Some(TokenKind::Star)
                     | Some(TokenKind::From)
                     | Some(TokenKind::Async)
             )
@@ -668,8 +786,16 @@ impl Parser {
             },
             _ => None,
         };
-        let (params, mut body) = self.parse_params()?;
-        body.extend(self.parse_block_body()?);
+        if let Some(name) = &name {
+            self.check_function_expression_name(name)?;
+        }
+        let saved = self.enter_function(true, generator);
+        let outer_strict = self.strict;
+        let (params, mut body, info) = self.parse_params()?;
+        let (block, body_strict) = self.parse_body_with_directives()?;
+        body.extend(block);
+        self.check_params(&info, ParamKind::Function, outer_strict, body_strict, self.pos)?;
+        self.leave_function(saved);
         Ok(Expr::Function {
             name,
             is_method: false,
@@ -687,8 +813,16 @@ impl Parser {
             self.advance();
             s
         });
-        let (params, mut body) = self.parse_params()?;
-        body.extend(self.parse_block_body()?);
+        if let Some(name) = &name {
+            self.check_function_expression_name(name)?;
+        }
+        let saved = self.enter_function(false, generator);
+        let outer_strict = self.strict;
+        let (params, mut body, info) = self.parse_params()?;
+        let (block, body_strict) = self.parse_body_with_directives()?;
+        body.extend(block);
+        self.check_params(&info, ParamKind::Function, outer_strict, body_strict, self.pos)?;
+        self.leave_function(saved);
         Ok(Expr::Function {
             name,
             is_method: false,
@@ -701,6 +835,11 @@ impl Parser {
 
     /// `new C(args)`, `new C`, and the `new.target` meta-property.
     fn parse_new_expr(&mut self) -> Result<Expr> {
+        // `new import(...)` and `new import.defer(...)` are early errors: an
+        // import form is a call, never a constructor.
+        if *self.peek() == TokenKind::Import {
+            return Err(syntax("an import form cannot follow 'new'"));
+        }
         // `new.target` is a meta-property: the constructor for a `new`
         // call, undefined in a plain call. The constructor frame binds
         // it under this name; anywhere else the lookup answers
@@ -721,6 +860,13 @@ impl Parser {
         // to the result. If no argument list was given (`new C`),
         // wrap the callee here.
         let (e, created) = self.parse_call_member_mode(true)?;
+        // `new await` is an early error in async code and in a module: the
+        // operand of `new` cannot be the `await` keyword.
+        if matches!(&e, Expr::Ident(name) if name == "await")
+            && (self.await_op || self.await_reserved)
+        {
+            return Err(syntax("'await' cannot follow 'new'"));
+        }
         if created {
             Ok(e)
         } else {

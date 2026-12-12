@@ -149,6 +149,7 @@ impl EventLoop {
         // here, on the page's thread, at this task boundary. A worker's
         // messages cross realms at the same boundary.
         crate::websocket::poll(interp, &ctx.state)?;
+        crate::event_source::poll(interp, &ctx.state)?;
         crate::worker::poll(interp, &ctx.state)?;
         crate::service_worker::poll(interp, &ctx.state)?;
         Ok(())

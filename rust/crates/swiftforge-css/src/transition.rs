@@ -40,8 +40,9 @@ pub fn anim_time_overridden() -> bool {
     OVERRIDE_MS.with(|c| c.get().is_some())
 }
 
-/// The clock a transition reads: the pinned one, or the frame clock.
-fn clock() -> f32 {
+/// The clock a transition reads: the pinned one, or the frame clock. The page
+/// hands the same reading to a Web Animation (ADR 0081).
+pub fn clock() -> f32 {
     OVERRIDE_MS
         .with(|c| c.get())
         .unwrap_or_else(crate::cascade::anim_time)
@@ -441,7 +442,7 @@ fn is_easing(token: &str) -> bool {
 /// percentage only interpolates against another percentage. Every other pair is
 /// discrete: it shows `from` until halfway, then `to`, which is what CSS does
 /// with a value it cannot interpolate.
-fn interpolate(from: &Value, to: &Value, f: f32) -> Value {
+pub fn interpolate(from: &Value, to: &Value, f: f32) -> Value {
     if let (Some(a), Some(b)) = (rgba(from), rgba(to)) {
         let mix = |x: u8, y: u8| {
             (x as f32 + (y as f32 - x as f32) * f)

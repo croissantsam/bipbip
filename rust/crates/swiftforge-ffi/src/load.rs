@@ -257,6 +257,9 @@ pub(crate) fn pump(page: &mut SFPage, budget: Duration) -> SFStatus {
                 page.source = Some(crate::Source::Url(load.url.clone()));
                 page.commit_history(&load.url);
             }
+            // The new document hears the history it just entered, so its
+            // `:visited` rules match the other entries on the first paint.
+            page.share_history();
             page.pump_permission_prompts();
             ok()
         }

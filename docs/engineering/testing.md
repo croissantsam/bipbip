@@ -19,6 +19,8 @@ contract; `AGENTS.md` points here and does not repeat the commands.
 | Run one crate | `cargo test -p swiftforge-js` |
 | Run one test file | `cargo test -p swiftforge-host-tests --test events` |
 | Run one test | `cargo test -p swiftforge-layout --test position a_fixed_box` |
+| Score the WPT reftest subset | `./scripts/run-wpt.sh --subset css` |
+| Judge one WPT reftest | `cargo run -p swiftforge-wpt -- --root /tmp/wpt css/css-color/color-001.html` |
 | Run the macOS unit tests | `xcodebuild test -project macos/SwiftForge.xcodeproj -scheme SwiftForge` |
 | Check a release binary's fail-closed path | `./scripts/smoke-release.sh` |
 
@@ -37,6 +39,15 @@ Cross-cutting test knobs:
   otherwise.
 - `swiftforge-js` has an optional `count-alloc` feature that counts allocation
   calls; it is off by default and used by the GC probes.
+- WPT reftests need a checkout at `/tmp/wpt` (`SF_WPT_DIR`):
+  `git clone --depth 1 --filter=blob:none --sparse
+  https://github.com/web-platform-tests/wpt /tmp/wpt` then `git -C /tmp/wpt
+  sparse-checkout set css fonts resources common dom web-animations images
+  media html` — every directory a CSS test names with a root-absolute URL.
+  Without the checkout the script writes no score and exits 2. Each file is one process of `wpt_reftest`, which loads the
+  test and its reference through the engine's normal navigation and paint path.
+  A file that declares no reftest link, or that waits for its own script
+  (`reftest-wait`), is `unsupported` — never a pass.
 
 ## 1. Find the affected crates
 

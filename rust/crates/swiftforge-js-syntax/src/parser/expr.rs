@@ -43,6 +43,7 @@ impl Parser {
             // `([a, , b] = rhs)`. Evaluate `rhs` once into a temp, assign each
             // target, and yield the temp as the expression's value.
             if op == AssignOp::Assign && matches!(left, Expr::Object(_) | Expr::Array(_)) {
+                super::target::check_target(&left, true, self.strict)?;
                 let tmp = format!("__sfdestr{}", self.pos);
                 let mut stmts = Vec::new();
                 destructure_assign_stmts(&left, Expr::Ident(tmp.clone()), &mut stmts);
@@ -61,6 +62,7 @@ impl Parser {
                     line: self.line(),
                 });
             }
+            super::target::check_target(&left, false, self.strict)?;
             Ok(Expr::Assign {
                 op,
                 target: Box::new(left),
@@ -82,9 +84,20 @@ impl Parser {
         // Single identifier param: x =>
         if let TokenKind::Identifier(name) = self.peek().clone() {
             if matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Arrow)) {
+                let start = self.pos;
                 self.advance(); // ident
                 self.advance(); // =>
-                let body = self.parse_arrow_body()?;
+                let outer_strict = self.strict;
+                let saved = self.enter_arrow(async_);
+                let (body, body_strict) = self.parse_arrow_body()?;
+                let info = ParamInfo {
+                    names: vec![name.clone()],
+                    simple: true,
+                    duplicates: false,
+                    start,
+                };
+                self.check_params(&info, ParamKind::Unique, outer_strict, body_strict, self.pos)?;
+                self.leave_function(saved);
                 return Ok(Some(Expr::Arrow {
                     params: vec![name],
                     body: Box::new(body),
@@ -123,6 +136,7 @@ impl Parser {
             }
         {
             self.advance(); // (
+            let start = self.pos - 1;
             let temp = format!("__arrowDestr{}", self.pos);
             let mut prologue = self.parse_binding_pattern(Expr::Ident(temp.clone()), VarKind::Var)?;
             // Handle default value for destructured parameter: ({x} = default)
@@ -130,9 +144,13 @@ impl Parser {
                 let default_expr = self.parse_assign()?;
                 prologue.insert(0, if_undefined_assign(temp.clone(), default_expr));
             }
+            let names = bound_names(&prologue);
+            let outer_strict = self.strict;
             self.expect(&TokenKind::RParen, "')' after destructured arrow param")?;
             self.expect(&TokenKind::Arrow, "'=>'")?;
-            let body = match self.parse_arrow_body()? {
+            let saved = self.enter_arrow(async_);
+            let (body, body_strict) = self.parse_arrow_body()?;
+            let body = match body {
                 ArrowBody::Expr(e) => {
                     prologue.push(Stmt::Return(Some(e)));
                     ArrowBody::Block(prologue)
@@ -142,6 +160,15 @@ impl Parser {
                     ArrowBody::Block(prologue)
                 }
             };
+            let info = ParamInfo {
+                duplicates: has_duplicates(&names),
+                names,
+                // A destructured parameter is never simple.
+                simple: false,
+                start,
+            };
+            self.check_params(&info, ParamKind::Unique, outer_strict, body_strict, self.pos)?;
+            self.leave_function(saved);
             return Ok(Some(Expr::Arrow {
                 params: vec![temp],
                 body: Box::new(body),
@@ -173,9 +200,12 @@ impl Parser {
                 j += 1;
             }
             if found_arrow {
-                let (params, mut prologue) = self.parse_params()?;
+                let outer_strict = self.strict;
+                let saved = self.enter_arrow(async_);
+                let (params, mut prologue, info) = self.parse_params()?;
                 self.expect(&TokenKind::Arrow, "'=>'")?;
-                let body = match self.parse_arrow_body()? {
+                let (body, body_strict) = self.parse_arrow_body()?;
+                let body = match body {
                     ArrowBody::Expr(e) => {
                         prologue.push(Stmt::Return(Some(e)));
                         ArrowBody::Block(prologue)
@@ -185,6 +215,8 @@ impl Parser {
                         ArrowBody::Block(prologue)
                     }
                 };
+                self.check_params(&info, ParamKind::Unique, outer_strict, body_strict, self.pos)?;
+                self.leave_function(saved);
                 return Ok(Some(Expr::Arrow {
                     params,
                     body: Box::new(body),
@@ -197,12 +229,13 @@ impl Parser {
         Ok(None)
     }
 
-    pub(crate) fn parse_arrow_body(&mut self) -> Result<ArrowBody> {
+    /// An arrow body, plus whether a block body holds a Use Strict Directive.
+    pub(crate) fn parse_arrow_body(&mut self) -> Result<(ArrowBody, bool)> {
         if *self.peek() == TokenKind::LBrace {
-            let body = self.parse_block_body()?;
-            Ok(ArrowBody::Block(body))
+            let (body, strict) = self.parse_body_with_directives()?;
+            Ok((ArrowBody::Block(body), strict))
         } else {
-            Ok(ArrowBody::Expr(self.parse_assign()?))
+            Ok((ArrowBody::Expr(self.parse_assign()?), false))
         }
     }
 

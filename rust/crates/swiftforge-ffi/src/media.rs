@@ -95,6 +95,45 @@ pub extern "C" fn sf_page_media_picture(
     }
 }
 
+/// The media elements whose page read a picture and the shell has not lent one
+/// yet, as node ids (ADR 0077).
+///
+/// The demand is read at the moment of the read, not at the next painted frame:
+/// the shell calls this on its own tick and lends a picture for each node, so a
+/// page that waits for its first captured picture does not wait for a repaint.
+/// `*out_count` is the number of ids written, at most `capacity`; ids beyond it
+/// stay queued for the next call.
+#[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub extern "C" fn sf_page_media_demands(
+    page: *mut SFPage,
+    out_nodes: *mut u32,
+    capacity: usize,
+    out_count: *mut usize,
+) -> SFStatus {
+    if out_count.is_null() {
+        return err(SF_ERR_INVALID_HANDLE, "null out_count");
+    }
+    unsafe { *out_count = 0 };
+    if page.is_null() || (out_nodes.is_null() && capacity > 0) {
+        return err(SF_ERR_INVALID_HANDLE, "null page or nodes");
+    }
+    if !on_owner_thread(unsafe { (*page).owner }) {
+        return wrong_thread("sf_page_media_demands");
+    }
+    let page = unsafe { &mut *page };
+    let Some(backend) = page.backend.as_mut() else {
+        return err(SF_ERR_INVALID_HANDLE, "no page loaded");
+    };
+    let demands = backend.take_media_demands();
+    let taken = demands.len().min(capacity);
+    if taken > 0 {
+        unsafe { std::ptr::copy_nonoverlapping(demands.as_ptr(), out_nodes, taken) };
+    }
+    unsafe { *out_count = taken };
+    ok()
+}
+
 /// Drive one element's transport: `play`, `pause`, or `seek` to `value`
 /// seconds. The command runs where the element is, so its events still fire.
 ///

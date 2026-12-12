@@ -181,12 +181,15 @@ impl<'a> Builder<'a> {
         out: &mut String,
         runs: &mut Vec<TextRunSpec>,
         inherited: &TextRunSpec,
+        transform: TextTransform,
     ) {
         match self.doc.node(id).kind() {
             NodeKind::Text => {
-                let text = self.doc.node(id).text().unwrap_or("");
+                // The case change happens here, before the run offsets are
+                // taken, so line breaking and paint see the same string.
+                let text = transform.apply(self.doc.node(id).text().unwrap_or(""));
                 let start = out.len();
-                out.push_str(text);
+                out.push_str(&text);
                 let end = out.len();
                 if end > start {
                     runs.push(TextRunSpec {
@@ -202,8 +205,14 @@ impl<'a> Builder<'a> {
             }
             NodeKind::Element => {
                 let own = self.inline_spec(id, inherited);
+                // `text-transform` inherits, so the element's own computed value
+                // is what its text keeps, unless it declares another.
+                let child_transform = self
+                    .style(id)
+                    .map(TextTransform::from_style)
+                    .unwrap_or(transform);
                 for &child in self.doc.node(id).children() {
-                    self.collect_inline(child, out, runs, &own);
+                    self.collect_inline(child, out, runs, &own, child_transform);
                 }
             }
             _ => {}

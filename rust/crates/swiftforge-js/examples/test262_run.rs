@@ -99,13 +99,30 @@ fn frontmatter(source: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
-/// Read one `key: [a, b]` list, joining lines until the closing bracket.
+/// Read one metadata list, in either YAML form: inline (`key: [a, b]`, joined
+/// over lines until the closing bracket) or block (`key:` then one `- item`
+/// per line). The block form is what the `staging/sm` files use, and reading
+/// it as inline made the runner miss `noStrict`: it then ran a `with` test in
+/// strict mode, where the code is a SyntaxError.
 fn list_value(lines: &[&str], i: &mut usize, key: &str) -> Vec<String> {
     let line = lines[*i].trim_start();
     let Some(rest) = line.strip_prefix(key) else {
         return Vec::new();
     };
-    let mut value = rest.trim_start_matches(':').to_string();
+    let value = rest.trim_start_matches(':').trim_start().to_string();
+    if !value.starts_with('[') {
+        let mut out = Vec::new();
+        while let Some(next) = lines.get(*i + 1) {
+            let item = next.trim_start();
+            let Some(item) = item.strip_prefix('-') else {
+                break;
+            };
+            out.push(item.trim().to_string());
+            *i += 1;
+        }
+        return out;
+    }
+    let mut value = value;
     while !value.contains(']') {
         *i += 1;
         match lines.get(*i) {

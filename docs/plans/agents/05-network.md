@@ -39,9 +39,10 @@ beside them.
 
 ## Work, in this order
 
-1. **A streaming body over `h2`** (`open`, SSE, downloads stay HTTP/1.1). The
-   body must be handed out as a live reader while the connection stays owned —
-   a different API from the pooled `SendRequest`. No test exists for it yet.
+1. **A streaming body over `h2`** — done (`src/http2_stream.rs`, `Http2Client::open`):
+   the body is handed out as a live reader while the connection stays owned.
+   Test: `tests/http2.rs::a_streaming_body_uses_h2`. Server push is refused with
+   a stream reset: `tests/http2.rs::a_push_promise_the_page_ignores_does_not_break_the_request`.
 2. **Close an idle kept connection.** The pool keeps one per visited authority
    until the fetcher drops.
 3. **Parallel subresources in the page.** `ResourceScheduler` runs four at once;

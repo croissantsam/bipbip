@@ -36,6 +36,18 @@ impl WebContext {
         *self.state.fetcher.borrow_mut() = Some(f);
     }
 
+    /// Lend the page live bodies for `EventSource`: a URL in, a reader out.
+    ///
+    /// The host decides where the bytes come from — the transport itself in
+    /// process, the browser's chunks in a renderer (ADR 0010) — so this crate
+    /// never opens a connection for a page.
+    pub fn set_stream_opener(
+        &self,
+        opener: Rc<dyn Fn(&str) -> Option<Box<dyn std::io::Read + Send>>>,
+    ) {
+        *self.state.stream_opener.borrow_mut() = Some(opener);
+    }
+
     /// Install a transport that page `fetch` may run on a worker, so the
     /// interpreter keeps running while the network answers (ADR 0056, step 2).
     ///
@@ -140,7 +152,11 @@ impl WebContext {
             shared_array_buffer: RefCell::new(None),
             selection: RefCell::new(std::collections::HashMap::new()),
             permissions: RefCell::new(swiftforge_device::Permissions::default()),
+            audio_output: RefCell::new(None),
+            display_capture: RefCell::new(None),
             sockets: RefCell::new(Vec::new()),
+            event_sources: RefCell::new(Vec::new()),
+            stream_opener: RefCell::new(None),
             fullscreen: RefCell::new(None),
             workers: RefCell::new(Vec::new()),
             service_workers: RefCell::new(None),
@@ -149,6 +165,10 @@ impl WebContext {
         // A new page starts with nothing focused: focus is per thread, so a
         // previous page's element must not answer `document.activeElement`.
         crate::dom::focus::clear();
+        // …and no modal dialog from the previous page may answer for this one's.
+        crate::dom::dialog::clear();
+        // …nor an open popover.
+        crate::dom::popover::clear();
         // …and no wrapper from the previous page may answer for this one's
         // nodes, which reuse the same `docKey` 0.
         crate::dom::clear_wrappers();
@@ -257,6 +277,9 @@ impl WebContext {
             .borrow_mut()
             .define("global".to_string(), window.clone());
 
+        // `Blob`: the bytes a recorder hands the page, and the readers that
+        // take them back out.
+        crate::blob::install(&global);
         self.install_fetch(interp, &global);
         // document.defaultView -> window
         _document
@@ -275,6 +298,7 @@ impl WebContext {
         self.install_navigator(interp, &global, &window);
         // `WebSocket`: the socket lives in `swiftforge-net`, the binding here.
         self.install_websocket(interp, &global, &window);
+        self.install_event_source(interp, &global, &window);
         // `Worker`: a realm of its own, owned by this document.
         self.install_worker(interp, &global, &window);
         self.install_dom_parser(interp, &global);

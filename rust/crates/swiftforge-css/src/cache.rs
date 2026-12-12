@@ -33,8 +33,8 @@ use crate::stylesheet::{ContainerSize, MediaContext, Stylesheet};
 
 
 /// A hash of everything outside the element tree that can change a style: the
-/// media, the hover and focus chains, the inline-style policy, the sheet and the
-/// animation clock.
+/// media, the hover and focus chains, the open popover, the inline-style policy,
+/// the sheet and the animation clock.
 ///
 /// The caller supplies the parts only it knows. `sheet_revision` must change
 /// whenever the stylesheet is re-parsed; `anim_ms` may be 0 when the sheet
@@ -43,6 +43,7 @@ pub fn context_hash(
     media: &MediaContext,
     hover: Option<&[NodeId]>,
     focus: Option<&[NodeId]>,
+    popover: Option<NodeId>,
     inline_allowed: bool,
     sheet_revision: u64,
     anim_ms: f32,
@@ -59,6 +60,7 @@ pub fn context_hash(
     media.forced_colors.hash(&mut h);
     hover.hash(&mut h);
     focus.hash(&mut h);
+    popover.hash(&mut h);
     inline_allowed.hash(&mut h);
     sheet_revision.hash(&mut h);
     anim_ms.to_bits().hash(&mut h);

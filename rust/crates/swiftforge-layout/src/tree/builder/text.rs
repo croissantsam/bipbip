@@ -8,7 +8,18 @@ impl<'a> Builder<'a> {
     /// wrapping and shrink to the widest line.
     pub(super) fn text_box(&mut self, id: NodeId, ctx: &BoxCtx, mut layout: LayoutBox) -> LayoutBox {
         layout.kind = BoxKind::Text;
-        let text = self.doc.node(id).text().unwrap_or("").to_string();
+        // A text node has no computed style of its own: its case is the one the
+        // element around it asks for.
+        let transform = self
+            .doc
+            .node(id)
+            .parent()
+            .and_then(|parent| self.style(parent))
+            .map(TextTransform::from_style)
+            .unwrap_or_default();
+        let text = transform
+            .apply(self.doc.node(id).text().unwrap_or(""))
+            .into_owned();
         layout.text = text.clone();
         let measure_w = measure_width(ctx.measure, layout.rect.width);
         let runs = [TextRunSpec {

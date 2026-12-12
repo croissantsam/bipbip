@@ -123,7 +123,8 @@ pub(super) struct Graph {
     /// The virtual clock reading when the context was created, in ms.
     pub(super) started_ms: Cell<f64>,
     /// The page whose clock the graph renders against; nothing else of it is
-    /// read (ADR 0051).
+    /// read (ADR 0051). The output device is asked of it, so a sink installed
+    /// after the context was created is picked up by the next quantum.
     host: Rc<dyn Host>,
 }
 
@@ -148,6 +149,19 @@ impl Graph {
 
     pub(super) fn now_ms(&self) -> f64 {
         self.host.now_ms()
+    }
+
+    /// Whether this graph is producing sound now: it runs, it has a device,
+    /// and at least one source has been started and not stopped.
+    pub(super) fn is_playing(&self) -> bool {
+        if !self.running.get() || self.host.audio_output().is_none() {
+            return false;
+        }
+        self.nodes.borrow().iter().any(|node| match &node.kind {
+            Kind::Oscillator { playing, .. } => *playing,
+            Kind::Buffer { playing, .. } => playing.get(),
+            _ => false,
+        })
     }
 
     pub(super) fn current_time(&self) -> f64 {
@@ -233,6 +247,11 @@ impl Graph {
                     analyser.push(block);
                 }
             }
+        }
+        // The destination's block is the mix the page hears. Handing it to the
+        // device is the only place a quantum leaves the graph.
+        if let (Some(output), Some(block)) = (self.host.audio_output(), &blocks[0]) {
+            output.write(block);
         }
     }
 

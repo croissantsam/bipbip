@@ -1,3 +1,4 @@
+#![cfg(feature = "ureq")]
 //! A range request asks for part of a body and the transport carries the
 //! header, so a server may answer `206` with only those bytes.
 

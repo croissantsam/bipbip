@@ -1,6 +1,8 @@
 //! Token definitions and lexer.
 
 use crate::error::{syntax, Result};
+use crate::lexer_char::{is_ident_continue, is_ident_start};
+use crate::lexer_kind::ident_kind;
 
 /// A token kind.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +43,7 @@ pub enum TokenKind {
     Throw,
     Async,
     Await,
+    At,
     Typeof,
     Void,
     Delete,
@@ -117,26 +120,46 @@ pub struct Token {
     pub line: u32,
     /// Character offset in the source (for diagnostics).
     pub offset: usize,
+    /// The number or string spells a legacy octal form (`010`, `\1`, `\8`).
+    /// The parser rejects it when the token sits in strict code.
+    pub legacy_octal: bool,
+    /// The string literal used at least one `\` escape. A directive with an
+    /// escape (`"use\x20strict"`) is not a Use Strict Directive.
+    pub escaped: bool,
 }
 
 /// Lex source text into tokens.
 pub fn lex(src: &str) -> Result<Vec<Token>> {
-    Lexer::new(src).run()
+    Lexer::new(src, false).run()
+}
+
+/// Lex a module. A module has no Annex B HTML-like comments, so `<!--` is
+/// three operators there instead of the start of a comment.
+pub fn lex_module(src: &str) -> Result<Vec<Token>> {
+    Lexer::new(src, true).run()
 }
 
 struct Lexer<'a> {
     chars: Vec<char>,
     pos: usize,
     line: u32,
+    /// Module goal: drops the Annex B HTML-like comments.
+    module: bool,
+    /// Set while lexing the current token, copied onto it.
+    legacy_octal: bool,
+    escaped: bool,
     _src: &'a str,
 }
 
 impl<'a> Lexer<'a> {
-    fn new(src: &'a str) -> Self {
+    fn new(src: &'a str, module: bool) -> Self {
         Lexer {
             chars: src.chars().collect(),
             pos: 0,
             line: 1,
+            module,
+            legacy_octal: false,
+            escaped: false,
             _src: src,
         }
     }
@@ -160,6 +183,13 @@ impl<'a> Lexer<'a> {
 
     fn run(mut self) -> Result<Vec<Token>> {
         let mut out = Vec::new();
+        // A `#!` line is a comment only at the very start of the source; the
+        // same two characters anywhere else stay a SyntaxError.
+        if self.chars.starts_with(&['#', '!']) {
+            while matches!(self.peek(), Some(c) if c != '\n') {
+                self.bump();
+            }
+        }
         loop {
             self.skip_trivia();
             let line = self.line;
@@ -169,20 +199,36 @@ impl<'a> Lexer<'a> {
                     kind: TokenKind::Eof,
                     line,
                     offset,
+                    legacy_octal: false,
+                    escaped: false,
                 });
                 break;
             };
+            self.legacy_octal = false;
+            self.escaped = false;
             let kind = match c {
                 c if c.is_ascii_digit() => self.lex_number()?,
                 '.' if self.peek2().map(|c| c.is_ascii_digit()).unwrap_or(false) => self.lex_number()?,
                 '"' | '\'' => self.lex_string(c)?,
                 '`' => self.lex_template()?,
                 '/' if self.regex_allowed(&out) => self.lex_regex()?,
-                '#' if self.peek2().map(|c| c.is_alphabetic() || c == '_' || c == '$').unwrap_or(false) => self.lex_private_ident(),
-                c if c.is_alphabetic() || c == '_' || c == '$' => self.lex_ident(),
+                '#' if self
+                    .peek2()
+                    .map(|c| is_ident_start(c) || c == '\\')
+                    .unwrap_or(false) =>
+                {
+                    self.lex_private_ident()?
+                }
+                c if is_ident_start(c) => self.lex_ident(),
                 _ => self.lex_punct()?,
             };
-            out.push(Token { kind, line, offset });
+            out.push(Token {
+                kind,
+                line,
+                offset,
+                legacy_octal: self.legacy_octal,
+                escaped: self.escaped,
+            });
         }
         Ok(out)
     }
@@ -211,8 +257,47 @@ impl<'a> Lexer<'a> {
                         }
                     }
                 }
+                // Annex B HTML-like comments, for inline scripts: `<!--`
+                // opens a line comment anywhere, `-->` only at the start of
+                // a line. Without the second, `[23]\n-->[0]` reads as
+                // `[23] -- > [0]`.
+                Some('<') if !self.module && self.matches("<!--") => self.skip_to_line_end(),
+                Some('-')
+                    if !self.module && self.matches("-->") && self.at_line_start() =>
+                {
+                    self.skip_to_line_end()
+                }
                 _ => break,
             }
+        }
+    }
+
+    /// True when `text` is what comes next in the source.
+    fn matches(&self, text: &str) -> bool {
+        text.chars()
+            .enumerate()
+            .all(|(i, c)| self.chars.get(self.pos + i) == Some(&c))
+    }
+
+    /// True when only spaces and tabs come before this position on its line.
+    fn at_line_start(&self) -> bool {
+        for i in (0..self.pos).rev() {
+            match self.chars[i] {
+                '\n' | '\r' => return true,
+                ' ' | '\t' => continue,
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Consume the rest of a single-line comment, stopping before the break.
+    fn skip_to_line_end(&mut self) {
+        while let Some(c) = self.peek() {
+            if c == '\n' {
+                break;
+            }
+            self.bump();
         }
     }
 
@@ -332,6 +417,11 @@ impl<'a> Lexer<'a> {
             return Ok(TokenKind::BigInt(digits));
         }
         let s = self.number_text(start, self.pos);
+        // `010`, `08`: the legacy forms strict code forbids. A `0` alone, a
+        // fraction and an exponent are not legacy.
+        if s.len() > 1 && s.starts_with('0') && s.as_bytes()[1].is_ascii_digit() {
+            self.legacy_octal = true;
+        }
         s.parse::<f64>()
             .map(TokenKind::Number)
             .map_err(|_| syntax(format!("bad number: {s}")))
@@ -343,7 +433,10 @@ impl<'a> Lexer<'a> {
         while let Some(c) = self.bump() {
             match c {
                 c if c == quote => return Ok(TokenKind::String(s)),
-                '\\' => self.lex_escape(&mut s),
+                '\\' => {
+                    self.escaped = true;
+                    self.lex_escape(&mut s);
+                }
                 other => s.push(other),
             }
         }
@@ -382,6 +475,13 @@ impl<'a> Lexer<'a> {
                 return;
             }
         };
+        // A digit escape is legacy octal: `\1`-`\7`, `\8`, `\9`, and `\0`
+        // followed by another digit. `\0` alone is the NUL escape.
+        if e.is_ascii_digit()
+            && (e != '0' || matches!(self.peek(), Some(c) if c.is_ascii_digit()))
+        {
+            self.legacy_octal = true;
+        }
         match e {
             'n' => out.push('\n'),
             't' => out.push('\t'),
@@ -497,6 +597,8 @@ impl<'a> Lexer<'a> {
         while matches!(self.peek(), Some(c) if c.is_ascii_alphabetic()) {
             flags.push(self.bump().unwrap());
         }
+        // A literal the grammar rejects is a SyntaxError before it runs.
+        crate::regex_literal::check_regex(&s, &flags)?;
         Ok(TokenKind::Regex(s, flags))
     }
 
@@ -506,7 +608,10 @@ impl<'a> Lexer<'a> {
         while let Some(c) = self.bump() {
             match c {
                 '`' => return Ok(TokenKind::Template(s)),
-                '\\' => self.lex_escape(&mut s),
+                '\\' => {
+                    self.escaped = true;
+                    self.lex_escape(&mut s);
+                }
                 '$' if self.peek() == Some('{') => {
                     // Capture ${ ... } verbatim (balanced braces).
                     self.bump(); // consume '{'
@@ -538,67 +643,86 @@ impl<'a> Lexer<'a> {
         // escape is part of the same name, not a token of its own.
         let mut s = String::new();
         loop {
-            while matches!(self.peek(), Some(c) if c.is_alphanumeric() || c == '_' || c == '$') {
+            while matches!(self.peek(), Some(c) if is_ident_continue(c)) {
                 s.push(self.bump().unwrap());
             }
             if self.peek() == Some('\\') && self.peek2() == Some('u') {
                 self.bump(); // backslash
-                self.bump(); // 'u'
-                match self.read_hex(4) {
-                    Some(c) => {
+                match self.ident_escape() {
+                    Ok(c) => {
                         s.push(c);
                         continue;
                     }
-                    None => break,
+                    Err(_) => break,
                 }
             }
             break;
         }
-        match s.as_str() {
-            "let" => TokenKind::Let,
-            "const" => TokenKind::Const,
-            "var" => TokenKind::Var,
-            "function" => TokenKind::Function,
-            "return" => TokenKind::Return,
-            "if" => TokenKind::If,
-            "else" => TokenKind::Else,
-            "while" => TokenKind::While,
-            "do" => TokenKind::Do,
-            "for" => TokenKind::For,
-            "break" => TokenKind::Break,
-            "continue" => TokenKind::Continue,
-            "switch" => TokenKind::Switch,
-            "case" => TokenKind::Case,
-            "default" => TokenKind::Default,
-            "true" => TokenKind::True,
-            "false" => TokenKind::False,
-            "null" => TokenKind::NullKw,
-            "this" => TokenKind::This,
-            "new" => TokenKind::New,
-            "throw" => TokenKind::Throw,
-            "async" => TokenKind::Async,
-            "typeof" => TokenKind::Typeof,
-            "void" => TokenKind::Void,
-            "delete" => TokenKind::Delete,
-            "yield" => TokenKind::Yield,
-            "await" => TokenKind::Await,
-            "import" => TokenKind::Import,
-            "export" => TokenKind::Export,
-            "from" => TokenKind::From,
-            "undefined" => TokenKind::Undefined,
-            _ => TokenKind::Identifier(s),
-        }
+        ident_kind(&s)
     }
 
-    fn lex_private_ident(&mut self) -> TokenKind {
-        // Consume leading '#'.
-        self.bump();
-        let start = self.pos;
-        while matches!(self.peek(), Some(c) if c.is_alphanumeric() || c == '_' || c == '$') {
-            self.bump();
+    /// A private name: `#name`, where the name is an IdentifierName. It may
+    /// hold `\uXXXX` and `\u{…}` escapes (`#\u{6F}` is `#o`), and the code
+    /// points JavaScript allows beyond `char::is_alphanumeric` (`#℘`, `#ZW_\u200C_NJ`).
+    fn lex_private_ident(&mut self) -> Result<TokenKind> {
+        self.bump(); // '#'
+        let mut name = String::new();
+        loop {
+            let next = match self.peek() {
+                Some('\\') if self.peek2() == Some('u') => {
+                    self.bump(); // the escape's backslash
+                    Some(self.ident_escape()?)
+                }
+                Some(c) if is_ident_continue(c) => {
+                    self.bump();
+                    Some(c)
+                }
+                _ => None,
+            };
+            match next {
+                Some(c) if name.is_empty() && !is_ident_start(c) => {
+                    return Err(syntax("a private name starts with an identifier"));
+                }
+                Some(c) => name.push(c),
+                None => break,
+            }
         }
-        let name: String = self.chars[start..self.pos].iter().collect();
-        TokenKind::Identifier(format!("#{}", name))
+        if name.is_empty() {
+            return Err(syntax("a private name needs a name after '#'"));
+        }
+        Ok(TokenKind::Identifier(format!("#{}", name)))
+    }
+
+    /// `uXXXX` or `u{…}` after the backslash: the code point an identifier
+    /// escape spells.
+    fn ident_escape(&mut self) -> Result<char> {
+        self.bump(); // 'u'
+        let mut hex = String::new();
+        if self.peek() == Some('{') {
+            self.bump();
+            while let Some(c) = self.peek() {
+                if c == '}' {
+                    break;
+                }
+                hex.push(c);
+                self.bump();
+            }
+            if self.peek() != Some('}') {
+                return Err(syntax("bad \\u{} escape in an identifier"));
+            }
+            self.bump();
+        } else {
+            for _ in 0..4 {
+                if let Some(c) = self.bump() {
+                    hex.push(c);
+                }
+            }
+        }
+        u32::from_str_radix(&hex, 16)
+            .ok()
+            .and_then(char::from_u32)
+            .filter(|c| !c.is_ascii() || is_ident_continue(*c))
+            .ok_or_else(|| syntax("bad \\u escape in an identifier"))
     }
 
     /// Minified bundles use `\\uXXXX` escapes inside identifier names:
@@ -610,16 +734,8 @@ impl<'a> Lexer<'a> {
     fn lex_unicode_ident(&mut self) -> Result<TokenKind> {
         let mut name = String::new();
         loop {
-            self.bump(); // 'u'
-            let mut hex = String::new();
-            for _ in 0..4 {
-                if let Some(c) = self.bump() { hex.push(c); }
-            }
-            match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
-                Some(c) => name.push(c),
-                None => return Err(syntax("bad \\u escape in an identifier")),
-            }
-            while matches!(self.peek(), Some(c) if c.is_alphanumeric() || c == '_' || c == '$') {
+            name.push(self.ident_escape()?);
+            while matches!(self.peek(), Some(c) if is_ident_continue(c)) {
                 name.push(self.bump().unwrap());
             }
             if self.peek() == Some('\\') && self.peek2() == Some('u') {
@@ -628,12 +744,14 @@ impl<'a> Lexer<'a> {
             }
             break;
         }
-        Ok(TokenKind::Identifier(name))
+        // `\u{62}reak` spells the keyword, so it is the keyword.
+        Ok(ident_kind(&name))
     }
 
     fn lex_punct(&mut self) -> Result<TokenKind> {
         let c = self.bump().unwrap();
         let kind = match c {
+            '@' => TokenKind::At,
             '(' => TokenKind::LParen,
             ')' => TokenKind::RParen,
             '{' => TokenKind::LBrace,

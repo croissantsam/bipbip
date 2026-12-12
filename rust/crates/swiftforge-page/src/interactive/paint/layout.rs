@@ -31,6 +31,15 @@ impl LaidFrame {
     pub(super) fn painted(&self) -> &LayoutBox {
         self.scrolled.as_ref().unwrap_or(&self.root)
     }
+
+    /// The tree the frame paints, to mark on it what the selection adds before
+    /// the display list carries it.
+    pub(super) fn painted_mut(&mut self) -> &mut LayoutBox {
+        match self.scrolled.as_mut() {
+            Some(scrolled) => scrolled,
+            None => &mut self.root,
+        }
+    }
 }
 
 impl InteractivePage {

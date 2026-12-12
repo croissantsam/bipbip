@@ -25,16 +25,172 @@ pub struct BrokeredFetch {
     /// never comes.
     target: u64,
     next_request: Cell<u64>,
+    /// The live bodies this document reads: the loop feeds each one from the
+    /// browser's `StreamChunk`s.
+    streams: Arc<StreamRouter>,
+    next_stream: Cell<u64>,
 }
 
 impl BrokeredFetch {
-    pub fn new(link: Link, target: u64) -> Self {
+    pub fn new(link: Link, target: u64, streams: Arc<StreamRouter>) -> Self {
         BrokeredFetch {
             link,
             target,
-            // The main resource path numbers from 1; stay out of its way.
+            // The main resource path numbers from 1; stay out of it, and out of
+            // the async fetch path's 2 000 000.
             next_request: Cell::new(1_000_000),
+            streams,
+            next_stream: Cell::new(3_000_000),
         }
+    }
+
+    /// A live body for `url`: the browser sends the bytes as they arrive, and
+    /// the reader blocks for the next chunk instead of waiting for the end of a
+    /// body that may never end. `None` means the request could not leave.
+    pub fn open_stream(&self, url: &str) -> Option<Box<dyn std::io::Read + Send>> {
+        let request_id = self.next_stream.get();
+        self.next_stream.set(request_id + 1);
+        let reader = self.streams.register(request_id);
+        let request = Message::OpenStream {
+            request_id,
+            url: url.to_string(),
+            kind: ResourceKind::Other,
+            credentials: Credentials::Include,
+            referrer: None,
+        };
+        let framed = if self.target == 0 {
+            request
+        } else {
+            Message::ToTarget {
+                target: self.target,
+                inner: Box::new(request),
+            }
+        };
+        if self.link.send(&framed).is_err() {
+            self.streams.forget(request_id);
+            return None;
+        }
+        Some(Box::new(StreamReader::new(reader)))
+    }
+}
+
+/// The live bodies one document reads.
+///
+/// A reader thread of the page waits on its channel; the message loop hands
+/// it what the browser sent, so no page code ever reads the pipe.
+#[derive(Default)]
+pub struct StreamRouter {
+    readers: Mutex<HashMap<u64, std::sync::mpsc::Sender<Option<Vec<u8>>>>>,
+}
+
+impl StreamRouter {
+    pub fn new() -> Self {
+        StreamRouter::default()
+    }
+
+    /// Take the reader half for `request_id`.
+    fn register(&self, request_id: u64) -> std::sync::mpsc::Receiver<Option<Vec<u8>>> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.readers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(request_id, sender);
+        receiver
+    }
+
+    fn forget(&self, request_id: u64) {
+        self.readers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&request_id);
+    }
+
+    /// Hand a stream message to its reader. `false` means no reader waits for
+    /// that id, so the message is not this router's.
+    pub fn route(&self, message: &Message) -> bool {
+        match message {
+            Message::StreamChunk { request_id, bytes } => {
+                let readers = self
+                    .readers
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match readers.get(request_id) {
+                    Some(sender) => sender.send(Some(bytes.clone())).is_ok(),
+                    None => false,
+                }
+            }
+            Message::StreamEnd { request_id, .. } => {
+                let sender = self
+                    .readers
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(request_id);
+                match sender {
+                    Some(sender) => {
+                        let _ = sender.send(None);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// The document is gone: every reader ends instead of waiting for chunks
+    /// that will not come.
+    pub fn close(&self) {
+        self.readers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+
+    /// How many live bodies wait right now (diagnostics and tests).
+    pub fn waiting(&self) -> usize {
+        self.readers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+}
+
+/// The reading half of one live body: the chunks the loop routed, in order.
+pub struct StreamReader {
+    chunks: std::sync::mpsc::Receiver<Option<Vec<u8>>>,
+    pending: Vec<u8>,
+    offset: usize,
+}
+
+impl StreamReader {
+    fn new(chunks: std::sync::mpsc::Receiver<Option<Vec<u8>>>) -> Self {
+        StreamReader {
+            chunks,
+            pending: Vec::new(),
+            offset: 0,
+        }
+    }
+}
+
+impl std::io::Read for StreamReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        while self.offset >= self.pending.len() {
+            match self.chunks.recv() {
+                Ok(Some(bytes)) => {
+                    self.pending = bytes;
+                    self.offset = 0;
+                }
+                // The end of the body, or a document that went away.
+                Ok(None) | Err(_) => return Ok(0),
+            }
+        }
+        let take = buf.len().min(self.pending.len() - self.offset);
+        buf[..take].copy_from_slice(&self.pending[self.offset..self.offset + take]);
+        self.offset += take;
+        Ok(take)
     }
 }
 

@@ -67,4 +67,10 @@ impl swiftforge_canvas::NodeAccess for CanvasNodes {
         let frame = swiftforge_media::frame_at(&dom, node, swiftforge_media::now_ms())?;
         Some((frame.width, frame.height, frame.rgba))
     }
+
+    /// A `VideoFrame` source for `drawImage`: the pixels a captured track handed
+    /// the page. The frame holds them, so nothing is decoded here.
+    fn frame_pixels(&self, v: &Value) -> Option<(u32, u32, Vec<u8>)> {
+        swiftforge_webcodecs::frame_pixels(v)
+    }
 }

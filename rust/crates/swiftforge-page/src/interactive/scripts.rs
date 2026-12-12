@@ -413,6 +413,16 @@ impl InteractivePage {
     pub fn set_fetcher(&mut self, f: Rc<dyn swiftforge_net::Fetcher>) {
         self.ctx.set_fetcher(f);
     }
+
+    /// Lend page `EventSource` its live bodies. A renderer host lends a reader
+    /// fed by the browser, because a renderer has no network (ADR 0010); a host
+    /// that lends none lets the page read the transport itself.
+    pub fn set_stream_opener(
+        &mut self,
+        opener: Rc<dyn Fn(&str) -> Option<Box<dyn std::io::Read + Send>>>,
+    ) {
+        self.ctx.set_stream_opener(opener);
+    }
     /// Let page script's `fetch` run on a worker instead of holding the
     /// interpreter (ADR 0056, step 2). The transport must be `Send + Sync`;
     /// a page given none keeps the blocking call.

@@ -122,6 +122,79 @@ document.title = 'ok';
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_granted_screen_capture_answers_one_video_track() {
+    // The page asks for the screen; the prompt is granted; the browser hands
+    // over its screen source. The answer is one live video track whose reads
+    // are the host's frames, not the engine's guess at a screen.
+    use swiftforge_device as permissions;
+    use swiftforge_device::{PermissionDecision, PermissionHost, PermissionKind, PermissionRequest};
+    use swiftforge_webapi::DisplayCapture;
+
+    struct GrantScreen;
+    impl PermissionHost for GrantScreen {
+        fn ask(&self, request: &PermissionRequest) -> Option<PermissionDecision> {
+            match request.kind {
+                PermissionKind::DisplayCapture => Some(PermissionDecision::allow()),
+                _ => Some(PermissionDecision::deny("not screen capture")),
+            }
+        }
+    }
+
+    let (ctx, mut interp) = setup("<body></body>");
+    ctx.set_page_url("https://screen.test/app".into());
+    permissions::set_host(&ctx.state, Rc::new(GrantScreen));
+    let mut rgba = vec![0u8; 64 * 64 * 4];
+    for pixel in rgba.chunks_mut(4) {
+        pixel.copy_from_slice(&[255, 0, 0, 255]);
+    }
+    ctx.set_display_capture(Some(DisplayCapture {
+        source: Rc::new(move || Some((64, 64, rgba.clone(), 0.0))),
+        width: 64,
+        height: 64,
+    }));
+
+    run(
+        &ctx,
+        &mut interp,
+        "\
+navigator.mediaDevices.getDisplayMedia({ video: true }).then(function (stream) {
+  var tracks = stream.getVideoTracks();
+  if (tracks.length !== 1) { throw new Error('video tracks ' + tracks.length); }
+  var track = tracks[0];
+  if (track.kind !== 'video') { throw new Error('kind ' + track.kind); }
+  if (track.readyState !== 'live') { throw new Error('state ' + track.readyState); }
+  var settings = track.getSettings();
+  if (settings.width !== 64 || settings.height !== 64) {
+    throw new Error('settings ' + settings.width + 'x' + settings.height);
+  }
+  var processor = new MediaStreamTrackProcessor({ track: track });
+  processor.readable.getReader().read().then(function (first) {
+    if (first.done) { throw new Error('the reader was done at once'); }
+    var frame = first.value;
+    if (frame.codedWidth !== 64 || frame.codedHeight !== 64) {
+      throw new Error('frame ' + frame.codedWidth + 'x' + frame.codedHeight);
+    }
+    var bytes = new Uint8Array(frame.allocationSize());
+    frame.copyTo(bytes);
+    var at = (32 * 64 + 32) * 4;
+    if (!(bytes[at] > 200 && bytes[at + 1] < 70 && bytes[at + 2] < 70)) {
+      throw new Error('centre pixel ' + bytes[at] + ',' + bytes[at + 1] + ',' + bytes[at + 2]);
+    }
+    frame.close();
+    track.stop();
+    document.title = 'ok';
+  });
+}, function (e) { throw new Error('rejected ' + e.name + ': ' + e.message); });
+",
+    );
+    assert_eq!(ctx.state.dom.borrow().title(), "ok");
+    let asked = permissions::asked(&ctx.state);
+    assert_eq!(asked.len(), 1, "one prompt for one request");
+    assert_eq!(asked[0].kind, PermissionKind::DisplayCapture);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_video_plays_a_captured_stream_through_src_object() {
     // The stream has a consumer: a second element takes it as `srcObject` and
     // paints the same picture. That is the loop a recording or a preview uses.
@@ -244,6 +317,137 @@ reader.read().then(function (first) {
     document.title = 'ok';
   });
 });
+",
+    );
+    assert_eq!(ctx.state.dom.borrow().title(), "ok");
+}
+
+/// A PCM `WAVE` file: mono, 16-bit, `rate` hertz, `frames` silent samples.
+fn wav_bytes(rate: u32, frames: usize) -> Vec<u8> {
+    let data_len = (frames * 2) as u32;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    out.extend(std::iter::repeat(0u8).take((frames * 2) as usize));
+    out
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_wave_element_captures_an_audio_track() {
+    // The element's own sound leaves with the stream: a PCM source gives the
+    // stream one audio track at its own rate, beside the video track.
+    let html = format!(
+        "<html><body><video id='v' src='data:audio/wav;base64,{}'></video></body></html>",
+        base64(&wav_bytes(8000, 800))
+    );
+    let (ctx, mut interp) = setup(&html);
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var v = document.getElementById('v');
+var stream = v.captureStream();
+var audio = stream.getAudioTracks();
+if (audio.length !== 1) { throw new Error('audio tracks ' + audio.length); }
+var track = audio[0];
+if (track.kind !== 'audio') { throw new Error('kind ' + track.kind); }
+if (track.label !== 'v') { throw new Error('label ' + track.label); }
+if (track.readyState !== 'live') { throw new Error('state ' + track.readyState); }
+var settings = track.getSettings();
+if (settings.sampleRate !== 8000) { throw new Error('rate ' + settings.sampleRate); }
+if (settings.channelCount !== 1) { throw new Error('channels ' + settings.channelCount); }
+if (stream.getTracks().length !== 2) { throw new Error('tracks ' + stream.getTracks().length); }
+if (stream.getVideoTracks().length !== 1) { throw new Error('video tracks'); }
+if (!stream.active) { throw new Error('the stream is not active'); }
+track.stop();
+if (track.readyState !== 'ended') { throw new Error('state after stop ' + track.readyState); }
+document.title = 'ok';
+",
+    );
+    assert_eq!(ctx.state.dom.borrow().title(), "ok");
+    assert_eq!(
+        swiftforge_capture::live_tracks(),
+        1,
+        "the video track is still live"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_stream_element_is_painted_by_the_page_itself() {
+    // A renderer that hands a file's picture to the shell's player paints none
+    // of it (ADR 0066). A stream has no URL for that player to open, so the
+    // page paints the element itself, from the stream's own picture (ADR 0077).
+    let html = format!(
+        "<html><body><video id='from' src='data:video/mp4;base64,{}'></video><video id='to'></video></body></html>",
+        base64(RED_H264)
+    );
+    let (ctx, mut interp) = setup(&html);
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var from = document.getElementById('from');
+from.currentTime = 0.3;
+document.getElementById('to').srcObject = from.captureStream();
+",
+    );
+    let painted = ctx.stream_video_snapshots();
+    assert_eq!(painted.len(), 1, "only the stream element is the page's");
+    let (_, width, height, _, rgba) = &painted[0];
+    assert_eq!((*width, *height), (64, 64), "the stream's picture");
+    let at = ((32 * 64) + 32) * 4;
+    assert!(
+        rgba[at] > 200 && rgba[at + 1] < 70 && rgba[at + 2] < 70,
+        "the stream's centre pixel is red: {:?}",
+        &rgba[at..at + 4]
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_captured_frame_draws_into_a_canvas() {
+    // What a page that records or previews does with a captured frame: it
+    // paints it. A `VideoFrame` is a `drawImage` source like an `<img>`, so the
+    // canvas takes the frame's own pixels and nothing is decoded twice.
+    let html = format!(
+        "<html><body><video id='v' src='data:video/mp4;base64,{}'></video><canvas id='c' width='64' height='64'></canvas></body></html>",
+        base64(RED_H264)
+    );
+    let (ctx, mut interp) = setup(&html);
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var v = document.getElementById('v');
+v.currentTime = 0.3;
+var g = document.getElementById('c').getContext('2d');
+var track = v.captureStream().getVideoTracks()[0];
+new MediaStreamTrackProcessor({ track: track }).readable.getReader().read()
+  .then(function (first) {
+    if (first.done) { throw new Error('the reader was done at once'); }
+    var frame = first.value;
+    g.drawImage(frame, 0, 0);
+    var px = g.getImageData(0, 0, 1, 1).data;
+    if (!(px[0] > 200 && px[1] < 70 && px[2] < 70)) {
+      throw new Error('pixel ' + px[0] + ',' + px[1] + ',' + px[2]);
+    }
+    frame.close();
+    track.stop();
+    document.title = 'ok';
+  });
 ",
     );
     assert_eq!(ctx.state.dom.borrow().title(), "ok");

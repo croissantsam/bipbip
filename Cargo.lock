@@ -2004,6 +2004,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftforge-audio-out"
+version = "0.1.0"
+
+[[package]]
 name = "swiftforge-bench"
 version = "0.1.0"
 dependencies = [
@@ -2069,6 +2073,7 @@ dependencies = [
  "swiftforge-html",
  "swiftforge-layout",
  "swiftforge-text",
+ "url",
 ]
 
 [[package]]
@@ -2101,6 +2106,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftforge-eme"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-js",
+]
+
+[[package]]
 name = "swiftforge-ffi"
 version = "0.1.0"
 dependencies = [
@@ -2128,16 +2140,19 @@ dependencies = [
 name = "swiftforge-host-tests"
 version = "0.1.0"
 dependencies = [
+ "swiftforge-audio-out",
  "swiftforge-capture",
  "swiftforge-device",
  "swiftforge-dom",
  "swiftforge-editing",
+ "swiftforge-eme",
  "swiftforge-html",
  "swiftforge-js",
  "swiftforge-media-codec",
  "swiftforge-net",
  "swiftforge-origin",
  "swiftforge-webapi",
+ "swiftforge-webaudio",
 ]
 
 [[package]]
@@ -2295,7 +2310,9 @@ dependencies = [
  "swiftforge-origin",
  "swiftforge-render",
  "swiftforge-text",
+ "swiftforge-web-animations",
  "swiftforge-webapi",
+ "swiftforge-webaudio",
  "tracing",
  "url",
 ]
@@ -2382,6 +2399,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftforge-web-animations"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-css",
+ "swiftforge-dom",
+]
+
+[[package]]
 name = "swiftforge-webapi"
 version = "0.1.0"
 dependencies = [
@@ -2392,6 +2417,7 @@ dependencies = [
  "swiftforge-device",
  "swiftforge-dom",
  "swiftforge-editing",
+ "swiftforge-eme",
  "swiftforge-html",
  "swiftforge-indexeddb",
  "swiftforge-js",
@@ -2401,6 +2427,7 @@ dependencies = [
  "swiftforge-origin",
  "swiftforge-selection",
  "swiftforge-wasm",
+ "swiftforge-web-animations",
  "swiftforge-webaudio",
  "swiftforge-webcodecs",
  "swiftforge-webgpu",
@@ -2411,6 +2438,7 @@ dependencies = [
 name = "swiftforge-webaudio"
 version = "0.1.0"
 dependencies = [
+ "swiftforge-audio-out",
  "swiftforge-js",
  "swiftforge-media-codec",
 ]
@@ -2441,6 +2469,15 @@ dependencies = [
  "swiftforge-ipc",
  "swiftforge-origin",
  "swiftforge-webapi",
+]
+
+[[package]]
+name = "swiftforge-wpt"
+version = "0.1.0"
+dependencies = [
+ "swiftforge-net",
+ "swiftforge-page",
+ "swiftforge-text",
 ]
 
 [[package]]

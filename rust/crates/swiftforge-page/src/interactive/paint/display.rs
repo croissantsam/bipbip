@@ -45,7 +45,10 @@ impl InteractivePage {
         let videos = if self.video_paint {
             self.ctx.video_snapshots()
         } else {
-            Vec::new()
+            // A stream element has no URL for the shell's player to open, so
+            // the page paints it from the stream's own picture. A file's
+            // picture stays the shell's (ADR 0066).
+            self.ctx.stream_video_snapshots()
         };
         add_video_paints(painted, &mut list, &mut keys, &videos);
         self.key_frame_images(&list, &mut keys);

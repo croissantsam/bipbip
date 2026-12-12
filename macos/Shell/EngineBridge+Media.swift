@@ -15,6 +15,29 @@ extension Page {
     /// `captureStream()` and canvas reads have no picture of their own. The
     /// player copies the frame it shows, and the engine answers the page with
     /// it (ADR 0077). A picture whose bytes do not match its size is dropped.
+    /// The media elements whose page read a picture since the last call.
+    ///
+    /// The demand comes from the engine at the moment of the read, so the shell
+    /// lends a picture without waiting for a painted frame (ADR 0077).
+    func mediaDemands(done: @escaping ([UInt32]) -> Void) {
+        guard let handle else {
+            done([])
+            return
+        }
+        // The class is main-thread only; the sendable box is how a closure
+        // queued on the main queue hands it back (see `EngineFrames`).
+        let finish = UncheckedSendable(value: done)
+        SFEngineThread.async {
+            var nodes = [UInt32](repeating: 0, count: 32)
+            var count = 0
+            let status = nodes.withUnsafeMutableBufferPointer { buffer in
+                sf_page_media_demands(handle, buffer.baseAddress, buffer.count, &count)
+            }
+            let taken = status.code == 0 ? Array(nodes.prefix(min(count, nodes.count))) : []
+            DispatchQueue.main.async { finish.value(taken) }
+        }
+    }
+
     func mediaPicture(
         node: UInt32,
         width: Int,

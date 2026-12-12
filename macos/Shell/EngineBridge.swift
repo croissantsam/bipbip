@@ -904,6 +904,9 @@ final class Page {
     /// Stream `url` into the file at `path`, reporting the running total as the
     /// bytes land. Answers the number of bytes written, or why it failed.
     ///
+    /// Runs on the engine thread, from whichever queue the caller used: the
+    /// engine may only be touched there.
+    ///
     /// A partial file is removed by the engine, so a failure never leaves
     /// something that looks complete. The request is a plain `GET`: it carries
     /// no cookies and no referrer, so a site that needs a session answers with
@@ -918,9 +921,15 @@ final class Page {
         var bytes: UInt64 = 0
         var code: Int32 = -1
         let userData = Unmanaged.passUnretained(box).toOpaque()
-        url.withCString { target in
-            path.withCString { destination in
-                code = sf_page_download(handle, target, destination, downloadTick, userData, &bytes).code
+        // The ABI is thread-confined (ADR 0045), so the call hops to the engine
+        // thread whatever queue the shell called it from. The call blocks that
+        // thread while the bytes arrive; the progress callback moves to the main
+        // queue, so the sheet still follows the download.
+        SFEngineThread.sync {
+            url.withCString { target in
+                path.withCString { destination in
+                    code = sf_page_download(handle, target, destination, downloadTick, userData, &bytes).code
+                }
             }
         }
         guard code == 0 else {

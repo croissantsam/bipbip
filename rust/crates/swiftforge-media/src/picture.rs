@@ -40,6 +40,15 @@ thread_local! {
     /// Keyed like the element state, by `(document, node)`: a picture belongs to
     /// one document's element, and the engine is thread-confined (ADR 0041).
     static LENDS: RefCell<HashMap<(usize, usize), Lend>> = RefCell::new(HashMap::new());
+    /// The nodes whose page read a picture since the host last asked: the host
+    /// learns the demand at the moment of the read, not at the next painted
+    /// frame (ADR 0077).
+    static DEMANDS: RefCell<Vec<NodeId>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The nodes that read a picture since the last call, in the order they did.
+pub fn take_demands() -> Vec<NodeId> {
+    DEMANDS.with(|demands| std::mem::take(&mut *demands.borrow_mut()))
 }
 
 fn key(dom: &SharedDom, node: NodeId) -> (usize, usize) {
@@ -84,6 +93,12 @@ pub(crate) fn picture_at(dom: &SharedDom, node: NodeId) -> Option<(u64, u32, u32
 pub fn request_picture(dom: &SharedDom, node: NodeId) {
     let key = key(dom, node);
     LENDS.with(|lends| lends.borrow_mut().entry(key).or_default().wanted = true);
+    DEMANDS.with(|demands| {
+        let mut demands = demands.borrow_mut();
+        if !demands.contains(&node) {
+            demands.push(node);
+        }
+    });
 }
 
 /// Whether the page asked for this element's picture.

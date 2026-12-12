@@ -28,6 +28,9 @@ impl Session {
             // Finished subresources go out here, on the pump's thread: a
             // worker never writes on the renderer's pipe (ADR 0056, D2).
             self.pump_resources()?;
+            // The same for the bytes of a live body: a stream's reader thread
+            // queues chunks and never writes on the pipe.
+            self.pump_streams()?;
             // A child frame can change the composited result without the parent
             // renderer sending anything.
             self.pump_children();
@@ -41,6 +44,7 @@ impl Session {
                     self.handle(msg)?;
                     // A request handled above may already have an answer.
                     self.pump_resources()?;
+                    self.pump_streams()?;
                     self.pump_children();
                     // Only pixels count: a freshly handled `FrameState` must not
                     // hand back the frame the caller already has.
@@ -166,6 +170,12 @@ impl Session {
         let fresh = self.notifications[self.notifications_shown..].to_vec();
         self.notifications_shown = self.notifications.len();
         fresh
+    }
+
+    /// The media elements whose page read a picture since the last call, as
+    /// node ids. The shell lends one for each (ADR 0077).
+    pub fn take_media_demands(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.media_demands)
     }
 
     /// Send the user's answer for `request_id` to the renderer. Answers `false`
@@ -432,6 +442,21 @@ impl Session {
                 }
                 self.answer_from_network(request_id, &request)?;
             }
+            Message::OpenStream {
+                request_id,
+                url,
+                kind,
+                credentials,
+                referrer,
+            } => {
+                let request = crate::StreamRequest {
+                    url,
+                    kind,
+                    credentials,
+                    referrer,
+                };
+                self.open_stream(request_id, request)?;
+            }
             Message::NavigationRequested { url, method, body } => {
                 // A document asked to navigate itself (or submitted a form). A
                 // frame is loaded by the browser, in this same session (its own
@@ -452,6 +477,11 @@ impl Session {
             }
             Message::Console { level, text } => {
                 self.console.push((format!("{level:?}").to_lowercase(), text));
+            }
+            Message::MediaPictureWanted { node } => {
+                if !self.media_demands.contains(&node) {
+                    self.media_demands.push(node);
+                }
             }
             Message::LimitExceeded { resource, limit } => {
                 self.console

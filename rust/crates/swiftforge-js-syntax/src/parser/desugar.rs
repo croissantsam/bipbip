@@ -1,7 +1,7 @@
 use super::*;
 
 /// Parse a template literal raw string into literal + substitution parts.
-pub(crate) fn parse_template(raw: &str) -> Result<Expr> {
+pub(crate) fn parse_template(parser: &Parser, raw: &str) -> Result<Expr> {
     let mut parts = Vec::new();
     let mut literal = String::new();
     let chars: Vec<char> = raw.chars().collect();
@@ -25,15 +25,9 @@ pub(crate) fn parse_template(raw: &str) -> Result<Expr> {
                 j += 1;
             }
             let inner: String = chars[start..j - 1].iter().collect();
-            let sub = crate::parser::parse(&inner)?;
-            let expr = sub
-                .body
-                .into_iter()
-                .find_map(|s| match s {
-                    Stmt::Expr(e) => Some(e),
-                    _ => None,
-                })
-                .unwrap_or(Expr::Undefined);
+            // The hole keeps the keyword context of the template around it.
+            let mut sub = parser.nested(&inner)?;
+            let expr = sub.parse_expr()?;
             parts.push(TemplatePart::Expr(expr));
             i = j;
         } else {
@@ -410,6 +404,51 @@ pub(crate) fn ident_like(k: &TokenKind) -> Option<String> {
         TokenKind::Identifier(s) => Some(s.clone()),
         other => keyword_name(other).map(|s| s.to_string()),
     }
+}
+
+/// The keywords no binding may use, written plainly or with an escape
+/// (`var break`, `var \u{62}reak`). `let`, `await`, `yield`, `static` and the
+/// other contextual words are not here: sloppy code binds them.
+pub(crate) fn is_reserved_word(name: &str) -> bool {
+    matches!(
+        name,
+        "break"
+            | "case"
+            | "catch"
+            | "class"
+            | "const"
+            | "continue"
+            | "debugger"
+            | "default"
+            | "delete"
+            | "do"
+            | "else"
+            | "enum"
+            | "export"
+            | "extends"
+            | "false"
+            | "finally"
+            | "for"
+            | "function"
+            | "if"
+            | "import"
+            | "in"
+            | "instanceof"
+            | "new"
+            | "null"
+            | "return"
+            | "super"
+            | "switch"
+            | "this"
+            | "throw"
+            | "true"
+            | "try"
+            | "typeof"
+            | "var"
+            | "void"
+            | "while"
+            | "with"
+    )
 }
 
 pub(crate) fn keyword_name(k: &TokenKind) -> Option<&'static str> {

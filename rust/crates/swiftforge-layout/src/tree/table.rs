@@ -360,7 +360,13 @@ impl<'a> Builder<'a> {
         let mut text = String::new();
         let mut runs = Vec::new();
         for &child in self.doc.node(id).children() {
-            self.collect_inline(child, &mut text, &mut runs, &inherited);
+            self.collect_inline(
+                child,
+                &mut text,
+                &mut runs,
+                &inherited,
+                TextTransform::from_style(&style),
+            );
         }
         if runs.is_empty() {
             return (0.0, 0.0, edges);

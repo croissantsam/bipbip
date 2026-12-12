@@ -982,5 +982,10 @@ pub(crate) fn make_text_box(
         marker: None,
         first_line: None,
         first_letter: None,
+        selection_colour: None,
+        selection_background: None,
+        selection_range: None,
+        backdrop_colour: None,
+        top_layer: None,
     }
 }

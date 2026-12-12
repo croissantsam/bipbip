@@ -342,6 +342,13 @@ pub struct WebState {
     /// is the device crate's (`swiftforge_device::Permissions`), reached through
     /// the `Host` trait this state implements in `device_host.rs`.
     pub permissions: RefCell<swiftforge_device::Permissions>,
+    /// The output device Web Audio plays through, when the host opened one
+    /// (ADR 0078). The renderer cannot open it itself (ADR 0010); a host that
+    /// runs the page in its own process installs the sink here.
+    pub(crate) audio_output: RefCell<Option<Rc<dyn swiftforge_webaudio::Sink>>>,
+    /// The screen a granted `getDisplayMedia` hands the page, when the host
+    /// supplied one (ADR 0080). The renderer cannot capture a screen itself.
+    pub(crate) display_capture: RefCell<Option<crate::display_capture::DisplayCapture>>,
     /// Canvas backing stores by (docKey, node), and the host's image decoder.
     /// It lives here, not in a `DOMHandle`, because a page has more than one
     /// context over the same state (`InteractivePage` keeps one for the host
@@ -351,6 +358,12 @@ pub struct WebState {
     /// messages here, and the event-loop pump delivers them on this thread
     /// (`websocket.rs`).
     pub(crate) sockets: RefCell<Vec<crate::websocket::Binding>>,
+    /// The event sources this document holds open (`EventSource`).
+    pub(crate) event_sources: RefCell<Vec<crate::event_source::Binding>>,
+    /// How this host lends a live body to an event source: a URL in, a reader
+    /// out. `None` means the host gives the page no event streams.
+    pub(crate) stream_opener:
+        RefCell<Option<Rc<dyn Fn(&str) -> Option<Box<dyn std::io::Read + Send>>>>>,
     /// The element in fullscreen, with the document that owns it. One at a
     /// time, as the Fullscreen API says; `swiftforge-device` reads it through
     /// `Host::fullscreen`.
@@ -541,6 +554,28 @@ pub struct Frame {
 pub struct WebContext {
     pub state: Rc<WebState>,
     dom_handle: DOMHandle,
+}
+
+impl WebContext {
+    /// Whether an `EventSource` has an event the page has not seen yet.
+    ///
+    /// The host asks this before it decides not to draw: a queued event is
+    /// news, and the only place it is delivered is a pump the host drives.
+    pub fn pending_event_source(&self) -> bool {
+        crate::event_source::has_pending(&self.state)
+    }
+
+    /// Deliver what the page's sockets and event sources queued, on this
+    /// thread and at this task boundary.
+    ///
+    /// A shell drives a page by drawing frames; a frame is then the only pump a
+    /// page gets. Without this an event queued by a reader thread waits for the
+    /// next script the page happens to run.
+    pub fn poll_sources(&self, interp: &mut Interpreter) -> swiftforge_js::Result<()> {
+        crate::websocket::poll(interp, &self.state)?;
+        crate::event_source::poll(interp, &self.state)?;
+        Ok(())
+    }
 }
 
 impl WebContext {

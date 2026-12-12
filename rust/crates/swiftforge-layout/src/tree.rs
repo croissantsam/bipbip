@@ -769,6 +769,8 @@ pub fn background_color(style: &swiftforge_css::ComputedStyle) -> Option<(u8, u8
 }
 mod grid;
 mod table;
+mod text_transform;
 
 pub(crate) use values::*;
+pub(crate) use text_transform::TextTransform;
 pub(crate) use grid::*;

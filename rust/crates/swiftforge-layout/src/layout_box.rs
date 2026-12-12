@@ -32,6 +32,17 @@ pub enum BoxKind {
     Frame,
 }
 
+/// A box in the browser's top layer (a modal `<dialog>` or an open popover): it
+/// paints above the whole page, and its `::backdrop` fills `backdrop` before it
+/// does. A zero `opacity` means the box has no backdrop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TopLayer {
+    /// The rectangle the `::backdrop` covers, in viewport coordinates.
+    pub backdrop: Rect,
+    pub colour: (u8, u8, u8),
+    pub opacity: f32,
+}
+
 /// One `box-shadow` layer, in the box's own coordinate space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shadow {
@@ -291,6 +302,20 @@ pub struct LayoutBox {
     pub first_line: Option<(u8, u8, u8)>,
     /// `::first-letter` colour: the first letter of the first line takes it.
     pub first_letter: Option<(u8, u8, u8)>,
+    /// `::selection` text colour: the glyphs of a selected range take it.
+    pub selection_colour: Option<(u8, u8, u8)>,
+    /// `::selection` background colour: the band a selected range paints.
+    pub selection_background: Option<(u8, u8, u8)>,
+    /// The byte range of this text box's own `text` the user selected. The page
+    /// sets it on the copy the display list is built from; `None` = nothing
+    /// selected here.
+    pub selection_range: Option<(usize, usize)>,
+    /// `::backdrop` of a modal dialog: its `background-color` as RGB plus alpha.
+    /// `None` when the rule sets none; the page then uses the UA's dim.
+    pub backdrop_colour: Option<((u8, u8, u8), f32)>,
+    /// Set on the page's copy of the tree when this box is a modal dialog: it
+    /// paints in the top layer, over everything (see [`TopLayer`]).
+    pub top_layer: Option<TopLayer>,
     /// `overflow`: 0 = visible, 1 = hidden (paint is clipped to the padding box).
     pub overflow: u8,
     /// `column-count` this box asked for, or the count `column-width` implies;
@@ -400,6 +425,11 @@ impl LayoutBox {
             marker: None,
             first_line: None,
             first_letter: None,
+            selection_colour: None,
+            selection_background: None,
+            selection_range: None,
+            backdrop_colour: None,
+            top_layer: None,
         }
     }
 }

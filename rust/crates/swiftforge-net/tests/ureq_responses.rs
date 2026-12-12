@@ -1,3 +1,4 @@
+#![cfg(feature = "ureq")]
 //! What a browser needs from a response, against the real HTTP client.
 //!
 //! Two things a page cannot do without: an error page (4xx/5xx) keeps the body

@@ -5,6 +5,7 @@
 //! `@supports`, `@layer` and `@keyframes`, and the properties the layout and
 //! paint stages read. Unsupported syntax is ignored, never faked.
 
+mod animation_override;
 mod cache;
 mod cascade;
 mod computed;
@@ -37,13 +38,20 @@ pub use transition::{
     anim_time_overridden, clear as clear_transitions, has_running_transitions,
     set_anim_time_override,
 };
+// What a page's Web Animation needs from the style engine: the one clock, the
+// value interpolator and the easing curve (ADR 0081).
+pub use cascade::ease as easing_curve;
+pub use transition::{clock as animation_clock_ms, interpolate};
+pub use animation_override::{has_values as has_animation_overrides, set as set_animation_overrides};
 pub use gradient::{Gradient, GradientKind};
 pub use parser::{
     media_query_matches, parse_container_query, parse_inline_style, parse_selector,
     parse_stylesheet,
 };
 pub use selector::{
-    matches_selector, set_active_chain, set_focus_chain, set_hover_chain, set_scope, set_target,
+    matches_selector, set_active_chain, set_focus_chain, set_hover_chain, set_popover_open,
+    set_scope, set_target,
+    clear_visited_links, set_visited_links,
     AnB, AttrOp, AttrSelector, Selector,
 };
 pub use stylesheet::{

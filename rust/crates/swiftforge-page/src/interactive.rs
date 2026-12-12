@@ -26,6 +26,7 @@ use crate::pipeline::Viewport;
 mod budget;
 mod clock;
 mod damage;
+mod dialog;
 mod editing;
 mod events;
 mod fonts;
@@ -36,6 +37,7 @@ mod media_state;
 pub use media_state::PlacedMedia;
 mod paint;
 mod policy;
+mod popover;
 mod scripts;
 mod svg;
 
@@ -299,6 +301,10 @@ pub struct InteractivePage {
     link_no_referrer: bool,
     /// The `target` the link the last click followed named, if any.
     link_target: Option<String>,
+    /// The URLs this page's session visited, so `:visited` rules match the
+    /// links that point at them. The embedder owns the history; the page only
+    /// hands it to the cascade.
+    session_history: std::rc::Rc<Vec<String>>,
 }
 /// A link under a viewport point: what a hover preview or a middle click needs,
 /// without dispatching anything into the document.
@@ -317,6 +323,11 @@ impl InteractivePage {
     /// its parent, so it is built with [`Self::new_frame`] and clears nothing.
     pub fn new(html: &str, viewport: Viewport) -> Self {
         swiftforge_js::clear_mutation_observers();
+        // The page that was on this thread is gone, and the new document reuses
+        // its node ids: an animation from the old one would paint one wrong
+        // frame on the new (ADR 0081). Its sampled values go with it.
+        swiftforge_web_animations::clear();
+        swiftforge_css::set_animation_overrides(Default::default());
         Self::build(html, viewport)
     }
 
@@ -411,6 +422,7 @@ impl InteractivePage {
             referrer_policy_from_header: false,
             link_no_referrer: false,
             link_target: None,
+            session_history: std::rc::Rc::new(Vec::new()),
         }
     }
     /// Bound synchronous execution for this page (watchdog against infinite
@@ -445,6 +457,13 @@ impl InteractivePage {
     pub fn pump_fires(&self) -> u64 {
         self.ctx.state.pump_fires.get()
     }
+    /// Install the audio output device the page's Web Audio contexts play
+    /// through, or remove it (ADR 0078). The frame pump renders the graph; the
+    /// sink plays it.
+    pub fn set_audio_output(&self, output: Option<Rc<dyn swiftforge_webaudio::Sink>>) {
+        self.ctx.set_audio_output(output);
+    }
+
     /// Push a line onto the document's console. Used when a check happens
     /// before the page exists (a stylesheet fetched during navigation).
     pub fn log(&mut self, line: String) {
@@ -492,6 +511,11 @@ impl InteractivePage {
             mix(&frame.page.dom_signature().to_le_bytes());
         }
         h
+    }
+    /// Tell this document what its session visited, so `:visited` rules match
+    /// the links that point at those URLs. The next `render` applies it.
+    pub fn set_session_history(&mut self, urls: Vec<String>) {
+        self.session_history = std::rc::Rc::new(urls);
     }
     /// Tell this document which colour scheme the host uses: the cascade reads
     /// it for `prefers-color-scheme` and its `matchMedia` answers with it.

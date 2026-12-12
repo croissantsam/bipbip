@@ -43,6 +43,10 @@ mod broker;
 pub mod doh;
 pub mod disk_cache;
 pub mod download;
+/// Decoding of a `Content-Encoding` the HTTP client does not do itself. Only
+/// the fetcher reads it, so a build without that transport carries neither the
+/// decoder nor its dependency.
+#[cfg(feature = "ureq")]
 mod encoding;
 mod fetcher;
 #[cfg(feature = "ureq")]
@@ -51,6 +55,13 @@ mod file;
 pub mod hsts;
 #[cfg(feature = "http2")]
 mod http2;
+/// The wire form of one HTTP/2 hop: its URI, its TLS config and its head.
+#[cfg(feature = "http2")]
+mod http2_hop;
+/// The live body of an HTTP/2 response: what `UreqFetcher::open` hands back
+/// when the server chose `h2`.
+#[cfg(feature = "http2")]
+mod http2_stream;
 #[cfg(feature = "http3")]
 mod http3;
 mod mock;

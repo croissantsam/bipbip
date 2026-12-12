@@ -359,6 +359,15 @@ pub enum Message {
     },
     /// A resource the renderer asked for could not be loaded.
     ResourceFailed { request_id: RequestId, reason: String },
+    /// Bytes of a live body (an event stream) the renderer asked for with
+    /// `OpenStream`, as they arrive. A body with no end never becomes a
+    /// `ResourceReady`: waiting for its last byte would wait forever.
+    StreamChunk { request_id: RequestId, bytes: Vec<u8> },
+    /// The live body ended: at its end, or with the browser's reason.
+    StreamEnd {
+        request_id: RequestId,
+        reason: Option<String>,
+    },
     /// Cancel in-flight work; the frame keeps rendering its current document.
     Stop,
     /// Ask the renderer something about its document.
@@ -375,6 +384,10 @@ pub enum Message {
     /// answer for the system theme. The renderer keeps it for documents loaded
     /// after this message and repaints the one it has.
     SetColorScheme { dark: bool },
+    /// The URLs this tab's session visited, so `:visited` rules match the links
+    /// that point at them. The renderer keeps the list for documents loaded
+    /// after this message, and applies it to the one it holds.
+    SetHistory { urls: Vec<String> },
     /// The user's answer to [`Message::NeedPermission`]: settle the prompt
     /// `request_id` on the document that raised it. `payload` carries the text
     /// of a granted clipboard read, or `latitude,longitude,accuracy` for a
@@ -466,6 +479,17 @@ pub enum Message {
         credentials: Credentials,
         referrer: Option<String>,
     },
+    /// The renderer wants a live body: a response whose bytes arrive over time
+    /// and may never end (an event stream). The browser answers with
+    /// `StreamChunk`s and one `StreamEnd`, so the page reads it as it arrives
+    /// instead of waiting for a body that has no last byte.
+    OpenStream {
+        request_id: RequestId,
+        url: String,
+        kind: ResourceKind,
+        credentials: Credentials,
+        referrer: Option<String>,
+    },
     /// The answer to `ServiceWorkerFetch`: what the worker said about a request
     /// the browser offered it before the network.
     ServiceWorkerFetchAnswer { id: u64, outcome: FetchOutcome },
@@ -484,6 +508,12 @@ pub enum Message {
         feature: String,
         detail: String,
     },
+    /// A page read a media element's picture and the host has not lent one yet.
+    ///
+    /// The demand travels at the moment of the read, not with the next painted
+    /// frame: a page whose script waits for its first captured picture would
+    /// otherwise wait for a repaint it does not cause (ADR 0077).
+    MediaPictureWanted { node: u32 },
     /// A granted notification the page showed, for the browser's notification
     /// centre. The renderer cannot show an OS notification itself, so the text
     /// it was granted to show travels here once.
@@ -604,10 +634,13 @@ impl Message {
             | Message::Input(_)
             | Message::ResourceReady { .. }
             | Message::ResourceFailed { .. }
+            | Message::StreamChunk { .. }
+            | Message::StreamEnd { .. }
             | Message::Attach { .. }
             | Message::Query { .. }
             | Message::SetFrameIsolation { .. }
             |             Message::SetColorScheme { .. }
+            | Message::SetHistory { .. }
             | Message::PermissionAnswer { .. }
             | Message::ToTarget { .. }
             | Message::CloseTarget { .. }
@@ -621,10 +654,12 @@ impl Message {
             | Message::Shutdown => Direction::BrowserToRenderer,
 
             Message::RequestResource { .. }
+            | Message::OpenStream { .. }
             | Message::CacheRequest { .. }
             | Message::ServiceWorkerFetchAnswer { .. }
             | Message::SetCookie { .. }
             | Message::NeedPermission { .. }
+            | Message::MediaPictureWanted { .. }
             | Message::RegisterWorker { .. }
             | Message::GetRegistration { .. }
             | Message::ControllerFor { .. }
@@ -668,11 +703,14 @@ impl Message {
             Message::Input(_) => "Input",
             Message::ResourceReady { .. } => "ResourceReady",
             Message::ResourceFailed { .. } => "ResourceFailed",
+            Message::StreamChunk { .. } => "StreamChunk",
+            Message::StreamEnd { .. } => "StreamEnd",
             Message::Query { .. } => "Query",
             Message::QueryResult { .. } => "QueryResult",
             Message::QueryFailed { .. } => "QueryFailed",
             Message::SetFrameIsolation { .. } => "SetFrameIsolation",
             Message::SetColorScheme { .. } => "SetColorScheme",
+            Message::SetHistory { .. } => "SetHistory",
             Message::FrameBoxes { .. } => "FrameBoxes",
             Message::Stop => "Stop",
             Message::Shutdown => "Shutdown",
@@ -693,9 +731,11 @@ impl Message {
             Message::ActivateWorker { .. } => "ActivateWorker",
             Message::UnregisterWorker { .. } => "UnregisterWorker",
             Message::RequestResource { .. } => "RequestResource",
+            Message::OpenStream { .. } => "OpenStream",
             Message::SetCookie { .. } => "SetCookie",
             Message::Attach { .. } => "Attach",
             Message::NeedPermission { .. } => "NeedPermission",
+            Message::MediaPictureWanted { .. } => "MediaPictureWanted",
             Message::NotificationShown { .. } => "NotificationShown",
             Message::PermissionAnswer { .. } => "PermissionAnswer",
             Message::Console { .. } => "Console",
@@ -969,7 +1009,8 @@ mod tests {
             let expected = match msg.name() {
                 "LoadDocument" | "Navigate" | "Commit" | "Resize" | "Input" | "ResourceReady"
                 | "ResourceFailed" | "Attach" | "Query" | "SetFrameIsolation"
-                | "SetColorScheme" | "PermissionAnswer" | "Stop" | "Shutdown" | "ToTarget"
+                | "SetColorScheme" | "SetHistory" | "PermissionAnswer" | "Stop" | "Shutdown"
+                | "ToTarget"
                 | "ServiceWorkerFetch"
                 | "CloseTarget" | "WorkerRegistered" | "WorkerRefused" | "WorkerRemoved" => {
                     Direction::BrowserToRenderer

@@ -360,6 +360,31 @@ fn copy_rect(dst: &[u8], target: &mut [u8], width: u32, rect: Rect) {
     }
 }
 
+/// A live body the renderer asked the browser for: a response whose bytes
+/// arrive over time and may never end (an event stream).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamRequest {
+    pub url: String,
+    pub kind: ResourceKind,
+    pub credentials: Credentials,
+    pub referrer: Option<String>,
+}
+
+/// One callback a live body's handler writes each chunk with. `false` means
+/// the document that asked is gone, so the handler should stop.
+pub type StreamSink<'a> = &'a mut dyn FnMut(&[u8]) -> bool;
+
+/// Opens a live body (`Message::OpenStream`) and writes it out as it arrives.
+/// It runs on a thread of its own, so the browser's loop never waits for a
+/// body that has no end.
+pub type StreamHandler = Box<
+    dyn Fn(&StreamRequest, StreamSink<'_>) -> Result<(), String> + Send + Sync,
+>;
+
+/// The same handler, shared by a document and the frames it spawns.
+pub type SharedStreamHandler =
+    std::sync::Arc<dyn Fn(&StreamRequest, StreamSink<'_>) -> Result<(), String> + Send + Sync>;
+
 /// A subresource the renderer asked the browser for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourceRequest {
@@ -524,6 +549,10 @@ pub struct Session {
     /// Granted notifications this document showed and the embedder has not
     /// collected yet. The renderer cannot show an OS notification itself.
     notifications: Vec<DeliveredNotification>,
+    /// Media elements whose page read a picture and the embedder has not lent
+    /// one yet. The renderer reports the demand at the moment of the read, so
+    /// the shell does not wait for a painted frame (ADR 0077).
+    media_demands: Vec<u32>,
     /// How many of those the embedder has already collected.
     notifications_shown: usize,
     state: SessionState,
@@ -571,6 +600,11 @@ pub struct Session {
     /// Answers `RequestResource`. Without one, requests fail and the page
     /// renders without its external resources.
     resource_handler: Option<SharedResourceHandler>,
+    /// Answers `OpenStream`: the bytes of a live body as they arrive. Without
+    /// one, a stream ends at once with the reason.
+    stream_handler: Option<SharedStreamHandler>,
+    /// The live bodies open for this document, drained by every pump.
+    streams: Vec<resources::StreamJob>,
     /// The six-per-host ceiling this document shares with its frames and its
     /// tab (ADR 0056, D3). Created with the session; a frame adopts the
     /// parent's.
@@ -583,6 +617,9 @@ pub struct Session {
     /// The host's colour scheme, once it named one. Sent before every document
     /// so a renderer recreated for a target still answers `prefers-color-scheme`.
     color_scheme: Option<bool>,
+    /// The URLs this tab's session visited, sent before every document so a
+    /// renderer recreated for a target still sees the same `:visited` links.
+    history: Vec<String>,
     /// How many levels of isolated frames this document is nested in.
     frame_depth: usize,
     /// The documents embedding this one, outermost first (empty for a tab).

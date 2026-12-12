@@ -1,3 +1,4 @@
+#![cfg(feature = "ureq")]
 //! The standard proxy variables are enough: a fetcher built with no explicit
 //! choice sends its hops through `HTTPS_PROXY`.
 //!

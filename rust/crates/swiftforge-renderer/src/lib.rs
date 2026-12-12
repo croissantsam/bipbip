@@ -143,6 +143,9 @@ pub struct Renderer {
     /// Answers this document's fetch workers get, routed by the message loop
     /// (ADR 0056, step 2).
     fetch_router: std::sync::Arc<crate::brokered::FetchRouter>,
+    /// The live bodies page script reads (an event stream): the loop feeds
+    /// each one from the browser's `StreamChunk`s.
+    stream_router: std::sync::Arc<crate::brokered::StreamRouter>,
     /// Which document of this process this renderer is, as the browser named
     /// it. It goes into shared-memory names so two documents in one process
     /// cannot announce the same buffer.
@@ -153,6 +156,9 @@ pub struct Renderer {
     /// The host's colour scheme. Documents created after it was set inherit
     /// it, and `matchMedia` in their scripts answers with it.
     prefers_dark: bool,
+    /// The URLs the tab's session visited, so `:visited` rules match them. A
+    /// document created after the message was received inherits the list.
+    history: Vec<String>,
 }
 
 impl Default for Renderer {

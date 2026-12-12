@@ -82,6 +82,12 @@ impl WebContext {
         // crate's (ADR 0071); each one asks the host through that crate's
         // `Host` trait, and none of them reaches a device itself.
         swiftforge_device::install(interp, &self.state, &navigator);
+        // `navigator.mediaDevices.getDisplayMedia`, behind the display-capture
+        // prompt and backed by the host's screen (ADR 0080).
+        crate::display_capture::install(&self.state, &navigator);
+        // `navigator.requestMediaKeySystemAccess`: the ClearKey key system
+        // (ADR 0079).
+        swiftforge_eme::install(&navigator);
         // Storage and background work: the global `caches` (also a `window`
         // property) and `navigator.serviceWorker` / `navigator.storage`, all
         // bound to the origin crate's back ends.

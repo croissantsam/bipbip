@@ -100,6 +100,9 @@ struct Documents {
     /// owns the reader, so it is the only place an answer can be handed back
     /// (ADR 0056, step 2).
     fetch_router: Arc<FetchRouter>,
+    /// The live bodies page script reads (an event stream): the loop hands
+    /// each chunk the browser sends to the reader waiting for it.
+    stream_router: Arc<crate::brokered::StreamRouter>,
 }
 
 impl Documents {
@@ -110,6 +113,7 @@ impl Documents {
             shared_frames: options.shared_frames,
             targets: HashMap::new(),
             fetch_router: Arc::new(FetchRouter::new()),
+            stream_router: Arc::new(crate::brokered::StreamRouter::new()),
         }
     }
 
@@ -165,6 +169,7 @@ impl Documents {
         let mut renderer = Renderer::new();
         renderer.set_link(self.link.clone());
         renderer.set_fetch_router(self.fetch_router.clone());
+        renderer.set_stream_router(self.stream_router.clone());
         renderer.set_shared_frames(self.shared_frames);
         renderer.set_target(target);
         if let Some(token) = &self.token {
@@ -180,6 +185,17 @@ impl Documents {
         // An answer a fetch worker is waiting for goes to it, not to the
         // document: the worker sent its request and cannot read the pipe.
         if self.route_to_fetch(&msg) {
+            // A live body's bytes are a page task the document has not run yet.
+            // The browser draws on a cached "wants a frame" flag, so the frame
+            // that could run it has to be asked for here: nothing in the page
+            // moved, and no timer is due.
+            if matches!(msg, Message::StreamChunk { .. }) {
+                if let Some(renderer) = self.targets.get(&target) {
+                    if let Some(wake) = renderer.needs_frame() {
+                        self.send(target, wake)?;
+                    }
+                }
+            }
             return Ok(());
         }
         // Taken out of the map for the duration of the call so the renderer and
@@ -201,6 +217,9 @@ impl Documents {
                 },
             };
             self.send(target, reply)?;
+            for demand in renderer.take_picture_demands() {
+                self.send(target, demand)?;
+            }
             let mut frames = if repaint {
                 renderer.render()
             } else if renderer.take_scroll_repaint() {
@@ -235,6 +254,9 @@ impl Documents {
             for console in renderer.run_scripts() {
                 out.push(console);
             }
+            for demand in renderer.take_picture_demands() {
+                self.send(target, demand)?;
+            }
             for console in renderer.run_module_scripts() {
                 out.push(console);
             }
@@ -261,7 +283,9 @@ impl Documents {
     /// Hand an answer to the fetch worker waiting for it, if one is.
     /// `false` means the message belongs to the document's own loads.
     fn route_to_fetch(&self, msg: &Message) -> bool {
-        self.fetch_router.route(msg)
+        // A live body's bytes belong to its reader first: only an id no stream
+        // waits for can be a fetch worker's answer.
+        self.stream_router.route(msg) || self.fetch_router.route(msg)
     }
 
     /// Read answers until every request is settled. Anything else that arrives

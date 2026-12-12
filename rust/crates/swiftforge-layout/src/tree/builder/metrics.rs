@@ -145,8 +145,14 @@ pub(crate) struct Decor {
     pub marker: Option<(String, (u8, u8, u8))>,
     /// `::first-line` colour.
     pub first_line: Option<(u8, u8, u8)>,
+    /// `::selection` text colour.
+    pub selection_colour: Option<(u8, u8, u8)>,
+    /// `::selection` background colour.
+    pub selection_background: Option<(u8, u8, u8)>,
     /// `::first-letter` colour.
     pub first_letter: Option<(u8, u8, u8)>,
+    /// `::backdrop` fill: its `background-color` as RGB plus source alpha.
+    pub modal_backdrop: Option<((u8, u8, u8), f32)>,
 }
 
 impl<'a> Builder<'a> {
@@ -229,6 +235,12 @@ impl<'a> Builder<'a> {
             marker: self.marker(id, style, color),
             first_line: pseudo_colour(style, "__first-line:color"),
             first_letter: pseudo_colour(style, "__first-letter:color"),
+            selection_colour: pseudo_colour(style, "__selection:color"),
+            selection_background: pseudo_colour(style, "__selection:background-color"),
+            modal_backdrop: style
+                .get("__backdrop:background-color")
+                .and_then(|v| v.to_rgba())
+                .map(|(r, g, b, a)| ((r, g, b), a)),
         }
     }
 

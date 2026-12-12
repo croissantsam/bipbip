@@ -424,6 +424,7 @@ fn shift_y(paint: &mut Paint, dy: f32) {
 pub fn build_display_list_with(root: &LayoutBox, frames: &HashMap<u32, FramePaint>) -> DisplayList {
     let mut painter = Painter {
         frames,
+        top_layer: Vec::new(),
         deferred: Vec::new(),
         sticky_paint: false,
         fixed_ranges: Vec::new(),
@@ -465,8 +466,27 @@ pub fn build_display_list_with(root: &LayoutBox, frames: &HashMap<u32, FramePain
             list.fixed_ranges.push((start, list.items.len()));
         }
     }
+    // The top layer paints over every op, sticky boxes included: a modal
+    // dialog and its `::backdrop` are above the page, not inside its stacking
+    // contexts. They are anchored to the viewport, so they never move on scroll.
+    for group in std::mem::take(&mut painter.top_layer) {
+        let start = list.items.len();
+        list.items.extend(group.items);
+        for (from, to, rot) in group.rotations {
+            list.rotations.push((start + from, start + to, rot));
+        }
+        list.fixed_ranges.push((start, list.items.len()));
+    }
     list.fixed_paint |= !list.fixed_ranges.is_empty();
     list
+}
+
+/// A box in the top layer (a modal dialog) whose paint ops wait until every
+/// other op is emitted: its `::backdrop` first, then the box and its subtree.
+struct DeferredTop {
+    items: Vec<DisplayItem>,
+    /// Turned boxes inside this one, with indices into `items`.
+    rotations: Vec<(usize, usize, Rot)>,
 }
 
 /// A sticky box whose paint ops wait until the rest of the page is emitted.
@@ -514,6 +534,8 @@ struct Ctx {
 /// Walks the layout tree in CSS paint order, one stacking context at a time.
 struct Painter<'a> {
     frames: &'a HashMap<u32, FramePaint>,
+    /// Boxes in the top layer, painted after everything else.
+    top_layer: Vec<DeferredTop>,
     deferred: Vec<DeferredSticky>,
     sticky_paint: bool,
     fixed_ranges: Vec<(usize, usize)>,
@@ -627,10 +649,55 @@ impl<'a> Painter<'a> {
         order: &mut CtxOrder<'a>,
     ) {
         for child in &parent.children {
+            // A top-layer box ignores the stacking context and the clip it sits
+            // in: it is painted last, over the whole viewport.
+            if let Some(top) = child.top_layer {
+                // A modal dialog dims the page with its `::backdrop`; a popover
+                // has none, and a zero opacity says so.
+                let mut own = Vec::new();
+                if top.opacity > 0.0 {
+                    own.push(DisplayItem {
+                        node: child.node.0,
+                        clip: None,
+                        paint: Paint::FillRect {
+                            rect: to_rect(top.backdrop),
+                            color: top.colour,
+                            corners: Corners::default(),
+                            blur: 0.0,
+                            opacity: top.opacity,
+                        },
+                    });
+                }
+                let mut sub = Painter {
+                    frames: self.frames,
+                    top_layer: Vec::new(),
+                    deferred: Vec::new(),
+                    sticky_paint: false,
+                    fixed_ranges: Vec::new(),
+                    rotations: Vec::new(),
+                };
+                sub.paint_context(
+                    child,
+                    &mut own,
+                    None,
+                    Ctx {
+                        fixed: true,
+                        sticky: true,
+                        rotated: false,
+                    },
+                );
+                self.sticky_paint |= sub.sticky_paint;
+                self.top_layer.push(DeferredTop {
+                    items: own,
+                    rotations: std::mem::take(&mut sub.rotations),
+                });
+                continue;
+            }
             if !outer.sticky && sticky_box(child) {
                 let mut own = Vec::new();
                 let mut sub = Painter {
                     frames: self.frames,
+                    top_layer: Vec::new(),
                     deferred: Vec::new(),
                     sticky_paint: false,
                     fixed_ranges: Vec::new(),

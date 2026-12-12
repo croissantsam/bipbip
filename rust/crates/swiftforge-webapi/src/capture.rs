@@ -68,11 +68,20 @@ pub(crate) fn capture_stream_method(dom: &swiftforge_media::SharedDom, node: Nod
                 };
                 Some((frame.width, frame.height, frame.rgba, seconds))
             });
+            // The element's own sound, when its source carries PCM: the stream
+            // then carries an audio track beside the video track.
+            let audio: Option<swiftforge_capture::AudioSource> =
+                swiftforge_media::audio_at(&dom, node).map(|_| {
+                    let audio_dom = dom.clone();
+                    Rc::new(move || swiftforge_media::audio_at(&audio_dom, node))
+                        as swiftforge_capture::AudioSource
+                });
             Ok(swiftforge_capture::capture_stream(
                 it,
                 source,
                 (width, height),
                 label,
+                audio,
             ))
         },
     ))))

@@ -1,3 +1,4 @@
+#![cfg(feature = "ureq")]
 //! The real HTTP client can send a CORS preflight, offline: a loopback server
 //! records what it received.
 

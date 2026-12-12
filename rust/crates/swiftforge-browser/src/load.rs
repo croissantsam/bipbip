@@ -76,6 +76,14 @@ impl Session {
         if let Some(dark) = self.color_scheme {
             self.send(Message::SetColorScheme { dark })?;
         }
+        // The session history goes before the document too: its `:visited`
+        // rules must match on the first paint.
+        if !self.history.is_empty() {
+            self.send(Message::SetHistory {
+                urls: self.history.clone(),
+            })?;
+        }
+        eprintln!("SF-DEBUG load_with_headers url={url}");
         self.send(Message::LoadDocument {
             request_id: 1,
             url: url.to_string(),

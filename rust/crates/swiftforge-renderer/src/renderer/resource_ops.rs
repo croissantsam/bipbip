@@ -134,6 +134,21 @@ fn fetch_module_level(
 impl Renderer {
     /// A navigation the document asked for (`location.assign`), if any, as the
     /// message the browser handles.
+    /// The media elements whose page read a picture since the last call.
+    ///
+    /// The demand goes out at once, not with the next painted frame: a page
+    /// whose script waits for its first captured picture would otherwise wait
+    /// for a repaint it does not cause (ADR 0077).
+    pub fn take_picture_demands(&mut self) -> Vec<Message> {
+        let Some(page) = self.page.as_mut() else {
+            return Vec::new();
+        };
+        page.take_picture_demands()
+            .into_iter()
+            .map(|node| Message::MediaPictureWanted { node })
+            .collect()
+    }
+
     pub fn take_navigation(&mut self) -> Option<Message> {
         let nav = self.page.as_mut()?.take_navigation()?;
         Some(Message::NavigationRequested {

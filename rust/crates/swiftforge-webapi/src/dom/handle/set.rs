@@ -103,6 +103,31 @@ impl DOMHandle {
                 );
                 true
             }
+            // `dialog.open = true` shows it in flow; only `showModal()` makes
+            // it a modal dialog in the top layer.
+            "open" if d.node(node).tag() == Some("dialog") => {
+                if value.is_truthy() {
+                    d.node_mut(node)
+                        .attributes_mut()
+                        .set("open".into(), String::new());
+                } else {
+                    d.node_mut(node).attributes_mut().remove("open");
+                    crate::dom::dialog::close(doc_key, node);
+                }
+                true
+            }
+            // `popover` reflects its attribute; `null` removes it, and the
+            // empty string is the `auto` keyword.
+            "popover" if d.node(node).kind() == NodeKind::Element => {
+                if matches!(value, Value::Null) {
+                    d.node_mut(node).attributes_mut().remove("popover");
+                } else {
+                    d.node_mut(node)
+                        .attributes_mut()
+                        .set("popover".into(), value.to_string());
+                }
+                true
+            }
             "checked" => {
                 d.node_mut(node).attributes_mut().set(
                     "checked".into(),

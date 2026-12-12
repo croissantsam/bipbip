@@ -44,6 +44,9 @@ impl Parser {
     /// `with (expr) stmt`. Sloppy mode only (a module is strict, but the
     /// `Function` constructor's body is not).
     pub(crate) fn parse_with(&mut self) -> Result<Stmt> {
+        if self.strict {
+            return Err(syntax("'with' is not allowed in strict code"));
+        }
         self.advance(); // with
         self.expect(&TokenKind::LParen, "'(' after with")?;
         let object = self.parse_expr()?;
@@ -99,6 +102,9 @@ impl Parser {
                         TokenKind::Identifier(s) => Some(s),
                         _ => None,
                     };
+                    if let Some(name) = &catch_param {
+                        self.check_binding(name)?;
+                    }
                     self.expect(&TokenKind::RParen, "')'")?;
                 }
                 self.expect(&TokenKind::LBrace, "'{' after catch")?;
@@ -137,6 +143,9 @@ impl Parser {
         // `for await (x of y)` — async iteration. The engine is synchronous, so
         // treat it as a plain for-of (the awaited values are already resolved).
         if matches!(self.peek(), TokenKind::Await) {
+            if !self.await_op {
+                return Err(syntax("'for await' is only allowed in async code"));
+            }
             self.advance();
         }
         self.expect(&TokenKind::LParen, "'(' after for")?;
@@ -145,6 +154,7 @@ impl Parser {
             let next = self.tokens.get(self.pos + 1).map(|t| &t.kind);
             if matches!(next, Some(TokenKind::Identifier(s)) if s == "of" || s == "in") {
                 let is_of = matches!(next, Some(TokenKind::Identifier(s)) if s == "of");
+                self.check_binding(&name)?;
                 self.advance(); // name
                 self.advance(); // of/in
                 let iterable = self.parse_expr()?;
@@ -156,6 +166,28 @@ impl Parser {
                     Stmt::ForIn { var: name, kind: None, object: iterable, body }
                 });
             }
+        }
+        // `for ([a] of ITER)` / `for ({a} of ITER)`: a bare pattern, with no
+        // declaration keyword, is always a for-of.
+        if matches!(self.peek(), TokenKind::LBracket | TokenKind::LBrace) {
+            let save = self.pos;
+            let temp = format!("__forOfDestructure{}", self.pos);
+            if let Ok(mut prelude) = self.parse_binding_pattern(Expr::Ident(temp.clone()), VarKind::Let) {
+                if matches!(self.peek(), TokenKind::Identifier(s) if s == "of") {
+                    self.advance(); // of
+                    let iterable = self.parse_expr()?;
+                    self.expect(&TokenKind::RParen, "')'")?;
+                    let body = Box::new(self.parse_stmt()?);
+                    prelude.push(*body);
+                    return Ok(Stmt::ForOf {
+                        var: temp,
+                        kind: Some(VarKind::Let),
+                        iterable,
+                        body: Box::new(Stmt::NoScopeBlock(prelude)),
+                    });
+                }
+            }
+            self.pos = save;
         }
         // for (const/let/var [a, b] of ITER) / for (const/let/var {a, b} of ITER)
         if matches!(self.peek(), TokenKind::Let | TokenKind::Const | TokenKind::Var)

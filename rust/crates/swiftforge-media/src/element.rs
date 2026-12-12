@@ -30,10 +30,10 @@ const ERR_DECODE: u16 = 3;
 const ERR_SRC_NOT_SUPPORTED: u16 = 4;
 
 /// One element's state.
-struct Element {
+pub(crate) struct Element {
     /// The `src` the source was loaded from, so a new attribute value reloads.
     loaded_src: String,
-    source: Source,
+    pub(crate) source: Source,
     /// Seconds at which the transport was anchored, and the clock then.
     position: f64,
     anchor_ms: f64,
@@ -143,7 +143,7 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
-fn element_for(dom: &SharedDom, node: NodeId) -> Rc<RefCell<Element>> {
+pub(crate) fn element_for(dom: &SharedDom, node: NodeId) -> Rc<RefCell<Element>> {
     // The document's address, not its doc key: two documents of one page share
     // the key space but not the elements.
     let k = (Rc::as_ptr(dom) as usize, node.0 as usize);
@@ -185,6 +185,9 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
     // A `srcObject` stream is the source: its pictures change, its URL does
     // not, and the `src` attribute does not take over until the page clears it.
     if matches!(&el.borrow().source, Source::Stream { .. }) {
+        // A stream has no file to load, but its picture arrives late: take the
+        // one it has now, so `videoWidth` and `readyState` answer it.
+        let _ = el.borrow_mut().source.picture_at(0.0);
         return;
     }
     let src = {
@@ -260,9 +263,7 @@ fn ensure_loaded(dom: &SharedDom, node: NodeId) {
     };
     let loaded = if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
         wav::decode(&bytes)
-            .map(|w| Source::Audio {
-                duration: w.duration(),
-            })
+            .map(|w| Source::Audio { wav: w })
             .ok_or_else(|| "the WAVE payload is not PCM".to_string())
     } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"AVI ") {
         avi::decode(&bytes)

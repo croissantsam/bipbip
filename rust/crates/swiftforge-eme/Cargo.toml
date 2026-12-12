@@ -1,0 +1,16 @@
+[package]
+name = "swiftforge-eme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "swiftforge_eme"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The page's objects: native functions, promises and events.
+swiftforge-js = { path = "../swiftforge-js" }

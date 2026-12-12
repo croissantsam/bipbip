@@ -18,11 +18,30 @@ impl<'a> Interpreter<'a> {
 
     /// The realm's global object: what a sloppy-mode call with no receiver
     /// uses as `this`. In a browser that is the page's or the frame's `window`.
+    ///
+    /// A bare interpreter's `globalThis` is a synthetic object (see
+    /// `install_global_this`): it answers property reads and mirrors writes,
+    /// but it is not a `this` value yet, because this engine does not inherit
+    /// strict mode into a nested function. Saying so here keeps a strict
+    /// function's `this` undefined, which is the one behaviour that is already
+    /// right.
     pub(crate) fn global_this_value(&self) -> Value {
         {
             let g = self.global.borrow();
-            if let Some(v) = g.get("globalThis").or_else(|| g.get("window")) {
+            if let Some(v) = g.get("window") {
                 return v;
+            }
+            if let Some(v) = g.get("globalThis") {
+                let synthetic = match &v {
+                    Value::Object(o) => matches!(
+                        o.borrow().get("__syntheticGlobal"),
+                        Some(Value::Bool(true))
+                    ),
+                    _ => false,
+                };
+                if !synthetic {
+                    return v;
+                }
             }
         }
         self.ctx

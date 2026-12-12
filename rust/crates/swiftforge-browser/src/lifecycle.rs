@@ -25,6 +25,7 @@ impl Session {
             permissions_shown: 0,
             notifications: Vec::new(),
             notifications_shown: 0,
+            media_demands: Vec::new(),
             frame: None,
             base: None,
             children: HashMap::new(),
@@ -46,10 +47,13 @@ impl Session {
             committed: None,
             referrer_policy: None,
             resource_handler: None,
+            stream_handler: None,
+            streams: Vec::new(),
             resource_limiter: Some(std::sync::Arc::new(crate::resources::HostLimiter::new())),
             resources: None,
             frame_loader: None,
             color_scheme: None,
+            history: Vec::new(),
             frame_depth: 0,
             ancestors: Vec::new(),
             service_workers: crate::service_workers::ServiceWorkers::default(),
@@ -97,6 +101,17 @@ impl Session {
     pub fn set_color_scheme(&mut self, dark: bool) -> Result<(), SessionError> {
         self.color_scheme = Some(dark);
         self.send(Message::SetColorScheme { dark })
+    }
+
+    /// Tell the renderer what this tab's session visited, so the document's
+    /// `:visited` rules match those links. The list is kept and sent with every
+    /// later document, because a target may move to a renderer that has not
+    /// heard it.
+    pub fn set_history(&mut self, urls: &[String]) -> Result<(), SessionError> {
+        self.history = urls.to_vec();
+        self.send(Message::SetHistory {
+            urls: urls.to_vec(),
+        })
     }
 
     /// Give this browser its service worker registry. Every tab of the browser

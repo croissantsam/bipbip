@@ -176,9 +176,11 @@ pub struct DOMHandle {
 pub(crate) mod attr_node;
 mod bind;
 mod canvas_handle;
+pub(crate) mod dialog;
 pub(crate) mod focus;
 mod html_document;
 pub(crate) use html_document::create_html_document;
+pub(crate) mod popover;
 mod handle;
 mod selector;
 mod serialize;

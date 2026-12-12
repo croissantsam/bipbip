@@ -359,6 +359,9 @@ impl Session {
             // A worker answering, or running out of time, is progress the
             // renderer is waiting for; the loop must not sit on it.
             self.pump_service_worker_fetches()?;
+            // A live body's bytes are progress too: a page whose script waits
+            // on a query must still receive its events.
+            self.pump_streams()?;
             self.pump_children();
             match self.next_message() {
                 Ok(Some(Message::QueryResult {

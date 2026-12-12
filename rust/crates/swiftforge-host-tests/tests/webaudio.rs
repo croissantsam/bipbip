@@ -97,6 +97,54 @@ setTimeout(function () {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_rendered_graph_reaches_the_output_device() {
+    // The mix leaves the graph: a 440 Hz oscillator at a quiet gain, connected
+    // to the context's destination, is handed to the machine's output device
+    // and the device drains it. The counters prove the samples came from the
+    // mix (not the silence that fills an idle queue), and the peak proves the
+    // mix was not silent.
+    let (ctx, mut interp) = setup("<body></body>");
+    let device = swiftforge_audio_out::open(44100)
+        .expect("this machine has an audio output device for the test");
+    assert_eq!(device.sample_rate(), 44100);
+    ctx.set_audio_output(Some(device.clone()));
+
+    run(
+        &ctx,
+        &mut interp,
+        "\
+var audio = new AudioContext();
+var osc = audio.createOscillator();
+osc.frequency.value = 440;
+var gain = audio.createGain();
+gain.gain.value = 0.05;
+osc.connect(gain).connect(audio.destination);
+osc.start();
+setTimeout(function () { document.title = 'rendered'; }, 250);
+",
+    );
+    assert_eq!(ctx.state.dom.borrow().title(), "rendered");
+    // The frame pump is what renders the graph; the page itself never reads
+    // its clock. This call stands in for the frame a shell would draw.
+    swiftforge_webaudio::pump();
+
+    // The graph rendered 250 ms at once; the device plays it in real time. Half
+    // a second is enough for more than a tenth of a second to leave the mix.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let played = device.played_samples();
+    assert!(
+        played >= 4410,
+        "the device took {played} samples from the mix, not a tenth of a second"
+    );
+    assert!(
+        device.peak() > 0.01,
+        "the mix reached the device silent: peak {}",
+        device.peak()
+    );
+}
+
 #[test]
 fn a_gain_at_zero_silences_the_analyser() {
     // The same graph with the gain at 0 must read the floor: if `connect` or

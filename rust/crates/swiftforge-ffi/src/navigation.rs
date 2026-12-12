@@ -112,6 +112,7 @@ pub(crate) fn load_http(
             Ok(()) => {
                 page.source = Some(Source::Url(url.to_string()));
                 page.commit_history(url);
+                page.share_history();
                 ok()
             }
             Err(e) => err(SF_ERR_IO, &e),
@@ -171,6 +172,7 @@ pub(crate) fn load_file(page: &mut SFPage, path: &str) -> SFStatus {
         Ok(()) => {
             page.source = Some(Source::Html(html));
             page.commit_history(&url);
+            page.share_history();
             ok()
         }
         Err(e) => err(SF_ERR_IO, &e),

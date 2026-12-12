@@ -27,17 +27,18 @@ are the evidence for the row.
 | `:not(selector-list)` | ✅ | `selectors_extra.rs::not_simple_selector_negates_a_class`, `not_simple_selector_negates_a_type`, `not_with_an_attribute_argument_is_a_real_negation`; `selectors_full.rs::not_takes_a_full_selector_list`, `not_with_an_attribute_argument_now_works`. A whole selector list is negated, and the specificity is the most specific argument's (`not_carries_the_specificity_of_its_argument`) |
 | `:hover` | ✅ | `swiftforge-page/tests/hover_rules.rs` |
 | `:active` | ⚠️ | `selectors_full.rs::hover_and_active_read_their_own_chains`; driven by `set_active_chain`, which the page does not set yet (a press has no event of its own in the shell) |
+| `:popover-open` | ✅ | The one popover `showPopover()` or a `popovertarget` click opened; the UA default hides a `[popover]` element until it matches. The page sets it before every cascade from the document's popover record (`swiftforge-page/tests/popover.rs::a_popover_opens_above_its_anchor_and_closes_on_escape`) |
 | `:focus`, `:focus-visible`, `:focus-within` | ✅ | `selectors_full.rs::focus_matches_the_set_focus_chain`, `focus_within_matches_an_ancestor_of_the_focused_element`; the page rebuilds the chain from the element a click or a Tab focused (`InteractivePage::focus_chain`, `swiftforge-page/tests/focus_order.rs::tab_moves_focus_to_the_next_focusable_element`) |
 | `:target` | ⚠️ | `selectors_full.rs::target_matches_the_element_the_fragment_points_at`, `pseudo_elements.rs::a_target_rule_matches_only_the_element_the_url_names` (the target moves and clears with `set_target`); the hook exists, but the page does not map the URL fragment onto it yet |
 | `:scope` | ⚠️ | `pseudo_elements.rs::a_scope_rule_matches_the_element_the_caller_named`; `set_scope` names the root, and with none named `:scope` is the document's root element. The page does not pass a query scope to `querySelector` yet |
 | `:checked`, `:disabled`, `:enabled`, `:required`, `:optional` | ✅ | `selectors_full.rs::checked_matches_a_checked_input_and_a_selected_option`, `disabled_and_enabled_split_on_the_attribute`; read from the `checked`/`selected`/`disabled`/`required` attributes the form layer maintains |
-| `:visited` | ❌ | Visitedness lives in the embedder's session history, which the cascade cannot see, so it never matches rather than lying |
+| `:visited` | ✅ | `selectors_full.rs::a_visited_link_takes_the_visited_colour`, `swiftforge-page/tests/visited_links.rs::a_link_the_session_visited_paints_in_the_visited_colour`. The embedder hands the page its session history (`InteractivePage::set_session_history`), the page hands it to the cascade before every frame (`swiftforge_css::set_visited_links`), and a relative `href` resolves against the document's URL. Limit: every declaration a `:visited` rule carries applies; a browser restricts `:visited` to colour to protect history privacy |
 | `:is()`, `:where()` | ✅ | `selectors_full.rs::is_matches_any_selector_of_its_list`, `is_keeps_a_space_inside_its_argument`, `where_contributes_no_specificity_but_is_does`; `:where()` contributes no specificity, `:is()` carries its most specific argument's |
 | `:has()` | ✅ | `selectors_full.rs::has_checks_descendants_and_children`, `has_checks_the_next_sibling`; descendant, `>`, `+` and `~`. A complex relative selector (`:has(> .a .b)`) is matched against the candidate subtree as a whole, so the leading combinator is not re-anchored |
 | `:empty`, `:only-child`, `:first-of-type` / `:last-of-type` / `:only-of-type`, `:nth-of-type` / `:nth-last-of-type` | ✅ | `selectors_full.rs::empty_means_no_children_and_no_text`, `only_child_requires_a_single_element_sibling`, `of_type_pseudo_classes_ignore_other_tags`; `:empty` counts whitespace text as content, as CSS does |
 | `::before` / `::after` | ✅ | `swiftforge-layout/tests/layout.rs::before_after_content_generated` |
-| `::marker`, `::placeholder` | ⚠️ | `pseudo_elements.rs::a_marker_rule_reaches_the_list_item_and_not_the_paragraph_next_to_it`, `a_placeholder_rule_reaches_the_control_and_leaves_its_own_text_colour_alone`. The declarations are stored under a per-pseudo key (`__marker:`, `__placeholder:`) and never overwrite the element's own property; `::marker` matches an `li` and `::placeholder` an `input`/`textarea`, so the rule reaches no other element. A list item paints its marker in the gutter its padding leaves — `•` in a `ul`/`menu`, `n.` in an `ol` (`page/tests/pseudo_paint.rs::a_list_item_paints_its_marker_before_its_text`, `a_marker_rule_colours_the_bullet_and_not_the_text`, `an_ordered_list_numbers_its_items`) — and `list-style-type: none` paints none. **Gap:** `::placeholder` is styled but not painted, and `li` is the only list item recognised — an element made `display: list-item` by author CSS is not matched |
-| `::first-line`, `::first-letter`, `::selection` | ⚠️ | `pseudo_elements.rs::a_first_line_rule_reaches_the_block_and_not_an_inline_span`, `a_first_letter_rule_reaches_the_block_and_leaves_its_text_colour_alone`, `a_selection_rule_reaches_a_text_holder_and_not_a_replaced_element`. The declarations are stored under a per-pseudo key (`__first-line:`, `__first-letter:`, `__selection:`) and never overwrite the element's own property; `::first-line`/`::first-letter` match a block container only (an inline span has neither), and `::selection` matches a box that has text of its own (not an image or a control). `::first-line` recolours the runs of the block's first line and `::first-letter` splits the first character into its own run so it can take its own colour (`page/tests/pseudo_paint.rs::a_first_line_rule_colours_only_the_first_line`, `a_first_letter_rule_colours_the_first_letter_only`); the colours reach the child text box that paints the glyphs. **Gap:** only `color` is applied — a `::first-letter` `font-size`/`font-weight` and a `::selection` colour paint nothing yet |
+| `::marker`, `::placeholder` | ⚠️ | `pseudo_elements.rs::a_marker_rule_reaches_the_list_item_and_not_the_paragraph_next_to_it`, `a_placeholder_rule_reaches_the_control_and_leaves_its_own_text_colour_alone`. The declarations are stored under a per-pseudo key (`__marker:`, `__placeholder:`) and never overwrite the element's own property; `::marker` matches an `li` and `::placeholder` an `input`/`textarea`, so the rule reaches no other element. A list item paints its marker in the gutter its padding leaves — `•` in a `ul`/`menu`, `n.` in an `ol` (`page/tests/pseudo_paint.rs::a_list_item_paints_its_marker_before_its_text`, `a_marker_rule_colours_the_bullet_and_not_the_text`, `an_ordered_list_numbers_its_items`) — and `list-style-type: none` paints none. `::placeholder` paints its text in the rule's `color` (`page/tests/pseudo_paint.rs::a_placeholder_paints_its_colour`), and the muted grey is only the default. **Gap:** `li` is the only list item recognised — an element made `display: list-item` by author CSS is not matched |
+| `::first-line`, `::first-letter`, `::selection`, `::backdrop` | ⚠️ | `pseudo_elements.rs::a_first_line_rule_reaches_the_block_and_not_an_inline_span`, `a_first_letter_rule_reaches_the_block_and_leaves_its_text_colour_alone`, `a_selection_rule_reaches_a_text_holder_and_not_a_replaced_element`. The declarations are stored under a per-pseudo key (`__first-line:`, `__first-letter:`, `__selection:`) and never overwrite the element's own property; `::first-line`/`::first-letter` match a block container only (an inline span has neither), and `::selection` matches a box that has text of its own (not an image or a control). `::first-line` recolours the runs of the block's first line and `::first-letter` splits the first character into its own run so it can take its own colour (`page/tests/pseudo_paint.rs::a_first_line_rule_colours_only_the_first_line`, `a_first_letter_rule_colours_the_first_letter_only`); the colours reach the child text box that paints the glyphs. `::selection` paints a selected range: its `color` recolours the selected glyphs and its `background-color` paints the band (`page/tests/pseudo_paint.rs::a_selected_range_takes_the_selection_colour`, `a_selected_range_takes_the_selection_background`). `::backdrop` belongs to an open `<dialog>`; a modal one fills the viewport behind the dialog in the rule's `background-color`, and the dialog paints above every stacking context on the page (`page/tests/dialog.rs::show_modal_puts_the_dialog_in_the_top_layer_and_inerts_the_rest`). **Gap:** only `color` is applied — a `::first-letter` `font-size`/`font-weight` paints nothing yet, a `::selection` rule reaches a text block, not a replaced control, and a `::backdrop` rule reads `background-color` only |
 
 ## At-rules
 
@@ -116,6 +117,7 @@ are the evidence for the row.
 | `text-align` | ✅ | `center` (`page/tests/text_metrics.rs`); `right`/`end` and the `left` default (`style_flags.rs::text_align_right_and_end_are_recorded_on_the_box`, `text_align_left_is_the_default`), including a value substituted through `var()`. A centred button puts its label in the middle even when `min-width` applied after the text was laid out (`a_centred_button_puts_its_label_in_the_middle`) |
 | `text-decoration` | ✅ | `style_flags.rs::text_decoration_underline_is_recorded_on_the_box`, `text_decoration_none_does_not_underline`; `underline` becomes a box flag (`swiftforge-layout/src/tree/builder.rs`) and an underline op (`swiftforge-display/src/builder.rs`) |
 | `letter-spacing`, `word-spacing` | ✅ | `swiftforge-layout/tests/text_properties.rs`; measured into run widths, wrapping and piece positions, carried through the display list to the host's text runs (`ls`/`ws`) and painted as CoreText tracking by the shell (`swiftforge-page/tests/device_scale.rs`) |
+| `text-transform` (`uppercase`, `lowercase`, `capitalize`) | ✅ | `swiftforge-page/tests/text_transform.rs::uppercase_paints_upper_glyphs`, `lowercase_paints_lower_glyphs`, `capitalize_uppercases_the_first_letter_of_every_word`, `a_child_inherits_the_transform`. Applied to each text node before it is shaped (`swiftforge-layout/src/tree/text_transform.rs`), so widths, wrapping and the painted runs all use the new case; the DOM keeps the authored characters. `none`, and the values this engine cannot apply (`full-width`, `full-size-kana`), leave the text as authored |
 | `white-space` (`normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`) | ✅ | `swiftforge-layout/tests/text_properties.rs`; newlines are hard breaks, `pre` keeps them and never wraps, `nowrap` never wraps. Interior spaces are not collapsed yet |
 | `overflow-wrap: break-word` / `word-break: break-all` | ✅ | `swiftforge-layout/tests/text_properties.rs`; a word with no break opportunity is cut at the line edge. `overflow-wrap: anywhere` behaves like `break-word` |
 | `text-overflow` | ✅ | `swiftforge-display/tests/text_overflow.rs::an_ellipsis_replaces_the_text_that_does_not_fit`, `text_overflow_clip_cuts_without_an_ellipsis`; `swiftforge-layout/tests/text_overflow.rs::an_ellipsized_run_stays_inside_its_clip`. `ellipsis` only on a single line with `overflow: hidden`: the kept run still indexes the source text, and the `…` is reserved inside the clip |
@@ -196,3 +198,41 @@ cargo test -p swiftforge-css
 cargo test -p swiftforge-layout
 cargo test -p swiftforge-page
 ```
+
+A WPT score is the outside check on this matrix:
+`scripts/run-wpt.sh --subset css` loads every reftest of a WPT checkout through
+the engine's normal navigation and frame paint, compares each test with its
+reference, and writes a dated score with the gaps listed. It judges pictures, not
+this table, so a row marked ✅ here can still fail there — and a row marked ⚠️ is
+where the gaps come from.
+
+The run on 2026-12-12 (checkout `e5c4503e`, a complete sparse checkout) counted
+39 696 files, of which 18 930 declare a `rel="match"`/`rel="mismatch"` link:
+**4 978 passed (26.3 %)**, 12 092 failed. 22 626 files were not judged — 20 766
+declare no reftest link (the `testharness.js` half of the suite), 1 765 wait for
+their own script (`reftest-wait`, which needs frame pumping) and 95 need a file
+the checkout does not hold. Of the failures, 11 253 are a picture that differs
+from its reference, 573 a test page that did not paint because its own script
+threw, and 264 a picture that should have differed. A failure is a real
+difference in pixels, not a harness guess: supply the checkout and re-run the
+command to reproduce it. `docs/plans/wpt-css-100.md` is the ordered path from
+that score to 100 %.
+
+**The 40.0 % an earlier run of the same day published was not a score of the
+engine's text.** The harness compared frames the software rasterizer produced,
+and that rasterizer paints boxes, not glyphs; a text-heavy test could therefore
+pass with two blank pictures. With the glyphs in the frame the same checkout
+scores 26.3 %: 62 `control-chars` files are won and 124 files of
+`css/css-text/white-space` lose a pass they never earned. The 40.0 % is kept
+here only as the history of a wrong measurement.
+
+The compared picture now carries the frame's **glyphs**. The engine's software
+rasterizer paints boxes, gradients and images, not text: the shell draws the
+text runs with CoreText. A harness has no shell, so `swiftforge-wpt` draws the
+frame's own runs with `swiftforge_text::draw_runs` — the same font layout
+measured, the same colour, `letter-spacing` as a CoreText kern
+(`swiftforge-text/tests/draw.rs::a_run_puts_glyphs_in_the_frame`,
+`the_run_colour_reaches_the_pixels`,
+`a_letter_spaced_run_is_wider_than_a_plain_one`). A run's clip, its rotation and
+`word-spacing` are not applied yet, and on a target with no text system a frame
+that holds text is reported `unsupported`, never compared.

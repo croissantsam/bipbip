@@ -111,6 +111,14 @@ impl WebContext {
         swiftforge_media::set_picture(&dom, node, width, height, rgba);
     }
 
+    /// The media elements whose page read a picture since the last call.
+    ///
+    /// The renderer reports them at once, so the shell lends a picture at the
+    /// moment of the read instead of at the next painted frame (ADR 0077).
+    pub fn take_picture_demands(&self) -> Vec<NodeId> {
+        swiftforge_media::take_demands()
+    }
+
     /// Run one transport command on the element at `node`: `play`, `pause`, or
     /// `seek` to `value` seconds. `false` when the node is not a media element
     /// or the command is not one of the three.

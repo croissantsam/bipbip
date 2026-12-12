@@ -2,41 +2,44 @@
 //!
 //! Why a second transport exists: `ureq` 3 speaks HTTP/1.1 only, so a server
 //! that answers `h2` to a modern client cannot be reached at all through it.
-//! This module offers `h2` then `http/1.1` in the handshake and drives the
-//! `h2` client when the server picks `h2`. It answers **one hop**; the redirect,
+//! This module offers `h2` then `http/1.1` in the handshake and drives the `h2`
+//! client when the server picks `h2`. It answers **one hop**; the redirect,
 //! cookie and deadline rules stay in [`crate::UreqFetcher`], which asks here
-//! only for the bytes of a single request.
+//! only for one request's bytes — whole ([`Http2Client::request`]) or as a live
+//! body ([`Http2Client::open`]).
 //!
-//! Two things outlive one request, and both are the point of keeping a client
-//! on the fetcher rather than building one per call:
+//! Two things outlive one request, and both are why the client sits on the
+//! fetcher rather than on each call: the ALPN result per authority (an
+//! HTTP/1.1-only site is probed once, not once per request), and the connection
+//! itself (a second request reuses it, which is what HTTP/2 exists for). A kept
+//! connection the server has closed is dropped and the request retried once
+//! **only** for `GET`/`HEAD`/`OPTIONS`; a `POST` reports the failure instead of
+//! risking a second write.
 //!
-//! - The ALPN result per authority: a server that answered `http/1.1` is not
-//!   probed again, so an HTTP/1.1 site pays one extra handshake in total rather
-//!   than one per request.
-//! - The connection itself: a second request to the same authority reuses the
-//!   open connection, which is what HTTP/2 exists for (one handshake, many
-//!   streams). A pooled connection that has gone away is dropped and the request
-//!   is retried once **only** when repeating it cannot change the outcome
-//!   (`GET`, `HEAD`, `OPTIONS`); a `POST` reports the failure instead of risking
-//!   a second write.
+//! Server push is refused, not kept: the page cannot use a resource it never
+//! asked for, so each promise is taken off the connection and its stream reset
+//! with `CANCEL` (RFC 9113 section 8.1) — one code for every refusal. The
+//! promise is taken either way, because a promised stream nobody reads holds
+//! flow-control credit and could slow the request the page did make.
 //!
-//! TLS validation is the same as the HTTP/1.1 path — the platform's webpki
-//! roots plus any root the caller added. A certificate error is a transport
-//! error here too; it is never downgraded to a retry over another protocol.
-//!
-//! Not covered: h2 for a streaming body ([`crate::UreqFetcher::open`], SSE,
-//! downloads), server push, and HTTP/3. The connection pool keeps one
-//! connection per authority and never closes it early: it ends when the server
-//! does or the client is dropped.
+//! Not covered: HTTP/3 (its own module). The pool keeps one connection per
+//! authority and never closes it early: it ends when the server does or the
+//! client is dropped.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[cfg(feature = "ureq")]
 use crate::doh::DohResolver;
 use crate::fetcher::{FetchError, Method};
+use crate::http2_hop::{build_config, build_request, head_parts, hop_target, transport, Hop};
+use crate::http2_stream::live_body;
+
+/// The request half of one HTTP/2 connection.
+type Sender = h2::client::SendRequest<bytes::Bytes>;
 
 /// One hop's answer, with the body already read out of its data frames.
 #[derive(Debug, Clone)]
@@ -46,19 +49,30 @@ pub struct HopResponse {
     pub body: Vec<u8>,
 }
 
+/// One hop's answer with its body still arriving.
+pub struct HopStream {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    /// The body, read as it arrives. Dropping it cancels the stream.
+    pub reader: Box<dyn Read + Send>,
+}
+
 /// The HTTP/2 client: the ALPN policy, the async runtime the connection runs
 /// on, the authorities already known to prefer HTTP/1.1, and the live
 /// connection of each authority that speaks HTTP/2.
 ///
-/// The runtime is a single-threaded one driven per request. The engine is a
-/// blocking caller and stays one: a spawned connection task only makes progress
-/// while a request blocks on the runtime, so nothing here leaves a thread
-/// running on its own.
+/// The runtime has one worker thread of its own. The engine is a blocking
+/// caller and stays one: a request blocks its thread on the runtime, while the
+/// worker keeps the connection's framing driven — that is what holds a kept
+/// connection open between requests, and what lets a streamed body deliver its
+/// next data frame while the caller waits inside `read`.
 pub struct Http2Client {
     config: Arc<rustls::ClientConfig>,
-    runtime: tokio::runtime::Runtime,
+    /// Held behind an `Arc` because a streamed body outlives the call that
+    /// opened it: its reader blocks on this runtime for the next data frame.
+    runtime: Arc<tokio::runtime::Runtime>,
     plain: Mutex<HashSet<String>>,
-    pool: Mutex<HashMap<String, h2::client::SendRequest<bytes::Bytes>>>,
+    pool: Mutex<HashMap<String, Sender>>,
     /// The name resolver, when a DoH endpoint is configured. The socket goes to
     /// the address it answers; the TLS name stays the origin's (ADR 0063).
     #[cfg(feature = "ureq")]
@@ -87,7 +101,7 @@ impl Http2Client {
             .map_err(|e| FetchError::Transport(format!("no async runtime: {e}")))?;
         Ok(Self {
             config,
-            runtime,
+            runtime: Arc::new(runtime),
             plain: Mutex::new(HashSet::new()),
             pool: Mutex::new(HashMap::new()),
             #[cfg(feature = "ureq")]
@@ -120,55 +134,30 @@ impl Http2Client {
         body: Option<&[u8]>,
         timeout: Option<Duration>,
     ) -> Result<Option<HopResponse>, FetchError> {
-        let parsed = url::Url::parse(url).map_err(|e| FetchError::BadUrl(e.to_string()))?;
-        if parsed.scheme() != "https" {
+        let Some(hop) = hop_target(url)? else {
             return Ok(None);
-        }
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| FetchError::BadUrl(format!("{url} has no host")))?
-            .to_string();
-        let port = parsed.port_or_known_default().unwrap_or(443);
-        let target = match parsed.query() {
-            Some(query) => format!("{}?{query}", parsed.path()),
-            None => parsed.path().to_string(),
         };
-        let authority = format!("{host}:{port}");
-        if self
-            .plain
-            .lock()
-            .map(|seen| seen.contains(&authority))
-            .unwrap_or(false)
-        {
+        if self.is_plain(&hop.authority) {
             return Ok(None);
         }
-
-        let uri = format!("https://{authority}{target}");
         let method = method.as_str();
         let body = body.unwrap_or(&[]);
         // Repeating a write on a fresh connection could duplicate it; a read
         // cannot. Only the reads get the retry a stale pool entry needs.
         let safe_to_retry = matches!(method, "GET" | "HEAD" | "OPTIONS");
 
-        let pooled = self
-            .pool
-            .lock()
-            .ok()
-            .and_then(|pool| pool.get(&authority).cloned());
-        if let Some(sender) = pooled {
+        if let Some(sender) = self.pooled(&hop.authority) {
             // `drive` answers the future's own result, so the two layers are
             // flattened: a timeout and a protocol error are both failures here.
             let answer = self
-                .drive(exchange(sender, &uri, method, headers, body), timeout)
+                .drive(self.exchange(sender, &hop.uri, method, headers, body), timeout)
                 .and_then(|answer| answer);
             match answer {
                 Ok(response) => return Ok(Some(response)),
                 Err(e) => {
                     // The connection a server closed (GOAWAY, a restart) is
                     // still in the map; forget it so the next request dials.
-                    if let Ok(mut pool) = self.pool.lock() {
-                        pool.remove(&authority);
-                    }
+                    self.forget(&hop.authority);
                     if !safe_to_retry {
                         return Err(e);
                     }
@@ -176,42 +165,198 @@ impl Http2Client {
             }
         }
 
-        // A configured resolver decides the address; without one the dial
-        // keeps the socket API's own lookup, which tries every address.
+        let connected = self
+            .drive(self.connect_and_ask(&hop, method, headers, body), timeout)
+            .and_then(|answer| answer)?;
+        match connected {
+            Some((sender, response)) => {
+                self.keep(&hop.authority, sender);
+                Ok(Some(response))
+            }
+            None => {
+                self.note_plain(&hop.authority);
+                Ok(None)
+            }
+        }
+    }
+
+    /// Send one `GET` and hand back its head with the body still arriving.
+    ///
+    /// `Ok(None)` means the server did not select `h2`, as in [`Self::request`]:
+    /// the caller must open the stream over HTTP/1.1 instead. A stream is
+    /// always a `GET`, so a kept connection the server closed is dialled again.
+    ///
+    /// `timeout` covers the handshake and the head only. The body has no
+    /// deadline: an event stream has no end to wait for, and a download stops
+    /// when the caller drops the reader.
+    pub fn open(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        timeout: Option<Duration>,
+    ) -> Result<Option<HopStream>, FetchError> {
+        let Some(hop) = hop_target(url)? else {
+            return Ok(None);
+        };
+        if self.is_plain(&hop.authority) {
+            return Ok(None);
+        }
+
+        if let Some(sender) = self.pooled(&hop.authority) {
+            match self.stream_hop(sender, &hop.uri, headers, timeout) {
+                Ok((sender, head)) => return Ok(Some(self.hand_over(&hop.authority, sender, head))),
+                Err(error) => {
+                    self.forget(&hop.authority);
+                    tracing::debug!(%error, url, "http/2: a kept connection failed; dialling again");
+                }
+            }
+        }
+
+        let connected = self
+            .drive(self.connect(&hop), timeout)
+            .and_then(|connected| connected)?;
+        let Some(sender) = connected else {
+            self.note_plain(&hop.authority);
+            return Ok(None);
+        };
+        let (sender, head) = self.stream_hop(sender, &hop.uri, headers, timeout)?;
+        Ok(Some(self.hand_over(&hop.authority, sender, head)))
+    }
+
+    /// A fresh connection to `hop`, or `None` when the server answered
+    /// `http/1.1` to the ALPN offer.
+    async fn connect(&self, hop: &Hop) -> Result<Option<Sender>, FetchError> {
+        // A configured resolver decides the address; without one the dial keeps
+        // the socket API's own lookup, which tries every address.
         #[cfg(feature = "ureq")]
         let address = match &self.doh {
             Some(resolver) => Some(
                 *resolver
-                    .lookup(&host, port)?
+                    .lookup(&hop.host, hop.port)?
                     .first()
-                    .ok_or_else(|| FetchError::Transport(format!("{host} has no address")))?,
+                    .ok_or_else(|| FetchError::Transport(format!("{} has no address", hop.host)))?,
             ),
             None => None,
         };
         #[cfg(not(feature = "ureq"))]
         let address = None;
+        connect_h2(Arc::clone(&self.config), hop, address).await
+    }
 
-        let config = Arc::clone(&self.config);
-        let connected = self
-            .drive(
-                connect_and_ask(config, &host, port, address, &uri, method, headers, body),
-                timeout,
-            )
-            .and_then(|connected| connected)?;
-        match connected {
-            Some((sender, response)) => {
-                if let Ok(mut pool) = self.pool.lock() {
-                    pool.insert(authority, sender);
-                }
-                Ok(Some(response))
-            }
-            None => {
-                if let Ok(mut seen) = self.plain.lock() {
-                    seen.insert(authority);
-                }
-                Ok(None)
-            }
+    /// The whole-body path: dial when needed, ask, and read the answer to its
+    /// end. One future, so the caller's timeout covers the handshake and the
+    /// body together rather than each on its own.
+    async fn connect_and_ask(
+        &self,
+        hop: &Hop,
+        method: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<Option<(Sender, HopResponse)>, FetchError> {
+        let Some(sender) = self.connect(hop).await? else {
+            return Ok(None);
+        };
+        let response = self
+            .exchange(sender.clone(), &hop.uri, method, headers, body)
+            .await?;
+        Ok(Some((sender, response)))
+    }
+
+    /// Send one request over an open connection and read its answer.
+    async fn exchange(
+        &self,
+        mut sender: Sender,
+        uri: &str,
+        method: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<HopResponse, FetchError> {
+        let request = build_request(uri, method, headers, body)?;
+        let (mut response, mut send) = sender
+            .send_request(request, body.is_empty())
+            .map_err(transport)?;
+        self.refuse_pushes(response.push_promises());
+        if !body.is_empty() {
+            send.send_data(bytes::Bytes::copy_from_slice(body), true)
+                .map_err(transport)?;
         }
+
+        let response = response.await.map_err(transport)?;
+        let (status, headers) = head_parts(&response);
+        let mut recv = response.into_body();
+        let mut out = Vec::new();
+        while let Some(chunk) = recv.data().await {
+            let chunk = chunk.map_err(transport)?;
+            // Flow control only moves when the reader says it has the bytes.
+            let _ = recv.flow_control().release_capacity(chunk.len());
+            out.extend_from_slice(&chunk);
+        }
+        Ok(HopResponse {
+            status,
+            headers,
+            body: out,
+        })
+    }
+
+    /// Send a `GET` and stop at the response head, leaving the body open.
+    fn stream_hop(
+        &self,
+        mut sender: Sender,
+        uri: &str,
+        headers: &[(String, String)],
+        timeout: Option<Duration>,
+    ) -> Result<(Sender, http::Response<h2::RecvStream>), FetchError> {
+        let request = build_request(uri, "GET", headers, &[])?;
+        let (mut response, send) = sender.send_request(request, true).map_err(transport)?;
+        // A `GET` has no body: the send half ended with the head.
+        drop(send);
+        self.refuse_pushes(response.push_promises());
+        let head = self
+            .drive(response, timeout)
+            .and_then(|head| head.map_err(transport))?;
+        Ok((sender, head))
+    }
+
+    /// Keep the connection for later requests and hand its live body out.
+    fn hand_over(
+        &self,
+        authority: &str,
+        sender: Sender,
+        head: http::Response<h2::RecvStream>,
+    ) -> HopStream {
+        self.keep(authority, sender);
+        let (status, headers) = head_parts(&head);
+        HopStream {
+            status,
+            headers,
+            reader: live_body(Arc::clone(&self.runtime), head.into_body()),
+        }
+    }
+
+    /// Take every push promise off one request and refuse its stream, always
+    /// with the same code: dropping the promised stream sends
+    /// `RST_STREAM(CANCEL)` (RFC 9113 section 8.1).
+    ///
+    /// The promise is taken either way: a promised stream nobody reads holds
+    /// flow-control credit, and a server that pushed a large body would slow
+    /// the request the page did make. The stream of promises ends with the
+    /// request's own response, so this task lives as long as that request.
+    fn refuse_pushes(&self, mut promises: h2::client::PushPromises) {
+        let spawned = self.runtime.spawn(async move {
+            while let Some(promise) = promises.push_promise().await {
+                let Ok(promise) = promise else {
+                    break;
+                };
+                let (request, body) = promise.into_parts();
+                tracing::debug!(uri = %request.uri(), "http/2: refused a push promise");
+                // Nothing reads a pushed body. Dropping the last reference to
+                // the promised stream is what resets it, with `CANCEL`.
+                drop(body);
+            }
+        });
+        // The task answers no caller, so nothing awaits it; a runtime that is
+        // already shutting down is not an error to report.
+        drop(spawned);
     }
 
     /// Run one future on the client's runtime, under `timeout` when the caller
@@ -228,6 +373,40 @@ impl Http2Client {
             None => Ok(self.runtime.block_on(future)),
         }
     }
+
+    /// Whether this authority already answered `http/1.1` to the ALPN offer.
+    fn is_plain(&self, authority: &str) -> bool {
+        self.plain
+            .lock()
+            .map(|seen| seen.contains(authority))
+            .unwrap_or(false)
+    }
+
+    fn note_plain(&self, authority: &str) {
+        if let Ok(mut seen) = self.plain.lock() {
+            seen.insert(authority.to_string());
+        }
+    }
+
+    /// Take an authority's kept connection, if it has one.
+    fn pooled(&self, authority: &str) -> Option<Sender> {
+        self.pool
+            .lock()
+            .ok()
+            .and_then(|pool| pool.get(authority).cloned())
+    }
+
+    fn keep(&self, authority: &str, sender: Sender) {
+        if let Ok(mut pool) = self.pool.lock() {
+            pool.insert(authority.to_string(), sender);
+        }
+    }
+
+    fn forget(&self, authority: &str) {
+        if let Ok(mut pool) = self.pool.lock() {
+            pool.remove(authority);
+        }
+    }
 }
 
 impl Default for Http2Client {
@@ -236,91 +415,28 @@ impl Default for Http2Client {
     }
 }
 
-/// The root store plus the ALPN list. `h2` is offered first: a server that
-/// supports both should speak the newer protocol.
-fn build_config(extra_root: Option<Vec<u8>>) -> Result<Arc<rustls::ClientConfig>, FetchError> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    if let Some(der) = extra_root {
-        roots
-            .add(rustls::pki_types::CertificateDer::from(der))
-            .map_err(|e| FetchError::Transport(format!("unusable root certificate: {e}")))?;
-    }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| FetchError::Transport(format!("tls versions: {e}")))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    // Session resumption: a second connection to the same authority offers the
-    // ticket the first one stored, which saves a full handshake on every later
-    // visit. rustls keeps an in-memory store by default, so this was already
-    // happening through the shared `ClientConfig`; it is set here so that it is
-    // a decision in this file rather than a property of the default, and the
-    // bound is stated (`tests/tls_resumption.rs` observes the server's answer).
-    config.resumption = rustls::client::Resumption::in_memory_sessions(256);
-    Ok(Arc::new(config))
-}
-
-fn transport(e: impl std::fmt::Display) -> FetchError {
-    FetchError::Transport(format!("http/2: {e}"))
-}
-
-/// The request head both paths send. Hop-by-hop headers are forbidden in
-/// HTTP/2 and belong to the HTTP/1.1 transport; the engine never sets one, but
-/// a caller that does must not turn into a protocol error.
-fn build_request(
-    uri: &str,
-    method: &str,
-    headers: &[(String, String)],
-    body: &[u8],
-) -> Result<http::Request<()>, FetchError> {
-    let http_method =
-        http::Method::from_bytes(method.as_bytes()).map_err(|e| transport(e.to_string()))?;
-    let mut builder = http::Request::builder().method(http_method).uri(uri);
-    for (name, value) in headers {
-        if matches!(
-            name.to_ascii_lowercase().as_str(),
-            "connection" | "keep-alive" | "proxy-connection" | "transfer-encoding" | "upgrade"
-        ) {
-            continue;
-        }
-        builder = builder.header(name.as_str(), value.as_str());
-    }
-    if !body.is_empty() && !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("content-length")) {
-        builder = builder.header("content-length", body.len());
-    }
-    builder.body(()).map_err(|e| transport(e.to_string()))
-}
-
-/// Handshake, ask, and read one response to its end.
+/// Handshake with `h2` first in the ALPN list and start driving the connection.
 ///
 /// `Ok(None)` is an ALPN result that is not `h2`: the connection is dropped
 /// unread, because HTTP/1.1 needs the socket from its start.
-async fn connect_and_ask(
+async fn connect_h2(
     config: Arc<rustls::ClientConfig>,
-    host: &str,
-    port: u16,
+    hop: &Hop,
     address: Option<std::net::SocketAddr>,
-    uri: &str,
-    method: &str,
-    headers: &[(String, String)],
-    body: &[u8],
-) -> Result<Option<(h2::client::SendRequest<bytes::Bytes>, HopResponse)>, FetchError> {
-    // The TLS name is `host` in both cases: a resolved address decides where
-    // the socket goes, never what the certificate must name.
+) -> Result<Option<Sender>, FetchError> {
+    // The TLS name is the hop's host in both cases: a resolved address decides
+    // where the socket goes, never what the certificate must name.
     let tcp = match address {
         Some(address) => tokio::net::TcpStream::connect(address)
             .await
             .map_err(|e| FetchError::Transport(format!("connect {address}: {e}")))?,
-        None => tokio::net::TcpStream::connect((host, port))
+        None => tokio::net::TcpStream::connect((hop.host.as_str(), hop.port))
             .await
-            .map_err(|e| FetchError::Transport(format!("connect {host}:{port}: {e}")))?,
+            .map_err(|e| FetchError::Transport(format!("connect {}: {e}", hop.authority)))?,
     };
     let _ = tcp.set_nodelay(true);
-    let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
-        .map_err(|_| FetchError::BadUrl(format!("{host} is not a server name")))?;
+    let server_name = rustls::pki_types::ServerName::try_from(hop.host.clone())
+        .map_err(|_| FetchError::BadUrl(format!("{} is not a server name", hop.host)))?;
     let tls = tokio_rustls::TlsConnector::from(config)
         .connect(server_name, tcp)
         .await
@@ -331,56 +447,10 @@ async fn connect_and_ask(
 
     let (sender, connection) = h2::client::handshake(tls).await.map_err(transport)?;
     // The connection future drives framing for both directions; it ends when
-    // the socket closes or the peer sends GOAWAY. It runs only while a request
-    // blocks on the runtime, which is why the client keeps the runtime alive.
+    // the socket closes or the peer sends GOAWAY. It runs on the client's
+    // worker thread, which is why the client keeps the runtime alive.
     tokio::spawn(async move {
         let _ = connection.await;
     });
-
-    let response = exchange(sender.clone(), uri, method, headers, body).await?;
-    Ok(Some((sender, response)))
-}
-
-/// Send one request over an open connection and read its answer.
-async fn exchange(
-    mut sender: h2::client::SendRequest<bytes::Bytes>,
-    uri: &str,
-    method: &str,
-    headers: &[(String, String)],
-    body: &[u8],
-) -> Result<HopResponse, FetchError> {
-    let request = build_request(uri, method, headers, body)?;
-    let (response, mut send) = sender
-        .send_request(request, body.is_empty())
-        .map_err(transport)?;
-    if !body.is_empty() {
-        send.send_data(bytes::Bytes::copy_from_slice(body), true)
-            .map_err(transport)?;
-    }
-
-    let response = response.await.map_err(transport)?;
-    let status = response.status().as_u16();
-    let headers: Vec<(String, String)> = response
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_string(),
-                String::from_utf8_lossy(value.as_bytes()).into_owned(),
-            )
-        })
-        .collect();
-    let mut recv = response.into_body();
-    let mut out = Vec::new();
-    while let Some(chunk) = recv.data().await {
-        let chunk = chunk.map_err(transport)?;
-        // Flow control only moves when the reader says it has taken the bytes.
-        let _ = recv.flow_control().release_capacity(chunk.len());
-        out.extend_from_slice(&chunk);
-    }
-    Ok(HopResponse {
-        status,
-        headers,
-        body: out,
-    })
+    Ok(Some(sender))
 }

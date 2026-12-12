@@ -103,6 +103,25 @@ impl RemotePage {
                 Err(e) => Err(e.to_string()),
             }
         }));
+        // A page's `EventSource` reads a live body: the browser opens it, on a
+        // thread of its own, and writes the bytes as they arrive. The request
+        // is a plain GET (no cookies yet), the same limit a download has.
+        session.set_stream_handler(Box::new(move |request, sink| {
+            let mut stream = UreqFetcher::new()
+                .open(&request.url)
+                .map_err(|e| e.to_string())?;
+            let mut reader = stream.into_reader();
+            let mut buf = [0u8; 8192];
+            loop {
+                let read = std::io::Read::read(&mut reader, &mut buf).map_err(|e| e.to_string())?;
+                if read == 0 {
+                    return Ok(());
+                }
+                if !sink(&buf[..read]) {
+                    return Ok(());
+                }
+            }
+        }));
         Ok(RemotePage {
             session,
             width,
@@ -381,6 +400,12 @@ impl RemotePage {
     }
 
 
+    /// Hand the renderer the URLs this tab visited, so the document's
+    /// `:visited` rules match them on its next frame.
+    pub fn set_session_history(&mut self, urls: &[String]) -> Result<(), String> {
+        self.session.set_history(urls).map_err(|e| e.to_string())
+    }
+
     pub fn eval(&mut self, src: &str) -> Result<(), String> {
         self.ask(QueryKind::Eval(src.to_string()))?;
         let _ = self.wait_for_frame();
@@ -414,6 +439,12 @@ impl RemotePage {
     /// collected yet.
     pub fn take_notifications(&mut self) -> Vec<swiftforge_browser::DeliveredNotification> {
         self.session.take_notifications()
+    }
+
+    /// The media elements whose page read a picture and the shell has not lent
+    /// one yet, as node ids (ADR 0077).
+    pub fn take_media_demands(&mut self) -> Vec<u32> {
+        self.session.take_media_demands()
     }
 
     /// Send the user's answer for `request_id` to the renderer. `false` when no

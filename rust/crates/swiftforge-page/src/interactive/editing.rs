@@ -292,14 +292,27 @@ impl InteractivePage {
         };
         let d = self.dom.borrow();
         let (bands, caret) = self.editing_rects(&d, root, focus);
-        // A selected range paints behind the element's text; the caret and the
-        // ring paint above everything the box drew.
-        for rect in bands {
-            let at = list
-                .items
+        // A `::selection` rule may name the band's own colour; the engine's
+        // default is what a page with no such rule gets.
+        let band_colour = find_node_box(root, focus)
+            .and_then(|b| b.selection_background)
+            .unwrap_or(SELECTION);
+        // The band paints behind the element's text, so it goes under the first
+        // text run the selected box owns: a control's own run, or a text box
+        // inside an editable host.
+        let text_nodes: Vec<u32> = match find_node_box(root, focus) {
+            Some(b) => text_boxes_with_base(b)
                 .iter()
-                .position(|it| it.node == focus.0 && matches!(it.paint, Paint::TextRun { .. }));
-            insert_item(list, keys, at, focus, rect, SELECTION);
+                .map(|(tb, _)| tb.node.0)
+                .collect(),
+            None => Vec::new(),
+        };
+        for rect in bands {
+            let at = list.items.iter().position(|it| {
+                matches!(it.paint, Paint::TextRun { .. })
+                    && (it.node == focus.0 || text_nodes.contains(&it.node))
+            });
+            insert_item(list, keys, at, focus, rect, band_colour);
         }
         if let Some(rect) = caret {
             insert_item(list, keys, None, focus, rect, CARET);
@@ -335,6 +348,52 @@ impl InteractivePage {
                 ] {
                     insert_item(list, keys, None, focus, band, CARET);
                 }
+            }
+        }
+    }
+
+    /// Mark the selected part of each text box the frame paints, so the display
+    /// list colours those glyphs with `::selection` and the band paints its
+    /// background. A text control is a replaced box, which `::selection` does
+    /// not match, so its own selection keeps the engine's colour.
+    pub(super) fn apply_selection(&self, root: &mut LayoutBox) {
+        let Some(focus) = self.focus else { return };
+        let d = self.dom.borrow();
+        if editing::is_text_control(&d, focus) {
+            return;
+        }
+        let Some(host) = editing::editable_root(&d, focus) else {
+            return;
+        };
+        let Some((anchor, focus_caret)) = editing::selection_in(&d, 0, host) else {
+            return;
+        };
+        let end = editing::absolute(&d, host, focus_caret).unwrap_or(0);
+        let start = editing::absolute(&d, host, anchor).unwrap_or(end);
+        let (start, end) = (start.min(end), start.max(end));
+        if start == end {
+            return;
+        }
+        let Some(host_box) = find_node_box(root, host) else {
+            return;
+        };
+        // The range is in the host's UTF-16 offsets; each text box takes its
+        // own slice of it, in the byte offsets that box's text uses. A text box
+        // carries no node id of its own, so the boxes are matched in walk order.
+        let ranges: Vec<Option<(usize, usize)>> = text_boxes_with_base(host_box)
+            .iter()
+            .map(|(b, base)| {
+                let len = editing::utf16_len(&b.text);
+                let lo = start.saturating_sub(*base).min(len);
+                let hi = end.saturating_sub(*base).min(len);
+                (hi > lo).then(|| (prefix(&b.text, lo).len(), prefix(&b.text, hi).len()))
+            })
+            .collect();
+        if let Some(host_box) = find_node_box_mut(root, host) {
+            let mut boxes = Vec::new();
+            text_boxes_mut(host_box, &mut boxes);
+            for (b, range) in boxes.into_iter().zip(ranges) {
+                b.selection_range = range;
             }
         }
     }
@@ -561,6 +620,31 @@ fn insert_item(
             keys.push(0);
         }
     }
+}
+
+/// The text boxes inside `b`'s subtree, in painting order, for a walk that
+/// marks them.
+fn text_boxes_mut<'a>(b: &'a mut LayoutBox, out: &mut Vec<&'a mut LayoutBox>) {
+    if b.kind == swiftforge_layout::BoxKind::Text {
+        out.push(b);
+        return;
+    }
+    for child in &mut b.children {
+        text_boxes_mut(child, out);
+    }
+}
+
+/// The layout box for `node`, if this tree holds it.
+fn find_node_box_mut<'a>(b: &'a mut LayoutBox, node: NodeId) -> Option<&'a mut LayoutBox> {
+    if b.node == node {
+        return Some(b);
+    }
+    for child in &mut b.children {
+        if let Some(found) = find_node_box_mut(child, node) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// The layout box for `node`, if this tree holds it.

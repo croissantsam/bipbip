@@ -29,3 +29,9 @@ swiftforge-device = { path = "../swiftforge-device" }
 # The WebCodecs test reads the fixture's `avcC` record and its first sample
 # through the same demuxer a page's container would use.
 swiftforge-media-codec = { path = "../swiftforge-media-codec" }
+# The real output device the Web Audio test plays through, and the pump that
+# renders the graph (ADR 0078).
+swiftforge-audio-out = { path = "../swiftforge-audio-out" }
+swiftforge-webaudio = { path = "../swiftforge-webaudio" }
+# The ClearKey session path and the engine's sample decryption (ADR 0079).
+swiftforge-eme = { path = "../swiftforge-eme" }

@@ -193,6 +193,11 @@ impl<'a> StyleRequest<'a> {
         // written here (see `transition.rs`).
         crate::transition::apply(id, &mut style);
 
+        // A Web Animation's sampled value is the last word: a page's animation
+        // wins over the sheet and over a transition of the same property, as
+        // the animation origin sits above both (ADR 0081).
+        crate::animation_override::apply(id, &mut style);
+
         let apply_ns = apply_started.map_or(0, |t| t.elapsed().as_nanos() as u64);
         if timing {
             crate::timing::add(match_ns, apply_ns, tag_ns, inherit_ns, custom_ns);
@@ -443,6 +448,7 @@ fn pseudo_code(selector: &Selector) -> u8 {
                 "first-line" => Some(5u8),
                 "first-letter" => Some(6u8),
                 "selection" => Some(7u8),
+                "backdrop" => Some(8u8),
                 _ => None,
             })
         })
@@ -458,6 +464,7 @@ fn pseudo_prefix(code: u8) -> &'static str {
         4 => "__placeholder:",
         5 => "__first-line:",
         6 => "__first-letter:",
+        8 => "__backdrop:",
         _ => "__selection:",
     }
 }
@@ -649,7 +656,7 @@ fn animation_time_ms(value: &Value) -> f32 {
 /// `linear` and an absent function are the identity; the named curves are the
 /// CSS cubic-béziers, and `steps(n, start|end)` quantizes the fraction to `n`
 /// steps. An unknown or malformed function falls back to linear.
-pub(crate) fn ease(name: Option<&str>, t: f32) -> f32 {
+pub fn ease(name: Option<&str>, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     let Some(raw) = name else { return t };
     let name = raw.trim().to_ascii_lowercase();

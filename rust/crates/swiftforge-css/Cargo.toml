@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 swiftforge-dom = { path = "../swiftforge-dom" }
 swiftforge-text = { path = "../swiftforge-text" }
+url = "2"
 
 [dev-dependencies]
 swiftforge-html = { path = "../swiftforge-html" }

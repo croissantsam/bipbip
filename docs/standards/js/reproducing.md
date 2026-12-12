@@ -40,12 +40,40 @@ one file after 10 s with `RESULT FAIL timeout`.
 The run of **2026-12-11** on checkout `a0d14da6` is **12 706/53 998 (23.5 %)**
 in CI on Linux, 32 `raw` counted apart, every file with a verdict. It predates
 BigInt (ADR 0067) and the private-field parser work. A local macOS run of the
-same checkout on **2026-12-12** (this script, 6 jobs, 4 min) gives
-**12 946/53 998 (24.0 %)**: 41 020 fail, 32 `raw`, 0 not run. The two numbers
-are not a platform difference only: the engine changed in between. A second
-run of the 2026-12-11 commit and suite gave 12 704: two files hit the 10 s
-watchdog under load, so the total moves by a file or two and never more.
-`js.md` carries the score, its failure split and the plan to 100 %.
+same checkout on **2026-12-12**, after the numeric-separator and `globalThis`
+fixes (this script, 6 jobs, 5 min), gives **13 100/53 998 (24.3 %)**: 40 898
+fail, 32 `raw`, 0 not run. The run before those two fixes gave 12 946. After the first batch of early
+errors on the same day it took **13 561/53 998 (25.1 %)**: 620 files gained,
+5 lost to the 10-second timeout and none to a behaviour change. After the
+second batch — parameter rules and strict directives — it took **13 996/53 998
+(25.9 %)**: 435 files gained, none of the 13 561 passes failed, and 62 files
+ended in the 10-second timeout under load, all of them already failing before.
+The same run fixed how the runner reads the block form of `flags:`,
+`includes:` and `features:` (one `- item` per line), which `staging/sm` uses;
+before, `noStrict` on its own line was ignored and those tests ran in strict
+mode too. The third batch — contextual `await`, `yield` and `super` — took it
+to **14 338/53 998 (26.6 %)**: 342 files gained, none of the 13 996 passes
+failed (the 13 files down in that run all hit the 10-second timeout and pass
+one by one), and `negative: parse` failures fell from 2 390 to 2 055. The
+fourth batch — strict `eval`/`arguments` bindings and the RegExp literal early
+errors — took it to **14 405/53 998 (26.7 %)**: 67 files gained, no pass lost
+to a behaviour change (the three files down in that run use 3.2 s to 7.1 s of
+CPU and hit the 10-second wall-clock timeout on a loaded machine), and
+`negative: parse` failures fell from 2 055 to 2 009. The fifth batch —
+grammar: a rest that is itself a pattern, a bare pattern in a `for` head, a
+numeric key after an object member modifier, `import.defer`/`import.source` —
+took it to **15 106/53 998 (28.0 %)**: 701 files gained, none of the 14 405
+passes failed, and `negative: parse` failures fell from 2 009 to 1 773. Its
+first run lost 144 passes on negative tests (`new import.…`, a comma after a
+rest, escaped reserved words); those rules are now enforced and pinned by a
+named test each. The numbers
+are not a platform difference only: the engine changed in between. A second run of the 2026-12-11 commit and suite gave 12 704, so the total moves
+by a file or two under load and never more. `js.md` carries the score, its
+failure split and the plan to 100 %. The CI run of 2026-12-12 on branch
+`test262/numeric-separators` (run `48923009540`, test262 `022c08cb`, 53 999
+files) gave **13 095 (24.3 %)**; the `test262 conformance run` job passed, and
+the `cargo test --workspace` job failed on media, React and service-worker
+tests that also fail on `main`.
 
 The runner's own behaviour is checked on a synthetic tree (`test/language/`
 with the harness copied in: a positive file, a throwing file, an unparsable

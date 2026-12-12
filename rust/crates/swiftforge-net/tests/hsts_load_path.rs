@@ -1,4 +1,4 @@
-#![cfg(feature = "http2")]
+#![cfg(all(feature = "http2", feature = "ureq"))]
 //! HSTS must reach the engine's own transport, not only the wrapper fetcher.
 //!
 //! Why this exists: `HstsFetcher` honoured a pin, but every real load path — the

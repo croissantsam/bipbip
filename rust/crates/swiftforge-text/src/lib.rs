@@ -6,12 +6,14 @@
 //! included. Elsewhere (and for deterministic rendering tests) the built-in
 //! fixed-advance shaper keeps the engine headless and reproducible.
 
+mod draw;
 mod shaper;
 mod webfonts;
 
 #[cfg(target_os = "macos")]
 mod coretext;
 
+pub use draw::{draw_runs, RunToDraw, CAN_DRAW_TEXT};
 pub use webfonts::{bind_face, has_font_face, is_registered_postscript, registered_face};
 
 pub use shaper::{

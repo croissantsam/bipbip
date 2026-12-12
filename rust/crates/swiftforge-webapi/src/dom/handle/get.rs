@@ -119,6 +119,9 @@ const ELEMENT_METHODS: &[&str] = &[
     "focus",
     "blur",
     "click",
+    "showModal",
+    "show",
+    "close",
     "getBoundingClientRect",
     "getContext",
     "toDataURL",
@@ -386,6 +389,19 @@ fn mirror_facet(
         // title is its `title` attribute.
         "title" if is_doc => Some(Value::string(d.title())),
         "title" => Some(Value::string(attr(d, node, "title"))),
+        // `popover` reflects its attribute: absent answers `null`, and an
+        // empty value the `auto` keyword the parser defaults to.
+        "popover" if d.node(node).kind() == NodeKind::Element => {
+            Some(match d.node(node).attributes().get("popover") {
+                None => Value::Null,
+                Some("") => Value::string("auto"),
+                Some(v) => Value::string(v),
+            })
+        }
+        // A `<dialog>` is open while its `open` attribute is there.
+        "open" if d.node(node).tag() == Some("dialog") => {
+            Some(Value::Bool(d.node(node).attributes().get("open").is_some()))
+        }
         "checked" => Some(Value::Bool(
             attr(d, node, "checked") == "true"
                 || d.node(node).attributes().get("checked").is_some()

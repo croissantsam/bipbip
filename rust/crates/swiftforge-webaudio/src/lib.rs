@@ -3,12 +3,15 @@
 //! What is real: the graph is rendered at the context's sample rate from the
 //! host's virtual clock, so an `AnalyserNode` answers the spectrum of what its
 //! inputs actually produced, and an oscillator's peak sits in the bin that
-//! holds its frequency. `swiftforge-webapi/tests/webaudio.rs` pins that.
+//! holds its frequency. `swiftforge-host-tests/tests/webaudio.rs` pins that.
 //!
-//! What is absent, and stays absent rather than faked: there is no output
-//! device (a renderer process cannot open one — ADR 0010), so samples reach the
-//! graph's analysers and stop there; the mix is mono; parameter automation is
-//! not scheduled, so `setValueAtTime` sets the value now and the ramp methods
+//! What is present: the destination's mix reaches a real output device when the
+//! host opened one (`Host::audio_output`, ADR 0078), and the page's frame pump
+//! calls [`pump`] to render every live context, so a page that plays sound needs
+//! no clock read. A renderer process cannot open a device (ADR 0010), so a
+//! brokered page has none until the browser process supplies the sink. What is
+//! absent, and stays absent rather than faked: a graph with no device stops at
+//! its analysers; the mix is mono; parameter automation is not scheduled, so `setValueAtTime` sets the value now and the ramp methods
 //! are missing rather than silently ignored; `MediaElementSource` and the
 //! panner/convolver nodes do not exist.
 //!
@@ -18,8 +21,9 @@
 //! analyser.
 //!
 //! The family lives in its own crate (ADR 0051). It reads the document's
-//! virtual clock and nothing else, so the page that owns a document answers one
-//! method — [`Host::now_ms`] — and this crate never names the host state object.
+//! virtual clock and the output device, so the page that owns a document answers
+//! two methods — [`Host::now_ms`] and [`Host::audio_output`] — and this crate
+//! never names the host state object.
 //!
 //! This file is the module root and holds only what the whole crate shares: the
 //! host contract, the sample rate and the graph's block size, the two analyser
@@ -28,9 +32,9 @@
 //! `nodes.rs` gives nodes, buffers and params their JS surface.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
-use swiftforge_js::{Function, Interpreter, Value};
+use swiftforge_js::{Function, Value};
 
 mod bind;
 mod dsp;
@@ -44,6 +48,53 @@ mod nodes;
 pub trait Host {
     /// Milliseconds on the document's virtual clock.
     fn now_ms(&self) -> f64;
+
+    /// The output device the destination's mix plays through. `None` is a host
+    /// with no open device: the graph still renders for its analysers.
+    fn audio_output(&self) -> Option<Rc<dyn Sink>> {
+        None
+    }
+}
+
+/// The audio device contract, re-exported so a host names one crate.
+pub use swiftforge_audio_out::Sink;
+
+thread_local! {
+    /// Every context built on this thread, weakly: a context the page dropped
+    /// does not keep its graph, its nodes or its device alive.
+    static GRAPHS: RefCell<Vec<Weak<graph::Graph>>> = RefCell::new(Vec::new());
+}
+
+/// Record a context so the frame pump can render it.
+pub(crate) fn register(graph: &Rc<graph::Graph>) {
+    GRAPHS.with(|graphs| graphs.borrow_mut().push(Rc::downgrade(graph)));
+}
+
+/// Render every live context to the page's clock.
+///
+/// The host calls this once per frame, before it paints. A page that plays
+/// sound therefore produces samples while its script never reads
+/// `AudioContext.currentTime`; the device drains them on its own thread.
+pub fn pump() {
+    for graph in live_graphs() {
+        graph.run_to_now();
+    }
+}
+
+/// Whether any live context is playing: a running graph with a device and a
+/// source that has not stopped. The host asks this before it decides a frame is
+/// not due, so a playing page keeps producing samples.
+pub fn is_playing() -> bool {
+    live_graphs().iter().any(|graph| graph.is_playing())
+}
+
+/// Every context still alive on this thread, pruning the ones the page dropped.
+fn live_graphs() -> Vec<Rc<graph::Graph>> {
+    GRAPHS.with(|graphs| {
+        let mut graphs = graphs.borrow_mut();
+        graphs.retain(|graph| graph.strong_count() > 0);
+        graphs.iter().filter_map(Weak::upgrade).collect()
+    })
 }
 
 /// The rate every context runs at, in Hz.

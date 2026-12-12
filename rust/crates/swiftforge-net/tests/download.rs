@@ -1,3 +1,4 @@
+#![cfg(feature = "ureq")]
 //! A download is written to disk as it arrives and reports its progress.
 
 mod common;

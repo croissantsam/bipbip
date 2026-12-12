@@ -1,3 +1,4 @@
+#![cfg(feature = "ureq")]
 //! A document labelled with a legacy charset must reach the parser as text,
 //! not as replacement characters.
 

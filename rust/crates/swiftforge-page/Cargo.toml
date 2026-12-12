@@ -12,6 +12,9 @@ workspace = true
 swiftforge-dom = { path = "../swiftforge-dom" }
 swiftforge-html = { path = "../swiftforge-html" }
 swiftforge-css = { path = "../swiftforge-css" }
+# A frame samples the page's Web Animations and hands the values to the cascade
+# (ADR 0081).
+swiftforge-web-animations = { path = "../swiftforge-web-animations" }
 swiftforge-layout = { path = "../swiftforge-layout" }
 # A frame registers a document's `@font-face` before the cascade asks the shaper
 # whether the declared family is real.
@@ -26,6 +29,8 @@ swiftforge-editing = { path = "../swiftforge-editing" }
 # The device APIs the page exposes to a shell: the permission prompts a host
 # answers, and the fullscreen element it sizes the page to (ADR 0071).
 swiftforge-device = { path = "../swiftforge-device" }
+# The frame pump renders the page's Web Audio contexts (ADR 0078).
+swiftforge-webaudio = { path = "../swiftforge-webaudio" }
 swiftforge-net = { path = "../swiftforge-net", default-features = false }
 swiftforge-origin = { path = "../swiftforge-origin" }
 # The accessibility tree is its own crate; the page binds it through a trait.

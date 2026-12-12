@@ -118,7 +118,8 @@ pub(super) fn read_image_data(v: &Value) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// The pixels a `drawImage` source names: another canvas, an `<img>` whose
-/// source the host can decode, or an `ImageData`.
+/// source the host can decode, a `<video>` at its playhead, a `VideoFrame` the
+/// page captured, or an `ImageData`.
 pub(crate) fn source_pixels(
     src: &Value,
     canvases: &SharedCanvases,
@@ -148,6 +149,11 @@ pub(crate) fn source_pixels(
             return None;
         }
         return canvases.borrow().decode(&source?);
+    }
+    // A `VideoFrame` the page holds, from a captured track: WebCodecs answers
+    // its pixels, so a page can paint what it captures.
+    if let Some(pixels) = nodes.frame_pixels(src) {
+        return Some(pixels);
     }
     read_image_data(src)
 }

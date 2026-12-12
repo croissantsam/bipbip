@@ -68,6 +68,17 @@ impl InteractivePage {
     /// frame-local coordinates, and a link there navigates **the frame**, never
     /// the top document (so this returns `None` for it).
     pub fn click_at(&mut self, x: f32, y: f32) -> Option<String> {
+        // A modal dialog makes the rest of the page inert: a click outside it
+        // reaches no element, so it cannot focus, follow a link or submit.
+        if let Some(modal) = swiftforge_webapi::modal_dialog(0) {
+            let inside = self
+                .element_at(x, y)
+                .is_some_and(|node| self.in_subtree(node, modal));
+            if !inside {
+                return None;
+            }
+        }
+        self.popover_click(x, y);
         // Layout coordinates are document coordinates; the point is in the
         // viewport, so `element_at` adds the scroll offset.
         // A click on empty page area hits no box, but it still takes focus away
@@ -186,6 +197,11 @@ impl InteractivePage {
     pub fn key(&mut self, key: &str) -> bool {
         if key == "Tab" || key == "Shift+Tab" {
             return self.move_focus(key == "Tab");
+        }
+        // Escape closes the open popover before anything else sees the key, as
+        // a browser handles it: a popover must not trap the user.
+        if key == "Escape" && self.close_popover() {
+            return true;
         }
         // Escape leaves fullscreen before the focused control sees the key, as
         // a browser handles it: the page cannot trap the user there.

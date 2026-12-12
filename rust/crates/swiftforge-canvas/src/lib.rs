@@ -76,6 +76,13 @@ pub trait NodeAccess {
     fn video_pixels(&self, _doc_key: usize, _node: NodeId) -> Option<(u32, u32, Vec<u8>)> {
         None
     }
+
+    /// The pixels of a `VideoFrame` the page holds, as `(width, height, straight
+    /// RGBA)`: what a captured track handed the page. `None` when the value is
+    /// not a frame — WebCodecs answers, this crate never holds a frame.
+    fn frame_pixels(&self, _v: &Value) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
 }
 
 pub(crate) fn canvas_size(w: u32, h: u32) -> (u32, u32) {

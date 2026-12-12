@@ -114,6 +114,13 @@ final class PageSurfaceView: NSView {
         media.onCommand = { [weak self] node, command, value in
             self?.onMediaCommand?(node, command, value)
         }
+        media.onDemands = { [weak self] done in
+            guard let handler = self?.onMediaDemands else {
+                done([])
+                return
+            }
+            handler(done)
+        }
         media.onPicture = { [weak self] node, width, height, rgba, done in
             guard let handler = self?.onMediaPicture else {
                 done()
@@ -145,6 +152,8 @@ final class PageSurfaceView: NSView {
     /// read. The shell hands the player's frame to the engine (ADR 0077), and
     /// calls `done` when the engine took it.
     var onMediaPicture: ((UInt32, Int, Int, Data, @escaping () -> Void) -> Void)?
+    /// Asks the engine which media elements read a picture (ADR 0077).
+    var onMediaDemands: ((@escaping ([UInt32]) -> Void) -> Void)?
 
     required init?(coder: NSCoder) {
         return nil

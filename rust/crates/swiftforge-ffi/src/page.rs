@@ -114,6 +114,14 @@ impl SFPage {
         self.history.push(url.to_string());
         self.history_pos = self.history.len() - 1;
     }
+
+    /// Hand the session history to the document, so `:visited` rules can match
+    /// it. A page in a renderer process hears it over [`crate::Backend`].
+    pub(crate) fn share_history(&mut self) {
+        if let Some(backend) = self.backend.as_mut() {
+            backend.set_session_history(&self.history);
+        }
+    }
 }
 
 /// Go back in history. Returns 0 on success, 1 if cannot go back.
@@ -135,6 +143,8 @@ pub extern "C" fn sf_page_go_back(engine: *mut SFEngine, page: *mut SFPage) -> S
     let st = load_target(page, &target);
     page.history = saved.0;
     page.history_pos = saved.1;
+    // The entry the session moved to is on the list it now hands the document.
+    page.share_history();
     st
 }
 
@@ -157,6 +167,8 @@ pub extern "C" fn sf_page_go_forward(engine: *mut SFEngine, page: *mut SFPage) -
     let st = load_target(page, &target);
     page.history = saved.0;
     page.history_pos = saved.1;
+    // The entry the session moved to is on the list it now hands the document.
+    page.share_history();
     st
 }
 
@@ -332,6 +344,8 @@ pub extern "C" fn sf_page_reload(page: *mut SFPage) -> SFStatus {
     let st = load_target(page, &target);
     page.history = saved.0;
     page.history_pos = saved.1;
+    // The entry the session moved to is on the list it now hands the document.
+    page.share_history();
     st
 }
 

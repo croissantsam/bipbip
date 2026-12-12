@@ -15,6 +15,33 @@ pub(crate) fn apply_tag_defaults(doc: &Document, id: NodeId, style: &mut Compute
         Some(t) => t,
         None => return,
     };
+    // A `dialog` is out of flow, and paints only while its `open` attribute is
+    // there: `show()`/`showModal()` set it, `close()` removes it. A modal one is
+    // lifted to the top layer by the page, not by this default.
+    if tag == "dialog" {
+        if style.get("display").is_none() {
+            let open = doc.node(id).attributes().get("open").is_some();
+            style.set(
+                "display",
+                Value::Ident(if open { "block" } else { "none" }.to_string()),
+            );
+        }
+        if style.get("position").is_none() {
+            style.set("position", Value::Ident("absolute".to_string()));
+        }
+        return;
+    }
+    // A `popover` element paints nothing until it opens: `showPopover()` (or a
+    // click on its `popovertarget` control) records it, and the page tells the
+    // cascade before every render, exactly as it sets the focus chain. An open
+    // one keeps the display its tag would have had.
+    if doc.node(id).attributes().get("popover").is_some()
+        && style.get("display").is_none()
+        && !crate::selector_state::popover_open::is(id)
+    {
+        style.set("display", Value::Ident("none".to_string()));
+        return;
+    }
     let default_display = match tag {
         // The table model: rows of cells, with header/footer groups as
         // transparent containers. `col`/`colgroup` paint nothing.

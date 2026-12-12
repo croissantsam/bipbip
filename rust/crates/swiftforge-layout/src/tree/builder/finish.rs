@@ -238,7 +238,16 @@ impl<'a> Builder<'a> {
                     .map(|s| s.to_string())
                     .or_else(|| node.attributes().get("aria-label").map(|s| s.to_string()));
                 match text {
-                    Some(text) if !text.is_empty() => (text, (0x80, 0x80, 0x80)),
+                    Some(text) if !text.is_empty() => {
+                        // An author `::placeholder { color }` replaces the muted
+                        // grey; that grey is only the user agent's default.
+                        let colour = ctx
+                            .style
+                            .get("__placeholder:color")
+                            .and_then(|v| v.to_rgb())
+                            .unwrap_or((0x80, 0x80, 0x80));
+                        (text, colour)
+                    }
                     _ => return,
                 }
             }

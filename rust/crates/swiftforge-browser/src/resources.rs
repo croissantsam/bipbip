@@ -34,7 +34,10 @@ use std::thread;
 
 use swiftforge_ipc::Message;
 
-use crate::{ResourceReply, ResourceRequest, Session, SessionError, SharedResourceHandler};
+use crate::{
+    ResourceReply, ResourceRequest, Session, SessionError, SharedResourceHandler, SharedStreamHandler,
+    StreamRequest,
+};
 
 /// The requests one document may have on the wire at once (ADR 0056, D3).
 pub const PER_DOCUMENT: usize = 4;
@@ -142,6 +145,119 @@ struct Job {
     request_id: u64,
     request: ResourceRequest,
     generation: u64,
+}
+
+/// One piece a live body's thread queued: bytes, or the reason it stopped.
+pub(crate) enum StreamPart {
+    Bytes(Vec<u8>),
+    Failed(String),
+}
+
+/// One live body this document is reading.
+pub(crate) struct StreamJob {
+    request_id: u64,
+    /// The body's URL, so a second open of the same stream can replace it.
+    url: String,
+    chunks: Receiver<StreamPart>,
+}
+
+impl Session {
+    /// Open a live body on a thread of its own and keep its queue.
+    ///
+    /// Nothing waits here: the handler runs on the new thread and the pump
+    /// forwards what it writes, so a body with no end never holds the loop.
+    pub(crate) fn open_stream(
+        &mut self,
+        request_id: u64,
+        request: StreamRequest,
+    ) -> Result<(), SessionError> {
+        // One live body per URL in a document. A document that is loaded twice
+        // asks for the same stream twice; the first open keeps it and the second
+        // is ended at once, so the page on screen is never left reading a body
+        // that a newer document took over.
+        let url = request.url.clone();
+        if self.streams.iter().any(|job| job.url == url) {
+            eprintln!("SF-DEBUG duplicate stream ended url={url}");
+            return self.send(Message::StreamEnd {
+                request_id,
+                reason: Some("this document already has a live body for that URL".to_string()),
+            });
+        }
+        let Some(handler) = self.stream_handler.clone() else {
+            return self.send(Message::StreamEnd {
+                request_id,
+                reason: Some("this browser has no live-body handler".to_string()),
+            });
+        };
+        let (sender, chunks) = channel();
+        let spawned = thread::Builder::new()
+            .name("swiftforge-stream".to_string())
+            .spawn(move || {
+                let mut sink = |bytes: &[u8]| {
+                    sender.send(StreamPart::Bytes(bytes.to_vec())).is_ok()
+                };
+                if let Err(reason) = handler(&request, &mut sink) {
+                    let _ = sender.send(StreamPart::Failed(reason));
+                }
+            });
+        match spawned {
+            Ok(_) => self.streams.push(StreamJob {
+                request_id,
+                url,
+                chunks,
+            }),
+            Err(error) => self.send(Message::StreamEnd {
+                request_id,
+                reason: Some(format!("cannot start the stream thread: {error}")),
+            })?,
+        }
+        Ok(())
+    }
+
+    /// Send every chunk a live body has queued, then its end when it stopped.
+    ///
+    /// Called from the pump, like [`Self::pump_resources`]: the handler's
+    /// thread never writes on the renderer's pipe.
+    pub(crate) fn pump_streams(&mut self) -> Result<(), SessionError> {
+        if self.streams.is_empty() {
+            return Ok(());
+        }
+        let jobs = std::mem::take(&mut self.streams);
+        let mut alive = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            let mut pieces: Vec<Vec<u8>> = Vec::new();
+            let mut end: Option<Option<String>> = None;
+            loop {
+                match job.chunks.try_recv() {
+                    Ok(StreamPart::Bytes(bytes)) => pieces.push(bytes),
+                    Ok(StreamPart::Failed(reason)) => {
+                        end = Some(Some(reason));
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        end = Some(None);
+                        break;
+                    }
+                }
+            }
+            for bytes in pieces {
+                self.send(Message::StreamChunk {
+                    request_id: job.request_id,
+                    bytes,
+                })?;
+            }
+            match end {
+                Some(reason) => self.send(Message::StreamEnd {
+                    request_id: job.request_id,
+                    reason,
+                })?,
+                None => alive.push(job),
+            }
+        }
+        self.streams = alive;
+        Ok(())
+    }
 }
 
 struct Queue {
@@ -351,6 +467,15 @@ impl Session {
         if let Some(pool) = self.resources.as_mut() {
             pool.cancel();
         }
+        // A live body belongs to the document that asked for it: dropping its
+        // queue makes the handler's sink fail, so it stops reading.
+        self.streams.clear();
+    }
+
+    /// Answer this document's live bodies with the handler of the session that
+    /// spawned it. An isolated frame is a document too.
+    pub(crate) fn adopt_stream_handler(&mut self, handler: &Option<SharedStreamHandler>) {
+        self.stream_handler = handler.clone();
     }
 }
 

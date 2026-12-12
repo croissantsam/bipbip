@@ -16,6 +16,7 @@ use super::{native, SAMPLE_RATE};
 /// One `AudioContext` object, with its `destination` and node factories.
 pub(super) fn build_context(host: &Rc<dyn Host>) -> Value {
     let graph = Rc::new(Graph::new(host.clone()));
+    crate::register(&graph);
     let context = Value::object();
     {
         let mut o = context.as_object().borrow_mut();

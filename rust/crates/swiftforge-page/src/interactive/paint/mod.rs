@@ -99,11 +99,18 @@ impl InteractivePage {
         let memory = self.begin_frame();
         let styled = self.cascade_frame();
         marks[1] = std::time::Instant::now();
-        let laid = self.layout_frame(&styled.cache);
+        let mut laid = self.layout_frame(&styled.cache);
         // The frame has the styles it needs; hand the cache back to the page so
         // the next frame can reuse them.
         self.style_cache = styled.cache;
         marks[2] = std::time::Instant::now();
+        // The selected range is a `::selection` property of the boxes it covers:
+        // mark the tree the list is built from, before it is borrowed.
+        // A modal dialog goes over the page, and the page under it is inert;
+        // both are properties of the tree the list and hit tests are built from.
+        self.apply_modal(laid.painted_mut());
+        self.apply_popover(laid.painted_mut());
+        self.apply_selection(laid.painted_mut());
         let painted = laid.painted();
         // Observers take their geometry from this frame and no other, and the
         // nested documents are laid out before the list composites them.
@@ -404,6 +411,14 @@ impl InteractivePage {
     /// A test runner that polls `requestAnimationFrame` (Speedometer's
     /// `waitForElement`) would otherwise stall after the load: its callbacks run
     /// at a frame boundary, and no frame was ever drawn again.
+    /// Whether an `EventSource` holds an event the page has not seen.
+    ///
+    /// A host that draws on its own schedule (a renderer behind a pipe) asks
+    /// this to know that the page owes a frame even though nothing moves.
+    pub fn pending_event_source(&self) -> bool {
+        self.ctx.pending_event_source()
+    }
+
     pub fn has_animations(&self) -> bool {
         if self.has_animations {
             return true;

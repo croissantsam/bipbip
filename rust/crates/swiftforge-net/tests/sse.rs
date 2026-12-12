@@ -1,3 +1,4 @@
+#![cfg(feature = "ureq")]
 //! An event stream has no end: the events must reach the reader as the server
 //! writes them, in order.
 

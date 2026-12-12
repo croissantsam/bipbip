@@ -152,6 +152,8 @@ final class MediaPlayerLayers {
     /// `captureStream()` and canvas reads answer what is on screen (ADR 0077).
     /// The handler calls `done` when the engine took the picture.
     var onPicture: ((UInt32, Int, Int, Data, @escaping () -> Void) -> Void)?
+    /// Where the shell asks the engine which elements read a picture.
+    var onDemands: ((@escaping ([UInt32]) -> Void) -> Void)?
 
     /// The element the Mac's controls act on: the first ready video, else the
     /// first ready audio, in document order.
@@ -288,7 +290,7 @@ final class MediaPlayerLayers {
         // A page that waits for its first picture must get one without waiting
         // for its next repaint: the copy runs on its own tick while any element
         // is read (ADR 0077).
-        if elements.contains(where: \.needsPicture) {
+        if elements.contains(where: { $0.ready && $0.playableURL != nil }) {
             startLending()
         } else {
             stopLending()
@@ -386,6 +388,10 @@ final class MediaPlayerLayers {
     /// One lend in flight: the engine call is queued, so a second copy must not
     /// pile up behind a page that paints a long frame.
     private var lending = false
+    /// The nodes whose page read a picture and no picture has been lent yet.
+    /// The copy retries on the next tick: a player that just started has no
+    /// frame at the moment of the read.
+    private var wanted: Set<UInt32> = []
 
     /// Start the copy loop: one frame per tick for every element the page reads.
     ///
@@ -404,32 +410,47 @@ final class MediaPlayerLayers {
 
     /// Stop the copy loop: no element is read any more.
     private func stopLending() {
+        guard lendTimer != nil else { return }
         lendTimer?.invalidate()
         lendTimer = nil
     }
 
-    /// One pass of the copy loop: one element whose page reads its picture.
+    /// One pass of the copy loop: ask the engine which elements read a picture,
+    /// then lend one of them.
     ///
-    /// The engine takes a picture asynchronously, so the next lend waits for
-    /// that answer: a page that paints a long frame gets no queue of copies.
+    /// The demand comes from the engine at the moment of the read, so a page
+    /// that waits for its first captured picture does not wait for a repaint.
+    /// The engine call is queued, so one pass is in flight at a time.
     private func lendNeededPictures() {
-        guard !lending else { return }
-        for (node, element) in lastElements where element.needsPicture {
-            guard let entry = played[node] else { continue }
+        guard !lending, let onDemands else { return }
+        lending = true
+        onDemands { [weak self] nodes in
+            guard let self else { return }
+            self.lending = false
+            self.wanted.formUnion(nodes)
+            self.lendWanted()
+        }
+    }
+
+    /// Copy and hand over the picture of the first node that waits for one.
+    ///
+    /// A node stays in the set until a picture goes out, so a read that comes
+    /// before the player has a frame is answered by the next tick.
+    private func lendWanted() {
+        for node in wanted.sorted() {
+            guard let entry = played[node] else {
+                // The page may read its picture before the shell has a player for
+                // the element: the demand waits for the player instead of being
+                // dropped, and goes away when the page stops reporting the
+                // element (ADR 0077).
+                if lastElements[node] == nil {
+                    wanted.remove(node)
+                }
+                continue
+            }
             guard let (width, height, rgba) = copyPicture(node, entry) else { continue }
-            lending = true
-            // A page that paints long frames keeps the engine busy, so a lend
-            // that never answers must free the next tick anyway: the loop must
-            // not stop on it.
-            // The class is main-thread only; the sendable box is how a closure
-            // queued on the main queue hands it back (see `EngineFrames`).
-            let release = UncheckedSendable(value: self)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                release.value.lending = false
-            }
-            onPicture?(node, width, height, rgba) { [weak self] in
-                self?.lending = false
-            }
+            wanted.remove(node)
+            onPicture?(node, width, height, rgba) {}
             return
         }
     }
@@ -438,6 +459,7 @@ final class MediaPlayerLayers {
     /// playing off screen.
     func removeAll() {
         stopLending()
+        wanted.removeAll()
         for entry in played.values {
             entry.picture?.stop()
             entry.releaseOutput()
@@ -474,7 +496,9 @@ final class MediaPlayerLayers {
             time = entry.player.currentTime()
         }
         let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil)
-        guard let buffer, let rgba = MediaPlayerLayers.rgba(from: buffer) else { return nil }
+        guard let buffer, let rgba = MediaPlayerLayers.rgba(from: buffer) else {
+            return nil
+        }
         return (CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer), rgba)
     }
 
